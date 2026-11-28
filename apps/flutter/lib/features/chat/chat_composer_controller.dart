@@ -203,12 +203,17 @@ class ChatComposerController extends ChangeNotifier {
 
   String? _sessionId;
 
+  /// Monotonic session-switch count. An id comparison cannot tell "never
+  /// left" from "left and came back", so in-flight sends pin this instead.
+  int _sessionGeneration = 0;
+
   /// Session the next send targets. Learned from `initialSessionId`, from the
   /// `chat.send` ack, or from the first streamed delta.
   String? get sessionId => _sessionId;
 
   set sessionId(String? value) {
     if (_sessionId == value) return;
+    _sessionGeneration++;
     // Park the outgoing draft before switching: the listener would otherwise
     // write it under the incoming session id.
     if (_input.text.isNotEmpty) _drafts.write(_sessionId ?? '', _input.text);
@@ -221,6 +226,12 @@ class ChatComposerController extends ChangeNotifier {
   }
 
   bool _sending = false;
+
+  /// Send that currently owns the Stop lock. Pinned so Stop cancels its turn
+  /// even after the user switches sessions, and cleared on finish/cancel/fail
+  /// so a late ack cannot unlock a newer turn.
+  String? _activeSendSessionId;
+  int? _activeSendGeneration;
   String? _error;
   bool _disposed = false;
 
@@ -312,6 +323,8 @@ class ChatComposerController extends ChangeNotifier {
   void finishTurn() {
     if (!_sending) return;
     _sending = false;
+    _activeSendSessionId = null;
+    _activeSendGeneration = null;
     _notify();
   }
 
@@ -409,6 +422,7 @@ class ChatComposerController extends ChangeNotifier {
     // The persona refresh below awaits card reads; a session switch during
     // those awaits must not re-target this already-started turn.
     final sendSessionId = _sessionId;
+    final sendGeneration = _sessionGeneration;
     if (!_client.snapshot.isConnected) {
       _fail('Not connected to the daemon.');
       return null;
@@ -416,6 +430,8 @@ class ChatComposerController extends ChangeNotifier {
     final appendedToRecall = _rememberSentText(text);
     _error = null;
     _sending = true;
+    _activeSendSessionId = sendSessionId;
+    _activeSendGeneration = sendGeneration;
     _input.clear();
     await _refreshActiveSelection();
     onMessageCommitted?.call(text);
@@ -449,7 +465,23 @@ class ChatComposerController extends ChangeNotifier {
       final data = reply.data as Map<String, dynamic>;
       final sid = data['sessionId'] as String?;
       final mid = data['messageId'] as String?;
-      if (sid != null && sid.isNotEmpty) _sessionId = sid;
+      // A first delta teaches a no-session chat the ack's own id, so that
+      // adoption is not a switch. A deliberately chosen different session is,
+      // even when the send had no pinned session id.
+      final staleTurn = sendSessionId != null
+          ? _sessionGeneration != sendGeneration
+          : (_sessionId != null && _sessionId != sid);
+      if (!staleTurn) {
+        if (sid != null && sid.isNotEmpty) _sessionId = sid;
+      } else if (_activeSendGeneration == sendGeneration) {
+        // The screen drops that session's deltas, so no terminal frame will
+        // call finishTurn. Release the lock only while this send owns it; a
+        // newer turn (stopped and re-sent) must keep its own Stop state.
+        _sending = false;
+        _activeSendSessionId = null;
+        _activeSendGeneration = null;
+        unawaited(restoreDraft());
+      }
       _commitSentText();
       _notify();
       return mid;
@@ -471,10 +503,13 @@ class ChatComposerController extends ChangeNotifier {
   Future<bool> stopGeneration() async {
     _error = null;
     _notify();
+    final session = _activeSendSessionId ?? _sessionId ?? '';
     try {
-      final cancelled = await _client.cancelChat(_sessionId ?? '');
+      final cancelled = await _client.cancelChat(session);
       if (_disposed) return false;
       _sending = false;
+      _activeSendSessionId = null;
+      _activeSendGeneration = null;
       if (!cancelled) _error = 'No active turn to cancel.';
       _notify();
       return true;
@@ -489,6 +524,8 @@ class ChatComposerController extends ChangeNotifier {
   void _fail(String message, {String? draft, String? draftKey}) {
     _error = message;
     _sending = false;
+    _activeSendSessionId = null;
+    _activeSendGeneration = null;
     if (draft != null) {
       final key = draftKey ?? _draftKey;
       if (key == _draftKey) {

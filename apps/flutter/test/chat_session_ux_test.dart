@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+// ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -25,6 +26,7 @@ class _ChatContextClient extends FakeChatClient {
   Completer<Map<String, dynamic>>? heldCardsGet;
   int cardsGetCalls = 0;
   final List<Map<String, dynamic>?> sentPayloads = <Map<String, dynamic>?>[];
+  final List<Completer<RpcReply>> heldSends = <Completer<RpcReply>>[];
 
   @override
   Future<Map<String, dynamic>?> cardsGet(String id) async {
@@ -45,6 +47,7 @@ class _ChatContextClient extends FakeChatClient {
     }
     if (action == 'chat.send') {
       sentPayloads.add(payload);
+      if (heldSends.isNotEmpty) return heldSends.removeAt(0).future;
       return RpcReply(
         action: action,
         ok: true,
@@ -155,6 +158,35 @@ Future<_ChatContextClient> _pump(tester, {String? initialSessionId}) async {
   await tester.pump();
   await tester.pump();
   return client;
+}
+
+Future<int> _primePersonaCards(tester, _ChatContextClient client) async {
+  client.onCall = (String action, Map<String, dynamic>? payload) {
+    if (action == 'settings.get') {
+      final section = payload?['section'];
+      final settings = section == 'cards'
+          ? <String, dynamic>{'activeCardId': 'card-1'}
+          : <String, dynamic>{};
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'settings': settings},
+      );
+    }
+    return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  };
+  client.emitStatus(DaemonConnectionState.connected);
+  await tester.pumpAndSettle();
+  return client.cardsGetCalls;
+}
+
+Future<void> _switchToSession(tester, String title) async {
+  await tester.tap(find.byKey(const Key('chat-sessions-button')));
+  await tester.pump();
+  await tester.ensureVisible(find.widgetWithText(ListTile, title));
+  await tester.pump();
+  await tester.tap(find.widgetWithText(ListTile, title));
+  await tester.pump();
 }
 
 void main() {
@@ -315,6 +347,154 @@ void main() {
 
       expect(client.sentPayloads, hasLength(1));
       expect(client.sentPayloads.single?['sessionId'], 's1');
+      // The ack belongs to the send's own turn. The user is now on s2, and the
+      // screen drops s1 deltas while s2 is visible, so a stale ack must neither
+      // drag the composer back to s1 nor leave the Stop lock engaged.
+      expect(find.text('Session s2'), findsOneWidget);
+      expect(find.text('Session s1'), findsNothing);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
     },
   );
+
+  testWidgets(
+    'a session learned from the first delta does not make its ack stale',
+    (tester) async {
+      final client = await _pump(tester);
+      final baseline = await _primePersonaCards(tester, client);
+      final held = Completer<Map<String, dynamic>>();
+      client.heldCardsGet = held;
+
+      await tester.enterText(find.byType(TextField), 'hello');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+        await tester.pump();
+      }
+      expect(client.cardsGetCalls, baseline + 1);
+
+      // The screen learns s1 from the first delta while send is still in flight.
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-stream', delta: 'hi'),
+      );
+      await tester.pump();
+      expect(find.text('Session s1'), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      held.complete(<String, dynamic>{
+        'name': 'Card One',
+        'description': 'A card',
+      });
+      await tester.pumpAndSettle();
+
+      expect(client.sentPayloads.single?['sessionId'], '');
+      expect(find.text('Session s1'), findsOneWidget);
+      // This is still the same streaming turn: its ack must not unlock it.
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+    },
+  );
+
+  testWidgets('Stop cancels the session the in-flight send started from', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    final baseline = await _primePersonaCards(tester, client);
+    final held = Completer<Map<String, dynamic>>();
+    client.heldCardsGet = held;
+
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      await tester.pump();
+    }
+    expect(client.cardsGetCalls, baseline + 1);
+
+    await _switchToSession(tester, 'Second session');
+    expect(find.text('Session s2'), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+    await tester.pumpAndSettle();
+
+    expect(client.cancelledSessions, <String>['s1']);
+  });
+
+  testWidgets('a late ack from a cancelled send keeps a newer send locked', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    final baseline = await _primePersonaCards(tester, client);
+    final heldCards = Completer<Map<String, dynamic>>();
+    client.heldCardsGet = heldCards;
+    final ackA = Completer<RpcReply>();
+    client.heldSends.add(ackA);
+
+    await tester.enterText(find.byType(TextField), 'A');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      await tester.pump();
+    }
+    expect(client.cardsGetCalls, baseline + 1);
+
+    await _switchToSession(tester, 'Second session');
+    await _switchToSession(tester, 'First session');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+    await tester.pumpAndSettle();
+    expect(client.cancelledSessions, contains('s1'));
+
+    // A resumes into chat.send, whose reply is still held.
+    heldCards.complete(<String, dynamic>{
+      'name': 'Card One',
+      'description': 'A card',
+    });
+    await tester.pumpAndSettle();
+    expect(client.sentPayloads, hasLength(1));
+
+    // B starts a fresh turn on s1 while A's ack is still in flight.
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+    expect(client.sentPayloads, hasLength(2));
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    ackA.complete(
+      const RpcReply(
+        action: 'chat.send',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-A'},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+  });
+
+  testWidgets('a switch away from a no-session send keeps the target session', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final baseline = await _primePersonaCards(tester, client);
+    final held = Completer<Map<String, dynamic>>();
+    client.heldCardsGet = held;
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      await tester.pump();
+    }
+    expect(client.cardsGetCalls, baseline + 1);
+
+    await _switchToSession(tester, 'Second session');
+    expect(find.text('Session s2'), findsOneWidget);
+    held.complete(<String, dynamic>{
+      'name': 'Card One',
+      'description': 'A card',
+    });
+    await tester.pumpAndSettle();
+
+    expect(client.sentPayloads.single?['sessionId'], '');
+    expect(find.text('Session s2'), findsOneWidget);
+    expect(find.text('Session s1'), findsNothing);
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+  });
 }
