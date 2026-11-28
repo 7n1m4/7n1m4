@@ -6,6 +6,8 @@
 // the client: starting a new chat only clears the local transcript until the
 // daemon assigns a session id on the next chat.send.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -20,6 +22,18 @@ class _ChatContextClient extends FakeChatClient {
   final List<Map<String, dynamic>?> historyPayloads = <Map<String, dynamic>?>[];
   bool contextFails = false;
   bool singlePageHistory = false;
+  Completer<Map<String, dynamic>>? heldCardsGet;
+  int cardsGetCalls = 0;
+  final List<Map<String, dynamic>?> sentPayloads = <Map<String, dynamic>?>[];
+
+  @override
+  Future<Map<String, dynamic>?> cardsGet(String id) async {
+    cardsGetCalls++;
+    final held = heldCardsGet;
+    if (held != null) return held.future;
+    return super.cardsGet(id);
+  }
+
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
     actions.add(action);
@@ -27,6 +41,14 @@ class _ChatContextClient extends FakeChatClient {
       throw const DaemonClientException(
         kind: DaemonFailureKind.rpc,
         message: 'context unavailable',
+      );
+    }
+    if (action == 'chat.send') {
+      sentPayloads.add(payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
       );
     }
     if (action == 'sessions.list') {
@@ -147,8 +169,9 @@ void main() {
     expect(find.byKey(const Key('chat-character-dropdown')), findsOneWidget);
   });
 
-  testWidgets('session panel starts a new chat without deleting daemon state',
-      (tester) async {
+  testWidgets('session panel starts a new chat without deleting daemon state', (
+    tester,
+  ) async {
     final client = await _pump(tester, initialSessionId: 's1');
     await tester.tap(find.byKey(const Key('chat-sessions-button')));
     await tester.pump();
@@ -197,7 +220,9 @@ void main() {
     );
   });
 
-  testWidgets('chat exposes session panel with manage-sessions action', (tester) async {
+  testWidgets('chat exposes session panel with manage-sessions action', (
+    tester,
+  ) async {
     await _pump(tester, initialSessionId: 's1');
     await tester.tap(find.byKey(const Key('chat-sessions-button')));
     await tester.pump();
@@ -216,15 +241,15 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(client.historyPayloads.last?['cursor'],
-        <String, dynamic>{'createdAt': 20, 'rowId': 7});
+    expect(client.historyPayloads.last?['cursor'], <String, dynamic>{
+      'createdAt': 20,
+      'rowId': 7,
+    });
     expect(find.text('older message'), findsOneWidget);
     expect(find.byKey(const Key('chat-load-older-history')), findsNothing);
   });
 
-  testWidgets('load-older is hidden when history is complete', (
-    tester,
-  ) async {
+  testWidgets('load-older is hidden when history is complete', (tester) async {
     final client = await _pump(tester);
     client.singlePageHistory = true;
     await tester.tap(find.byKey(const Key('chat-sessions-button')));
@@ -237,4 +262,59 @@ void main() {
 
     expect(find.byKey(const Key('chat-load-older-history')), findsNothing);
   });
+
+  testWidgets(
+    'chat.send pins the session id typed into before persona refresh',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      client.onCall = (String action, Map<String, dynamic>? payload) {
+        if (action == 'settings.get') {
+          final section = payload?['section'];
+          final settings = section == 'cards'
+              ? <String, dynamic>{'activeCardId': 'card-1'}
+              : <String, dynamic>{};
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'settings': settings},
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      // Let the screen's own card reads settle before pinning the send's read;
+      // _loadCardArchetypeKey also calls cards.get during initial context load.
+      await tester.pumpAndSettle();
+      final cardsGetBaseline = client.cardsGetCalls;
+      final held = Completer<Map<String, dynamic>>();
+      client.heldCardsGet = held;
+
+      await tester.enterText(find.byType(TextField), 'hello');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      // handleSend is now suspended inside _refreshPersona's cards.get.
+      for (var i = 0; i < 20 && client.cardsGetCalls <= cardsGetBaseline; i++) {
+        await tester.pump();
+      }
+      expect(client.cardsGetCalls, cardsGetBaseline + 1);
+
+      // Switch sessions while the persona refresh is still in flight.
+      await tester.tap(find.byKey(const Key('chat-sessions-button')));
+      await tester.pump();
+      await tester.ensureVisible(
+        find.widgetWithText(ListTile, 'Second session'),
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(ListTile, 'Second session'));
+      await tester.pump();
+
+      held.complete(<String, dynamic>{
+        'name': 'Card One',
+        'description': 'A card',
+      });
+      await tester.pumpAndSettle();
+
+      expect(client.sentPayloads, hasLength(1));
+      expect(client.sentPayloads.single?['sessionId'], 's1');
+    },
+  );
 }

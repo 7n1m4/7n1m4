@@ -406,6 +406,9 @@ class ChatComposerController extends ChangeNotifier {
     // A session switch during the RPC must not file a restored draft under the
     // session the user is now looking at. Pin the key the text was sent from.
     final draftKey = _draftKey;
+    // The persona refresh below awaits card reads; a session switch during
+    // those awaits must not re-target this already-started turn.
+    final sendSessionId = _sessionId;
     if (!_client.snapshot.isConnected) {
       _fail('Not connected to the daemon.');
       return null;
@@ -423,7 +426,7 @@ class ChatComposerController extends ChangeNotifier {
       await _refreshPersona();
       final persona = _persona;
       final payload = <String, dynamic>{
-        'sessionId': _sessionId ?? '',
+        'sessionId': sendSessionId ?? '',
         'content': text,
         'genUi': true,
         // Legacy clients must round-trip: no card means no new wire field.
