@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/chat/chat_composer_controller.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
 
 import 'support/fakes.dart';
@@ -179,6 +180,16 @@ Future<int> _primePersonaCards(tester, _ChatContextClient client) async {
   await tester.pumpAndSettle();
   return client.cardsGetCalls;
 }
+
+typedef _OverflowScenario = ({
+  String name,
+  Future<void> Function(
+    WidgetTester tester,
+    _ChatContextClient client,
+    Completer<RpcReply> ack,
+  )
+  run,
+});
 
 Future<void> _switchToSession(tester, String title) async {
   await tester.tap(find.byKey(const Key('chat-sessions-button')));
@@ -1036,5 +1047,234 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
     expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+  });
+
+  testWidgets('a terminal after 64 buffered deltas still releases Stop', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    await _primePersonaCards(tester, client);
+    final heldAck = Completer<RpcReply>();
+    client.heldSends.add(heldAck);
+
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    // 64 non-terminal deltas fill the bounded early-frame buffer.
+    for (var i = 0; i < 64; i++) {
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'd$i'),
+      );
+    }
+    // The terminal is frame #65. It must be retained even at the delta cap,
+    // otherwise no frame ever calls finishTurn and Stop stays latched.
+    client.emitEvent(
+      tokenDelta(
+        sessionId: 's1',
+        messageId: 'm-B',
+        delta: '',
+        isFinal: true,
+        reason: 'complete',
+      ),
+    );
+    await tester.pump();
+
+    heldAck.complete(
+      const RpcReply(
+        action: 'chat.send',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+  });
+
+  // Overflow guards. Each scenario gets a fresh screen whose chat.send ack is
+  // held, so every frame arrives before a turn id is bound.
+  const ackMB = RpcReply(
+    action: 'chat.send',
+    ok: true,
+    data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+  );
+
+  Future<void> emitDeltas(
+    WidgetTester tester,
+    _ChatContextClient client,
+    int count,
+  ) async {
+    for (var i = 0; i < count; i++) {
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'd$i'),
+      );
+    }
+    await tester.pump();
+  }
+
+  Future<void> emitTerminal(
+    WidgetTester tester,
+    _ChatContextClient client,
+    String mid,
+    String reason,
+  ) async {
+    client.emitEvent(
+      tokenDelta(
+        sessionId: 's1',
+        messageId: mid,
+        delta: '',
+        isFinal: true,
+        reason: reason,
+      ),
+    );
+    await tester.pump();
+  }
+
+  final overflowScenarios = <_OverflowScenario>[
+    (
+      name: 'P0-2 under-cap boundary: 63 deltas plus a terminal releases Stop',
+      run: (tester, client, ack) async {
+        await emitDeltas(tester, client, 63);
+        await emitTerminal(tester, client, 'm-B', 'complete');
+        ack.complete(ackMB);
+        await tester.pumpAndSettle();
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+      },
+    ),
+    (
+      name: 'P0-3 cap-raise killer: the 65th non-terminal delta stays dropped',
+      run: (tester, client, ack) async {
+        await emitDeltas(tester, client, 65);
+        await emitTerminal(tester, client, 'm-B', 'complete');
+        ack.complete(ackMB);
+        await tester.pumpAndSettle();
+        // 'd64' is the overflow delta; the cap must still be 64 even though a
+        // terminal is separately retained. 'd63' proves replay happened.
+        expect(find.textContaining('d64'), findsNothing);
+        expect(find.textContaining('d63'), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      },
+    ),
+    (
+      name: 'P0-4 mid filter: a terminal from another mid cannot finalize',
+      run: (tester, client, ack) async {
+        await emitDeltas(tester, client, 64);
+        await emitTerminal(tester, client, 'm-C', 'complete');
+        ack.complete(ackMB);
+        await tester.pumpAndSettle();
+        expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+        // The owning turn's own terminal still works.
+        await emitTerminal(tester, client, 'm-B', 'complete');
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+      },
+    ),
+    (
+      name: 'P0-5 last terminal wins under overflow',
+      run: (tester, client, ack) async {
+        await emitDeltas(tester, client, 64);
+        await emitTerminal(tester, client, 'm-B', 'error');
+        await emitTerminal(tester, client, 'm-B', 'complete');
+        ack.complete(ackMB);
+        await tester.pumpAndSettle();
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+        // 'complete' survived, so the failed-turn bubble discard did not run.
+        expect(find.textContaining('d63'), findsOneWidget);
+      },
+    ),
+    (
+      name: 'P0-6 clear path: a stale overflow terminal cannot free the next turn',
+      run: (tester, client, ack) async {
+        await emitDeltas(tester, client, 64);
+        await emitTerminal(tester, client, 'm-B', 'complete');
+        await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+        await tester.pumpAndSettle();
+        expect(client.cancelledSessions, contains('s1'));
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+        // A's dead ack must not replay the stale terminal onto a newer turn.
+        ack.complete(ackMB);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'B');
+        await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+        await tester.pumpAndSettle();
+        expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+        expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+      },
+    ),
+  ];
+
+  for (final scenario in overflowScenarios) {
+    testWidgets('early-frame overflow: ${scenario.name}', (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      await _primePersonaCards(tester, client);
+      final ack = Completer<RpcReply>();
+      client.heldSends.add(ack);
+
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      await scenario.run(tester, client, ack);
+    });
+  }
+
+  // The screen's sink also guards on isActiveTurn, so a widget-level assertion
+  // cannot observe an unfiltered replay. Drive the controller sink directly.
+  test('P0-4 sink guard: overflow terminal replay is mid-filtered', () async {
+    final client = _ChatContextClient();
+    addTearDown(client.dispose);
+    client.emitStatus(DaemonConnectionState.connected);
+    final ack = Completer<RpcReply>();
+    client.heldSends.add(ack);
+    final replayedMids = <String>[];
+    final composer = ChatComposerController(
+      client: client,
+      sessionId: 'overflow-sink',
+    );
+    addTearDown(composer.dispose);
+    composer.onEarlyFrame = (data) {
+      replayedMids.add(data['message_id'] as String? ?? '');
+    };
+    composer.input.text = 'B';
+    final sending = composer.handleSend();
+    for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.sentPayloads, hasLength(1));
+    expect(composer.isComposing, isTrue);
+
+    for (var i = 0; i < 64; i++) {
+      expect(
+        composer.bufferEarlyFrame(
+          'm-B',
+          tokenDelta(messageId: 'm-B', delta: 'd$i').data,
+        ),
+        isTrue,
+      );
+    }
+    expect(
+      composer.bufferEarlyFrame(
+        'm-C',
+        tokenDelta(
+          messageId: 'm-C',
+          delta: '',
+          isFinal: true,
+          reason: 'complete',
+        ).data,
+      ),
+      isTrue,
+    );
+    ack.complete(ackMB);
+    await sending;
+
+    expect(replayedMids, hasLength(64));
+    expect(replayedMids, isNot(contains('m-C')));
   });
 }
