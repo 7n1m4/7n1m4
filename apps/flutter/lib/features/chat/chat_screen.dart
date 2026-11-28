@@ -59,7 +59,9 @@ class ChatScreenState extends State<ChatScreen> {
   String? _contextError;
   ({String id, bool liked, bool bookmarked})? _cardMetadata;
   String? _metadataError;
-  bool _metadataBusy = false;
+  bool _metadataReadBusy = false;
+  bool _metadataWriteBusy = false;
+  bool get _metadataBusy => _metadataReadBusy || _metadataWriteBusy;
   final AiriGenUiSession _genUi = AiriGenUiSession();
   late final ChatComposerController _composer;
   String? _activeMessageId;
@@ -800,7 +802,7 @@ class ChatScreenState extends State<ChatScreen> {
         _contextError = null;
         _cardMetadata = null;
         _metadataError = null;
-        _metadataBusy = false;
+        _metadataReadBusy = false;
       });
       unawaited(_loadCardMetadata(_selectedCardId));
       unawaited(_loadCardArchetypeKey(_selectedCardId));
@@ -842,7 +844,7 @@ class ChatScreenState extends State<ChatScreen> {
         setState(() {
           _cardMetadata = null;
           _metadataError = null;
-          _metadataBusy = false;
+          _metadataReadBusy = false;
         });
       }
       return Future<void>.value();
@@ -852,7 +854,7 @@ class ChatScreenState extends State<ChatScreen> {
       onStart: (gen) => _metadataOperation.guard(gen, () {
         if (mounted) {
           setState(() {
-            _metadataBusy = true;
+            _metadataReadBusy = true;
             _metadataError = null;
           });
         }
@@ -861,7 +863,7 @@ class ChatScreenState extends State<ChatScreen> {
         if (!mounted) return;
         setState(() {
           _cardMetadata = data;
-          _metadataBusy = false;
+          _metadataReadBusy = false;
         });
       }),
       onError: (error, _, gen) => _metadataOperation.guard(gen, () {
@@ -870,7 +872,7 @@ class ChatScreenState extends State<ChatScreen> {
           _metadataError = error is DaemonClientException
               ? error.message
               : 'Could not load card metadata: $error';
-          _metadataBusy = false;
+          _metadataReadBusy = false;
         });
       }),
     );
@@ -886,7 +888,7 @@ class ChatScreenState extends State<ChatScreen> {
     }
     if (mounted) {
       setState(() {
-        _metadataBusy = true;
+        _metadataWriteBusy = true;
         _metadataError = null;
       });
     }
@@ -899,19 +901,19 @@ class ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       setState(() {
         _cardMetadata = data;
-        _metadataBusy = false;
+        _metadataWriteBusy = false;
       });
     } on DaemonClientException catch (e) {
       if (!mounted) return;
       setState(() {
         _metadataError = e.message;
-        _metadataBusy = false;
+        _metadataWriteBusy = false;
       });
     } on Object catch (e) {
       if (!mounted) return;
       setState(() {
         _metadataError = 'Could not update card metadata: $e';
-        _metadataBusy = false;
+        _metadataWriteBusy = false;
       });
     }
   }
