@@ -51,6 +51,11 @@ class LatestOperation<T> {
   void invalidate() {
     if (_disposed) return;
     _generation++;
+    final queued = _queued;
+    if (queued != null && !queued.done.isCompleted) {
+      queued.done.complete();
+    }
+    _queued = null;
     _syncBusy();
   }
 

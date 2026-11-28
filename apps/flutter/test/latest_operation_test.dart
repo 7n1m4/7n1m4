@@ -223,4 +223,105 @@ void main() {
     expect(started, <int>[1]);
     op.dispose();
   });
+
+  // 2026-11-29: invalidate must settle a held queued request instead of
+  // leaving its future pending until a stale replay finally wakes up.
+  test('invalidate cancels a held queued request', () async {
+    final op = LatestOperation<String>();
+    final held = Completer<String>();
+    var queuedStarted = false;
+    var queuedDone = false;
+
+    op.request(() => held.future);
+    final queued = op.request(() {
+      queuedStarted = true;
+      return Future<String>.value('queued');
+    });
+    queued.whenComplete(() {
+      queuedDone = true;
+    });
+
+    op.invalidate();
+    await Future<void>.delayed(Duration.zero);
+    expect(queuedDone, isTrue);
+    expect(queuedStarted, isFalse);
+
+    held.complete('held');
+    await Future<void>.delayed(Duration.zero);
+    expect(queuedStarted, isFalse);
+    op.dispose();
+  });
+
+  // 2026-11-29: cancelling a held queue must not swallow a fresh request.
+  test(
+    'invalidate then a fresh request publishes only the fresh result',
+    () async {
+      final op = LatestOperation<String>();
+      final held = Completer<String>();
+      final fresh = Completer<String>();
+      final results = <String>[];
+      var queuedStarted = false;
+
+      op.request(
+        () => held.future,
+        onResult: (value, gen) => results.add(value),
+      );
+      final queued = op.request(() {
+        queuedStarted = true;
+        return Future<String>.value('queued');
+      }, onResult: (value, gen) => results.add(value));
+
+      op.invalidate();
+      final latest = op.request(
+        () => fresh.future,
+        onResult: (value, gen) => results.add(value),
+      );
+      expect(queuedStarted, isFalse);
+
+      held.complete('held');
+      await Future<void>.delayed(Duration.zero);
+      expect(queuedStarted, isFalse);
+      expect(results, isEmpty);
+
+      fresh.complete('fresh');
+      await Future<void>.delayed(Duration.zero);
+      expect(results, <String>['fresh']);
+      await queued;
+      await latest;
+      op.dispose();
+    },
+  );
+
+  // 2026-11-29: dispose must settle a held queued request, stay idempotent,
+  // and report no extra busy transitions.
+  test(
+    'dispose settles a held queued request without extra busy transitions',
+    () async {
+      final transitions = <bool>[];
+      final op = LatestOperation<String>(onBusyChange: transitions.add);
+      final held = Completer<String>();
+      var queuedStarted = false;
+      var queuedDone = false;
+
+      op.request(() => held.future);
+      final queued = op.request(() {
+        queuedStarted = true;
+        return Future<String>.value('queued');
+      });
+      queued.whenComplete(() {
+        queuedDone = true;
+      });
+
+      op.dispose();
+      op.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(queuedDone, isTrue);
+      expect(transitions, <bool>[true, false]);
+
+      held.complete('held');
+      await Future<void>.delayed(Duration.zero);
+      expect(queuedStarted, isFalse);
+      expect(transitions, <bool>[true, false]);
+    },
+  );
 }
