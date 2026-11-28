@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
+import fs, { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -9,7 +9,19 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const repoRoot = path.join(__dirname, '..', '..')
 const auditorPath = path.join(__dirname, 'audit-doc-citations.mjs')
+
+// Slice the `unit-test` job only, from its header to the next top-level job
+// header, so a step placed in a different job cannot satisfy the assertion.
+function unitTestStepLines(yaml) {
+  const lines = yaml.split('\n')
+  const start = lines.findIndex(line => /^ {2}unit-test:\s*$/.test(line))
+  assert.notEqual(start, -1, 'ci.yml must define a unit-test job')
+  const end = lines.findIndex((line, i) => i > start && /^ {2}[\w-]+:\s*$/.test(line))
+  assert.notEqual(end, -1, 'ci.yml must define a job after unit-test')
+  return lines.slice(start, end)
+}
 
 function fixtureDoc(t, body) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-citations-'))
@@ -85,4 +97,26 @@ test('Ambiguous: two fixture files sharing a suffix are reported as broken', (t)
   assert.notEqual(result.status, 0, `auditor accepted an ambiguous relative path:\n${outputOf(result)}`)
   assert.match(outputOf(result), /cited path is ambiguous/)
   assert.ok(outputOf(result).includes('libs/auth.ts:10-15'), `diagnostic must name the citation:\n${outputOf(result)}`)
+})
+
+test('Wiring: package.json defines test:doc-citations:unit with the exact command', () => {
+  const pkg = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf-8'))
+  assert.equal(
+    pkg.scripts?.['test:doc-citations:unit'],
+    'node --test scripts/tests/audit-doc-citations.test.mjs',
+    'package.json is missing the exact "test:doc-citations:unit" script value',
+  )
+})
+
+test('Wiring: unit-test job runs the doc-citation unit test after the audit step', () => {
+  const ciYaml = readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf-8')
+  const steps = unitTestStepLines(ciYaml)
+  const auditStep = '      - run: pnpm run test:doc-citations'
+  const unitStep = '      - run: node --test scripts/tests/audit-doc-citations.test.mjs'
+  const auditIdx = steps.indexOf(auditStep)
+  assert.notEqual(auditIdx, -1, 'unit-test job is missing the test:doc-citations step')
+  assert.ok(
+    steps.indexOf(unitStep) > auditIdx,
+    'unit-test job is missing the exact "- run: node --test scripts/tests/audit-doc-citations.test.mjs" step after test:doc-citations',
+  )
 })

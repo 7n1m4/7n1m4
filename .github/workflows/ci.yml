@@ -175,6 +175,7 @@ jobs:
       # Docs path:line anchors only — wire-type and golden-fixture drift are
       # checked by the wire-types job and crates/anima-channel examples.
       - run: pnpm run test:doc-citations
+      - run: node --test scripts/tests/audit-doc-citations.test.mjs
       - run: pnpm run test:state:audit
         env:
           AUDIT_TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}

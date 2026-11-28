@@ -53,6 +53,7 @@
     "test:keyless-providers": "tsx scripts/test-keyless-providers.ts",
     "test:catalog:audit": "node scripts/audit-test-catalog.mjs",
     "test:doc-citations": "node scripts/tests/audit-doc-citations.mjs",
+    "test:doc-citations:unit": "node --test scripts/tests/audit-doc-citations.test.mjs",
     "test:state:audit": "node scripts/sm.mjs audit",
     "test:state:packet": "node scripts/tests/audit-packet.mjs",
     "test:state:parity": "node --test scripts/tests/verify-parity.test.mjs",
