@@ -94,8 +94,8 @@ tokenizers = { version = "0.22", default-features = false, features = [ "onig" ]
 
 # Speech (P5 lane)
 rodio = "0.22"
-sha2 = "0.10"
-hmac = "0.12"
+sha2 = { version = "0.11", features = [ "zeroize" ] }
+hmac = "0.13"
 
 # (Audio deps intentionally omitted; P0 is out of scope)
 

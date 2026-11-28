@@ -50,7 +50,7 @@
 //! (and are garbage through the fallback).
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -371,7 +371,16 @@ impl KokoroSynthesizer {
         let mut file =
             std::fs::File::open(&tmp).map_err(|e| SpeechError::Provider(e.to_string()))?;
         let mut hasher = Sha256::new();
-        std::io::copy(&mut file, &mut hasher).map_err(|e| SpeechError::Provider(e.to_string()))?;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| SpeechError::Provider(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
         let hash = hex_lower(&hasher.finalize());
         if hash != MODEL_SHA256 {
             return Err(SpeechError::Provider(format!(

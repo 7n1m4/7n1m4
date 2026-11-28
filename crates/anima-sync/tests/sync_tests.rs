@@ -18,7 +18,10 @@ fn write_file(root: &Path, rel: &str, contents: &[u8]) {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn make_source() -> TempDir {

@@ -62,7 +62,14 @@ fn sha256_file(path: &Path) -> std::io::Result<(u64, String)> {
         total += n as u64;
         hasher.update(&buf[..n]);
     }
-    Ok((total, format!("{:x}", hasher.finalize())))
+    Ok((
+        total,
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    ))
 }
 
 /// Convert a filesystem path to a manifest-relative path with forward

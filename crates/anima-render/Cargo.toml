@@ -15,7 +15,7 @@ image = { workspace = true }
 serde_json = { workspace = true }
 zip = { workspace = true }
 dirs = { workspace = true }
-sha2 = "0.10"
+sha2 = { workspace = true }
 anima-mmd = { path = "../anima-mmd" }
 
 [dev-dependencies]

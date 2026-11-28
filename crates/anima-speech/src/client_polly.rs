@@ -15,7 +15,7 @@
 //! signing key) and is covered by unit tests for determinism and shape; it has NOT
 //! been verified against a live AWS Polly endpoint from this environment.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::client_common::{error_body, one_shot};
