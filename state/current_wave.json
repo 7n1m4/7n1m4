@@ -2,7 +2,7 @@
   "schema": "airi-current-wave/v1",
   "wave": "r17",
   "base_sha": "38613b6ebc36ec59dd4687b5b5895dc469b84dc5",
-  "head_sha": "cd379545ec01486b12b855aac2150dba8bd6505b",
+  "head_sha": "b9136b6bf713afa0b59311fc6e06691f4a508793",
   "beads_mode": "PAUSED",
   "lane_count": 3,
   "lanes": [
