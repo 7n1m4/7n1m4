@@ -1640,7 +1640,7 @@ mod tests {
     /// Build an archive whose manifest advertises credentials without ever
     /// putting credential material on the wire or in the test source. The
     /// manifest is rebuilt so the ZIP CRC stays valid.
-    fn secret_marked_archive(fixture: &Fixture) -> String {
+    fn secret_marked_archive(_fixture: &Fixture) -> String {
         use base64::Engine as _;
         // Build a minimal airi-vault manifest with a `true` secrets flag.
         // No credential bytes ever enter the archive or the wire.
@@ -2032,7 +2032,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let first = isolated_gateway();
-            let outcome = std::panic::catch_unwind(|| isolated_gateway());
+            let outcome = std::panic::catch_unwind(isolated_gateway);
             let message = match outcome {
                 Ok(_) => "second fixture was created".to_string(),
                 Err(panic) => panic
@@ -2381,7 +2381,7 @@ mod tests {
             })
         };
         // N 'A' base64 chars decode to exactly N/4*3 zero bytes.
-        let b64_for = |decoded_len: usize| -> String { "A".repeat(((decoded_len + 2) / 3) * 4) };
+        let b64_for = |decoded_len: usize| -> String { "A".repeat(decoded_len.div_ceil(3) * 4) };
 
         let reject_cases: Vec<(&str, serde_json::Value, &str)> = vec![
             (

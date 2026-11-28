@@ -33,6 +33,7 @@ mod gateway_contract_tests;
 mod journal_retrieval_execution_tests;
 mod logging;
 mod observe;
+#[allow(dead_code)] // lib public API; bin never calls this module directly
 mod provider_validation;
 mod redact;
 mod ring;
@@ -544,106 +545,6 @@ fn recv_core_event(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::acquire_instance_lock;
-    use super::gateway_apply_audit_detail;
-    use super::recv_core_event;
-
-    #[test]
-    fn settings_bridge_recovers_from_lagged_core_events() {
-        let (tx, _owner) = tokio::sync::broadcast::channel(1);
-        let mut rx = tx.subscribe();
-        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
-        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
-        tx.send(anima_core::CoreEvent::SettingsChanged {
-            key: "settings/chat".to_string(),
-        })
-        .unwrap();
-
-        // The receiver is behind by the time it reads, but the stream is
-        // still open: the bridge must see the newest notice, not exit.
-        assert!(matches!(
-            rx.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-        ));
-        assert!(matches!(
-            recv_core_event(&mut rx),
-            Some(anima_core::CoreEvent::SettingsChanged { key }) if key == "settings/chat"
-        ));
-    }
-
-    #[test]
-    fn settings_bridge_stops_when_core_events_close() {
-        let (tx, _owner) = tokio::sync::broadcast::channel::<anima_core::CoreEvent>(1);
-        let mut rx = tx.subscribe();
-        drop(tx);
-        assert!(recv_core_event(&mut rx).is_none());
-    }
-
-    #[test]
-    fn logging_init_is_idempotent() {
-        // The subscriber is process-global; `try_init` returns Err on a
-        // second install and `logging::init` swallows it, so calling twice
-        // (e.g. across test runs in one process) never panics.
-        crate::logging::init();
-        crate::logging::init();
-    }
-
-    #[test]
-    fn gateway_apply_audit_detail_never_contains_token() {
-        let token = "super-secret-token-123";
-        let reply = serde_json::json!({
-            "websocketTlsConfig": {},
-            "authToken": token,
-            "hostname": "0.0.0.0",
-        })
-        .to_string();
-        let detail = gateway_apply_audit_detail(&reply);
-        assert_eq!(detail, "hostname=0.0.0.0, token: ***, tls=true");
-        assert!(!detail.contains(token), "token leaked into audit detail");
-
-        let reply = serde_json::json!({
-            "websocketTlsConfig": serde_json::Value::Null,
-            "authToken": token,
-            "hostname": "127.0.0.1",
-        })
-        .to_string();
-        let detail = gateway_apply_audit_detail(&reply);
-        assert_eq!(detail, "hostname=127.0.0.1, token: ***, tls=false");
-        assert!(!detail.contains(token), "token leaked into audit detail");
-
-        // The same string reaches the JSONL audit log verbatim (after the
-        // standard redactor) — no secret in the persisted line either.
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("audit.jsonl");
-        crate::audit::AuditLog::open(path.clone()).append(
-            "gateway",
-            "gateway: config applied",
-            &detail,
-        );
-        let line = std::fs::read_to_string(&path).unwrap();
-        let logged: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-        assert_eq!(
-            logged["detail"].as_str().unwrap(),
-            "hostname=127.0.0.1, token: ***, tls=false"
-        );
-    }
-
-    #[test]
-    fn instance_lock_narrow() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = acquire_instance_lock(dir.path()).unwrap();
-        assert!(first.path().exists());
-        assert!(acquire_instance_lock(dir.path()).is_err());
-        assert!(first.path().exists());
-        drop(first);
-        assert!(!dir.path().join("daemon.lock").exists());
-        let second = acquire_instance_lock(dir.path()).unwrap();
-        drop(second);
-    }
-}
-
 struct LoopCtx<'a> {
     awareness: &'a mut Awareness,
     ring: &'a mut Ring,
@@ -1049,4 +950,104 @@ fn name_has_owner(conn: &Connection, name: &str) -> Option<bool> {
         .ok()?;
     let mut it = reply.iter_init();
     it.read::<bool>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acquire_instance_lock;
+    use super::gateway_apply_audit_detail;
+    use super::recv_core_event;
+
+    #[test]
+    fn settings_bridge_recovers_from_lagged_core_events() {
+        let (tx, _owner) = tokio::sync::broadcast::channel(1);
+        let mut rx = tx.subscribe();
+        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
+        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
+        tx.send(anima_core::CoreEvent::SettingsChanged {
+            key: "settings/chat".to_string(),
+        })
+        .unwrap();
+
+        // The receiver is behind by the time it reads, but the stream is
+        // still open: the bridge must see the newest notice, not exit.
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        assert!(matches!(
+            recv_core_event(&mut rx),
+            Some(anima_core::CoreEvent::SettingsChanged { key }) if key == "settings/chat"
+        ));
+    }
+
+    #[test]
+    fn settings_bridge_stops_when_core_events_close() {
+        let (tx, _owner) = tokio::sync::broadcast::channel::<anima_core::CoreEvent>(1);
+        let mut rx = tx.subscribe();
+        drop(tx);
+        assert!(recv_core_event(&mut rx).is_none());
+    }
+
+    #[test]
+    fn logging_init_is_idempotent() {
+        // The subscriber is process-global; `try_init` returns Err on a
+        // second install and `logging::init` swallows it, so calling twice
+        // (e.g. across test runs in one process) never panics.
+        crate::logging::init();
+        crate::logging::init();
+    }
+
+    #[test]
+    fn gateway_apply_audit_detail_never_contains_token() {
+        let token = "super-secret-token-123";
+        let reply = serde_json::json!({
+            "websocketTlsConfig": {},
+            "authToken": token,
+            "hostname": "0.0.0.0",
+        })
+        .to_string();
+        let detail = gateway_apply_audit_detail(&reply);
+        assert_eq!(detail, "hostname=0.0.0.0, token: ***, tls=true");
+        assert!(!detail.contains(token), "token leaked into audit detail");
+
+        let reply = serde_json::json!({
+            "websocketTlsConfig": serde_json::Value::Null,
+            "authToken": token,
+            "hostname": "127.0.0.1",
+        })
+        .to_string();
+        let detail = gateway_apply_audit_detail(&reply);
+        assert_eq!(detail, "hostname=127.0.0.1, token: ***, tls=false");
+        assert!(!detail.contains(token), "token leaked into audit detail");
+
+        // The same string reaches the JSONL audit log verbatim (after the
+        // standard redactor) — no secret in the persisted line either.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        crate::audit::AuditLog::open(path.clone()).append(
+            "gateway",
+            "gateway: config applied",
+            &detail,
+        );
+        let line = std::fs::read_to_string(&path).unwrap();
+        let logged: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(
+            logged["detail"].as_str().unwrap(),
+            "hostname=127.0.0.1, token: ***, tls=false"
+        );
+    }
+
+    #[test]
+    fn instance_lock_narrow() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = acquire_instance_lock(dir.path()).unwrap();
+        assert!(first.path().exists());
+        assert!(acquire_instance_lock(dir.path()).is_err());
+        assert!(first.path().exists());
+        drop(first);
+        assert!(!dir.path().join("daemon.lock").exists());
+        let second = acquire_instance_lock(dir.path()).unwrap();
+        drop(second);
+    }
 }

@@ -154,6 +154,7 @@ pub enum ControlOutcome {
 /// addressed to us; drop silently. `digest` is the live-computation hook for
 /// GetFocusDigest (the daemon wires it to `screen::digest_json`; tests wire a
 /// canned closure) — dispatch itself never touches a bus.
+#[allow(clippy::too_many_arguments)] // 9-arg D-Bus handler contract; a context struct would change the signature
 pub fn dispatch(
     msg: &Message,
     awareness: &mut Awareness,
@@ -254,6 +255,7 @@ pub fn dispatch(
 }
 
 /// Bus-side wrapper: turn the pure outcome into a reply message.
+#[allow(clippy::too_many_arguments)] // 9-arg D-Bus handler contract; a context struct would change the signature
 pub fn handle_method_call(
     msg: &Message,
     awareness: &mut Awareness,

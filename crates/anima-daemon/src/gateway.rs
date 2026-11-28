@@ -52,6 +52,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Boxed RPC handler shared by every registered method in `RendererHandlers`.
+type RpcHandler =
+    Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
+
 use anima_channel::{
     get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4, ChannelConfig, ChannelServer,
     GatewayControlApply, GatewayControlStatus, ServerHandle,
@@ -417,11 +421,13 @@ impl Gateway {
     /// Start the gateway, adopting/healing config as documented. Never
     /// panics: every failure is captured into `bound: false` + `last_error`
     /// and reported via `GetGatewayConfig`.
+    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_with_core`
     pub fn start() -> Self {
         Self::start_with(port_from_env(), None)
     }
 
     /// Same as [`Gateway::start`] with an explicit port (tests use `Some(0)`).
+    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_with_core`
     pub fn start_with(port_override: Option<u16>, adopt_from: Option<PathBuf>) -> Self {
         Self::start_with_core(port_override, adopt_from, CoreService::open(None))
     }
@@ -552,6 +558,7 @@ impl Gateway {
     /// Create a non-binding gateway that reports `bound: false` with `reason`
     /// on every D-Bus query. Used by `--no-gateway`; keeps the control
     /// interface honest while the desktop app (still) hosts the server.
+    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_disabled_with_core`
     pub fn start_disabled(reason: &str) -> Self {
         Self::start_disabled_with_core(reason, CoreService::open(None))
     }
@@ -841,7 +848,6 @@ impl Gateway {
     }
 
     /// Stop the current listener (if any) and bind a fresh one with `config`.
-
     pub(crate) fn renderer_handlers(
         core: &CoreService,
         publisher: &EventPublisher,
@@ -851,9 +857,7 @@ impl Gateway {
         // Single coercion point from a concrete `move` closure to the boxed RPC
         // handler type. Captures and handler behavior are defined entirely by
         // the closure; this only removes the repeated `as Box<dyn Fn…>` casts.
-        fn handler<F>(
-            f: F,
-        ) -> Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>
+        fn handler<F>(f: F) -> RpcHandler
         where
             F: Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String>
                 + Send
@@ -868,11 +872,7 @@ impl Gateway {
         // stays registered so clients get a typed `rpc_actions_disabled` reply
         // instead of `rpc_unknown_method`. `hostname` is the effective bind
         // hostname captured at bind time.
-        fn gated<F>(
-            config_path: &Path,
-            hostname: &str,
-            f: F,
-        ) -> Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>
+        fn gated<F>(config_path: &Path, hostname: &str, f: F) -> RpcHandler
         where
             F: Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String>
                 + Send
@@ -912,7 +912,7 @@ impl Gateway {
                         reply.store_health.clone(),
                         None,
                     );
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -922,7 +922,7 @@ impl Gateway {
                 "providers.list".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
                     let reply = core.providers_list()?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -999,7 +999,7 @@ impl Gateway {
                             reply.settings = encoded;
                         }
                     }
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -1024,7 +1024,7 @@ impl Gateway {
                         // which serde would persist for an omitted JSON `Value`.
                         let settings = normalize_settings_shape(section, settings);
                         let reply = core.settings_set(section, settings)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -1039,7 +1039,7 @@ impl Gateway {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| "missing id".to_string())?;
                     let reply = core.resolve_display_model(id)?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -1049,7 +1049,7 @@ impl Gateway {
                 "vault.status".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
                     let reply = core.vault_status()?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -1158,7 +1158,7 @@ impl Gateway {
                         message_count: report.message_count,
                         companion_names: report.companion_names,
                     };
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -1192,7 +1192,7 @@ impl Gateway {
                             applied: report.applied,
                             not_applied: report.not_applied,
                         };
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -1225,7 +1225,7 @@ impl Gateway {
                             sessions_scanned: report.sessions_scanned,
                             backup_path: report.backup_path,
                         };
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -1348,7 +1348,7 @@ impl Gateway {
                                     } else {
                                         let _ = core_for_send.chat_send(&sid, &content_clone);
                                     }
-                                    let _ = pub_clone.token_delta(
+                                    pub_clone.token_delta(
                                         sid.clone(),
                                         assistant_message_id.clone(),
                                         String::new(),
@@ -1470,7 +1470,7 @@ impl Gateway {
                                         // terminal marker with the ack's id.
                                         let _ = stop_tx.send(());
                                         let _ = pump.await;
-                                        let _ = err_pub.token_delta(
+                                        err_pub.token_delta(
                                             sid.clone(),
                                             assistant_message_id.clone(),
                                             String::new(),
@@ -1497,7 +1497,7 @@ impl Gateway {
                             message_id: assistant_message_id_for_reply,
                             accepted: true,
                         };
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -1535,7 +1535,7 @@ impl Gateway {
                             );
                         }
                         let reply = anima_channel::wire::ChatCancelReply { cancelled };
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -1973,7 +1973,7 @@ impl Gateway {
                             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
                         })
                         .map_err(|e| e.to_string())?;
-                    let (mut rows, truncated) = match cursor {
+                    let (rows, truncated) = match cursor {
                         ListCursor::Offset(offset) => {
                             let truncated =
                                 rows.len() > offset + limit || rows.is_empty() && offset > 0;
@@ -1991,7 +1991,7 @@ impl Gateway {
                         truncated,
                         cursor: list_next_cursor(&rows),
                     };
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -2006,7 +2006,7 @@ impl Gateway {
                         .ok_or_else(|| "missing id".to_string())?;
                     let card = core.card_get(id)?;
                     let reply = anima_channel::wire::CardGetReply { card };
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -2022,7 +2022,7 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let reply = core.card_import(&req)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2039,7 +2039,7 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let reply = core.card_create(&req)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2056,7 +2056,7 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let reply = core.card_update(&req)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2073,7 +2073,7 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let reply = core.card_delete(&req)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2088,7 +2088,7 @@ impl Gateway {
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| "missing id".to_string())?;
                     let reply = core.card_metadata(id)?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -2108,7 +2108,7 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let reply = core.card_metadata_set(&req)?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2133,7 +2133,7 @@ impl Gateway {
                         serde_json::from_value(value.clone())
                             .map_err(|_| "invalid request".to_string())?;
                     let reply = core.providers_models(&req)?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -2200,7 +2200,7 @@ impl Gateway {
                             rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
                         })
                         .map_err(|e| e.to_string())?;
-                    let (mut rows, truncated) = match cursor {
+                    let (rows, truncated) = match cursor {
                         ListCursor::Offset(offset) => {
                             let truncated =
                                 rows.len() > offset + limit || rows.is_empty() && offset > 0;
@@ -2264,7 +2264,7 @@ impl Gateway {
                         let reply = core
                             .session_import_jsonl(jsonl)
                             .map_err(|e| e.to_string())?;
-                        Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2284,12 +2284,8 @@ impl Gateway {
                             serde_json::from_value(value.clone())
                                 .map_err(|_| "invalid request".to_string())?;
                         let deleted = core.session_delete(&req.session_id)?;
-                        Ok(
-                            serde_json::to_value(anima_channel::wire::SessionDeleteReply {
-                                deleted,
-                            })
-                            .map_err(|e| e.to_string())?,
-                        )
+                        serde_json::to_value(anima_channel::wire::SessionDeleteReply { deleted })
+                            .map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -2582,7 +2578,7 @@ impl Gateway {
                 "discord.status".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
                     let reply = core.discord_status().map_err(|e| e.to_string())?;
-                    Ok(serde_json::to_value(reply).map_err(|e| e.to_string())?)
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
             );
         }
@@ -3100,7 +3096,6 @@ fn port_from_env() -> Option<u16> {
 
 /// Clamp a client-supplied `limit` so one RPC cannot request an unbounded
 /// table scan. Missing/garbage limits fall back to `default`.
-
 /// One-shot MCP client handle used by the daemon RPC handlers. Wraps either
 /// transport behind a uniform, string-error surface.
 enum McpClient {
@@ -3657,7 +3652,7 @@ fn resolve_active_session(core: &CoreService) -> Result<String, String> {
         let count = messages.list(&session.id).map_err(|e| e.to_string())?.len();
         if best
             .as_ref()
-            .map_or(true, |(_, c, u)| (count, session.updated_at) > (*c, *u))
+            .is_none_or(|(_, c, u)| (count, session.updated_at) > (*c, *u))
         {
             best = Some((session.id, count, session.updated_at));
         }
@@ -5062,7 +5057,7 @@ mod tests {
             file_name: Some("shot.png".into()),
             url: None,
         };
-        assert!(validate_chat_attachments(&[valid.clone()]).is_ok());
+        assert!(validate_chat_attachments(std::slice::from_ref(&valid)).is_ok());
         let at_total_limit: Vec<_> = (0..CHAT_ATTACHMENT_MAX_TOTAL_BYTES
             / CHAT_ATTACHMENT_MAX_BYTES)
             .map(|_| valid.clone())
@@ -7809,7 +7804,7 @@ mod tests {
         {
             messages
                 .insert(&anima_store::StoredMessage {
-                    id: format!("act-msg-{i}").into(),
+                    id: format!("act-msg-{i}"),
                     session_id: (*session_id).into(),
                     role: "user".into(),
                     content: format!("m{i}"),

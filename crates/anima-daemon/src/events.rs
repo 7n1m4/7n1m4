@@ -239,6 +239,7 @@ impl EventPublisher {
     /// Build a publisher over the bus a `ChannelServer` is configured with.
     /// Prefer this when a server already owns the bus; the gateway owns the
     /// canonical bus and injects it into every bind, so both handles agree.
+    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
     pub fn from_server(server: &ChannelServer) -> Self {
         Self::new(server.event_bus())
     }
@@ -249,6 +250,7 @@ impl EventPublisher {
     }
 
     /// Coarse count of live subscriber lanes (no per-topic query exists).
+    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
     pub fn subscriber_count(&self) -> usize {
         self.bus.subscriber_count()
     }
@@ -345,6 +347,7 @@ impl EventPublisher {
     /// no provider data). A marker split across deltas is buffered until its
     /// `|>` terminator arrives; an unterminated marker is dropped at `final_`
     /// or on an explicit `cancelled`/`error` terminal reason.
+    #[allow(clippy::too_many_arguments)] // event fields mirror the wire payload schema
     pub fn token_delta(
         &self,
         session_id: impl Into<String>,
@@ -414,6 +417,7 @@ impl EventPublisher {
     ///
     /// `session_id` is `Some` for cues derived from a chat turn; renderers use
     /// it to ignore cues from sessions other than the active one.
+    #[allow(clippy::too_many_arguments)] // event fields mirror the wire payload schema
     pub fn emotion_tag(
         &self,
         session_id: Option<String>,
@@ -441,6 +445,7 @@ impl EventPublisher {
     }
 
     /// Publish one lip-sync RMS sample for an actor.
+    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
     pub fn lip_sync_rms(&self, actor_id: impl Into<String>, level: f32, id: Option<Value>) {
         self.publish(
             EventTopic::LipSyncRms,

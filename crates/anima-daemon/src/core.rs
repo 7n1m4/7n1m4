@@ -1087,6 +1087,7 @@ impl CoreService {
     }
 
     /// Replay the persisted messages of a session from the daemon-owned store.
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn chat_stream(&self, session_id: &str) -> Result<Vec<anima_store::StoredMessage>, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = guard
@@ -1191,6 +1192,7 @@ impl CoreService {
     }
 
     /// Daemon-owned retrieval service bound to the supplied embedder.
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn retrieval_service(
         &self,
         embedder: std::sync::Arc<dyn anima_core::memory::embedding::Embedder>,
@@ -1204,6 +1206,7 @@ impl CoreService {
     }
 
     /// Daemon-owned memory indexer bound to the supplied embedder.
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn memory_indexer(
         &self,
         embedder: std::sync::Arc<dyn anima_core::memory::embedding::Embedder>,
@@ -1223,6 +1226,7 @@ impl CoreService {
     }
 
     /// Alias for [`Self::db`].
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn store(&self) -> Option<anima_store::Database> {
         self.db()
     }
@@ -1349,6 +1353,7 @@ impl CoreService {
     }
 
     /// Export a session and its messages as JSONL through the daemon-owned store.
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn session_export_jsonl(&self, session_id: &str) -> Result<String, String> {
         let db = {
             let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
@@ -1363,6 +1368,7 @@ impl CoreService {
     }
 
     /// Alias for [`Self::session_export_jsonl`].
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn session_export(&self, session_id: &str) -> Result<String, String> {
         self.session_export_jsonl(session_id)
     }
@@ -1440,6 +1446,7 @@ impl CoreService {
     }
 
     /// List cards (id + name), newest first, capped at `limit`.
+    #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn card_list(&self, limit: usize) -> Result<Vec<anima_channel::wire::CardInfo>, String> {
         let repo = self.card_repo()?;
         let cards = repo

@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use anima_core::memory::TextJournalService;
-use anima_core::settings::CardsSettings;
 use anima_daemon::core::CoreService;
 use anima_store::Database;
 use anima_store::MessageRepo;
