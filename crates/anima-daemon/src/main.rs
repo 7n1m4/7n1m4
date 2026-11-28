@@ -20,7 +20,7 @@
 
 mod audit;
 mod control;
-mod core;
+use anima_daemon::core;
 #[cfg(test)]
 mod display_model_execution_tests;
 #[cfg(test)]
@@ -33,8 +33,6 @@ mod gateway_contract_tests;
 mod journal_retrieval_execution_tests;
 mod logging;
 mod observe;
-#[allow(dead_code)] // lib public API; bin never calls this module directly
-mod provider_validation;
 mod redact;
 mod ring;
 mod screen;
