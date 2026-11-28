@@ -9,6 +9,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
 import 'package:markdown/markdown.dart' as md;
 
+import '../../core/async/latest_operation.dart';
 import '../../daemon_client/daemon_client.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
@@ -78,7 +79,9 @@ class ChatScreenState extends State<ChatScreen> {
   int _contextReadGeneration = 0;
   int _archetypeReadGeneration = 0;
   int _historyReadGeneration = 0;
-  int _metadataReadGeneration = 0;
+  late final LatestOperation<({String id, bool liked, bool bookmarked})>
+  _metadataOperation =
+      LatestOperation<({String id, bool liked, bool bookmarked})>();
   bool _wasConnected = false;
   _EmotionCue? _cue;
   final Map<String, int> _cueSeqByActor = <String, int>{};
@@ -147,6 +150,7 @@ class ChatScreenState extends State<ChatScreen> {
     _requestEventRpc('event.unsubscribe');
     _composer.dispose();
     _genUi.dispose();
+    _metadataOperation.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     super.dispose();
@@ -776,44 +780,47 @@ class ChatScreenState extends State<ChatScreen> {
     setState(() => _cardArchetypeKey = key);
   }
 
-  Future<void> _loadCardMetadata(String? id) async {
-    final generation = ++_metadataReadGeneration;
+  Future<void> _loadCardMetadata(String? id) {
     if (id == null || id.isEmpty) {
-      if (mounted && generation == _metadataReadGeneration) {
+      // A cleared selection must supersede any in-flight read as well as the
+      // cleared view state, even before a replacement read is issued.
+      _metadataOperation.invalidate();
+      if (mounted) {
         setState(() {
           _cardMetadata = null;
           _metadataError = null;
           _metadataBusy = false;
         });
       }
-      return;
+      return Future<void>.value();
     }
-    if (mounted && generation == _metadataReadGeneration) {
-      setState(() {
-        _metadataBusy = true;
-        _metadataError = null;
-      });
-    }
-    try {
-      final data = await widget.client.cardsMetadata(id);
-      if (!mounted || generation != _metadataReadGeneration) return;
-      setState(() {
-        _cardMetadata = data;
-        _metadataBusy = false;
-      });
-    } on DaemonClientException catch (e) {
-      if (!mounted || generation != _metadataReadGeneration) return;
-      setState(() {
-        _metadataError = e.message;
-        _metadataBusy = false;
-      });
-    } on Object catch (e) {
-      if (!mounted || generation != _metadataReadGeneration) return;
-      setState(() {
-        _metadataError = 'Could not load card metadata: $e';
-        _metadataBusy = false;
-      });
-    }
+    return _metadataOperation.request(
+      () => widget.client.cardsMetadata(id),
+      onStart: (gen) => _metadataOperation.guard(gen, () {
+        if (mounted) {
+          setState(() {
+            _metadataBusy = true;
+            _metadataError = null;
+          });
+        }
+      }),
+      onResult: (data, gen) => _metadataOperation.guard(gen, () {
+        if (!mounted) return;
+        setState(() {
+          _cardMetadata = data;
+          _metadataBusy = false;
+        });
+      }),
+      onError: (error, _, gen) => _metadataOperation.guard(gen, () {
+        if (!mounted) return;
+        setState(() {
+          _metadataError = error is DaemonClientException
+              ? error.message
+              : 'Could not load card metadata: $error';
+          _metadataBusy = false;
+        });
+      }),
+    );
   }
 
   Future<void> _setCardMetadata({

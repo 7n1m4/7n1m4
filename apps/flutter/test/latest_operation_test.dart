@@ -8,7 +8,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:anima_control/features/memory/latest_operation.dart';
+import 'package:anima_control/core/async/latest_operation.dart';
 
 void main() {
   test('stale results are dropped after invalidate', () async {
