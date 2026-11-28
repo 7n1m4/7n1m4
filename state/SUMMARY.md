@@ -6,7 +6,7 @@ wave: `r17`
 
 base_sha: `38613b6ebc36ec59dd4687b5b5895dc469b84dc5` (immutable genesis anchor)
 
-head_sha: `23091537445d7ddf787c2d49ebcf4e7fcdcd795a`
+head_sha: `cd379545ec01486b12b855aac2150dba8bd6505b`
 
 beads_mode: `PAUSED` (no Beads reads or writes during this wave)
 
