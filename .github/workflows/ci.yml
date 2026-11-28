@@ -77,7 +77,7 @@ jobs:
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked -- --test-threads=1
 
   build-test:
     name: Build Test (${{ matrix.app_name }})
