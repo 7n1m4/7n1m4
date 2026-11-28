@@ -5,6 +5,23 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../daemon_client/daemon_client.dart';
+import 'latest_operation.dart';
+
+class _LoadedMemory {
+  const _LoadedMemory(
+    this.vault,
+    this.summaries,
+    this.entries,
+    this.retrieval,
+    this.settings,
+  );
+
+  final Map<String, dynamic> vault;
+  final List<Map<String, dynamic>> summaries;
+  final List<Map<String, dynamic>> entries;
+  final bool retrieval;
+  final Map<String, dynamic> settings;
+}
 
 class MemoryScreen extends StatefulWidget {
   const MemoryScreen({super.key, required this.client});
@@ -27,17 +44,36 @@ class _MemoryScreenState extends State<MemoryScreen> {
   bool _retrievalAvailable = false;
   bool? _remoteSyncEnabled;
   String? _manifestStatus;
-  bool _busy = false;
+  int _manualBusy = 0;
   String? _error;
   String? _status;
   Timer? _searchDebounce;
-  bool _searchInFlight = false;
-  bool _pendingSearch = false;
 
-  /// Bumped for every newly requested search. Replies from an older
-  /// generation are stale and must not write into a view driven by a newer
-  /// query (or a view that has already been disposed).
-  int _searchGeneration = 0;
+  late final LatestOperation<_LoadedMemory?> _loadOperation =
+      LatestOperation<_LoadedMemory?>(onBusyChange: _onBusyChange);
+  late final LatestOperation<List<Map<String, dynamic>>> _searchOperation =
+      LatestOperation<List<Map<String, dynamic>>>(onBusyChange: _onBusyChange);
+
+  /// Busy is derived, never assigned: a manual op finishing cannot clear the
+  /// busy state owned by an in-flight helper operation (or vice versa).
+  bool get _busy =>
+      _manualBusy > 0 || _loadOperation.isBusy || _searchOperation.isBusy;
+
+  void _guardedSetState(void Function() action) {
+    _loadOperation.guard(_loadOperation.generation, () => setState(action));
+  }
+
+  void _onBusyChange(bool _) => _guardedSetState(() {});
+
+  void _beginManualBusy() {
+    _manualBusy++;
+    _guardedSetState(() {});
+  }
+
+  void _endManualBusy() {
+    _manualBusy--;
+    _guardedSetState(() {});
+  }
 
   @override
   void initState() {
@@ -48,6 +84,8 @@ class _MemoryScreenState extends State<MemoryScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _searchOperation.dispose();
+    _loadOperation.dispose();
     _appendController.dispose();
     _searchController.dispose();
     _summaryContentController.dispose();
@@ -55,44 +93,44 @@ class _MemoryScreenState extends State<MemoryScreen> {
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final vault = await widget.client.vaultStatus();
-      if (vault == null) {
-        if (mounted) setState(() => _error = 'vault.status failed');
-        return;
-      }
-      // Each read is a real daemon verb; no data is fabricated client-side.
-      final summaries = await widget.client.stmmList();
-      final entries = await widget.client.journalSearch();
-      final retrieval = await widget.client.retrievalStatus();
-      final settingsReply = await widget.client.settingsGet('general');
-      final data = vault;
-      final section = settingsReply;
-      if (mounted) {
+  Future<void> _load() {
+    return _loadOperation.request(
+      () async {
+        final vault = await widget.client.vaultStatus();
+        if (vault == null) return null;
+        // Each read is a real daemon verb; no data is fabricated client-side.
+        final summaries = await widget.client.stmmList();
+        final entries = await widget.client.journalSearch();
+        final retrieval = await widget.client.retrievalStatus();
+        final settings = await widget.client.settingsGet('general');
+        return _LoadedMemory(vault, summaries, entries, retrieval, settings);
+      },
+      onStart: (gen) =>
+          _loadOperation.guard(gen, () => setState(() => _error = null)),
+      onResult: (loaded, gen) => _loadOperation.guard(gen, () {
+        if (loaded == null) {
+          setState(() => _error = 'vault.status failed');
+          return;
+        }
         setState(() {
-          _remoteSyncEnabled = section['remoteSyncEnabled'] is bool
-              ? section['remoteSyncEnabled'] as bool
+          _remoteSyncEnabled = loaded.settings['remoteSyncEnabled'] is bool
+              ? loaded.settings['remoteSyncEnabled'] as bool
               : false;
           _manifestStatus =
               'Display model manifest is not available from the daemon.';
         });
         setState(() {
-          _stats = data;
-          _summaries = summaries;
-          _entries = entries;
-          _retrievalAvailable = retrieval;
+          _stats = loaded.vault;
+          _summaries = loaded.summaries;
+          _entries = loaded.entries;
+          _retrievalAvailable = loaded.retrieval;
         });
-      }
-    } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+      }),
+      onError: (error, _, gen) {
+        if (error is! DaemonClientException) return;
+        _loadOperation.guard(gen, () => setState(() => _error = error.message));
+      },
+    );
   }
 
   Future<void> _deleteSummary(Map<String, dynamic> summary) async {
@@ -165,19 +203,19 @@ class _MemoryScreenState extends State<MemoryScreen> {
   }
 
   Future<void> _rebuild() async {
-    setState(() {
-      _busy = true;
+    _beginManualBusy();
+    _guardedSetState(() {
       _error = null;
       _status = null;
     });
     try {
       await widget.client.stmmRebuild();
       await _load();
-      if (mounted) setState(() => _status = 'Short-term memory rebuilt');
+      _guardedSetState(() => _status = 'Short-term memory rebuilt');
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      _guardedSetState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _endManualBusy();
     }
   }
 
@@ -194,8 +232,8 @@ class _MemoryScreenState extends State<MemoryScreen> {
       return;
     }
     final id = 'flutter-summary-$day-${DateTime.now().microsecondsSinceEpoch}';
-    setState(() {
-      _busy = true;
+    _beginManualBusy();
+    _guardedSetState(() {
       _error = null;
       _status = null;
     });
@@ -210,35 +248,33 @@ class _MemoryScreenState extends State<MemoryScreen> {
           'createdAt': DateTime.now().microsecondsSinceEpoch,
         },
       ]);
-      if (mounted) {
-        setState(() => _status = 'Saved $upserted summary block');
-      }
+      _guardedSetState(() => _status = 'Saved $upserted summary block');
       _summaryContentController.clear();
       await _load();
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      _guardedSetState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _endManualBusy();
     }
   }
 
   Future<void> _append() async {
     final content = _appendController.text.trim();
     if (content.isEmpty) return;
-    setState(() {
-      _busy = true;
+    _beginManualBusy();
+    _guardedSetState(() {
       _error = null;
       _status = null;
     });
     try {
       final id = await widget.client.journalAppend(content);
-      if (mounted) setState(() => _status = 'Journal entry $id added');
+      _guardedSetState(() => _status = 'Journal entry $id added');
       _appendController.clear();
       await _load();
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      _guardedSetState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _endManualBusy();
     }
   }
 
@@ -260,58 +296,43 @@ class _MemoryScreenState extends State<MemoryScreen> {
   void _onSearchChanged(String _) {
     // The typed query is already newer than any in-flight reply, even before
     // the debounce timer issues the next `journal.search`.
-    _searchGeneration++;
+    _searchOperation.invalidate();
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 300), () {
       _searchDebounce = null;
-      if (!mounted) return;
+      if (!_searchOperation.isActive) return;
       _search();
     });
   }
 
-  Future<void> _search() async {
-    // A newer search supersedes any in-flight reply, including on the
-    // queued/in-flight path where this call only arms a replay.
-    _searchGeneration++;
-    // The timer callback and an explicit submit can land in the same turn.
-    // Remember the request so a newer query is replayed once this one ends.
-    if (_searchInFlight) {
-      _pendingSearch = true;
-      return;
-    }
-    final generation = _searchGeneration;
-    _searchInFlight = true;
+  Future<void> _search() {
     // A pending debounce is superseded by this explicit search.
     _searchDebounce?.cancel();
-    setState(() {
-      _busy = true;
-      _error = null;
-      _status = null;
-    });
-    try {
-      final entries = await widget.client.journalSearch(
-        query: _searchController.text.trim(),
-      );
-      if (mounted && generation == _searchGeneration) {
+    return _searchOperation.request(
+      // Read the field at execution time: a replay must use the newest query,
+      // not the text captured when the request was first queued.
+      () => widget.client.journalSearch(query: _searchController.text.trim()),
+      onStart: (gen) => _searchOperation.guard(
+        gen,
+        () => setState(() {
+          _error = null;
+          _status = null;
+        }),
+      ),
+      onResult: (entries, gen) => _searchOperation.guard(gen, () {
         setState(() {
           _entries = entries;
           _status = 'Search complete';
         });
-      }
-    } on DaemonClientException catch (e) {
-      if (mounted && generation == _searchGeneration) {
-        setState(() => _error = e.message);
-      }
-    } finally {
-      _searchInFlight = false;
-      if (mounted) setState(() => _busy = false);
-      if (_pendingSearch) {
-        _pendingSearch = false;
-        // Re-read the controller so the replay uses the latest query. Clearing
-        // the flag first keeps this from re-triggering itself indefinitely.
-        if (mounted) _search();
-      }
-    }
+      }),
+      onError: (error, _, gen) {
+        if (error is! DaemonClientException) return;
+        _searchOperation.guard(
+          gen,
+          () => setState(() => _error = error.message),
+        );
+      },
+    );
   }
 
   @override

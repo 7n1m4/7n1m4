@@ -27,6 +27,10 @@ class _RecordingMemoryClient extends FakeChatClient {
   /// test can dispose the screen before the null-vault branch resumes.
   Completer<RpcReply>? heldVaultStatus;
 
+  /// Held journal.append reply, used to keep a manual op in flight while a
+  /// debounced search is also in flight.
+  Completer<RpcReply>? heldAppend;
+
   /// Query-keyed held replies. A `journal.search` for a keyed query returns
   /// that future, letting a test complete stale/fresh replies in any order.
   /// The empty-query load passes through the normal fake path unchanged.
@@ -56,6 +60,10 @@ class _RecordingMemoryClient extends FakeChatClient {
         ok: true,
         data: <String, dynamic>{'deleted': true},
       );
+    }
+    if (action == 'journal.append') {
+      final held = heldAppend;
+      if (held != null) return held.future;
     }
     if (action == 'stmm.upsert') {
       final sentBlocks = (payload?['blocks'] as List?)?.length ?? 0;
@@ -955,6 +963,104 @@ void main() {
         ),
         isEmpty,
       );
+    },
+  );
+
+  testWidgets(
+    'manual op completion cannot clear busy while a debounced search is in flight',
+    (tester) async {
+      // Tall surface keeps the top-of-list spinner built without scrolling.
+      tester.view.physicalSize = const Size(1000, 3000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _RecordingMemoryClient();
+      addTearDown(client.dispose);
+      final heldAppend = Completer<RpcReply>();
+      final heldSearch = Completer<RpcReply>();
+      client.heldAppend = heldAppend;
+      client.heldSearches['probe'] = heldSearch;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MemoryScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      // (1) Start a manual append and hold its RPC open.
+      final appendField = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'New journal entry',
+      );
+      expect(appendField, findsOneWidget);
+      await tester.enterText(appendField, 'a note');
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Append journal entry'),
+          )
+          .onPressed!();
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+            .onPressed,
+        isNull,
+      );
+
+      // (2) A debounced search is issued while the append is still held.
+      await tester.enterText(find.byKey(const Key('memory-search')), 'probe');
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        client.calls.where(
+          (call) =>
+              call.action == 'journal.search' &&
+              call.payload?['query'] == 'probe',
+        ),
+        hasLength(1),
+      );
+
+      // (3) The append settles, but the search reply is still outstanding:
+      // busy must remain true and the action buttons must stay disabled.
+      heldAppend.complete(
+        RpcReply(
+          action: 'journal.append',
+          ok: true,
+          data: <String, dynamic>{'id': 'appended'},
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+            .onPressed,
+        isNull,
+      );
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Drain the held search so no async work leaks into other tests.
+      heldSearch.complete(
+        RpcReply(
+          action: 'journal.search',
+          ok: true,
+          data: <String, dynamic>{
+            'entries': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'probe',
+                'kind': 'note',
+                'content': 'probe result',
+              },
+            ],
+          },
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
     },
   );
 }
