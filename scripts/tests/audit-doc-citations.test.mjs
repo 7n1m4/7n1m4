@@ -35,6 +35,13 @@ test('RED: a deleted relative path with a line range is reported as broken', (t)
   assert.ok(outputOf(result).includes('libs/auth.ts:10-15'), `diagnostic must name the citation:\n${outputOf(result)}`)
 })
 
+test('GREEN: an indexed .agents skill SKILL.md:line citation resolves', (t) => {
+  const doc = fixtureDoc(t, 'see `.agents/skills/airi-memory-retrieval-engine/SKILL.md:11`')
+  const result = runAuditor(doc)
+  assert.equal(result.status, 0, `auditor rejected a valid .agents skill citation:\n${outputOf(result)}`)
+  assert.doesNotMatch(outputOf(result), /broken citation/)
+})
+
 test('Guard A: canonical citation with ports and prose references passes', (t) => {
   const doc = fixtureDoc(t, 'see `crates/anima-daemon/src/gateway.rs:1` and `ws://localhost:6121/ws` '
     + '(port 6121, localhost:6121, 127.0.0.1:6121, §5, Section 4, Step 3, line 10)')

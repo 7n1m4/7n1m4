@@ -27,7 +27,7 @@ const DEFAULT_DOCS = [
   'docs/feature-parity-checklist.md',
   'docs/data-catalog.md',
 ]
-const CITATION_ROOTS = new Set(['crates', 'apps', 'packages', 'docs', 'scripts'])
+const CITATION_ROOTS = new Set(['crates', 'apps', 'packages', 'docs', 'scripts', '.agents'])
 const SOURCE_ROOTS = ['apps', 'crates', 'packages', 'docs', 'scripts']
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.dart_tool', '.venv', 'target'])
 
