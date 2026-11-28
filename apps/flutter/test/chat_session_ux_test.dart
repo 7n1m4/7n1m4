@@ -497,4 +497,544 @@ void main() {
     expect(find.text('Session s1'), findsNothing);
     expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
   });
+
+  testWidgets(
+    'late terminal frames from an old turn cannot clear a newer turn\'s Stop lock',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      final baseline = await _primePersonaCards(tester, client);
+      final heldCards = Completer<Map<String, dynamic>>();
+      client.heldCardsGet = heldCards;
+      final ackA = Completer<RpcReply>();
+      final ackB = Completer<RpcReply>();
+      client.heldSends
+        ..add(ackA)
+        ..add(ackB);
+
+      // A starts and suspends inside its held persona read.
+      await tester.enterText(find.byType(TextField), 'A');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+        await tester.pump();
+      }
+      expect(client.cardsGetCalls, baseline + 1);
+
+      // A's first delta binds turn id m-A while its ack is still held.
+      heldCards.complete(<String, dynamic>{
+        'name': 'Card One',
+        'description': 'A card',
+      });
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(1));
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-A', delta: 'from A'),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // Stop cancels A and releases the Stop lock; Send returns.
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+      await tester.pumpAndSettle();
+      expect(client.cancelledSessions, contains('s1'));
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+
+      // A's ack arrives after the cancel: it must not re-lock the composer.
+      ackA.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-A'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // B starts a fresh turn on s1.
+      client.heldCardsGet = null;
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(2));
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // B's ack binds turn id m-B; its delta keeps the lock engaged.
+      ackB.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'from B'),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+
+      // (a) A session-level cancel carries an EMPTY message_id: it must NOT
+      // call finishTurn — stopGeneration already released the lock on ack.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: '',
+          delta: '',
+          isFinal: true,
+          reason: 'cancelled',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+
+      // (b) A stale, non-empty final from turn A must not unlock turn B.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-A',
+          delta: '',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'bubble preserved: empty-mid cancel and stale final do not drop the newer reply',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      await _primePersonaCards(tester, client);
+
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      // The default chat.send ack returns messageId 'm-1', which binds turn B.
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-1', delta: 'from B'),
+      );
+      await tester.pump();
+      expect(find.text('from B'), findsOneWidget);
+
+      // An empty message_id is a session-level cancel: it must not touch the
+      // streaming bubble of turn B.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: '',
+          delta: '',
+          isFinal: true,
+          reason: 'cancelled',
+        ),
+      );
+      await tester.pump();
+      expect(find.text('from B'), findsOneWidget);
+
+      // A stale error final from turn A must not drop turn B's bubble either.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-A',
+          delta: '',
+          isFinal: true,
+          reason: 'error',
+        ),
+      );
+      await tester.pump();
+      expect(find.text('from B'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'a late ack from a stopped turn cannot poison a newer turn lock',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      final baseline = await _primePersonaCards(tester, client);
+      final heldCards = Completer<Map<String, dynamic>>();
+      client.heldCardsGet = heldCards;
+      final ackA = Completer<RpcReply>();
+      final ackB = Completer<RpcReply>();
+      client.heldSends
+        ..add(ackA)
+        ..add(ackB);
+
+      // A starts and suspends inside its held persona read.
+      await tester.enterText(find.byType(TextField), 'A');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+        await tester.pump();
+      }
+      expect(client.cardsGetCalls, baseline + 1);
+
+      // A resumes into its held ack, then Stop cancels it while that ack is
+      // still in flight.
+      heldCards.complete(<String, dynamic>{
+        'name': 'Card One',
+        'description': 'A card',
+      });
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(1));
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+      await tester.pumpAndSettle();
+      expect(client.cancelledSessions, contains('s1'));
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+
+      // B starts a fresh turn with its own held ack. Neither turn is bound by
+      // an ack before the frames below.
+      client.heldCardsGet = null;
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(2));
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // A's dead ack lands first and must not bind its id onto B's turn.
+      ackA.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-A'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      ackB.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // B's own delta binds m-B; its real final must unlock the Stop lock.
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'from B'),
+      );
+      await tester.pump();
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-B',
+          delta: '',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a stale terminal cannot unlock or mutate an unbound newer turn',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      await _primePersonaCards(tester, client);
+      final heldAck = Completer<RpcReply>();
+      client.heldSends.add(heldAck);
+
+      // B is sending with its ack still held, so no id has been bound.
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // A's late real-id final must neither bind itself to B nor add text.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-A',
+          delta: 'stale',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+      expect(find.text('stale'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'terminal-only error final returns Send without a preceding delta',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      await _primePersonaCards(tester, client);
+      final heldAck = Completer<RpcReply>();
+      client.heldSends.add(heldAck);
+
+      // Send B and let its ack bind m-B, but emit NO delta at all. The gateway
+      // emits a final:true reason:'error' frame on this path.
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+      heldAck.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-B',
+          delta: '',
+          isFinal: true,
+          reason: 'error',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+    },
+  );
+
+  testWidgets('a stale non-terminal delta cannot poison a newer unbound turn', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    final baseline = await _primePersonaCards(tester, client);
+    final heldCards = Completer<Map<String, dynamic>>();
+    client.heldCardsGet = heldCards;
+    final ackA = Completer<RpcReply>();
+    final ackB = Completer<RpcReply>();
+    client.heldSends
+      ..add(ackA)
+      ..add(ackB);
+
+    // A's ack binds m-A, then A's delta is attributed.
+    await tester.enterText(find.byType(TextField), 'A');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      await tester.pump();
+    }
+    expect(client.cardsGetCalls, baseline + 1);
+    heldCards.complete(<String, dynamic>{
+      'name': 'Card One',
+      'description': 'A card',
+    });
+    await tester.pumpAndSettle();
+    ackA.complete(
+      const RpcReply(
+        action: 'chat.send',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-A'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    client.emitEvent(
+      tokenDelta(sessionId: 's1', messageId: 'm-A', delta: 'from A'),
+    );
+    await tester.pump();
+    expect(find.text('from A'), findsOneWidget);
+
+    // Stop A: the composer unlocks and the transcript's streaming state is
+    // cleared, so the next delta with m-A looks like a first turn.
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+    await tester.pumpAndSettle();
+    expect(client.cancelledSessions, contains('s1'));
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+
+    // B sends with its ack still held, so no id is bound to B yet.
+    client.heldCardsGet = null;
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    // A's late NON-TERMINAL delta arrives while B is unbound. It must not
+    // bind m-A onto B's turn.
+    client.emitEvent(
+      tokenDelta(sessionId: 's1', messageId: 'm-A', delta: 'late A'),
+    );
+    await tester.pump();
+
+    // B's own ack, delta and final must still complete B's turn.
+    ackB.complete(
+      const RpcReply(
+        action: 'chat.send',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    client.emitEvent(
+      tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'from B'),
+    );
+    await tester.pump();
+    client.emitEvent(
+      tokenDelta(
+        sessionId: 's1',
+        messageId: 'm-B',
+        delta: '',
+        isFinal: true,
+        reason: 'complete',
+      ),
+    );
+    await tester.pump();
+    expect(find.text('from B'), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+  });
+
+  testWidgets(
+    'reverse-ordered acks still bind the newest turn and release Stop',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      final baseline = await _primePersonaCards(tester, client);
+      final heldCards = Completer<Map<String, dynamic>>();
+      client.heldCardsGet = heldCards;
+      final ackA = Completer<RpcReply>();
+      final ackB = Completer<RpcReply>();
+      client.heldSends
+        ..add(ackA)
+        ..add(ackB);
+
+      // A starts and resumes into its held ack.
+      await tester.enterText(find.byType(TextField), 'A');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+        await tester.pump();
+      }
+      expect(client.cardsGetCalls, baseline + 1);
+      heldCards.complete(<String, dynamic>{
+        'name': 'Card One',
+        'description': 'A card',
+      });
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(1));
+
+      // A is cancelled while its ack is still outstanding.
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+      await tester.pumpAndSettle();
+      expect(client.cancelledSessions, contains('s1'));
+
+      // B sends with its own held ack.
+      client.heldCardsGet = null;
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(2));
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // B's ack lands FIRST, then A's dead ack arrives late.
+      ackB.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      ackA.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-A'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // A's late ack must not displace B. B's own delta and final still own
+      // the transcript and the Stop lock.
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'from B'),
+      );
+      await tester.pump();
+      expect(find.text('from B'), findsOneWidget);
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-B',
+          delta: '',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'deltas arriving before the ack are replayed once the turn binds',
+    (tester) async {
+      final client = await _pump(tester, initialSessionId: 's1');
+      await _primePersonaCards(tester, client);
+      final heldAck = Completer<RpcReply>();
+      client.heldSends.add(heldAck);
+
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // The first delta beats the chat.send ack: it must be buffered, not
+      // committed to the transcript while no turn id is bound yet.
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-B', delta: 'early'),
+      );
+      await tester.pump();
+      expect(find.text('early'), findsNothing);
+
+      // The ack binds m-B and replays that buffered delta in order.
+      heldAck.complete(
+        const RpcReply(
+          action: 'chat.send',
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('early'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a terminal that beats its own ack still releases Stop', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    await _primePersonaCards(tester, client);
+    final heldAck = Completer<RpcReply>();
+    client.heldSends.add(heldAck);
+
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    // The stream pump can emit its final before the chat.send reply arrives.
+    client.emitEvent(
+      tokenDelta(
+        sessionId: 's1',
+        messageId: 'm-B',
+        delta: '',
+        isFinal: true,
+        reason: 'error',
+      ),
+    );
+    await tester.pump();
+
+    heldAck.complete(
+      const RpcReply(
+        action: 'chat.send',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-B'},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+  });
 }

@@ -232,6 +232,25 @@ class ChatComposerController extends ChangeNotifier {
   /// so a late ack cannot unlock a newer turn.
   String? _activeSendSessionId;
   int? _activeSendGeneration;
+
+  /// Message id of the turn that owns the Stop lock. Bound only by the owning
+  /// send's ack; deltas and terminal frames never bind, so a late frame from an
+  /// older turn cannot clear the lock of a newer one.
+  String? _activeTurnId;
+
+  /// Monotonic send token. Same-session cancel/resend leaves the session
+  /// generation unchanged, so the newest send is identified by this instead.
+  int _sendSerial = 0;
+
+  /// Non-terminal deltas that beat the owning ack. Bounded so a replay cannot
+  /// grow without limit; keyed by message id and flushed in arrival order when
+  /// the matching ack binds the turn.
+  static const int _maxEarlyFrames = 64;
+  final List<Map<String, dynamic>> _earlyFrames = <Map<String, dynamic>>[];
+
+  /// Screen sink for buffered frames, invoked in order once a turn binds.
+  void Function(Map<String, dynamic> frame)? onEarlyFrame;
+
   String? _error;
   bool _disposed = false;
 
@@ -318,11 +337,51 @@ class ChatComposerController extends ChangeNotifier {
     }
   }
 
+  /// True only when [id] is the turn that currently owns the Stop lock.
+  /// Pure: callers use it to gate transcript mutation and [finishTurn] so a
+  /// stale or unattributed frame can never touch a newer turn.
+  bool isActiveTurn(String id) =>
+      !_disposed && _sending && id.isNotEmpty && _activeTurnId == id;
+
+  /// Buffer a delta that arrived before the owning ack. Returns true when the
+  /// frame was queued and must not be processed further by the caller.
+  bool bufferEarlyFrame(String mid, Map<String, dynamic> data) {
+    if (_disposed || !_sending || mid.isEmpty || _activeTurnId != null) {
+      return false;
+    }
+    if (_earlyFrames.length >= _maxEarlyFrames) return false;
+    _earlyFrames.add(<String, dynamic>{
+      'mid': mid,
+      'data': Map<String, dynamic>.from(data),
+    });
+    return true;
+  }
+
+  void _clearEarlyFrames() => _earlyFrames.clear();
+
+  void _flushEarlyFrames(String boundId) {
+    final sink = onEarlyFrame;
+    final pending = List<Map<String, dynamic>>.from(_earlyFrames);
+    _earlyFrames.clear();
+    if (sink == null) return;
+    for (final frame in pending) {
+      if (_disposed) return;
+      // Frames from any other (stale) turn are discarded, never replayed.
+      if (frame['mid'] == boundId) {
+        sink(frame['data'] as Map<String, dynamic>);
+      }
+    }
+  }
+
   /// The daemon's final delta (or a cancel): the turn is over, so Stop goes
-  /// back to Send.
-  void finishTurn() {
+  /// back to Send. A [turnId] must match the turn that owns the lock; no-arg
+  /// callers (history reconciliation) finish the current turn unconditionally.
+  void finishTurn({String? turnId}) {
     if (!_sending) return;
+    if (turnId != null && turnId.isNotEmpty && _activeTurnId != turnId) return;
     _sending = false;
+    _activeTurnId = null;
+    _clearEarlyFrames();
     _activeSendSessionId = null;
     _activeSendGeneration = null;
     _notify();
@@ -432,6 +491,9 @@ class ChatComposerController extends ChangeNotifier {
     _sending = true;
     _activeSendSessionId = sendSessionId;
     _activeSendGeneration = sendGeneration;
+    _activeTurnId = null;
+    final sendSerial = ++_sendSerial;
+    _clearEarlyFrames();
     _input.clear();
     await _refreshActiveSelection();
     onMessageCommitted?.call(text);
@@ -473,6 +535,16 @@ class ChatComposerController extends ChangeNotifier {
           : (_sessionId != null && _sessionId != sid);
       if (!staleTurn) {
         if (sid != null && sid.isNotEmpty) _sessionId = sid;
+        // Bind only the newest send's ack. The serial rejects an earlier
+        // turn's late ack regardless of ack arrival order.
+        if (sendSerial == _sendSerial &&
+            !_disposed &&
+            _sending &&
+            mid != null &&
+            mid.isNotEmpty) {
+          _activeTurnId = mid;
+          _flushEarlyFrames(mid);
+        }
       } else if (_activeSendGeneration == sendGeneration) {
         // The screen drops that session's deltas, so no terminal frame will
         // call finishTurn. Release the lock only while this send owns it; a
@@ -480,6 +552,8 @@ class ChatComposerController extends ChangeNotifier {
         _sending = false;
         _activeSendSessionId = null;
         _activeSendGeneration = null;
+        _activeTurnId = null;
+        _clearEarlyFrames();
         unawaited(restoreDraft());
       }
       _commitSentText();
@@ -504,12 +578,20 @@ class ChatComposerController extends ChangeNotifier {
     _error = null;
     _notify();
     final session = _activeSendSessionId ?? _sessionId ?? '';
+    // The session generation does not change on a same-session cancel/resend,
+    // so the send serial is the ownership token across the await.
+    final serial = _sendSerial;
     try {
       final cancelled = await _client.cancelChat(session);
       if (_disposed) return false;
+      // A new send took the Stop lock while cancelChat was in flight; its ack
+      // must not clear the newer turn's lock.
+      if (_sendSerial != serial) return true;
       _sending = false;
       _activeSendSessionId = null;
       _activeSendGeneration = null;
+      _activeTurnId = null;
+      _clearEarlyFrames();
       if (!cancelled) _error = 'No active turn to cancel.';
       _notify();
       return true;
@@ -526,6 +608,8 @@ class ChatComposerController extends ChangeNotifier {
     _sending = false;
     _activeSendSessionId = null;
     _activeSendGeneration = null;
+    _activeTurnId = null;
+    _clearEarlyFrames();
     if (draft != null) {
       final key = draftKey ?? _draftKey;
       if (key == _draftKey) {
@@ -556,6 +640,9 @@ class ChatComposerController extends ChangeNotifier {
     attachments.clear();
     _sentTexts.clear();
     _recallIndex = -1;
+    _activeTurnId = null;
+    _clearEarlyFrames();
+    onEarlyFrame = null;
     _input.dispose();
     super.dispose();
   }

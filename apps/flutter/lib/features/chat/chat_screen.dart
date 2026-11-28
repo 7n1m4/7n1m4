@@ -119,6 +119,7 @@ class ChatScreenState extends State<ChatScreen> {
         }
       },
     );
+    _composer.onEarlyFrame = _applyBufferedFrame;
     _unsubscribeEvent = widget.client.onEvent(_onEvent);
     _wasConnected = widget.client.snapshot.isConnected;
     if (_wasConnected) _requestEmotionEvents();
@@ -266,11 +267,40 @@ class ChatScreenState extends State<ChatScreen> {
     }
     if (seq != null) _lastTokenSeq[mid] = seq;
     if (index != null) _lastTokenIndex[mid] = index;
-    if (terminal && mid.isNotEmpty) _rememberFinalizedMessage(mid);
+    // Finalization happens only in _applyTokenFrame, once the frame is
+    // attributed. Marking an unattributed terminal here would let a frame that
+    // beat its ack (or a stale frame) permanently dedup the real one away.
 
-    // The delta always lands on the open bubble: a genuinely new turn starts
-    // a new assistant bubble, a terminal frame finishes the visible turn.
-    // Sample the pin before the rebuild grows/changes the transcript.
+    // Only the owning send's ack binds a turn id. Deltas and terminal frames
+    // never bind, so a stale delta cannot pin its dead id onto a newer turn.
+    // Any frame with a real id that beat the ack is buffered and replayed once
+    // the owning ack binds; empty-id frames are never buffered.
+    if (!_composer.isActiveTurn(mid)) {
+      if (mid.isNotEmpty) {
+        _composer.bufferEarlyFrame(mid, data);
+      }
+      return;
+    }
+
+    _applyTokenFrame(
+      mid: mid,
+      delta: delta,
+      terminal: terminal,
+      failedTurn: failedTurn,
+    );
+  }
+
+  /// Apply an attributed token frame to the transcript and Stop lock.
+  void _applyTokenFrame({
+    required String mid,
+    required String delta,
+    required bool terminal,
+    required bool failedTurn,
+  }) {
+    if (!mounted) return;
+    // Exactly once, and only for an attributed terminal: an early or stale
+    // terminal must not finalize an id before its frame has been applied.
+    if (terminal && mid.isNotEmpty) _rememberFinalizedMessage(mid);
     final newTurn =
         mid.isNotEmpty && _activeMessageId != null && _activeMessageId != mid;
     final firstTurn = !_assistantStreaming;
@@ -306,9 +336,31 @@ class ChatScreenState extends State<ChatScreen> {
       }
     });
     if (terminal) {
-      _composer.finishTurn();
+      // Attributed above: an empty id never reaches here, and a stale final
+      // was dropped before mutating anything.
+      _composer.finishTurn(turnId: mid);
       if (!failedTurn) _finishGenUiTurn();
     }
+  }
+
+  /// Replay a frame that arrived before its ack bound the turn. The composer
+  /// buffers only real-id frames and filters by bound mid; terminals are
+  /// replayed with their original flags so they still release the Stop lock.
+  void _applyBufferedFrame(Map<String, dynamic> data) {
+    if (!mounted) return;
+    final mid = data['message_id'] as String? ?? '';
+    final delta = data['delta'] as String? ?? '';
+    final reason = data['reason'];
+    final terminal =
+        data['final'] == true || reason == 'cancelled' || reason == 'error';
+    final failedTurn = terminal && reason != null && reason != 'complete';
+    if (!_composer.isActiveTurn(mid)) return;
+    _applyTokenFrame(
+      mid: mid,
+      delta: delta,
+      terminal: terminal,
+      failedTurn: failedTurn,
+    );
   }
 
   /// The event carries no values, only the changed section. Re-read the caches
@@ -363,6 +415,7 @@ class ChatScreenState extends State<ChatScreen> {
     } on Object {
       return; // An unreadable history says nothing about a live turn.
     }
+    if (!mounted) return;
     final unchanged = _transcriptUnchanged(
       generation: generation,
       sid: sid,
