@@ -2,11 +2,11 @@
   "schema": "airi-state-index/v1",
   "wave": "r17",
   "base_sha": "38613b6ebc36ec59dd4687b5b5895dc469b84dc5",
-  "head_sha": "b9136b6bf713afa0b59311fc6e06691f4a508793",
+  "head_sha": "1c0d01b46cdebcf19ca98bf6e05a326e81b8f7f1",
   "artifacts": [
     {
       "path": "state/SUMMARY.md",
-      "sha256": "7f2a2ee59e536a8b111576e819d31bad79fc9d2a535e2db145bdc9660444e789"
+      "sha256": "91eab07f3af66b95558e74013debc2a9d42ee9d541ffd85cb7c30601d6ee7047"
     },
     {
       "path": "state/bindings.json",
@@ -14,11 +14,11 @@
     },
     {
       "path": "state/current_wave.json",
-      "sha256": "0d88552d2881eea4151156dbd870d82ebdadd7afe7fcbf3d68017dbf334542d7"
+      "sha256": "09c87b5787acea81a9b4c6d32059e02630dd009a4b5fec715a52131162cef979"
     },
     {
       "path": "state/events.ndjson",
-      "sha256": "5348f20efe25b279d15599180d2928b3af22cac269c54f655d93f1a9e094f91d"
+      "sha256": "20a340d56d8817693226ff45547e92249590ad9a2a3eb4e78087ab28985ddd5f"
     },
     {
       "path": "state/pinned-guards.sha",
