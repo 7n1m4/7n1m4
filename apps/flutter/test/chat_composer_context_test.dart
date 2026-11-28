@@ -11,18 +11,43 @@ import 'package:anima_control/features/chat/chat_composer_controller.dart';
 
 import 'support/fakes.dart';
 
-void main() {
-  test('context settings load through the typed settings.get wrapper', () async {
-    final client = FakeChatClient();
-    addTearDown(client.dispose);
-    client.settingsToLoad = <String, dynamic>{'sendMode': 'ctrl-enter'};
-    final controller = ChatComposerController(client: client);
-    await controller.loadContextSettings();
-    expect(controller.contextSettings['sendMode'], 'ctrl-enter');
-  });
+/// Card reads that fail at the RPC boundary: the composer must still send a
+/// legacy text-only turn rather than stranding the draft or the turn state.
+class ThrowingCardClient extends FakeChatClient {
+  @override
+  Future<Map<String, dynamic>> settingsGet(String section) async {
+    if (section == 'cards') {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.notConnected,
+        message: 'cards settings unavailable',
+      );
+    }
+    return super.settingsGet(section);
+  }
 
-  test('sending with an attachment warns and keeps the draft intact',
-      () async {
+  @override
+  Future<Map<String, dynamic>?> cardsGet(String id) async {
+    throw const DaemonClientException(
+      kind: DaemonFailureKind.notConnected,
+      message: 'cards.get unavailable',
+    );
+  }
+}
+
+void main() {
+  test(
+    'context settings load through the typed settings.get wrapper',
+    () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      client.settingsToLoad = <String, dynamic>{'sendMode': 'ctrl-enter'};
+      final controller = ChatComposerController(client: client);
+      await controller.loadContextSettings();
+      expect(controller.contextSettings['sendMode'], 'ctrl-enter');
+    },
+  );
+
+  test('sending with an attachment warns and keeps the draft intact', () async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     final sends = <Map<String, dynamic>?>[];
@@ -57,12 +82,12 @@ void main() {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     client.onCall = (action, payload) => RpcReply(
-          action: action,
-          ok: true,
-          data: action == 'chat.send'
-              ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
-              : <String, dynamic>{},
-        );
+      action: action,
+      ok: true,
+      data: action == 'chat.send'
+          ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+          : <String, dynamic>{},
+    );
     client.emitStatus(DaemonConnectionState.connected);
     final controller = ChatComposerController(client: client);
     controller.input.text = 'hi';
@@ -72,19 +97,161 @@ void main() {
     expect(controller.input.text, isEmpty);
   });
 
-  test('chat.send leaves daemon-owned provider/model selection out of the payload', () async {
+  test(
+    'chat.send leaves daemon-owned provider/model selection out of the payload',
+    () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      Map<String, dynamic>? sentPayload;
+      client.onCall = (action, payload) {
+        if (action == 'settings.get' &&
+            payload?['section'] == 'chat-provider') {
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'settings': <String, dynamic>{
+                'activeProvider': 'chosen',
+                'activeModel': 'picked-model',
+              },
+            },
+          );
+        }
+        if (action == 'chat.send') {
+          sentPayload = payload;
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final controller = ChatComposerController(client: client);
+      await controller.loadContextSettings();
+      expect(controller.activeProvider, 'chosen');
+      expect(controller.activeModel, 'picked-model');
+      controller.input.text = 'hi';
+      expect(await controller.handleSend(), 'm-1');
+      expect(sentPayload, isNotNull);
+      final payload = sentPayload!;
+      expect(payload, isNot(contains('activeProvider')));
+      expect(payload, isNot(contains('activeModel')));
+      expect(payload['sessionId'], '');
+      expect(payload['content'], 'hi');
+    },
+  );
+
+  test('chat.send carries the active card persona sections', () async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
+    final card = <String, dynamic>{
+      'systemPrompt': 'sys',
+      'nickname': 'Nova',
+      'description': 'desc',
+      'personality': 'pers',
+      'scenario': 'cafe',
+      'greetings': <String>['hi', 'hello'],
+      'extensions': <String, dynamic>{
+        'airi': <String, dynamic>{
+          'acting': <String, dynamic>{
+            'modelExpressionPrompt': 'model expr',
+            'speechExpressionPrompt': 'speech expr',
+            'speechMannerismPrompt': 'mannerism expr',
+            'stickerDirectivesPrompt': 'sticker expr',
+          },
+          'artistry': <String, dynamic>{'widgetInstruction': 'art instr'},
+          'textJournal': <String, dynamic>{
+            'widgetInstruction': 'journal instr',
+          },
+          'sandbox': <String, dynamic>{'widgetInstruction': 'sandbox instr'},
+          'generation': <String, dynamic>{
+            'known': <String, dynamic>{
+              'allowedTools': <String>['image_journal', 'text_journal', 'bash'],
+            },
+          },
+        },
+      },
+    };
     Map<String, dynamic>? sentPayload;
     client.onCall = (action, payload) {
-      if (action == 'settings.get' && payload?['section'] == 'chat-provider') {
+      if (action == 'settings.get' && payload?['section'] == 'cards') {
         return RpcReply(
           action: action,
           ok: true,
           data: <String, dynamic>{
-            'settings': <String, dynamic>{
-              'activeProvider': 'chosen',
-              'activeModel': 'picked-model',
+            'settings': <String, dynamic>{'activeCardId': 'card-1'},
+          },
+        );
+      }
+      if (action == 'cards.get' && payload?['id'] == 'card-1') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'card': card},
+        );
+      }
+      if (action == 'chat.send') {
+        sentPayload = payload;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+    controller.input.text = 'hi';
+
+    expect(await controller.handleSend(), 'm-1');
+    expect(sentPayload, isNotNull);
+    final persona = sentPayload!['persona'] as Map<String, dynamic>?;
+    expect(persona, isNotNull);
+    expect(persona!['systemPrompt'], 'sys');
+    expect(persona['nickname'], 'Nova');
+    expect(persona['description'], 'desc');
+    expect(persona['personality'], 'pers');
+    expect(persona['scenario'], 'cafe');
+    expect(persona['greetings'], <String>['hi', 'hello']);
+    expect(persona['actingDirectives'], <String>[
+      'model expr',
+      'speech expr',
+      'mannerism expr',
+      'sticker expr',
+    ]);
+    expect(persona['artistryInstruction'], 'art instr');
+    expect(persona['textJournalInstruction'], 'journal instr');
+    expect(persona['sandboxInstruction'], 'sandbox instr');
+  });
+
+  test('chat.send normalizes ccv3 first_mes into greeting bullets', () async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    Map<String, dynamic>? sentPayload;
+    client.onCall = (action, payload) {
+      if (action == 'settings.get' && payload?['section'] == 'cards') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': <String, dynamic>{'activeCardId': 'ccv3-1'},
+          },
+        );
+      }
+      if (action == 'cards.get' && payload?['id'] == 'ccv3-1') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': <String, dynamic>{
+              'data': <String, dynamic>{
+                'first_mes': 'Hello!',
+                'alternate_greetings': <String>['Yo'],
+                'system_prompt': 'SYS',
+              },
             },
           },
         );
@@ -101,18 +268,252 @@ void main() {
     };
     client.emitStatus(DaemonConnectionState.connected);
     final controller = ChatComposerController(client: client);
-    await controller.loadContextSettings();
-    expect(controller.activeProvider, 'chosen');
-    expect(controller.activeModel, 'picked-model');
     controller.input.text = 'hi';
+
     expect(await controller.handleSend(), 'm-1');
     expect(sentPayload, isNotNull);
-    final payload = sentPayload!;
-    expect(payload, isNot(contains('activeProvider')));
-    expect(payload, isNot(contains('activeModel')));
-    expect(payload['sessionId'], '');
-    expect(payload['content'], 'hi');
+    final persona = sentPayload!['persona'] as Map<String, dynamic>?;
+    expect(persona, isNotNull);
+    expect(persona!['systemPrompt'], 'SYS');
+    // Daemon join emits `- Hello!` and `- Yo` from these two sections.
+    expect(persona['greetings'], <String>['Hello!', 'Yo']);
+    expect((persona['greetings'] as List).length, 2);
   });
+
+  test('throwing card reads still send one legacy chat.send', () async {
+    final client = ThrowingCardClient();
+    addTearDown(client.dispose);
+    final sends = <Map<String, dynamic>?>[];
+    client.onCall = (action, payload) {
+      if (action == 'chat.send') {
+        sends.add(payload);
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+    controller.input.text = 'hi';
+
+    expect(await controller.handleSend(), 'm-1');
+    expect(sends.length, 1);
+    expect(sends.single, isNot(contains('persona')));
+    expect(controller.error, isNull);
+    // A successful ack leaves the turn streaming; Stop/final closes it.
+    controller.finishTurn();
+    expect(controller.isComposing, isFalse);
+  });
+
+  test('daemon-owned keys in a card never enter the persona payload', () async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    Map<String, dynamic>? sentPayload;
+    client.onCall = (action, payload) {
+      if (action == 'settings.get' && payload?['section'] == 'cards') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': <String, dynamic>{'activeCardId': 'inject-1'},
+          },
+        );
+      }
+      if (action == 'cards.get' && payload?['id'] == 'inject-1') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': <String, dynamic>{
+              'systemPrompt': 'sys',
+              'system': 'DAEMON-OWNED SYSTEM',
+              'a2ui': 'DAEMON-OWNED A2UI',
+              'grounding': 'DAEMON-OWNED GROUNDING',
+              'genUi': true,
+              'extensions': <String, dynamic>{'airi': <String, dynamic>{}},
+            },
+          },
+        );
+      }
+      if (action == 'chat.send') {
+        sentPayload = payload;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+    controller.input.text = 'hi';
+
+    expect(await controller.handleSend(), 'm-1');
+    expect(sentPayload, isNotNull);
+    final persona = sentPayload!['persona'] as Map<String, dynamic>;
+    expect(persona['systemPrompt'], 'sys');
+    for (final key in <String>['system', 'a2ui', 'grounding', 'genUi']) {
+      expect(persona, isNot(contains(key)));
+    }
+    expect(sentPayload!['genUi'], isTrue);
+  });
+
+  test(
+    'chat.send gates persona instructions by generation.known.allowedTools',
+    () async {
+      Future<Map<String, dynamic>> sendWithTools(List<String>? tools) async {
+        final client = FakeChatClient();
+        addTearDown(client.dispose);
+        Map<String, dynamic>? sentPayload;
+        client.onCall = (action, payload) {
+          if (action == 'settings.get' && payload?['section'] == 'cards') {
+            return RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{
+                'settings': <String, dynamic>{'activeCardId': 'gated'},
+              },
+            );
+          }
+          if (action == 'cards.get' && payload?['id'] == 'gated') {
+            return RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{
+                'card': <String, dynamic>{
+                  'systemPrompt': 'sys',
+                  'extensions': <String, dynamic>{
+                    'airi': <String, dynamic>{
+                      'artistry': <String, dynamic>{
+                        'widgetInstruction': 'art instr',
+                      },
+                      'textJournal': <String, dynamic>{
+                        'widgetInstruction': 'journal instr',
+                      },
+                      'sandbox': <String, dynamic>{
+                        'widgetInstruction': 'sandbox instr',
+                      },
+                      if (tools != null)
+                        'generation': <String, dynamic>{
+                          'known': <String, dynamic>{'allowedTools': tools},
+                        },
+                    },
+                  },
+                },
+              },
+            );
+          }
+          if (action == 'chat.send') {
+            sentPayload = payload;
+            return RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+            );
+          }
+          return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+        };
+        client.emitStatus(DaemonConnectionState.connected);
+        final controller = ChatComposerController(client: client);
+        controller.input.text = 'hi';
+        expect(await controller.handleSend(), 'm-1');
+        return sentPayload!;
+      }
+
+      final imageOnly = await sendWithTools(<String>['image_journal']);
+      final imagePersona = imageOnly['persona'] as Map<String, dynamic>;
+      expect(imagePersona, contains('artistryInstruction'));
+      expect(imagePersona, isNot(contains('textJournalInstruction')));
+      expect(imagePersona, isNot(contains('sandboxInstruction')));
+
+      final bashOnly = await sendWithTools(<String>['bash']);
+      final bashPersona = bashOnly['persona'] as Map<String, dynamic>;
+      expect(bashPersona, isNot(contains('artistryInstruction')));
+      expect(bashPersona, isNot(contains('textJournalInstruction')));
+      expect(bashPersona, contains('sandboxInstruction'));
+    },
+  );
+
+  test('chat.send omits persona for a zero-prompt state cartridge', () async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    Map<String, dynamic>? sentPayload;
+    client.onCall = (action, payload) {
+      if (action == 'settings.get' && payload?['section'] == 'cards') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': <String, dynamic>{'activeCardId': 'zero-prompt'},
+          },
+        );
+      }
+      if (action == 'cards.get' && payload?['id'] == 'zero-prompt') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': <String, dynamic>{
+              'systemPrompt': 'sys',
+              'extensions': <String, dynamic>{
+                'airi': <String, dynamic>{
+                  'rwkv': <String, dynamic>{'zeroPromptVerified': true},
+                },
+              },
+            },
+          },
+        );
+      }
+      if (action == 'chat.send') {
+        sentPayload = payload;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+    controller.input.text = 'hi';
+
+    expect(await controller.handleSend(), 'm-1');
+    expect(sentPayload, isNotNull);
+    // The cartridge bakes persona into h0 weights, so no sections cross.
+    expect(sentPayload!, isNot(contains('persona')));
+  });
+
+  test(
+    'chat.send omits persona for legacy clients with no active card',
+    () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      Map<String, dynamic>? sentPayload;
+      client.onCall = (action, payload) {
+        if (action == 'chat.send') {
+          sentPayload = payload;
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final controller = ChatComposerController(client: client);
+      controller.input.text = 'hi';
+
+      expect(await controller.handleSend(), 'm-1');
+      expect(sentPayload, isNotNull);
+      expect(sentPayload!, isNot(contains('persona')));
+    },
+  );
 
   test('invalid attachment adds are ignored', () async {
     final client = FakeChatClient();

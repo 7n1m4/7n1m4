@@ -1844,60 +1844,187 @@ export const useAiriCardStore = defineStore('airi-card', () => {
   }
 })
 
-export function buildSystemPrompt(card: AiriCard | undefined) {
-  if (!card)
+/**
+ * L3 persona parity: card-owned camelCase `PersonaPrompt` sections, mirroring
+ * the Rust-canonical wire type (generated binding
+ * `packages/server-shared/src/types/generated/anima-channel.ts`, `PersonaPrompt`).
+ * Every field stays optional so daemon-owned system/A2UI/grounding text never
+ * crosses the wire from the card.
+ */
+export interface AiriPersonaPrompt {
+  systemPrompt?: string
+  nickname?: string
+  description?: string
+  personality?: string
+  scenario?: string
+  greetings?: string[]
+  actingDirectives?: string[]
+  artistryInstruction?: string
+  textJournalInstruction?: string
+  sandboxInstruction?: string
+  datingSimPremise?: string
+  datingSimAppearances?: string
+  datingSimScene?: string
+}
+
+/**
+ * Pinia-backed gates are resolved by the store-facing caller and passed in, so
+ * `buildPersonaPrompt` stays pure and importable without a Pinia instance.
+ */
+export interface PersonaPromptGates {
+  datingSim?: {
+    enabled: boolean
+    premise?: string
+    appearances?: string
+    scene?: string
+    customPremise?: string
+  }
+  artistryConfigured?: boolean
+}
+
+/**
+ * L3 persona parity builder: maps only card-owned sections, in the fixed order
+ * used by `buildSystemPrompt`. Zero-prompt cartridges intentionally have no
+ * persona to send (their mannerisms live in h0 weights).
+ */
+export function buildPersonaPrompt(card: AiriCard | undefined, gates: PersonaPromptGates = {}): AiriPersonaPrompt | undefined {
+  if (!card || card.extensions?.airi?.rwkv?.zeroPromptVerified)
+    return undefined
+
+  const persona: AiriPersonaPrompt = {}
+  if (card.systemPrompt)
+    persona.systemPrompt = card.systemPrompt
+  if (card.nickname)
+    persona.nickname = card.nickname
+  if (card.description)
+    persona.description = card.description
+  if (card.personality)
+    persona.personality = card.personality
+
+  const datingSim = gates.datingSim?.enabled ? gates.datingSim : undefined
+  if (!datingSim && card.scenario)
+    persona.scenario = card.scenario
+  if (card.greetings && card.greetings.length > 0)
+    persona.greetings = [...card.greetings]
+
+  const acting = card.extensions?.airi?.acting
+  const actingDirectives = [
+    acting?.modelExpressionPrompt,
+    acting?.speechExpressionPrompt,
+    acting?.speechMannerismPrompt,
+    acting?.stickerDirectivesPrompt,
+  ].filter((d): d is string => typeof d === 'string' && d.trim() !== '')
+  if (actingDirectives.length > 0)
+    persona.actingDirectives = actingDirectives
+
+  const artistry = card.extensions?.airi?.artistry
+  const generation = card.extensions?.airi?.generation
+  const isImageJournalAllowed = !generation?.known?.allowedTools || generation.known.allowedTools.includes('image_journal')
+  const hasArtistryProvider = Boolean((artistry?.provider && artistry.provider !== 'none') || gates.artistryConfigured)
+
+  if (isImageJournalAllowed && hasArtistryProvider) {
+    const artistryInstruction = artistry?.widgetInstruction || DEFAULT_ARTISTRY_WIDGET_SPAWNING_PROMPT
+    if (artistryInstruction && artistryInstruction.trim() !== '') {
+      persona.artistryInstruction = artistryInstruction
+    }
+  }
+
+  const textJournal = card.extensions?.airi?.textJournal
+  const isTextJournalAllowed = !generation?.known?.allowedTools || generation.known.allowedTools.includes('text_journal')
+  if (isTextJournalAllowed) {
+    const textJournalInstruction = textJournal?.widgetInstruction || DEFAULT_TEXT_JOURNAL_WIDGET_INSTRUCTION
+    if (textJournalInstruction && textJournalInstruction.trim() !== '') {
+      persona.textJournalInstruction = textJournalInstruction
+    }
+  }
+
+  const sandbox = card.extensions?.airi?.sandbox
+  const isSandboxAllowed = Boolean(generation?.known?.allowedTools?.includes('bash'))
+  if (isSandboxAllowed) {
+    const sandboxInstruction = sandbox?.widgetInstruction || DEFAULT_SANDBOX_WORKSTATION_INSTRUCTION
+    if (sandboxInstruction && sandboxInstruction.trim() !== '') {
+      persona.sandboxInstruction = sandboxInstruction
+    }
+  }
+
+  if (datingSim) {
+    if (datingSim.customPremise || datingSim.premise) {
+      persona.datingSimPremise = datingSim.customPremise || datingSim.premise || ''
+    }
+    if (datingSim.appearances)
+      persona.datingSimAppearances = datingSim.appearances
+    if (datingSim.scene)
+      persona.datingSimScene = datingSim.scene
+  }
+
+  return persona
+}
+
+/**
+ * Section-shaped join mirroring `PersonaPrompt::join` in `crates/anima-channel`:
+ * nickname/greeting/dating-sim prefixes are applied here, empty sections are
+ * skipped, and the declared order is preserved.
+ */
+export function joinPersonaPrompt(persona: AiriPersonaPrompt | undefined): string {
+  if (!persona)
     return ''
 
+  const sections: string[] = []
+  const push = (section?: string) => {
+    if (section)
+      sections.push(section)
+  }
+
+  push(persona.systemPrompt)
+  if (persona.nickname)
+    sections.push(`Nickname: ${persona.nickname}`)
+  push(persona.description)
+  push(persona.personality)
+  push(persona.scenario)
+  if (persona.greetings && persona.greetings.length > 0) {
+    sections.push(`Greetings / Dialog Starters:\n${persona.greetings.map(g => `- ${g}`).join('\n')}`)
+  }
+  if (persona.actingDirectives) {
+    for (const directive of persona.actingDirectives)
+      push(directive)
+  }
+  push(persona.artistryInstruction)
+  push(persona.textJournalInstruction)
+  push(persona.sandboxInstruction)
+  if (persona.datingSimPremise) {
+    sections.push(`The user wants to customize or tweak the premise of this encounter, please adjust to the text below: ${persona.datingSimPremise}`)
+  }
+  if (persona.datingSimAppearances) {
+    sections.push(`This is what your appearance is for this story. Try to make it work with your known appearance; you're free to modify or adjust as needed: ${persona.datingSimAppearances}`)
+  }
+  if (persona.datingSimScene)
+    sections.push(`The setting and location for this encounter is: ${persona.datingSimScene}`)
+
+  return sections.join('\n')
+}
+
+export function buildSystemPrompt(card: AiriCard | undefined): string {
   // Zero-prompt recurrent state cartridges bake persona and mannerisms into h0 weights
-  if (card.extensions?.airi?.rwkv?.zeroPromptVerified)
+  if (!card || card.extensions?.airi?.rwkv?.zeroPromptVerified)
     return ''
 
-  let isDatingSimActive = false
-  let story: any = null
-  let premise = ''
-
+  let datingSimGate: PersonaPromptGates['datingSim']
   try {
     const datingSimStore = useDatingSimStore()
     if (datingSimStore.enabled && datingSimStore.activeStoryline) {
-      isDatingSimActive = true
-      story = datingSimStore.activeStoryline
-      premise = datingSimStore.customPremise || story.premise || ''
+      const story: any = datingSimStore.activeStoryline
+      datingSimGate = {
+        enabled: true,
+        premise: story.premise,
+        appearances: story.appearances,
+        scene: story.scene,
+        customPremise: datingSimStore.customPremise,
+      }
     }
   }
   catch {
     // Ignore store initialization exceptions outside of Pinia
   }
-
-  const components = [
-    card.systemPrompt,
-    card.nickname ? `Nickname: ${card.nickname}` : '',
-    card.description,
-    card.personality,
-    isDatingSimActive ? '' : card.scenario,
-    card.greetings && card.greetings.length > 0
-      ? `Greetings / Dialog Starters:\n${card.greetings.map(g => `- ${g}`).join('\n')}`
-      : '',
-  ].filter(Boolean)
-
-  const acting = card.extensions?.airi?.acting
-  if (acting) {
-    if (acting.modelExpressionPrompt && acting.modelExpressionPrompt.trim() !== '') {
-      components.push(acting.modelExpressionPrompt)
-    }
-    if (acting.speechExpressionPrompt && acting.speechExpressionPrompt.trim() !== '') {
-      components.push(acting.speechExpressionPrompt)
-    }
-    if (acting.speechMannerismPrompt && acting.speechMannerismPrompt.trim() !== '') {
-      components.push(acting.speechMannerismPrompt)
-    }
-    if (acting.stickerDirectivesPrompt && acting.stickerDirectivesPrompt.trim() !== '') {
-      components.push(acting.stickerDirectivesPrompt)
-    }
-  }
-
-  const artistry = card.extensions?.airi?.artistry
-  const generation = card.extensions?.airi?.generation
-  const isImageJournalAllowed = !generation?.known?.allowedTools || generation.known.allowedTools.includes('image_journal')
 
   let globalArtistryConfigured = false
   try {
@@ -1907,44 +2034,9 @@ export function buildSystemPrompt(card: AiriCard | undefined) {
     }
   }
   catch {}
-  const hasArtistryProvider = Boolean((artistry?.provider && artistry.provider !== 'none') || globalArtistryConfigured)
 
-  if (isImageJournalAllowed && hasArtistryProvider) {
-    const artistryInstruction = artistry?.widgetInstruction || DEFAULT_ARTISTRY_WIDGET_SPAWNING_PROMPT
-    if (artistryInstruction && artistryInstruction.trim() !== '') {
-      components.push(artistryInstruction)
-    }
-  }
-
-  const textJournal = card.extensions?.airi?.textJournal
-  const isTextJournalAllowed = !generation?.known?.allowedTools || generation.known.allowedTools.includes('text_journal')
-  if (isTextJournalAllowed) {
-    const textJournalInstruction = textJournal?.widgetInstruction || DEFAULT_TEXT_JOURNAL_WIDGET_INSTRUCTION
-    if (textJournalInstruction && textJournalInstruction.trim() !== '') {
-      components.push(textJournalInstruction)
-    }
-  }
-
-  const sandbox = card.extensions?.airi?.sandbox
-  const isSandboxAllowed = Boolean(generation?.known?.allowedTools?.includes('bash'))
-  if (isSandboxAllowed) {
-    const sandboxInstruction = sandbox?.widgetInstruction || DEFAULT_SANDBOX_WORKSTATION_INSTRUCTION
-    if (sandboxInstruction && sandboxInstruction.trim() !== '') {
-      components.push(sandboxInstruction)
-    }
-  }
-
-  if (isDatingSimActive && story) {
-    if (premise) {
-      components.push(`The user wants to customize or tweak the premise of this encounter, please adjust to the text below: ${premise}`)
-    }
-    if (story.appearances) {
-      components.push(`This is what your appearance is for this story. Try to make it work with your known appearance; you're free to modify or adjust as needed: ${story.appearances}`)
-    }
-    if (story.scene) {
-      components.push(`The setting and location for this encounter is: ${story.scene}`)
-    }
-  }
-
-  return components.join('\n')
+  return joinPersonaPrompt(buildPersonaPrompt(card, {
+    datingSim: datingSimGate,
+    artistryConfigured: globalArtistryConfigured,
+  }))
 }

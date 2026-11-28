@@ -8,11 +8,12 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 
+import { DEFAULT_TEXT_JOURNAL_WIDGET_INSTRUCTION } from '../../constants/prompts/character-defaults'
 import { storage } from '../../database/storage'
 import { useChatSessionStore } from '../chat/session-store'
 import { DisplayModelFormat, useDisplayModelsStore } from '../display-models'
 import { useSettingsStageModel } from '../settings/stage-model'
-import { buildSystemPrompt, useAiriCardStore } from './airi-card'
+import { buildPersonaPrompt, buildSystemPrompt, joinPersonaPrompt, useAiriCardStore } from './airi-card'
 
 /**
  * Structural view of the setup store used by this file; the store module
@@ -109,6 +110,67 @@ describe('airi-card coverage', () => {
     buildSystemPrompt({ ...cardFixture, extensions: { airi: { rwkv: { zeroPromptVerified: true } } } } as unknown as AiriCard)
     // dating sim active path
     buildSystemPrompt(cardFixture)
+  })
+
+  it('buildPersonaPrompt maps card-owned sections into camelCase wire fields', () => {
+    const withNickname = { ...cardFixture, nickname: 'Nova' } as AiriCard
+    const persona = buildPersonaPrompt(withNickname, {
+      datingSim: { enabled: true, premise: 'p', appearances: 'a', scene: 's', customPremise: 'cp' },
+      artistryConfigured: false,
+    })
+
+    expect(persona).toBeDefined()
+    expect(persona!.systemPrompt).toBe('sys')
+    expect(persona!.nickname).toBe('Nova')
+    expect(persona!.description).toBe('desc')
+    expect(persona!.personality).toBe('pers')
+    // The dating-sim storyline suppresses the card scenario, as in buildSystemPrompt.
+    expect(persona!.scenario).toBeUndefined()
+    expect(persona!.greetings).toEqual(['hi'])
+    expect(persona!.actingDirectives).toEqual(['mep', 'sep', 'smp', 'sdp'])
+    expect(persona!.artistryInstruction).toBeUndefined()
+    expect(persona!.textJournalInstruction).toBe(DEFAULT_TEXT_JOURNAL_WIDGET_INSTRUCTION)
+    expect(persona!.sandboxInstruction).toBeUndefined()
+    expect(persona!.datingSimPremise).toBe('cp')
+    expect(persona!.datingSimAppearances).toBe('a')
+    expect(persona!.datingSimScene).toBe('s')
+
+    const plain = buildPersonaPrompt(withNickname, { artistryConfigured: false })!
+    expect(plain.scenario).toBe('scen')
+    expect(plain.datingSimPremise).toBeUndefined()
+    expect(buildPersonaPrompt(undefined, {})).toBeUndefined()
+    expect(buildPersonaPrompt(
+      { ...cardFixture, extensions: { airi: { rwkv: { zeroPromptVerified: true } } } } as unknown as AiriCard,
+      {},
+    )).toBeUndefined()
+  })
+
+  it('buildSystemPrompt output is unchanged by the persona builder refactor', () => {
+    const expected = [
+      'sys',
+      'desc',
+      'pers',
+      'Greetings / Dialog Starters:\n- hi',
+      'mep',
+      'sep',
+      'smp',
+      'sdp',
+      DEFAULT_TEXT_JOURNAL_WIDGET_INSTRUCTION,
+      'The user wants to customize or tweak the premise of this encounter, please adjust to the text below: cp',
+      'This is what your appearance is for this story. Try to make it work with your known appearance; you\'re free to modify or adjust as needed: a',
+      'The setting and location for this encounter is: s',
+    ].join('\n')
+
+    expect(buildSystemPrompt(cardFixture)).toBe(expected)
+    expect(buildSystemPrompt(undefined)).toBe('')
+    expect(buildSystemPrompt({ ...cardFixture, extensions: { airi: { rwkv: { zeroPromptVerified: true } } } } as unknown as AiriCard)).toBe('')
+
+    // The store gates are resolved by the store-facing caller, then passed to
+    // the pure builder: joining the builder result reproduces the prompt.
+    expect(joinPersonaPrompt(buildPersonaPrompt(cardFixture, {
+      datingSim: { enabled: true, premise: 'p', appearances: 'a', scene: 's', customPremise: 'cp' },
+      artistryConfigured: false,
+    }))).toBe(expected)
   })
 
   it('migrateFromLocalStorage success/failure', async () => {

@@ -7,6 +7,90 @@ import 'package:flutter/widgets.dart';
 import '../../daemon_client/daemon_client.dart';
 import 'composer_draft_store.dart';
 
+/// Map-valued JSON object, or null when the field has another shape.
+Map<String, dynamic>? _asMap(Object? value) =>
+    value is Map<String, dynamic> ? value : null;
+
+/// List-valued JSON, or an empty list when the field has another shape.
+List<Object?> _asList(Object? value) =>
+    value is List ? value : const <Object?>[];
+
+/// Build the camelCase `PersonaPrompt` sections from one daemon card document.
+///
+/// Mirrors `buildPersonaPrompt` in `airi-card.ts` (wire type `PersonaPrompt` in
+/// `anima-channel`): only card-owned sections cross; the daemon keeps
+/// system/A2UI/grounding text. Accepts both the ccv3 `data` envelope and a bare
+/// card, and both camelCase and snake_case field names.
+Map<String, dynamic>? personaFromCardDocument(Map<String, dynamic>? card) {
+  if (card == null) return null;
+  final doc = _asMap(card['data']) ?? card;
+  final airi = _asMap(_asMap(doc['extensions'])?['airi']);
+
+  // Zero-prompt recurrent state cartridges bake persona into h0 weights.
+  if (_asMap(airi?['rwkv'])?['zeroPromptVerified'] == true) return null;
+
+  final persona = <String, dynamic>{};
+
+  void put(String key, Object? value) {
+    if (value is String && value.isNotEmpty) persona[key] = value;
+  }
+
+  put('systemPrompt', doc['systemPrompt'] ?? doc['system_prompt']);
+  put('nickname', doc['nickname']);
+  put('description', doc['description']);
+  put('personality', doc['personality']);
+  put('scenario', doc['scenario']);
+
+  // ccv3 has no `greetings`: its first message is greeting zero, followed by
+  // alternate greetings (see normalizeCard in airi-card.ts).
+  final greetings =
+      doc['greetings'] ??
+      <Object?>[doc['first_mes'], ..._asList(doc['alternate_greetings'])];
+  final greetingValues = _asList(greetings)
+      .whereType<String>()
+      .where((g) => g.isNotEmpty)
+      .toList();
+  if (greetingValues.isNotEmpty) persona['greetings'] = greetingValues;
+
+  final acting = _asMap(airi?['acting']);
+  final directives = <String>[
+    if (acting?['modelExpressionPrompt'] is String)
+      acting!['modelExpressionPrompt'] as String,
+    if (acting?['speechExpressionPrompt'] is String)
+      acting!['speechExpressionPrompt'] as String,
+    if (acting?['speechMannerismPrompt'] is String)
+      acting!['speechMannerismPrompt'] as String,
+    if (acting?['stickerDirectivesPrompt'] is String)
+      acting!['stickerDirectivesPrompt'] as String,
+  ].where((d) => d.trim().isNotEmpty).toList();
+  if (directives.isNotEmpty) persona['actingDirectives'] = directives;
+
+  // Mirror the card-side allowlist gates. Flutter has no artistry-provider
+  // config, so artistry is included only when no allowlist restricts it; the
+  // other two follow their declared tools exactly.
+  final allowedTools = _asMap(
+    _asMap(airi?['generation'])?['known'],
+  )?['allowedTools'];
+  final hasAllowlist = allowedTools is List;
+  final tools = _asList(allowedTools);
+  bool allows(String tool) => !hasAllowlist || tools.contains(tool);
+
+  if (allows('image_journal')) {
+    put('artistryInstruction', _asMap(airi?['artistry'])?['widgetInstruction']);
+  }
+  if (allows('text_journal')) {
+    put(
+      'textJournalInstruction',
+      _asMap(airi?['textJournal'])?['widgetInstruction'],
+    );
+  }
+  if (tools.isNotEmpty && tools.contains('bash')) {
+    put('sandboxInstruction', _asMap(airi?['sandbox'])?['widgetInstruction']);
+  }
+
+  return persona.isEmpty ? null : persona;
+}
+
 /// A composer attachment.
 ///
 /// Local attachments queued for a send.
@@ -146,6 +230,10 @@ class ChatComposerController extends ChangeNotifier {
   String _activeProvider = '';
   String _activeModel = '';
 
+  /// Card-owned persona sections for the next send. Null on legacy daemons
+  /// (no card selected or no `cards.get` verb), which keeps the old payload.
+  Map<String, dynamic>? _persona;
+
   /// Provider id selected on the daemon for chat sends (empty = automatic).
   String get activeProvider => _activeProvider;
 
@@ -200,6 +288,22 @@ class ChatComposerController extends ChangeNotifier {
       _notify();
     } catch (_) {
       // The daemon still resolves selection on send; keep the last mirror.
+    }
+  }
+
+  /// Read the active card from the daemon's own selection and card store.
+  /// Best-effort: an older daemon without these reads keeps the legacy payload.
+  Future<void> _refreshPersona() async {
+    try {
+      final settings = await _client.settingsGet('cards');
+      final id = settings['activeCardId'] ?? settings['active_card_id'];
+      if (id is! String || id.isEmpty) {
+        _persona = null;
+        return;
+      }
+      _persona = personaFromCardDocument(await _client.cardsGet(id));
+    } on Object {
+      _persona = null;
     }
   }
 
@@ -314,10 +418,16 @@ class ChatComposerController extends ChangeNotifier {
     onMessageCommitted?.call(text);
     _notify();
     try {
+      // Inside the same guard as the RPC: a card-read failure must never
+      // strand _sending with no error path.
+      await _refreshPersona();
+      final persona = _persona;
       final payload = <String, dynamic>{
         'sessionId': _sessionId ?? '',
         'content': text,
         'genUi': true,
+        // Legacy clients must round-trip: no card means no new wire field.
+        if (persona != null) 'persona': persona,
       };
       final reply = await _client.call('chat.send', payload: payload);
       if (!reply.ok || reply.data is! Map<String, dynamic>) {
