@@ -10,7 +10,6 @@ import 'package:intl/intl.dart';
 import 'package:markdown/markdown.dart' as md;
 
 import '../../daemon_client/daemon_client.dart';
-import '../../theme/app_theme.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import 'chat_fence_balancer.dart';
@@ -1164,9 +1163,10 @@ class ChatScreenState extends State<ChatScreen> {
                   m.isUser ? m.text : stripMarkers(m.text),
                 );
                 final bubble = Card(
-                  color: m.isUser
-                      ? AppTheme.subtle.withValues(alpha: 0.2)
-                      : AppTheme.surface,
+                  color: surfaceColorFor(
+                    archetypeKey: _cardArchetypeKey,
+                    isUser: m.isUser,
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.all(12),
                     child: Column(

@@ -221,6 +221,22 @@ void main() {
     });
   });
 
+  group('surfaceColorFor (pure branch tokens)', () {
+    test('user keeps the fixed subtle token regardless of key', () {
+      expect(
+        surfaceColorFor(archetypeKey: null, isUser: true),
+        AppTheme.subtle.withValues(alpha: 0.2),
+      );
+    });
+
+    test('neutral assistant keeps the opaque surface token', () {
+      expect(
+        surfaceColorFor(archetypeKey: null, isUser: false),
+        AppTheme.surface,
+      );
+    });
+  });
+
   group('bubbleDecorationFor', () {
     test(
       'null and unrecognized keys give byte-identical neutral decoration',
@@ -329,12 +345,12 @@ void main() {
       ]);
     });
 
-    testWidgets('paints the archetype bg tint over the opaque card surface', (
+    testWidgets('paints no foreground tint over the opaque card surface', (
       tester,
     ) async {
-      // chat_screen.dart wraps this bubble around an opaque
-      // Card(color: AppTheme.surface). A background-only tint is hidden
-      // behind that card, so the tint must also be painted in front of it.
+      // chat_screen.dart now blends the archetype tint into the Card's own
+      // color via surfaceColorFor. The bubble must not paint a foreground
+      // DecoratedBox over that Card.
       await tester.pumpWidget(
         const MaterialApp(
           home: ArchetypeStyledBubble(
@@ -349,34 +365,31 @@ void main() {
         ),
       );
 
-      final tintFinder = find.byKey(const Key('archetype-bg-tint'));
-      expect(tintFinder, findsOneWidget);
-      final tintBox = tester.widget<DecoratedBox>(tintFinder);
-      // A background-position DecoratedBox paints BEFORE its child, so an
-      // opaque Card would still hide the tint. Foreground paint order is
-      // the acceptance criterion, not just the decoration's presence.
-      expect(tintBox.position, DecorationPosition.foreground);
-      final tint = tintBox.decoration as BoxDecoration;
-      expect(tint.color, const Color(0x153B82F6));
-      expect(tint.border, isNull);
-      expect(tint.boxShadow, isNull);
+      final background = find.byKey(const Key('archetype-styled-bubble'));
+      expect(background, findsOneWidget);
+      expect(find.byKey(const Key('archetype-bg-tint')), findsNothing);
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('opaque-card')),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is DecoratedBox &&
+                widget.position == DecorationPosition.foreground,
+          ),
+        ),
+        findsNothing,
+      );
 
-      // The foreground tint encloses both the opaque card and the
-      // unchanged keyed background decoration.
+      // The keyed background decoration keeps the ported border and glow.
+      final decoration =
+          tester.widget<DecoratedBox>(background).decoration as BoxDecoration;
       expect(
-        find.descendant(
-          of: tintFinder,
-          matching: find.byKey(const Key('opaque-card')),
-        ),
-        findsOneWidget,
+        decoration.border,
+        Border.all(color: const Color(0x803B82F6), width: 2),
       );
-      expect(
-        find.descendant(
-          of: tintFinder,
-          matching: find.byKey(const Key('archetype-styled-bubble')),
-        ),
-        findsOneWidget,
-      );
+      expect(decoration.boxShadow, const <BoxShadow>[
+        BoxShadow(color: Color(0x303B82F6), blurRadius: 15),
+      ]);
       expect(tester.takeException(), isNull);
     });
 
@@ -489,6 +502,32 @@ void main() {
         expect(
           decoration.border,
           isNot(Border.all(color: const Color(0x8010B981), width: 2)),
+        );
+
+        // Paint-level contract: the archetype tint is blended into the
+        // assistant Card's own color, not painted over it in the foreground.
+        final cardFinder = find.descendant(
+          of: finder,
+          matching: find.byType(Card),
+        );
+        expect(cardFinder, findsOneWidget);
+        final card = tester.widget<Card>(cardFinder);
+        expect(
+          card.color,
+          Color.alphaBlend(const Color(0x153B82F6), AppTheme.surface),
+        );
+        expect(card.color, isNot(AppTheme.surface));
+        expect(find.byKey(const Key('archetype-bg-tint')), findsNothing);
+        expect(
+          find.ancestor(
+            of: cardFinder,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is DecoratedBox &&
+                  widget.position == DecorationPosition.foreground,
+            ),
+          ),
+          findsNothing,
         );
 
         // The user bubble is not wrapped; only assistant content is.

@@ -102,6 +102,18 @@ Color _colorFromHex(String hex) {
   return Color.fromARGB(a, r, g, b);
 }
 
+/// Opaque surface color for a chat bubble's Card.
+///
+/// The archetype tint is blended into the Card itself rather than painted in
+/// front of it, so no foreground decoration is needed to beat the Card's
+/// paint order. User and neutral styles keep their unchanged fixed tokens.
+Color surfaceColorFor({required String? archetypeKey, required bool isUser}) {
+  if (isUser) return AppTheme.subtle.withValues(alpha: 0.2);
+  final style = styleFor(archetypeKey);
+  if (style.isNeutral) return AppTheme.surface;
+  return Color.alphaBlend(_colorFromHex(style.bg), AppTheme.surface);
+}
+
 /// Decoration for a chat bubble.
 ///
 /// [archetypeKey] is supplied explicitly by the caller from the active card /
@@ -144,27 +156,13 @@ class ArchetypeStyledBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final background = DecoratedBox(
+    return DecoratedBox(
       key: const Key('archetype-styled-bubble'),
       decoration: bubbleDecorationFor(
         archetypeKey: archetypeKey,
         isUser: isUser,
       ),
       child: child,
-    );
-
-    final style = styleFor(archetypeKey);
-    if (isUser || style.isNeutral) return background;
-
-    // chat_screen.dart's opaque Card paints over a background-position tint.
-    // NOTICE: foreground paints AFTER the child (RenderDecoratedBox.paint), so
-    // the token lands on the card surface; it also tints the bubble text,
-    // which stays readable at the low ported alpha (0x10-0x20).
-    return DecoratedBox(
-      key: const Key('archetype-bg-tint'),
-      position: DecorationPosition.foreground,
-      decoration: BoxDecoration(color: _colorFromHex(style.bg)),
-      child: background,
     );
   }
 }
