@@ -4,12 +4,34 @@
 // wrapper, and sends with attachments are refused with a visible warning
 // until the daemon's chat.send wire contract gains an attachments field.
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
 
 import 'support/fakes.dart';
+
+/// Appends a tag to string leaves only. Keys, numbers, bools, nulls and the
+/// wire/tool literals listed in the fixture are preserved verbatim.
+Object? _tagLeaves(Object? value, String tag, Set<String> protectedValues) {
+  if (value is String) {
+    return protectedValues.contains(value) ? value : '$value$tag';
+  }
+  if (value is List) {
+    return value.map((item) => _tagLeaves(item, tag, protectedValues)).toList();
+  }
+  if (value is Map) {
+    final tagged = <String, dynamic>{};
+    value.forEach((key, item) {
+      tagged[key as String] = _tagLeaves(item, tag, protectedValues);
+    });
+    return tagged;
+  }
+  return value;
+}
 
 /// Card reads that fail at the RPC boundary: the composer must still send a
 /// legacy text-only turn rather than stranding the draft or the turn state.
@@ -523,5 +545,69 @@ void main() {
     controller.addAttachment('image', ' ');
     controller.removeAttachmentAt(3);
     expect(controller.attachments, isEmpty);
+  });
+
+  // Wave52 L1: the same frozen JSON that drives buildPersonaPrompt in TS drives
+  // personaFromCardDocument here, with identical tag expansion on both sides.
+  test('shared PersonaPrompt fixture expands tagged cases across TS and Dart', () {
+    const fixtureRelative =
+        'packages/stage-ui/src/stores/modules/persona-prompt.fixtures.json';
+    final cwd = Directory.current.path.replaceAll(r'\', '/');
+    final repoRoot = cwd.endsWith('/apps/flutter')
+        ? cwd.substring(0, cwd.length - '/apps/flutter'.length)
+        : cwd;
+    final candidates = <File>[
+      File('$repoRoot/$fixtureRelative'),
+      File('../../$fixtureRelative'),
+      File(fixtureRelative),
+    ];
+    final fixtureFile = candidates.firstWhere(
+      (file) => file.existsSync(),
+      orElse: () => throw StateError(
+        'persona-prompt.fixtures.json not found; tried: ${candidates.map((f) => f.path).join(', ')}',
+      ),
+    );
+    final decoded =
+        jsonDecode(fixtureFile.readAsStringSync()) as Map<String, dynamic>;
+    final meta = decoded['meta'] as Map<String, dynamic>;
+    final tags = (meta['tags'] as List<dynamic>).cast<String>();
+    final protectedValues = (meta['protectedLiterals'] as List<dynamic>)
+        .cast<String>()
+        .toSet();
+    final cases = decoded['cases'] as List<dynamic>;
+
+    final generated = <Map<String, dynamic>>[];
+    for (final entry in cases) {
+      final fixtureCase = entry as Map<String, dynamic>;
+      for (final tag in tags) {
+        generated.add(<String, dynamic>{
+          'label': '${fixtureCase['id']}/$tag',
+          'input': _tagLeaves(fixtureCase['input'], tag, protectedValues),
+          'expected': _tagLeaves(fixtureCase['expected'], tag, protectedValues),
+        });
+      }
+    }
+
+    expect(generated.length >= 500, isTrue, reason: 'tagged case count');
+    final distinctInputs = <String>{
+      for (final item in generated) jsonEncode(item['input']),
+    };
+    expect(
+      distinctInputs.length >= 600,
+      isTrue,
+      reason: 'distinct tagged inputs',
+    );
+    for (final item in generated) {
+      final label = item['label'] as String;
+      final actual = personaFromCardDocument(
+        item['input'] as Map<String, dynamic>,
+      );
+      final expected = item['expected'];
+      if (expected == null) {
+        expect(actual, isNull, reason: label);
+      } else {
+        expect(actual, equals(expected), reason: label);
+      }
+    }
   });
 }

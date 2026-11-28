@@ -1,8 +1,12 @@
+import type { AiriCard, AiriOutfit, AiriPersonaPrompt, PersonaPromptGates } from './airi-card'
+
 // @vitest-environment jsdom
 // The cross-tab sync test needs a DOM to mount a component, which is what makes
 // vueuse's `useMounted()` flip and `useBroadcastChannel` create its channel. The
 // workspace default is the node environment, where that test cannot run.
-import type { AiriCard, AiriOutfit } from './airi-card'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -653,5 +657,120 @@ describe('airi-card coverage', () => {
     // L455 is the `loadCards(true)` call itself; the reload re-reads the key above
     // and leaves the store idle rather than stuck mid-load.
     expect(card.cardsLoading).toBe(false)
+  })
+})
+
+/**
+ * Wave52 L1: one JSON fixture drives both this TS oracle leg and the Flutter
+ * `personaFromCardDocument` leg. The tag expansion is intentionally dumb: only
+ * string leaves change, keys never do, and wire/tool literals stay literal so
+ * the gates keep their meaning for every generated case.
+ */
+describe('shared PersonaPrompt fixture parity', () => {
+  interface FixtureCase {
+    id: string
+    shape: 'ccv3' | 'bare'
+    input: Record<string, unknown>
+    gates: { artistryConfigured: boolean }
+    expected: Record<string, unknown> | null
+  }
+
+  interface PersonaFixture {
+    meta: { tags: string[], protectedLiterals: string[] }
+    cases: FixtureCase[]
+  }
+
+  /** Cwd-independent lookup: vitest may run from the repo root or a workspace. */
+  function fixturePath(): string {
+    const candidates = [
+      'src/stores/modules/persona-prompt.fixtures.json',
+      'packages/stage-ui/src/stores/modules/persona-prompt.fixtures.json',
+    ].map(relative => resolve(process.cwd(), relative))
+    try {
+      candidates.unshift(resolve(dirname(fileURLToPath(import.meta.url)), 'persona-prompt.fixtures.json'))
+    }
+    catch {
+      // The jsdom environment exposes a non-file import.meta.url; cwd candidates remain.
+    }
+    const found = candidates.find(candidate => existsSync(candidate))
+    if (!found)
+      throw new Error(`persona-prompt.fixtures.json not found; tried: ${candidates.join(', ')}`)
+    return found
+  }
+
+  function tagLeaves(value: unknown, tag: string, protectedValues: Set<string>): unknown {
+    if (typeof value === 'string')
+      return protectedValues.has(value) ? value : `${value}${tag}`
+    if (Array.isArray(value))
+      return value.map(item => tagLeaves(item, tag, protectedValues))
+    if (value && typeof value === 'object') {
+      const tagged: Record<string, unknown> = {}
+      for (const [key, item] of Object.entries(value))
+        tagged[key] = tagLeaves(item, tag, protectedValues)
+      return tagged
+    }
+    return value
+  }
+
+  /** Limited mirror of `newAiriCard` (airi-card.ts:1526-1587) for seed fields. */
+  function toBuildInput(testCase: FixtureCase): AiriCard {
+    const doc = testCase.input
+    if (testCase.shape === 'bare')
+      return doc as unknown as AiriCard
+
+    const data = (doc.data ?? {}) as Record<string, any>
+    return {
+      name: data.name || '',
+      nickname: data.nickname || '',
+      version: typeof data.character_version === 'number' ? String(data.character_version) : (data.character_version || '1.0.0'),
+      description: data.description ?? '',
+      creator: data.creator ?? '',
+      notes: data.creator_notes ?? '',
+      personality: data.personality ?? '',
+      scenario: data.scenario ?? '',
+      greetings: [data.first_mes, ...(data.alternate_greetings ?? [])].filter(Boolean),
+      systemPrompt: data.system_prompt ?? '',
+      extensions: {
+        ...(data.extensions ?? {}),
+        airi: data.extensions?.airi ?? {},
+      },
+    } as unknown as AiriCard
+  }
+
+  it('expands the shared fixture into tagged cases and matches buildPersonaPrompt', () => {
+    const raw = readFileSync(fixturePath(), 'utf8')
+    const fixture = JSON.parse(raw) as PersonaFixture
+    const protectedValues = new Set(fixture.meta.protectedLiterals)
+    const generated: Array<{
+      label: string
+      input: AiriCard
+      gates: PersonaPromptGates
+      expected: AiriPersonaPrompt | undefined
+      isNull: boolean
+    }> = []
+
+    for (const testCase of fixture.cases) {
+      for (const tag of fixture.meta.tags) {
+        const input = tagLeaves(testCase.input, tag, protectedValues) as Record<string, unknown>
+        const expected = tagLeaves(testCase.expected, tag, protectedValues)
+        generated.push({
+          label: `${testCase.id}/${tag}`,
+          input: toBuildInput({ ...testCase, input }),
+          gates: testCase.gates,
+          expected: expected as AiriPersonaPrompt | undefined,
+          isNull: testCase.expected === null,
+        })
+      }
+    }
+
+    expect(generated.length).toBeGreaterThanOrEqual(500)
+    expect(new Set(generated.map(item => JSON.stringify(item.input))).size).toBeGreaterThanOrEqual(600)
+    for (const { label, input, gates, expected, isNull } of generated) {
+      const persona = buildPersonaPrompt(input, gates)
+      if (isNull)
+        expect(persona, label).toBeUndefined()
+      else
+        expect(persona, label).toEqual(expected)
+    }
   })
 })

@@ -1,0 +1,721 @@
+{
+  "meta": {
+    "id": "wave52-l1-shared-persona-prompt",
+    "date": "2026-11-29",
+    "description": "Frozen PersonaPrompt oracle cases shared by the TS buildPersonaPrompt leg and the Flutter personaFromCardDocument leg. Tags are appended to string leaves only; keys and listed literals are preserved.",
+    "tags": [
+      "w52-00",
+      "w52-01",
+      "w52-02",
+      "w52-03",
+      "w52-04",
+      "w52-05",
+      "w52-06",
+      "w52-07",
+      "w52-08",
+      "w52-09",
+      "w52-10",
+      "w52-11",
+      "w52-12",
+      "w52-13",
+      "w52-14",
+      "w52-15",
+      "w52-16",
+      "w52-17",
+      "w52-18",
+      "w52-19",
+      "w52-20",
+      "w52-21",
+      "w52-22",
+      "w52-23",
+      "w52-24",
+      "w52-25",
+      "w52-26",
+      "w52-27",
+      "w52-28",
+      "w52-29",
+      "w52-30",
+      "w52-31",
+      "w52-32",
+      "w52-33",
+      "w52-34",
+      "w52-35",
+      "w52-36",
+      "w52-37",
+      "w52-38",
+      "w52-39",
+      "w52-40",
+      "w52-41",
+      "w52-42",
+      "w52-43",
+      "w52-44",
+      "w52-45",
+      "w52-46",
+      "w52-47",
+      "w52-48",
+      "w52-49",
+      "w52-50",
+      "w52-51",
+      "w52-52",
+      "w52-53",
+      "w52-54",
+      "w52-55",
+      "w52-56",
+      "w52-57",
+      "w52-58",
+      "w52-59"
+    ],
+    "protectedLiterals": [
+      "image_journal",
+      "text_journal",
+      "bash",
+      "none",
+      "comfyui"
+    ],
+    "gates": {
+      "artistryConfigured": false
+    },
+    "expectedSource": "buildPersonaPrompt at packages/stage-ui/src/stores/modules/airi-card.ts:1890-1961",
+    "sharedSubspaceNote": "Intentional TS-only exclusions: hasArtistryProvider=false, artistry.provider='none', artistryConfigured=true, datingSim gates, pure-empty card documents ({}), and DEFAULT_* fallbacks. These are outside the shared agreement subspace because Flutter/personaFromCardDocument has no provider configuration, no dating-sim gate, and no wire-side DEFAULT_* injection; they remain covered TS-side by airi-card.test.ts:115-149. This fixture therefore keeps artistry.provider='comfyui', an explicit system prompt, non-empty greetings, and an explicit generation.known.allowedTools list on every seed."
+  },
+  "cases": [
+    {
+      "id": "ccv3-first-mes",
+      "shape": "ccv3",
+      "input": {
+        "data": {
+          "name": "ccv3 name",
+          "nickname": "ccv3 nick",
+          "character_version": 3,
+          "description": "ccv3 desc",
+          "creator": "wave52",
+          "creator_notes": "ccv3 notes",
+          "personality": "ccv3 pers",
+          "scenario": "ccv3 scenario",
+          "first_mes": "ccv3 first",
+          "alternate_greetings": [
+            "ccv3 alt"
+          ],
+          "system_prompt": "ccv3 sys",
+          "post_history_instructions": "ccv3 post",
+          "tags": [
+            "ccv3-tag"
+          ],
+          "extensions": {
+            "airi": {
+              "acting": {
+                "modelExpressionPrompt": "act model",
+                "speechExpressionPrompt": "act speech",
+                "speechMannerismPrompt": "act mannerism",
+                "stickerDirectivesPrompt": "act sticker"
+              },
+              "artistry": {
+                "provider": "comfyui",
+                "widgetInstruction": "art widget"
+              },
+              "textJournal": {
+                "widgetInstruction": "text widget"
+              },
+              "sandbox": {
+                "widgetInstruction": "sandbox widget"
+              },
+              "generation": {
+                "known": {
+                  "allowedTools": [
+                    "image_journal",
+                    "text_journal",
+                    "bash"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "ccv3 sys",
+        "nickname": "ccv3 nick",
+        "description": "ccv3 desc",
+        "personality": "ccv3 pers",
+        "scenario": "ccv3 scenario",
+        "greetings": [
+          "ccv3 first",
+          "ccv3 alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "artistryInstruction": "art widget",
+        "textJournalInstruction": "text widget",
+        "sandboxInstruction": "sandbox widget"
+      }
+    },
+    {
+      "id": "ccv3-zero-prompt",
+      "shape": "ccv3",
+      "input": {
+        "data": {
+          "name": "ccv3 name",
+          "nickname": "ccv3 nick",
+          "character_version": 3,
+          "description": "ccv3 desc",
+          "creator": "wave52",
+          "creator_notes": "ccv3 notes",
+          "personality": "ccv3 pers",
+          "scenario": "ccv3 scenario",
+          "first_mes": "ccv3 first",
+          "alternate_greetings": [
+            "ccv3 alt"
+          ],
+          "system_prompt": "ccv3 sys",
+          "post_history_instructions": "ccv3 post",
+          "tags": [
+            "ccv3-tag"
+          ],
+          "extensions": {
+            "airi": {
+              "acting": {
+                "modelExpressionPrompt": "act model",
+                "speechExpressionPrompt": "act speech",
+                "speechMannerismPrompt": "act mannerism",
+                "stickerDirectivesPrompt": "act sticker"
+              },
+              "artistry": {
+                "provider": "comfyui",
+                "widgetInstruction": "art widget"
+              },
+              "textJournal": {
+                "widgetInstruction": "text widget"
+              },
+              "sandbox": {
+                "widgetInstruction": "sandbox widget"
+              },
+              "generation": {
+                "known": {
+                  "allowedTools": [
+                    "image_journal",
+                    "text_journal",
+                    "bash"
+                  ]
+                }
+              },
+              "rwkv": {
+                "zeroPromptVerified": true
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": null
+    },
+    {
+      "id": "bare-full",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "image_journal",
+                  "text_journal",
+                  "bash"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "artistryInstruction": "art widget",
+        "textJournalInstruction": "text widget",
+        "sandboxInstruction": "sandbox widget"
+      }
+    },
+    {
+      "id": "bare-zero-prompt",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "image_journal",
+                  "text_journal",
+                  "bash"
+                ]
+              }
+            },
+            "rwkv": {
+              "zeroPromptVerified": true
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": null
+    },
+    {
+      "id": "empty-collections",
+      "shape": "bare",
+      "input": {
+        "name": "empty",
+        "version": "1.0.0",
+        "systemPrompt": "empty sys",
+        "greetings": [
+          "only greeting"
+        ],
+        "tags": [],
+        "extensions": {
+          "airi": {
+            "generation": {
+              "known": {
+                "allowedTools": []
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "empty sys",
+        "greetings": [
+          "only greeting"
+        ]
+      }
+    },
+    {
+      "id": "gating-image-only",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "image_journal"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "artistryInstruction": "art widget"
+      }
+    },
+    {
+      "id": "gating-text-only",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "text_journal"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "textJournalInstruction": "text widget"
+      }
+    },
+    {
+      "id": "gating-bash-only",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "bash"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "sandboxInstruction": "sandbox widget"
+      }
+    },
+    {
+      "id": "gating-all",
+      "shape": "bare",
+      "input": {
+        "name": "gating-all name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": [
+                  "image_journal",
+                  "text_journal",
+                  "bash"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ],
+        "artistryInstruction": "art widget",
+        "textJournalInstruction": "text widget",
+        "sandboxInstruction": "sandbox widget"
+      }
+    },
+    {
+      "id": "gating-empty-list",
+      "shape": "bare",
+      "input": {
+        "name": "bare name",
+        "nickname": "bare nick",
+        "version": "1.0.0",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "systemPrompt": "bare sys",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "tags": [
+          "bare-tag"
+        ],
+        "extensions": {
+          "airi": {
+            "acting": {
+              "modelExpressionPrompt": "act model",
+              "speechExpressionPrompt": "act speech",
+              "speechMannerismPrompt": "act mannerism",
+              "stickerDirectivesPrompt": "act sticker"
+            },
+            "artistry": {
+              "provider": "comfyui",
+              "widgetInstruction": "art widget"
+            },
+            "textJournal": {
+              "widgetInstruction": "text widget"
+            },
+            "sandbox": {
+              "widgetInstruction": "sandbox widget"
+            },
+            "generation": {
+              "known": {
+                "allowedTools": []
+              }
+            }
+          }
+        }
+      },
+      "gates": {
+        "artistryConfigured": false
+      },
+      "expected": {
+        "systemPrompt": "bare sys",
+        "nickname": "bare nick",
+        "description": "bare desc",
+        "personality": "bare pers",
+        "scenario": "bare scenario",
+        "greetings": [
+          "bare first",
+          "bare alt"
+        ],
+        "actingDirectives": [
+          "act model",
+          "act speech",
+          "act mannerism",
+          "act sticker"
+        ]
+      }
+    }
+  ]
+}
