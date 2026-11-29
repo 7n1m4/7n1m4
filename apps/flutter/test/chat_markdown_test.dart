@@ -15,19 +15,47 @@ import 'package:anima_control/features/chat/chat_screen.dart';
 
 import 'support/fakes.dart';
 
+/// Binds the chat.send ack to a fixed turn id so streamed frames carrying that
+/// message_id are attributed to an owning send instead of being dropped.
+class _AckChatClient extends FakeChatClient {
+  _AckChatClient() {
+    onCall = (action, payload) {
+      switch (action) {
+        case 'chat.send':
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-md'},
+          );
+        default:
+          return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      }
+    };
+  }
+}
+
 Future<void> _pumpChat(WidgetTester tester, FakeChatClient client) async {
   addTearDown(client.dispose);
+  client.emitStatus(DaemonConnectionState.connected);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(body: ChatScreen(client: client)),
     ),
   );
   await tester.pump();
+  // Bind a neutral turn via chat.send before any delta arrives. Its user
+  // bubble is excluded from the assistant assertions below.
+  await tester.enterText(find.byType(TextField), 'hello');
+  await tester.tap(find.byIcon(Icons.send));
+  await tester.pumpAndSettle();
 }
 
 /// Returns the Markdown-rendered `Text` widgets inside the assistant bubble.
 Iterable<Text> _bubbleTexts(WidgetTester tester) => tester.widgetList<Text>(
-  find.descendant(of: find.byType(MarkdownBody), matching: find.byType(Text)),
+  find.descendant(
+    of: find.byType(MarkdownBody).at(1),
+    matching: find.byType(Text),
+  ),
 );
 
 bool _hasBoldSpan(InlineSpan span, String needle) {
@@ -140,9 +168,10 @@ String? _tagContaining(String markdown, String needle) {
   return found;
 }
 
-/// The displayed markdown source of the single bubble under test.
+/// The displayed markdown source of the bubble under test: the assistant body
+/// after a bound send, or the single user-history body in replay-only tests.
 String _bubbleSource(WidgetTester tester) =>
-    tester.widget<MarkdownBody>(find.byType(MarkdownBody)).data!;
+    tester.widget<MarkdownBody>(find.byType(MarkdownBody).last).data!;
 
 /// Captures `Clipboard.setData` payloads without a platform clipboard.
 List<String> _mockClipboard() {
@@ -165,12 +194,12 @@ void main() {
   testWidgets('**bold** renders as bold text with no literal markers', (
     tester,
   ) async {
-    final client = FakeChatClient();
+    final client = _AckChatClient();
     await _pumpChat(tester, client);
 
-    client.emitEvent(tokenDelta(delta: '**bold**'));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: '**bold**'));
     await tester.pump();
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
     await tester.pumpAndSettle();
 
     final texts = _bubbleTexts(tester);
@@ -190,7 +219,7 @@ void main() {
   testWidgets('marker + markdown stream hides the marker and keeps GenUI', (
     tester,
   ) async {
-    final client = FakeChatClient();
+    final client = _AckChatClient();
     await _pumpChat(tester, client);
 
     const catalogId =
@@ -210,12 +239,13 @@ void main() {
     for (var i = 0; i < stream.length; i += 37) {
       client.emitEvent(
         tokenDelta(
+          messageId: 'm-md',
           delta: stream.substring(i, (i + 37).clamp(0, stream.length)),
         ),
       );
       await tester.pump();
     }
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
     await _settleParse(tester);
 
     // The unstripped stream still fed GenUI, so the surface renders.
@@ -243,18 +273,24 @@ void main() {
   testWidgets('stray fence with trailing text keeps that text visible', (
     tester,
   ) async {
-    final client = FakeChatClient();
+    final client = _AckChatClient();
     await _pumpChat(tester, client);
 
-    client.emitEvent(tokenDelta(delta: 'before\n'));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: 'before\n'));
     await tester.pump();
     // A line-start fence with no closing fence must not swallow the prose
     // that follows it (the default GitHub extension set would).
-    client.emitEvent(tokenDelta(delta: '```json\n{"version":"v0.9",'));
+    client.emitEvent(
+      tokenDelta(messageId: 'm-md', delta: '```json\n{"version":"v0.9",'),
+    );
     await tester.pump();
-    client.emitEvent(tokenDelta(delta: '"createSurface": nope}'));
+    client.emitEvent(
+      tokenDelta(messageId: 'm-md', delta: '"createSurface": nope}'),
+    );
     await tester.pump();
-    client.emitEvent(tokenDelta(delta: '\nafter', isFinal: true));
+    client.emitEvent(
+      tokenDelta(messageId: 'm-md', delta: '\nafter', isFinal: true),
+    );
     await _settleParse(tester);
 
     expect(tester.takeException(), isNull);
@@ -271,7 +307,7 @@ void main() {
   testWidgets(
     'balanced fence shows code without literal markers and keeps trailing prose',
     (tester) async {
-      final client = FakeChatClient();
+      final client = _AckChatClient();
       await _pumpChat(tester, client);
 
       // Tilde fences are not consumed by GenUI's A2UI extraction, so the
@@ -286,12 +322,13 @@ void main() {
       for (var i = 0; i < stream.length; i += 41) {
         client.emitEvent(
           tokenDelta(
+            messageId: 'm-md',
             delta: stream.substring(i, (i + 41).clamp(0, stream.length)),
           ),
         );
         await tester.pump();
       }
-      client.emitEvent(tokenDelta(delta: '', isFinal: true));
+      client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
       await _settleParse(tester);
 
       expect(tester.takeException(), isNull);
@@ -321,19 +358,20 @@ void main() {
   testWidgets(
     'unterminated backtick fence keeps prose across a streaming replay',
     (tester) async {
-      final client = FakeChatClient();
+      final client = _AckChatClient();
       await _pumpChat(tester, client);
 
       const stream = 'before\n```json\n{"a":1}\nafter';
       for (var i = 0; i < stream.length; i += 7) {
         client.emitEvent(
           tokenDelta(
+            messageId: 'm-md',
             delta: stream.substring(i, (i + 7).clamp(0, stream.length)),
           ),
         );
         await tester.pump();
       }
-      client.emitEvent(tokenDelta(delta: '', isFinal: true));
+      client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
       await _settleParse(tester);
 
       expect(tester.takeException(), isNull);
@@ -416,17 +454,17 @@ void main() {
   testWidgets('Copy writes source text without injected fence lines', (
     tester,
   ) async {
-    final client = FakeChatClient();
+    final client = _AckChatClient();
     await _pumpChat(tester, client);
     final clipboard = _mockClipboard();
 
     const raw = 'Hello<|ACT|>, world\n```python\nprint(1)\ncopied trail';
-    client.emitEvent(tokenDelta(delta: raw));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: raw));
     await tester.pump();
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
     await tester.pumpAndSettle();
 
-    final button = find.byKey(const Key('chat-copy-0'));
+    final button = find.byKey(const Key('chat-copy-1'));
     expect(button, findsOneWidget);
     tester.widget<IconButton>(button).onPressed!();
     await tester.pumpAndSettle();
@@ -441,7 +479,7 @@ void main() {
   testWidgets('one-space fence closer still pairs with its opener', (
     tester,
   ) async {
-    final client = FakeChatClient();
+    final client = _AckChatClient();
     await _pumpChat(tester, client);
 
     // Markdown allows a closer indented 0-3 spaces regardless of the opener's
@@ -449,11 +487,14 @@ void main() {
     const stream = '```dart\n  let x = 1;\n ```\nafter';
     for (var i = 0; i < stream.length; i += 5) {
       client.emitEvent(
-        tokenDelta(delta: stream.substring(i, (i + 5).clamp(0, stream.length))),
+        tokenDelta(
+          messageId: 'm-md',
+          delta: stream.substring(i, (i + 5).clamp(0, stream.length)),
+        ),
       );
       await tester.pump();
     }
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
     await _settleParse(tester);
 
     expect(tester.takeException(), isNull);
