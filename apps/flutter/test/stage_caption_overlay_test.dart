@@ -767,6 +767,68 @@ void main() {
       },
     );
 
+    // Each reason gets a fresh client/render and its own partial turn, so a
+    // regression in one arm cannot hide behind a terminal frame from the other.
+    Future<void> checkNonFinalTerminal(
+      WidgetTester tester,
+      String reason,
+    ) async {
+      final client = FakeChatClient();
+      final render = StageRenderState();
+      addTearDown(render.dispose);
+      addTearDown(client.dispose);
+
+      // No boundSessionId: the binding self-learns s1 from the event lane.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StageScreen(client: client, render: render),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm1', delta: 'Partial.'),
+      );
+      await tester.pump();
+      expect(render.caption.segments.single.text, 'Partial.');
+
+      // The gateway marks cancelled/error frames terminal even when `final`
+      // is false (chat_terminal_frame.dart): this one frame must drop the
+      // partial turn on its own, with no prior terminal to clear the buffer.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm1',
+          delta: '',
+          isFinal: false,
+          reason: reason,
+        ),
+      );
+      await tester.pump();
+      expect(render.caption.segments, isEmpty, reason: reason);
+
+      // The same frame must release the learned session: a fresh s2 turn is
+      // then accepted without needing a second terminal frame to release it.
+      // A new message id also starts a clean buffer, as a real turn does.
+      client.emitEvent(
+        tokenDelta(sessionId: 's2', messageId: 'm2', delta: 'now mine'),
+      );
+      await tester.pump();
+      expect(render.caption.segments.single.text, 'now mine');
+    }
+
+    testWidgets(
+      'non-final cancelled terminal clears captions and releases the learned session',
+      (tester) => checkNonFinalTerminal(tester, 'cancelled'),
+    );
+
+    testWidgets(
+      'non-final error terminal clears captions and releases the learned session',
+      (tester) => checkNonFinalTerminal(tester, 'error'),
+    );
+
     test('setBoundSessionId retargets in place, dropping the learned session and captions', () async {
       final client = FakeChatClient();
       final actions = <String>[];
