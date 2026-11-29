@@ -62,6 +62,7 @@ class ChatScreenState extends State<ChatScreen> {
   String? _metadataError;
   bool _metadataReadBusy = false;
   bool _metadataWriteBusy = false;
+  int _metadataWriteGeneration = 0;
   bool get _metadataBusy => _metadataReadBusy || _metadataWriteBusy;
   final AiriGenUiSession _genUi = AiriGenUiSession();
   late final ChatComposerController _composer;
@@ -912,35 +913,40 @@ class ChatScreenState extends State<ChatScreen> {
     if (id == null || id.isEmpty) {
       return;
     }
+    final generation = ++_metadataWriteGeneration;
     if (mounted) {
       setState(() {
         _metadataWriteBusy = true;
         _metadataError = null;
       });
     }
+
+    // A superseded write must not clear the busy flag or publish: the newest
+    // write owns both until its own terminal. A card switch also invalidates
+    // the write's view state even when no newer write was issued.
+    void settle(int gen, String cardId, void Function() publish) {
+      if (!mounted || gen != _metadataWriteGeneration) return;
+      setState(() {
+        if (cardId == _selectedCardId) publish();
+        _metadataWriteBusy = false;
+      });
+    }
+
     try {
       final data = await widget.client.cardsMetadataSet(
         id,
         liked: liked,
         bookmarked: bookmarked,
       );
-      if (!mounted) return;
-      setState(() {
-        _cardMetadata = data;
-        _metadataWriteBusy = false;
-      });
+      settle(generation, id, () => _cardMetadata = data);
     } on DaemonClientException catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _metadataError = e.message;
-        _metadataWriteBusy = false;
-      });
+      settle(generation, id, () => _metadataError = e.message);
     } on Object catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _metadataError = 'Could not update card metadata: $e';
-        _metadataWriteBusy = false;
-      });
+      settle(
+        generation,
+        id,
+        () => _metadataError = 'Could not update card metadata: $e',
+      );
     }
   }
 
