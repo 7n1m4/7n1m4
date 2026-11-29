@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+import { extractTrailingJson } from './lib/trailing-json.mjs'
+
 export const SCHEMA = 'wave-receipt/v1'
 
 const LEVELS = new Set(['L1', 'L2', 'L3', 'L4'])
@@ -117,50 +119,6 @@ export function validateReceipt(obj) {
   return { ok: errors.length === 0, errors }
 }
 
-function objectsEndingAt(text) {
-  const found = []
-  let start = text.lastIndexOf('{')
-  while (start >= 0) {
-    try {
-      const value = JSON.parse(text.slice(start))
-      if (isPlainObject(value))
-        found.push({ start, value })
-    }
-    catch {
-      // This brace does not start a JSON object ending at EOF.
-    }
-
-    const next = text.lastIndexOf('{', start - 1)
-    start = next < start ? next : -1
-  }
-  return found
-}
-
-function trailingJsonObject(text) {
-  const body = text.replace(/\s+$/, '')
-  if (body.split(/\r?\n/).some(line => /^\s*(```|~~~)/.test(line)))
-    throw new Error('fenced JSON is not accepted; emit the receipt object outside code fences')
-
-  const ending = objectsEndingAt(body)
-  if (ending.length === 0)
-    throw new Error('no trailing JSON object at EOF; expected a receipt object')
-
-  const { start, value } = ending[0]
-  const prefix = body.slice(0, start).replace(/\s+$/, '')
-  if (prefix.endsWith('}') && objectsEndingAt(prefix).length > 0)
-    throw new Error('multiple trailing JSON objects at EOF; expected exactly one')
-  return value
-}
-
-function parseReceipt(text) {
-  try {
-    return JSON.parse(text.trim())
-  }
-  catch {
-    return trailingJsonObject(text)
-  }
-}
-
 function main() {
   const [path] = process.argv.slice(2)
   if (!path) {
@@ -179,7 +137,10 @@ function main() {
 
   let value
   try {
-    value = parseReceipt(text)
+    value = extractTrailingJson(text, {
+      isCandidate: isPlainObject,
+      subject: 'receipt object',
+    })
   }
   catch (error) {
     console.error(`INVALID: ${error.message}`)

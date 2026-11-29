@@ -58,6 +58,7 @@
     "test:state:packet": "node scripts/tests/audit-packet.mjs",
     "test:state:parity": "node --test scripts/tests/verify-parity.test.mjs",
     "test:nano-staged-scope": "node scripts/tests/check-precommit-hook-chain.mjs --config package.json && node --test scripts/tests/check-precommit-hook-chain.test.mjs && node --test scripts/tests/test-ci-guard-wiring.mjs",
+    "test:wave-validators": "node --test scripts/tests/validate-lane-handoff.test.mjs scripts/tests/validate-receipt.test.mjs",
     "test:write-shrink-guard": "node --test scripts/tests/test-write-shrink-guard.mjs",
     "test:ci-repo-selection": "node --test scripts/tests/test-ci-repo-selection.mjs",
     "test:boundary-graph-wiring": "node --test scripts/tests/flutter_boundary_graph.test.mjs",

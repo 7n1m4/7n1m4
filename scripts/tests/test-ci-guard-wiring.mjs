@@ -14,6 +14,10 @@ const INVOKE_GUARD_TESTS = [
   /node\s+--test\s+\S*check-precommit-hook-chain\.test\.mjs/,
   /node\s+--test\s+\S*test-ci-guard-wiring\.mjs/,
 ]
+const INVOKE_WAVE_VALIDATOR_TESTS = [
+  /node\s+--test\s+[^\n|&]*validate-lane-handoff\.test\.mjs/,
+  /node\s+--test\s+[^\n|&]*validate-receipt\.test\.mjs/,
+]
 
 // Slice the `unit-test` job only, from its header to the next top-level job
 // header, so a step placed in a different job cannot satisfy the assertion.
@@ -80,4 +84,19 @@ test('every tested-checker script also executes both guard test files', () => {
     tested.every(({ command }) => INVOKE_GUARD_TESTS.every(pattern => pattern.test(command))),
     `every tested-checker script must execute node --test for both guard test files; resolved commands: ${describe(tested)}`,
   )
+})
+
+test('a resolved CI unit-test script executes both wave validator test suites', () => {
+  const commands = unitTestScriptCommands(ciYaml, pkg.scripts)
+  const both = commands.filter(({ command }) => INVOKE_WAVE_VALIDATOR_TESTS.every(pattern => pattern.test(command)))
+  assert.ok(
+    both.length > 0,
+    `no resolved CI script executes both wave validator test suites; resolved commands: ${describe(commands)}`,
+  )
+  for (const pattern of INVOKE_WAVE_VALIDATOR_TESTS) {
+    assert.ok(
+      commands.some(({ command }) => pattern.test(command)),
+      `wave validator test suite ${pattern.source} must be executed by a resolved CI script; resolved commands: ${describe(commands)}`,
+    )
+  }
 })
