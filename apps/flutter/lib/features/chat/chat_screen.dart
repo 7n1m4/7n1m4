@@ -15,6 +15,7 @@ import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import 'chat_fence_balancer.dart';
 import 'chat_message_display.dart';
+import 'chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
 import '../sessions/sessions_screen.dart';
 
@@ -239,11 +240,10 @@ class ChatScreenState extends State<ChatScreen> {
     }
     final mid = data['message_id'] as String? ?? '';
     final delta = data['delta'] as String? ?? '';
-    final isFinal = data['final'] == true;
     final reason = data['reason'];
     // The publisher treats cancelled/error as terminal even on a non-final
     // frame (events.rs:376-378), so the composer must unlock there too.
-    final terminal = isFinal || reason == 'cancelled' || reason == 'error';
+    final terminal = isTerminalTokenFrame(data);
     // A missing reason means `complete` on older daemons. Cancelled/error
     // turns must not be displayed, parsed or spoken (mirrors main.dart).
     final failedTurn = terminal && reason != null && reason != 'complete';
@@ -353,8 +353,7 @@ class ChatScreenState extends State<ChatScreen> {
     final mid = data['message_id'] as String? ?? '';
     final delta = data['delta'] as String? ?? '';
     final reason = data['reason'];
-    final terminal =
-        data['final'] == true || reason == 'cancelled' || reason == 'error';
+    final terminal = isTerminalTokenFrame(data);
     final failedTurn = terminal && reason != null && reason != 'complete';
     if (!_composer.isActiveTurn(mid)) return;
     _applyTokenFrame(

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import '../../daemon_client/daemon_client.dart';
+import 'chat_terminal_frame.dart';
 import 'composer_draft_store.dart';
 
 /// Map-valued JSON object, or null when the field has another shape.
@@ -248,17 +249,17 @@ class ChatComposerController extends ChangeNotifier {
   static const int _maxEarlyFrames = 64;
   final List<Map<String, dynamic>> _earlyFrames = <Map<String, dynamic>>[];
 
-  /// One retained terminal that beat its ack. Unlike deltas it is not capped:
-  /// a final arriving as frame #65 must still release Stop. Last terminal wins
-  /// so a cancelled-then-complete pair finalizes once.
-  Map<String, dynamic>? _earlyTerminal;
+  /// Terminals that beat their ack, keyed by message id. Unlike deltas these
+  /// survive the delta cap: a final arriving as frame #65 must still release
+  /// Stop. Keying by mid keeps a late terminal from a cancelled older turn from
+  /// evicting the newer turn's terminal; same-mid repeats stay last-wins so a
+  /// cancelled-then-complete pair finalizes once.
+  static const int _maxEarlyTerminals = 8;
+  final Map<String, Map<String, dynamic>> _earlyTerminals =
+      <String, Map<String, dynamic>>{};
 
-  // NOTICE: mirrored from chat_screen._applyBufferedFrame (:354-356). That file
-  // is owned by another lane, so keep this predicate in sync by hand.
   static bool _isTerminalFrame(Map<String, dynamic> data) =>
-      data['final'] == true ||
-      data['reason'] == 'cancelled' ||
-      data['reason'] == 'error';
+      isTerminalTokenFrame(data);
 
   /// Screen sink for buffered frames, invoked in order once a turn binds.
   void Function(Map<String, dynamic> frame)? onEarlyFrame;
@@ -355,8 +356,10 @@ class ChatComposerController extends ChangeNotifier {
   bool isActiveTurn(String id) =>
       !_disposed && _sending && id.isNotEmpty && _activeTurnId == id;
 
-  /// Buffer a delta that arrived before the owning ack. Returns true when the
-  /// frame was queued and must not be processed further by the caller.
+  /// Buffer a pre-ack frame: terminals are keyed by mid (bounded, with the
+  /// oldest distinct mid evicted at cap), deltas keep their own global cap.
+  /// Returns true when the frame was consumed and must not be processed
+  /// further by the caller.
   bool bufferEarlyFrame(String mid, Map<String, dynamic> data) {
     if (_disposed || !_sending || mid.isEmpty || _activeTurnId != null) {
       return false;
@@ -368,23 +371,36 @@ class ChatComposerController extends ChangeNotifier {
     // A terminal is retained even at the delta cap: dropping it would leave
     // Stop latched forever because no later frame can finalize the turn.
     if (_isTerminalFrame(data)) {
-      _earlyTerminal = frame;
+      // Same-mid repeats are last-wins. A newcomer at the cap evicts the
+      // oldest distinct mid: dropping the newcomer could strand the turn that
+      // actually owns the Stop lock.
+      if (!_earlyTerminals.containsKey(mid) &&
+          _earlyTerminals.length >= _maxEarlyTerminals) {
+        _earlyTerminals.remove(_earlyTerminals.keys.first);
+      }
+      _earlyTerminals[mid] = frame;
       return true;
     }
-    if (_earlyFrames.length >= _maxEarlyFrames) return false;
+    if (_earlyFrames.length >= _maxEarlyFrames) {
+      // Keep the global cap, but let the arriving turn in: evict the oldest
+      // frame from a different mid so stale deltas cannot crowd its text out.
+      final victim = _earlyFrames.indexWhere((queued) => queued['mid'] != mid);
+      if (victim < 0) return false;
+      _earlyFrames.removeAt(victim);
+    }
     _earlyFrames.add(frame);
     return true;
   }
 
   void _clearEarlyFrames() {
     _earlyFrames.clear();
-    _earlyTerminal = null;
+    _earlyTerminals.clear();
   }
 
   void _flushEarlyFrames(String boundId) {
     final sink = onEarlyFrame;
     final pending = List<Map<String, dynamic>>.from(_earlyFrames);
-    final terminal = _earlyTerminal;
+    final terminals = Map<String, Map<String, dynamic>>.from(_earlyTerminals);
     _clearEarlyFrames();
     if (sink == null) return;
     for (final frame in pending) {
@@ -394,9 +410,10 @@ class ChatComposerController extends ChangeNotifier {
         sink(frame['data'] as Map<String, dynamic>);
       }
     }
-    // Replay the terminal last (finalize after text), still mid-filtered so a
+    // Replay the owning terminal last (finalize after text), keyed by mid so a
     // stale terminal cannot release a newer turn's Stop lock.
-    if (terminal != null && !_disposed && terminal['mid'] == boundId) {
+    final terminal = terminals[boundId];
+    if (terminal != null && !_disposed) {
       sink(terminal['data'] as Map<String, dynamic>);
     }
   }
