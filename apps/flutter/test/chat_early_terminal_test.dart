@@ -624,6 +624,215 @@ void main() {
     },
   );
 
+  test('cap eviction frees a seq-only victim stamp, not its still-buffered sibling', () async {
+    final client = _EarlyTerminalClient();
+    addTearDown(client.dispose);
+    client.emitStatus(DaemonConnectionState.connected);
+    final ack = Completer<RpcReply>();
+    client.heldSends.add(ack);
+    final replayed = <Map<String, dynamic>>[];
+    final composer = ChatComposerController(client: client, sessionId: 's1');
+    addTearDown(composer.dispose);
+    composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+    composer.input.text = 'B';
+    final sending = composer.handleSend();
+    for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.sentPayloads, hasLength(1));
+
+    // A carries `seq` only. Its stamp key is "$seq/null": freeing that key
+    // at the cap must not require a non-null `index`.
+    for (var i = 1; i <= 64; i++) {
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a$i', seq: i).data,
+        ),
+        isTrue,
+      );
+    }
+    // A newcomer with a DISTINCT seq evicts A's seq=1 frame at the cap. The
+    // arriving key "99/null" differs from the evicted key "1/null", so a
+    // mutant freeing the arriving key cannot pass this test.
+    expect(
+      composer.bufferEarlyFrame('B', sequencedToken(delta: 'b1', seq: 99).data),
+      isTrue,
+    );
+    // The evicted seq-only key is free: a reconnect re-publish is accepted.
+    expect(
+      composer.bufferEarlyFrame(
+        'A',
+        sequencedToken(delta: 'a1-replay', seq: 1).data,
+      ),
+      isTrue,
+    );
+    // A seq=2 is still buffered: its key must stay deduped.
+    expect(
+      composer.bufferEarlyFrame(
+        'A',
+        sequencedToken(delta: 'a2-dup', seq: 2).data,
+      ),
+      isFalse,
+    );
+
+    ack.complete(_ack('A'));
+    await sending;
+    expect(replayed.map((frame) => frame['delta'] as String).toList(), <String>[
+      'a1-replay',
+      for (var i = 2; i <= 64; i++) 'a$i',
+    ], reason: 'evicted seq-only stamp blocked the reconnect re-publish');
+  });
+
+  test('cap eviction frees an index-only victim stamp, not its still-buffered sibling', () async {
+    final client = _EarlyTerminalClient();
+    addTearDown(client.dispose);
+    client.emitStatus(DaemonConnectionState.connected);
+    final ack = Completer<RpcReply>();
+    client.heldSends.add(ack);
+    final replayed = <Map<String, dynamic>>[];
+    final composer = ChatComposerController(client: client, sessionId: 's1');
+    addTearDown(composer.dispose);
+    composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+    composer.input.text = 'B';
+    final sending = composer.handleSend();
+    for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(client.sentPayloads, hasLength(1));
+
+    // Mirror of the seq-only case: `index` only, so the stamp key is
+    // "null/$index". A non-null `seq` must not be required to free it.
+    for (var i = 1; i <= 64; i++) {
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a$i', index: i).data,
+        ),
+        isTrue,
+      );
+    }
+    // Distinct arriving index: "null/99" vs the victim's "null/1".
+    expect(
+      composer.bufferEarlyFrame(
+        'B',
+        sequencedToken(delta: 'b1', index: 99).data,
+      ),
+      isTrue,
+    );
+    // The evicted index-only key is free: a reconnect re-publish is accepted.
+    expect(
+      composer.bufferEarlyFrame(
+        'A',
+        sequencedToken(delta: 'a1-replay', index: 1).data,
+      ),
+      isTrue,
+    );
+    // A index=2 is still buffered: its key must stay deduped.
+    expect(
+      composer.bufferEarlyFrame(
+        'A',
+        sequencedToken(delta: 'a2-dup', index: 2).data,
+      ),
+      isFalse,
+    );
+
+    ack.complete(_ack('A'));
+    await sending;
+    expect(replayed.map((frame) => frame['delta'] as String).toList(), <String>[
+      'a1-replay',
+      for (var i = 2; i <= 64; i++) 'a$i',
+    ], reason: 'evicted index-only stamp blocked the reconnect re-publish');
+  });
+
+  test(
+    'cap eviction of an unstamped victim leaves unstamped duplicates ungated',
+    () async {
+      final client = _EarlyTerminalClient();
+      addTearDown(client.dispose);
+      client.emitStatus(DaemonConnectionState.connected);
+      final ack = Completer<RpcReply>();
+      client.heldSends.add(ack);
+      final replayed = <Map<String, dynamic>>[];
+      final composer = ChatComposerController(client: client, sessionId: 's1');
+      addTearDown(composer.dispose);
+      composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+      composer.input.text = 'B';
+      final sending = composer.handleSend();
+      for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(client.sentPayloads, hasLength(1));
+
+      // Frame #1 is unstamped (older daemon / shared fake) and is the victim
+      // the newcomer will evict; the other 63 A frames carry full stamps.
+      expect(
+        composer.bufferEarlyFrame('A', tokenDelta(delta: 'plain').data),
+        isTrue,
+      );
+      for (var i = 1; i <= 63; i++) {
+        expect(
+          composer.bufferEarlyFrame(
+            'A',
+            sequencedToken(delta: 'a$i', seq: i, index: i).data,
+          ),
+          isTrue,
+        );
+      }
+      // The newcomer carries a stamp distinct from the unstamped victim's
+      // (null/null vs 99/99): freeing the arriving key must not free the
+      // evicted one.
+      expect(
+        composer.bufferEarlyFrame(
+          'B',
+          sequencedToken(delta: 'b-stamped', seq: 99, index: 99).data,
+        ),
+        isTrue,
+      );
+      // Two unstamped frames from the same mid must both be accepted even at
+      // the cap. Evicting A's stamped a1 frees A's "1/1" key; a mutant that
+      // frees the arriving "null/null" key instead leaves it deduped below.
+      expect(
+        composer.bufferEarlyFrame('B', tokenDelta(delta: 'b').data),
+        isTrue,
+      );
+      expect(
+        composer.bufferEarlyFrame('B', tokenDelta(delta: 'b-dup').data),
+        isTrue,
+      );
+      // The freed a1 stamp is reusable: a reconnect re-publish is accepted,
+      // while a still-buffered stamped sibling keeps its dedup key.
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a1-replay', seq: 1, index: 1).data,
+        ),
+        isTrue,
+      );
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a3-dup', seq: 3, index: 3).data,
+        ),
+        isFalse,
+      );
+
+      ack.complete(_ack('B'));
+      await sending;
+      // Both unstamped B frames were consumed AND enqueued: a `true` return
+      // that drops either one at the cap or at flush must be visible here.
+      // Stamped A frames belong to another mid and are never replayed.
+      expect(
+        replayed.map((frame) => frame['delta'] as String).toList(),
+        <String>['b', 'b-dup'],
+        reason: 'unstamped frames were dropped after being consumed',
+      );
+    },
+  );
+
   test(
     'cap eviction frees only the victim mid key, not a same-stamp other mid',
     () async {
