@@ -257,10 +257,24 @@ void main() {
     client.emitStatus(DaemonConnectionState.connected);
     await tester.pump();
 
+    // Bind the m-2 turn with its send ack before emitting its deltas.
+    client.onCall = (action, payload) => RpcReply(
+      action: action,
+      ok: true,
+      data: <String, dynamic>{
+        'sessionId': 's1',
+        'messageId': 'm-2',
+        'accepted': true,
+      },
+    );
+    await tester.enterText(find.byType(TextField), 'second');
+    await tester.tap(find.byIcon(Icons.send));
+    await tester.pumpAndSettle();
+
     client.emitEvent(tokenDelta(messageId: 'm-2', delta: 'Hi'));
     await tester.pump();
 
-    expect(_bubbles, findsNWidgets(3));
+    expect(_bubbles, findsNWidgets(4));
     expect(find.text('Hel'), findsOneWidget);
     expect(find.text('Hi'), findsOneWidget);
   });
@@ -291,6 +305,20 @@ void main() {
       await tester.pump();
       expect(find.text('Hello'), findsOneWidget);
       expect(find.byIcon(Icons.send), findsOneWidget);
+
+      // Bind the m-2 turn with its send ack before its delta arrives.
+      client.onCall = (action, payload) => RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'sessionId': 's1',
+          'messageId': 'm-2',
+          'accepted': true,
+        },
+      );
+      await tester.enterText(find.byType(TextField), 'second');
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
 
       // A new turn starts. Replaying the old final must not close it.
       client.emitEvent(
