@@ -239,57 +239,80 @@ class ChatScreenState extends State<ChatScreen> {
       _composer.sessionId = sid;
     }
     final mid = data['message_id'] as String? ?? '';
-    final delta = data['delta'] as String? ?? '';
-    final reason = data['reason'];
     // The publisher treats cancelled/error as terminal even on a non-final
     // frame (events.rs:376-378), so the composer must unlock there too.
     final terminal = isTerminalTokenFrame(data);
-    // A missing reason means `complete` on older daemons. Cancelled/error
-    // turns must not be displayed, parsed or spoken (mirrors main.dart).
-    final failedTurn = terminal && reason != null && reason != 'complete';
-    final rawSeq = data['seq'];
-    final rawIndex = data['index'];
-    final seq = rawSeq is int ? rawSeq : null;
-    final index = rawIndex is int ? rawIndex : null;
     if (!mounted) return;
-
-    // A reconnect can replay a whole turn. Drop stale/duplicate frames so a
-    // delta never doubles visible text and a replayed final cannot close a
-    // newer turn. A turn closed by history reconciliation is finalized too: a
-    // late delta for it must not open a second bubble with partial text.
-    // Frames without seq/index (older daemons/fakes) bypass dedup.
-    if (mid.isNotEmpty && _finalizedMessageIds.contains(mid)) return;
-    final lastSeq = _lastTokenSeq[mid];
-    final lastIndex = _lastTokenIndex[mid];
-    if (seq != null && lastSeq != null && seq <= lastSeq) return;
-    // Terminal frames may carry index 0 (or the next index) after higher
-    // token indices, so the per-turn index check applies to deltas only.
-    if (!terminal && index != null && lastIndex != null && index <= lastIndex) {
-      return;
-    }
-    if (seq != null) _lastTokenSeq[mid] = seq;
-    if (index != null) _lastTokenIndex[mid] = index;
-    // Finalization happens only in _applyTokenFrame, once the frame is
-    // attributed. Marking an unattributed terminal here would let a frame that
-    // beat its ack (or a stale frame) permanently dedup the real one away.
 
     // Only the owning send's ack binds a turn id. Deltas and terminal frames
     // never bind, so a stale delta cannot pin its dead id onto a newer turn.
     // Any frame with a real id that beat the ack is buffered and replayed once
-    // the owning ack binds; empty-id frames are never buffered.
+    // the owning ack binds; empty-id frames are never buffered. Dedup runs at
+    // apply time (live or replay) so a pre-ack frame cannot advance the state
+    // that would drop its own replay.
     if (!_composer.isActiveTurn(mid)) {
       if (mid.isNotEmpty) {
         _composer.bufferEarlyFrame(mid, data);
       }
       return;
     }
+    if (!_acceptTokenFrame(mid, data, terminal)) return;
 
+    final delta = data['delta'] as String? ?? '';
+    final reason = data['reason'];
+    // A missing reason means `complete` on older daemons. Cancelled/error
+    // turns must not be displayed, parsed or spoken (mirrors main.dart).
+    final failedTurn = terminal && reason != null && reason != 'complete';
     _applyTokenFrame(
       mid: mid,
       delta: delta,
       terminal: terminal,
       failedTurn: failedTurn,
     );
+  }
+
+  /// Monotonic per-turn gate shared by the live and the buffered token sink.
+  /// Returns false when [data] is a replay/stale frame; only accepted frames
+  /// advance the dedup state. Frames without seq/index (older daemons/fakes)
+  /// bypass dedup.
+  bool _acceptTokenFrame(
+    String mid,
+    Map<String, dynamic> data,
+    bool terminal, {
+    bool replayed = false,
+  }) {
+    // A reconnect can replay a whole turn. Drop stale/duplicate frames so a
+    // delta never doubles visible text and a replayed final cannot close a
+    // newer turn. A turn closed by history reconciliation is finalized too: a
+    // late delta for it must not open a second bubble with partial text.
+    if (mid.isNotEmpty && _finalizedMessageIds.contains(mid)) return false;
+    final rawSeq = data['seq'];
+    final rawIndex = data['index'];
+    final seq = rawSeq is int ? rawSeq : null;
+    final index = rawIndex is int ? rawIndex : null;
+    final lastSeq = _lastTokenSeq[mid];
+    final lastIndex = _lastTokenIndex[mid];
+    // A buffered terminal keeps its original (possibly lower) bus seq; it is
+    // the only final for the turn and must still release Stop. A LIVE terminal
+    // stays seq-guarded so a stale final cannot close an active turn early.
+    final replayFinal = terminal && replayed;
+    if (!replayFinal && seq != null && lastSeq != null && seq <= lastSeq) {
+      return false;
+    }
+    // Terminal frames may carry index 0 (or the next index) after higher
+    // token indices, so the per-turn index check applies to deltas only.
+    if (!terminal && index != null && lastIndex != null && index <= lastIndex) {
+      return false;
+    }
+    // Never walk the monotonic state backwards for an exempted replay.
+    if (seq != null && (lastSeq == null || seq > lastSeq)) {
+      _lastTokenSeq[mid] = seq;
+    }
+    if (index != null) _lastTokenIndex[mid] = index;
+    // Finalization happens only in _applyTokenFrame, once the frame is
+    // attributed. Marking an unattributed terminal here would let a frame that
+    // beat its ack (or a stale frame) permanently dedup the real one away.
+    return true;
   }
 
   /// Apply an attributed token frame to the transcript and Stop lock.
@@ -351,11 +374,15 @@ class ChatScreenState extends State<ChatScreen> {
   void _applyBufferedFrame(Map<String, dynamic> data) {
     if (!mounted) return;
     final mid = data['message_id'] as String? ?? '';
+    final terminal = isTerminalTokenFrame(data);
+    if (!_composer.isActiveTurn(mid)) return;
+    // Replay goes through the same gate as a live frame, so a reconnect replay
+    // cannot double text or finalize an already-finalized turn twice. Its
+    // terminal is seq-exempt (it is the turn's only final).
+    if (!_acceptTokenFrame(mid, data, terminal, replayed: true)) return;
     final delta = data['delta'] as String? ?? '';
     final reason = data['reason'];
-    final terminal = isTerminalTokenFrame(data);
     final failedTurn = terminal && reason != null && reason != 'complete';
-    if (!_composer.isActiveTurn(mid)) return;
     _applyTokenFrame(
       mid: mid,
       delta: delta,

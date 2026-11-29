@@ -249,6 +249,11 @@ class ChatComposerController extends ChangeNotifier {
   static const int _maxEarlyFrames = 64;
   final List<Map<String, dynamic>> _earlyFrames = <Map<String, dynamic>>[];
 
+  /// Exact (seq,index) stamps already buffered per mid. A re-published frame
+  /// must not consume one of the bounded slots; distinct out-of-order stamps
+  /// are kept so the replay sort can still restore wire order.
+  final Map<String, Set<String>> _earlyStampKeys = <String, Set<String>>{};
+
   /// Terminals that beat their ack, keyed by message id. Unlike deltas these
   /// survive the delta cap: a final arriving as frame #65 must still release
   /// Stop. Keying by mid keeps a late terminal from a cancelled older turn from
@@ -367,6 +372,10 @@ class ChatComposerController extends ChangeNotifier {
     final frame = <String, dynamic>{
       'mid': mid,
       'data': Map<String, dynamic>.from(data),
+      // Wire stamps ride in `data`; keep them on the wrapper too so replay can
+      // order and dedup a burst without re-reading the copied payload.
+      'seq': data['seq'] is int ? data['seq'] : null,
+      'index': data['index'] is int ? data['index'] : null,
     };
     // A terminal is retained even at the delta cap: dropping it would leave
     // Stop latched forever because no later frame can finalize the turn.
@@ -381,6 +390,17 @@ class ChatComposerController extends ChangeNotifier {
       _earlyTerminals[mid] = frame;
       return true;
     }
+    // A duplicate stamp is a bus replay: refuse it before the cap check so it
+    // cannot crowd out a genuinely new token. Unstamped frames (older daemons
+    // and fakes) bypass, just as they do in the screen's apply-time gate.
+    final seq = frame['seq'] as int?;
+    final index = frame['index'] as int?;
+    final stampKey = seq == null && index == null ? null : '$seq/$index';
+    final keys = stampKey == null
+        ? null
+        : _earlyStampKeys.putIfAbsent(mid, () => <String>{});
+    if (stampKey != null && keys!.contains(stampKey)) return false;
+
     if (_earlyFrames.length >= _maxEarlyFrames) {
       // Keep the global cap, but let the arriving turn in: evict the oldest
       // frame from a different mid so stale deltas cannot crowd its text out.
@@ -388,6 +408,7 @@ class ChatComposerController extends ChangeNotifier {
       if (victim < 0) return false;
       _earlyFrames.removeAt(victim);
     }
+    if (stampKey != null) keys!.add(stampKey);
     _earlyFrames.add(frame);
     return true;
   }
@@ -395,6 +416,7 @@ class ChatComposerController extends ChangeNotifier {
   void _clearEarlyFrames() {
     _earlyFrames.clear();
     _earlyTerminals.clear();
+    _earlyStampKeys.clear();
   }
 
   void _flushEarlyFrames(String boundId) {
@@ -403,12 +425,53 @@ class ChatComposerController extends ChangeNotifier {
     final terminals = Map<String, Map<String, dynamic>>.from(_earlyTerminals);
     _clearEarlyFrames();
     if (sink == null) return;
-    for (final frame in pending) {
-      if (_disposed) return;
-      // Frames from any other (stale) turn are discarded, never replayed.
-      if (frame['mid'] == boundId) {
-        sink(frame['data'] as Map<String, dynamic>);
+
+    // A pre-ack burst can be replayed out of order and duplicated by the bus.
+    // Frames from any other (stale) turn are discarded, never replayed.
+    final bound =
+        <({int order, int? seq, int? index, Map<String, dynamic> data})>[];
+    for (var i = 0; i < pending.length; i++) {
+      final frame = pending[i];
+      if (frame['mid'] != boundId) continue;
+      bound.add((
+        order: i,
+        seq: frame['seq'] as int?,
+        index: frame['index'] as int?,
+        data: frame['data'] as Map<String, dynamic>,
+      ));
+    }
+    // Sort by wire order before deduping: filtering in arrival order would
+    // strand an early token when a later seq reaches the sink first. Total
+    // order: stamped frames sort by (seq,index) and precede unstamped frames,
+    // which keep FIFO. Comparing one null against one number by arrival is
+    // non-transitive for a mixed burst (seq 5 / null / seq 3), so nulls get an
+    // explicit rank.
+    int rank(int? value) => value == null ? 1 : 0;
+    bound.sort((a, b) {
+      final bySeqRank = rank(a.seq).compareTo(rank(b.seq));
+      if (bySeqRank != 0) return bySeqRank;
+      if (a.seq != null && a.seq != b.seq) {
+        return a.seq!.compareTo(b.seq!);
       }
+      final byIndexRank = rank(a.index).compareTo(rank(b.index));
+      if (byIndexRank != 0) return byIndexRank;
+      if (a.index != null && a.index != b.index) {
+        return a.index!.compareTo(b.index!);
+      }
+      return a.order.compareTo(b.order);
+    });
+    int? lastSeq;
+    int? lastIndex;
+    for (final frame in bound) {
+      if (_disposed) return;
+      // Same monotonic rule as the screen's live token sink.
+      final seq = frame.seq;
+      final index = frame.index;
+      if (seq != null && lastSeq != null && seq <= lastSeq) continue;
+      if (index != null && lastIndex != null && index <= lastIndex) continue;
+      if (seq != null) lastSeq = seq;
+      if (index != null) lastIndex = index;
+      sink(frame.data);
     }
     // Replay the owning terminal last (finalize after text), keyed by mid so a
     // stale terminal cannot release a newer turn's Stop lock.

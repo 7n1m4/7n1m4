@@ -74,6 +74,51 @@ RpcReply _ack(String mid) => RpcReply(
   data: <String, dynamic>{'sessionId': 's1', 'messageId': mid},
 );
 
+/// A `token.delta` carrying explicit bus stamps, which the shared fake omits.
+GatewayEventFrame sequencedToken({
+  String messageId = 'm-1',
+  required String delta,
+  int? seq,
+  int? index,
+  bool isFinal = false,
+  String? reason,
+}) {
+  final frame = tokenDelta(
+    messageId: messageId,
+    delta: delta,
+    isFinal: isFinal,
+    reason: reason,
+  );
+  if (seq != null) frame.data['seq'] = seq;
+  if (index != null) frame.data['index'] = index;
+  return frame;
+}
+
+/// Buffer [frames] before the ack binds, then return the replayed deltas.
+Future<List<String>> replayedDeltas(List<Map<String, dynamic>> frames) async {
+  final client = _EarlyTerminalClient();
+  addTearDown(client.dispose);
+  client.emitStatus(DaemonConnectionState.connected);
+  final ack = Completer<RpcReply>();
+  client.heldSends.add(ack);
+  final replayed = <Map<String, dynamic>>[];
+  final composer = ChatComposerController(client: client, sessionId: 's1');
+  addTearDown(composer.dispose);
+  composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+  composer.input.text = 'B';
+  final sending = composer.handleSend();
+  for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+  for (final data in frames) {
+    composer.bufferEarlyFrame('m-1', data);
+  }
+  ack.complete(_ack('m-1'));
+  await sending;
+  return replayed.map((frame) => frame['delta'] as String).toList();
+}
+
 Future<_EarlyTerminalClient> _pump(WidgetTester tester) async {
   final client = _EarlyTerminalClient();
   addTearDown(client.dispose);
@@ -376,6 +421,196 @@ void main() {
         reason: 'owning delta was dropped by stale frames at the global cap',
       );
       expect(find.textContaining('s0'), findsNothing);
+    },
+  );
+
+  test(
+    'buffered replay orders and dedups out-of-order pre-ack deltas',
+    () async {
+      final client = _EarlyTerminalClient();
+      addTearDown(client.dispose);
+      client.emitStatus(DaemonConnectionState.connected);
+      final ack = Completer<RpcReply>();
+      client.heldSends.add(ack);
+      final replayed = <Map<String, dynamic>>[];
+      final composer = ChatComposerController(client: client, sessionId: 's1');
+      addTearDown(composer.dispose);
+      composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+      composer.input.text = 'B';
+      final sending = composer.handleSend();
+      for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(client.sentPayloads, hasLength(1));
+      expect(composer.isComposing, isTrue);
+
+      Map<String, dynamic> stamped(String mid, String delta, int seq) {
+        final data = tokenDelta(messageId: mid, delta: delta).data;
+        // The shared fake omits the bus `seq`; inject it at the call site so
+        // support/fakes.dart stays untouched. `index` is deliberately absent:
+        // seq is the primary monotonic stamp, and this assertion must isolate
+        // it from the secondary per-turn index guard.
+        data['seq'] = seq;
+        return data;
+      }
+
+      // Arrival order is 2,1,2 (out-of-order plus a replay); the daemon's
+      // token stream is seq 1="A" then seq 2="B". The replay is refused at
+      // arrival so it cannot consume a bounded slot.
+      final first = stamped('m-1', 'B', 2);
+      final second = stamped('m-1', 'A', 1);
+      final replay = stamped('m-1', 'B', 2);
+      expect(composer.bufferEarlyFrame('m-1', first), isTrue);
+      expect(composer.bufferEarlyFrame('m-1', second), isTrue);
+      expect(composer.bufferEarlyFrame('m-1', replay), isFalse);
+
+      ack.complete(_ack('m-1'));
+      await sending;
+
+      expect(
+        replayed.map((frame) => frame['delta'] as String).toList(),
+        <String>['A', 'B'],
+        reason: 'the out-of-order pre-ack burst was not ordered and deduped',
+      );
+    },
+  );
+
+  test('buffered replay orders index-stamped out-of-order deltas', () async {
+    final replayed = await replayedDeltas([
+      sequencedToken(delta: 'B', index: 2).data,
+      sequencedToken(delta: 'A', index: 1).data,
+      sequencedToken(delta: 'B', index: 2).data,
+    ]);
+    expect(replayed, <String>['A', 'B']);
+  });
+
+  test('buffered replay dedups a duplicate-first burst', () async {
+    final replayed = await replayedDeltas([
+      sequencedToken(delta: 'B', seq: 2).data,
+      sequencedToken(delta: 'B', seq: 2).data,
+      sequencedToken(delta: 'A', seq: 1).data,
+    ]);
+    expect(replayed, <String>['A', 'B']);
+  });
+
+  test(
+    'mixed stamped and unstamped deltas replay in a deterministic total order',
+    () async {
+      final replayed = await replayedDeltas([
+        sequencedToken(delta: 't3', seq: 3).data,
+        sequencedToken(delta: 'plain').data,
+        sequencedToken(delta: 't5', seq: 5).data,
+      ]);
+      expect(replayed, <String>['t3', 't5', 'plain']);
+    },
+  );
+
+  testWidgets('duplicate-heavy pre-ack burst keeps the 65th unique token', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final ack = Completer<RpcReply>();
+    client.heldSends.add(ack);
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+    // 32 unique tokens, each re-published once: 64 frames fill the cap.
+    for (var i = 1; i <= 32; i++) {
+      for (var repeat = 0; repeat < 2; repeat++) {
+        client.emitEvent(sequencedToken(delta: 't$i', seq: i, index: i - 1));
+      }
+    }
+    // Token 33 is frame #65: duplicate replays must not crowd it out.
+    client.emitEvent(sequencedToken(delta: 't33', seq: 33, index: 32));
+    await tester.pump();
+
+    ack.complete(_ack('m-1'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('t33'),
+      findsOneWidget,
+      reason: 'duplicate replays consumed all 64 slots before token 33',
+    );
+  });
+
+  testWidgets('replayed terminal with a stale seq still releases Stop', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final ack = Completer<RpcReply>();
+    client.heldSends.add(ack);
+    await tester.enterText(find.byType(TextField), 'B');
+    await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+    await tester.pumpAndSettle();
+
+    client.emitEvent(sequencedToken(delta: 'A', seq: 10, index: 0));
+    client.emitEvent(sequencedToken(delta: 'B', seq: 11, index: 1));
+    // The turn's only final carries a lower seq than the last delta.
+    client.emitEvent(
+      sequencedToken(
+        delta: '',
+        seq: 10,
+        index: 2,
+        isFinal: true,
+        reason: 'complete',
+      ),
+    );
+    await tester.pump();
+
+    ack.complete(_ack('m-1'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('AB'), findsOneWidget);
+    expect(
+      find.widgetWithIcon(IconButton, Icons.send),
+      findsOneWidget,
+      reason: 'the replayed terminal was seq-deduped away; Stop latched',
+    );
+    expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+  });
+
+  testWidgets(
+    'a stale live terminal with a lower seq cannot finalize an active turn',
+    (tester) async {
+      final client = await _pump(tester);
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      client.emitEvent(sequencedToken(delta: 'A', seq: 10, index: 0));
+      await tester.pump();
+      client.emitEvent(
+        sequencedToken(
+          delta: '',
+          seq: 9,
+          index: 1,
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.widgetWithIcon(IconButton, Icons.stop),
+        findsOneWidget,
+        reason: 'a stale live terminal finalized the turn early',
+      );
+
+      client.emitEvent(
+        sequencedToken(
+          delta: '',
+          seq: 11,
+          index: 0,
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
     },
   );
 }
