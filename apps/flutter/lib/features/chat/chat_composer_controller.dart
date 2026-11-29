@@ -406,7 +406,20 @@ class ChatComposerController extends ChangeNotifier {
       // frame from a different mid so stale deltas cannot crowd its text out.
       final victim = _earlyFrames.indexWhere((queued) => queued['mid'] != mid);
       if (victim < 0) return false;
-      _earlyFrames.removeAt(victim);
+      final evicted = _earlyFrames.removeAt(victim);
+      // Free the evicted frame's stamp: a bus re-publish of that token (e.g.
+      // after a reconnect) must be accepted again. Only that one key goes —
+      // stamps of still-buffered frames from the same mid stay deduped.
+      final evictedMid = evicted['mid'] as String?;
+      final evictedSeq = evicted['seq'] as int?;
+      final evictedIndex = evicted['index'] as int?;
+      if (evictedMid != null && (evictedSeq != null || evictedIndex != null)) {
+        final evictedKeys = _earlyStampKeys[evictedMid];
+        if (evictedKeys != null) {
+          evictedKeys.remove('$evictedSeq/$evictedIndex');
+          if (evictedKeys.isEmpty) _earlyStampKeys.remove(evictedMid);
+        }
+      }
     }
     if (stampKey != null) keys!.add(stampKey);
     _earlyFrames.add(frame);

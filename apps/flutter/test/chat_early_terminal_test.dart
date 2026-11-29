@@ -537,6 +537,150 @@ void main() {
     );
   });
 
+  test(
+    'cap eviction frees the victim stamp so a reconnect re-publish replays',
+    () async {
+      final client = _EarlyTerminalClient();
+      addTearDown(client.dispose);
+      client.emitStatus(DaemonConnectionState.connected);
+      final ack1 = Completer<RpcReply>();
+      final ack2 = Completer<RpcReply>();
+      client.heldSends
+        ..add(ack1)
+        ..add(ack2);
+      final replayed = <Map<String, dynamic>>[];
+      final composer = ChatComposerController(client: client, sessionId: 's1');
+      addTearDown(composer.dispose);
+      composer.onEarlyFrame = (frame) => replayed.add(frame);
+
+      composer.input.text = 'B';
+      final sending1 = composer.handleSend();
+      for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(client.sentPayloads, hasLength(1));
+
+      // Fill the 64-slot delta cap with one turn's stamped deltas.
+      for (var i = 1; i <= 64; i++) {
+        expect(
+          composer.bufferEarlyFrame(
+            'A',
+            sequencedToken(delta: 'a$i', seq: i, index: i).data,
+          ),
+          isTrue,
+        );
+      }
+      // A newcomer from another mid evicts A seq1/index1 at the cap.
+      expect(
+        composer.bufferEarlyFrame(
+          'B',
+          sequencedToken(delta: 'b1', seq: 1, index: 1).data,
+        ),
+        isTrue,
+      );
+      // The evicted stamp is free again: a reconnect re-publish of A seq1
+      // must be accepted, not refused as a still-buffered duplicate.
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a1-replay', seq: 1, index: 1).data,
+        ),
+        isTrue,
+      );
+      // A stamp belonging to a still-buffered frame stays deduped.
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a2-dup', seq: 2, index: 2).data,
+        ),
+        isFalse,
+      );
+
+      ack1.complete(_ack('A'));
+      await sending1;
+      expect(
+        replayed.map((frame) => frame['delta'] as String).toList(),
+        <String>['a1-replay', for (var i = 2; i <= 64; i++) 'a$i'],
+        reason: 'evicted stamp blocked the reconnect re-publish',
+      );
+
+      composer.finishTurn(turnId: 'A');
+      composer.input.text = 'B';
+      final sending2 = composer.handleSend();
+      for (var i = 0; i < 20 && client.sentPayloads.length < 2; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(client.sentPayloads, hasLength(2));
+      // A fresh turn may reuse a stamp owned by the finished turn.
+      expect(
+        composer.bufferEarlyFrame(
+          'A',
+          sequencedToken(delta: 'a64-reuse', seq: 64, index: 64).data,
+        ),
+        isTrue,
+      );
+      ack2.complete(_ack('A'));
+      await sending2;
+    },
+  );
+
+  test(
+    'cap eviction frees only the victim mid key, not a same-stamp other mid',
+    () async {
+      final client = _EarlyTerminalClient();
+      addTearDown(client.dispose);
+      client.emitStatus(DaemonConnectionState.connected);
+      final ack = Completer<RpcReply>();
+      client.heldSends.add(ack);
+      final composer = ChatComposerController(client: client, sessionId: 's1');
+      addTearDown(composer.dispose);
+
+      composer.input.text = 'B';
+      final sending = composer.handleSend();
+      for (var i = 0; i < 20 && client.sentPayloads.isEmpty; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(client.sentPayloads, hasLength(1));
+
+      // A and C independently carry the identical wire stamp; dedup keys are
+      // per-mid, so evicting A's frame must not free C's matching key.
+      for (var i = 1; i <= 63; i++) {
+        expect(
+          composer.bufferEarlyFrame(
+            'A',
+            sequencedToken(delta: 'a$i', seq: i, index: i).data,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        composer.bufferEarlyFrame(
+          'C',
+          sequencedToken(delta: 'c1', seq: 1, index: 1).data,
+        ),
+        isTrue,
+      );
+      // Frame #65 from C evicts A's seq1/index1 at the global cap.
+      expect(
+        composer.bufferEarlyFrame(
+          'C',
+          sequencedToken(delta: 'c64', seq: 64, index: 64).data,
+        ),
+        isTrue,
+      );
+      // C's own frame is still buffered: its key must survive the eviction.
+      expect(
+        composer.bufferEarlyFrame(
+          'C',
+          sequencedToken(delta: 'c1-dup', seq: 1, index: 1).data,
+        ),
+        isFalse,
+      );
+      ack.complete(_ack('C'));
+      await sending;
+    },
+  );
+
   testWidgets('replayed terminal with a stale seq still releases Stop', (
     tester,
   ) async {
