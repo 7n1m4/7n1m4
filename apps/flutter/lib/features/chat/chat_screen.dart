@@ -15,6 +15,7 @@ import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import 'chat_fence_balancer.dart';
 import 'chat_message_display.dart';
+import 'chat_provider_nudge.dart';
 import 'chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
 import '../sessions/sessions_screen.dart';
@@ -30,6 +31,7 @@ class ChatScreen extends StatefulWidget {
     super.key,
     required this.client,
     this.initialSessionId,
+    this.onOpenProviderSettings,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -40,6 +42,10 @@ class ChatScreen extends StatefulWidget {
 
   /// When opening a persisted session, its id is replayed via `chat.history`.
   final String? initialSessionId;
+
+  /// Optional hook for the provider-setup nudge. When omitted the nudge is
+  /// informational only: this surface makes no global navigation assumption.
+  final VoidCallback? onOpenProviderSettings;
 
   @override
   State<ChatScreen> createState() => ChatScreenState();
@@ -1054,6 +1060,11 @@ class ChatScreenState extends State<ChatScreen> {
         children: <Widget>[
           Column(
             children: <Widget>[
+              ChatProviderNudge(
+                provider: _composer.activeProvider,
+                model: _composer.activeModel,
+                onOpenSettings: widget.onOpenProviderSettings,
+              ),
               Padding(
                 key: const Key('chat-context-bar'),
                 padding: const EdgeInsets.symmetric(
