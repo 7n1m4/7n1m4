@@ -31,6 +31,30 @@ final String _fixturesDir = () {
   fail('golden fixtures directory not found');
 }();
 
+/// Binds the chat.send ack to the fixture's logical turn before any delta is
+/// replayed. Without an owned turn id the stream frames are buffered and
+/// dropped, so no assistant bubble ever renders.
+class _AckChatClient extends FakeChatClient {
+  _AckChatClient() {
+    onCall = (action, payload) {
+      switch (action) {
+        case 'chat.send':
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'sessionId': 'sess-abc',
+              'messageId': 'msg-1',
+              'accepted': true,
+            },
+          );
+        default:
+          return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      }
+    };
+  }
+}
+
 void main() {
   test('dart chat trace matches shared fixture', () {
     final file = File('$_fixturesDir/trace.chat.send.token_delta.json');
@@ -155,41 +179,45 @@ void main() {
           jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
       final frames = (fixture['frames'] as List).cast<Map<String, dynamic>>();
 
-      final client = FakeChatClient();
+      final client = _AckChatClient();
       addTearDown(client.dispose);
+      client.emitStatus(DaemonConnectionState.connected);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(body: ChatScreen(client: client)),
         ),
       );
       await tester.pumpAndSettle();
+      // Commit a send first: its ack binds msg-1, so the replayed deltas below
+      // are attributed to an owned turn instead of being buffered and dropped.
+      await tester.enterText(find.byType(TextField), 'Hello, Anima!');
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
 
+      // The committed user bubble is Card 0; the assistant stream bubble is
+      // Card 1. Identify it by its copy key, not a raw Card count.
+      final assistantBubble = find.byKey(const Key('chat-copy-1'));
       // Anti-vacuous baseline: no assistant bubble before the trace is replayed.
-      expect(find.byType(Card), findsNothing);
+      expect(assistantBubble, findsNothing);
       expect(find.text('Hello world'), findsNothing);
 
       // Frame 1 is the ack echoing the fixture's string id "t1"; DaemonClient
       // correlates pending calls by int id only (daemon_client.dart:575), so it
-      // would be dropped. FakeChatClient bypasses transport/auth entirely, so
-      // the three token.delta events go straight to the onEvent listener.
-      // Frames 2 and 3 are text deltas with final:false — the bubble accumulates
-      // but is NOT finalized by either one.
+      // would be dropped. _AckChatClient binds the same logical turn through
+      // its RPC handler instead. Frames 2 and 3 are text deltas with
+      // final:false — the bubble accumulates but is NOT finalized by either.
       expect(frames[2]['data']['final'], isFalse);
       client.emitEvent(GatewayEventFrame.fromJson(frames[2]));
       await tester.pump();
       expect(find.text('Hello'), findsOneWidget);
       expect(find.text('Hello world'), findsNothing);
-      expect(find.byType(Card), findsOneWidget);
+      expect(assistantBubble, findsOneWidget);
 
       expect(frames[3]['data']['final'], isFalse);
       client.emitEvent(GatewayEventFrame.fromJson(frames[3]));
       await tester.pump();
       expect(find.text('Hello world'), findsOneWidget);
-      expect(
-        find.byType(Card),
-        findsOneWidget,
-        reason: 'no new bubble mid-turn',
-      );
+      expect(assistantBubble, findsOneWidget, reason: 'no new bubble mid-turn');
 
       // Frame 4 is the daemon's distinct EMPTY-delta final:true marker. It
       // finalizes the already-complete text; it does not append any text.
@@ -198,7 +226,7 @@ void main() {
       client.emitEvent(GatewayEventFrame.fromJson(frames[4]));
       await tester.pumpAndSettle();
 
-      expect(find.byType(Card), findsOneWidget);
+      expect(assistantBubble, findsOneWidget);
       expect(find.text('Hello world'), findsOneWidget);
       expect(find.text('Hello'), findsNothing);
       expect(find.text(' world'), findsNothing);
@@ -222,7 +250,7 @@ void main() {
         }),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(Card), findsOneWidget);
+      expect(assistantBubble, findsOneWidget);
       expect(find.text('Hello world'), findsOneWidget);
       expect(find.text('Hello worldLEAK-AFTER-FINAL'), findsNothing);
     },
