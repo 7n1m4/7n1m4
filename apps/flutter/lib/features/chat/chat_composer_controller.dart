@@ -282,6 +282,12 @@ class ChatComposerController extends ChangeNotifier {
   /// (no card selected or no `cards.get` verb), which keeps the old payload.
   Map<String, dynamic>? _persona;
 
+  /// Card id [_persona] was derived from. Non-null even when the persona is
+  /// null, so a card that yields no sections is not re-read on every send.
+  /// Invalidation is the next send's `settings.get('cards')` returning a
+  /// different id; no-id and card-read failures clear both fields.
+  String? _personaCardId;
+
   /// Provider id selected on the daemon for chat sends (empty = automatic).
   String get activeProvider => _activeProvider;
 
@@ -341,17 +347,23 @@ class ChatComposerController extends ChangeNotifier {
 
   /// Read the active card from the daemon's own selection and card store.
   /// Best-effort: an older daemon without these reads keeps the legacy payload.
+  /// The selection read stays per-send; the card document is cached by id so
+  /// repeated sends on the same card do not re-fetch it.
   Future<void> _refreshPersona() async {
     try {
       final settings = await _client.settingsGet('cards');
       final id = settings['activeCardId'] ?? settings['active_card_id'];
       if (id is! String || id.isEmpty) {
         _persona = null;
+        _personaCardId = null;
         return;
       }
+      if (id == _personaCardId) return;
       _persona = personaFromCardDocument(await _client.cardsGet(id));
+      _personaCardId = id;
     } on Object {
       _persona = null;
+      _personaCardId = null;
     }
   }
 

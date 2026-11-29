@@ -56,6 +56,32 @@ class ThrowingCardClient extends FakeChatClient {
   }
 }
 
+/// Counting double: the active card can be flipped between sends while both
+/// card-store reads are tallied. Persona leaves are keyed by card id so a stale
+/// cache is observable on the wire as the wrong `systemPrompt`.
+class CountingCardClient extends FakeChatClient {
+  String activeCardId = 'card-1';
+  int cardsSettingsCalls = 0;
+  int cardsGetCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> settingsGet(String section) async {
+    if (section == 'cards') {
+      cardsSettingsCalls++;
+      return <String, dynamic>{'activeCardId': activeCardId};
+    }
+    return super.settingsGet(section);
+  }
+
+  @override
+  Future<Map<String, dynamic>?> cardsGet(String id) async {
+    cardsGetCalls++;
+    return <String, dynamic>{
+      'systemPrompt': id == 'card-1' ? 'first' : 'second',
+    };
+  }
+}
+
 void main() {
   test(
     'context settings load through the typed settings.get wrapper',
@@ -248,6 +274,53 @@ void main() {
     expect(persona['textJournalInstruction'], 'journal instr');
     expect(persona['sandboxInstruction'], 'sandbox instr');
   });
+
+  test(
+    'persona-cache: reuse the active card persona until the card changes',
+    () async {
+      final client = CountingCardClient();
+      addTearDown(client.dispose);
+      final personas = <Object?>[];
+      client.onCall = (action, payload) {
+        if (action == 'chat.send') {
+          personas.add((payload ?? const <String, dynamic>{})['persona']);
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final controller = ChatComposerController(client: client);
+
+      controller.input.text = 'one';
+      expect(await controller.handleSend(), 'm-1');
+      controller.finishTurn();
+      controller.input.text = 'two';
+      expect(await controller.handleSend(), 'm-1');
+      controller.finishTurn();
+
+      // Same card id: one card-store read, both sends carry the first persona.
+      // settings.get('cards') stays per-send: it is how a card change is seen.
+      expect(client.cardsGetCalls, 1);
+      expect(client.cardsSettingsCalls, 2);
+      expect(personas.length, 2);
+      expect((personas[0] as Map<String, dynamic>)['systemPrompt'], 'first');
+      expect((personas[1] as Map<String, dynamic>)['systemPrompt'], 'first');
+
+      client.activeCardId = 'card-2';
+      controller.input.text = 'three';
+      expect(await controller.handleSend(), 'm-1');
+
+      // Flipped card: exactly one more read and the new persona on the wire.
+      expect(client.cardsGetCalls, 2);
+      expect(client.cardsSettingsCalls, 3);
+      expect(personas.length, 3);
+      expect((personas[2] as Map<String, dynamic>)['systemPrompt'], 'second');
+    },
+  );
 
   test('chat.send normalizes ccv3 first_mes into greeting bullets', () async {
     final client = FakeChatClient();
