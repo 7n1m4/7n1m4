@@ -14,6 +14,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../speech/lip_sync_rms_data.dart';
+import '../chat/chat_terminal_frame.dart';
 import 'model_expression.dart';
 import 'stage_atmosphere.dart';
 import 'stage_background.dart';
@@ -105,12 +106,8 @@ class StageCaptionController extends ChangeNotifier {
       _captionStartTs = null;
     }
     if (delta.isNotEmpty) _buffer.write(delta);
-    final isFinal = data['final'] == true;
     final reason = data['reason'];
-    // The publisher marks cancelled/error turns terminal even on a non-final
-    // frame (gateway.rs:1307,1361); mirror chat_screen.dart:176-182 so a failed
-    // or cancelled turn is never shown as a completed caption.
-    final terminal = isFinal || reason == 'cancelled' || reason == 'error';
+    final terminal = isTerminalTokenFrame(data);
     final failedTurn = terminal && reason != null && reason != 'complete';
     if (terminal) {
       _messageId = null;
@@ -640,9 +637,7 @@ class StageRenderStateBinding {
         // Without shell plumbing the first delta teaches us the session. A
         // terminal frame releases that learned binding so a foreign stream
         // cannot hold the caption lane forever; the next turn re-learns.
-        final reason = data['reason'];
-        final terminal =
-            data['final'] == true || reason == 'cancelled' || reason == 'error';
+        final terminal = isTerminalTokenFrame(data);
         if (terminal) _learnedSessionId = null;
       default:
         break;

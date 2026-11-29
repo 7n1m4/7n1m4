@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app.dart';
 import 'daemon_client/daemon_client.dart';
+import 'features/chat/chat_terminal_frame.dart';
 import 'navigation/navigation_shell.dart';
 import 'speech/speech.dart';
 import 'ui/lip_sync_controller.dart';
@@ -33,7 +34,11 @@ void main() {
       reloadState,
     );
     unawaited(
-      loadUstOptionsOnce(client, (options) => ustOptions = options, reloadState),
+      loadUstOptionsOnce(
+        client,
+        (options) => ustOptions = options,
+        reloadState,
+      ),
     );
   }
   runApp(
@@ -61,9 +66,11 @@ LipSyncController? _localLipSync() {
 
 /// Speak completed assistant turns from the daemon event lane. No frames are
 /// produced until a real turn arrives and Piper yields real PCM.
-void _speakCompletedTurns(DaemonClient client, LipSyncController controller,
-        UstOptions Function() optionsForTurn) =>
-    speakCompletedTurns(client, controller, optionsForTurn: optionsForTurn);
+void _speakCompletedTurns(
+  DaemonClient client,
+  LipSyncController controller,
+  UstOptions Function() optionsForTurn,
+) => speakCompletedTurns(client, controller, optionsForTurn: optionsForTurn);
 
 /// Shared coordination between the startup load and `settings.changed`
 /// reloads. Both paths must be given the *same* instance (as `main` does) so a
@@ -199,11 +206,13 @@ void speakCompletedTurns(
 }) {
   // One client-local queue per bridge: it serializes synthesis and aborts the
   // in-flight source on replace/interrupt. No daemon state is duplicated here.
-  final speechQueue = queue ?? SpeechIntentQueue(
-    sink: controller.speak,
-    onError: (error, intent) =>
-        debugPrint('speech failed for ${intent.intentId}: $error'),
-  );
+  final speechQueue =
+      queue ??
+      SpeechIntentQueue(
+        sink: controller.speak,
+        onError: (error, intent) =>
+            debugPrint('speech failed for ${intent.intentId}: $error'),
+      );
   final ustOptions = optionsForTurn ?? () => const UstOptions();
   final buffer = StringBuffer();
   String? boundSessionId;
@@ -211,10 +220,7 @@ void speakCompletedTurns(
     if (event.topic != EventTopic.tokenDelta) return;
     final data = event.data;
     final reason = data['reason'];
-    final isFinal = data['final'] == true;
-    // The publisher marks cancelled/error terminal without final: true
-    // (crates/anima-daemon/src/events.rs), so reason alone must end a turn.
-    final terminal = isFinal || reason == 'cancelled' || reason == 'error';
+    final terminal = isTerminalTokenFrame(data);
     // The event lane carries every session. Keep the session bound across a
     // terminal so a foreign cancel cannot stop speech from a prior turn; a
     // new turn's first delta may rebind to a different session.
