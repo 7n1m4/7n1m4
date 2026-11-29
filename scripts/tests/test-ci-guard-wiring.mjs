@@ -7,6 +7,14 @@ import { fileURLToPath } from 'node:url'
 const ciYaml = readFileSync(fileURLToPath(new URL('../../.github/workflows/ci.yml', import.meta.url)), 'utf-8')
 const pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf-8'))
 
+const INVOKE_TESTED_CHECKER = /node\s+scripts\/tests\/check-precommit-hook-chain\.mjs/
+const INVOKE_LEGACY_CHECKER = /node\s+scripts\/tests\/check-nano-staged-scope\.mjs/
+const USES_REAL_CONFIG = /--config\s+package\.json/
+const INVOKE_GUARD_TESTS = [
+  /node\s+--test\s+\S*check-precommit-hook-chain\.test\.mjs/,
+  /node\s+--test\s+\S*test-ci-guard-wiring\.mjs/,
+]
+
 // Slice the `unit-test` job only, from its header to the next top-level job
 // header, so a step placed in a different job cannot satisfy the assertion.
 function unitTestStepLines(yaml) {
@@ -18,14 +26,58 @@ function unitTestStepLines(yaml) {
   return lines.slice(start, end)
 }
 
-test('unit-test job wires the nano-staged scope guard step', () => {
-  const steps = unitTestStepLines(ciYaml)
+// Resolve `pnpm run <script>` steps through package.json rather than pinning
+// command text in CI, so the guard follows the script's implementation.
+function unitTestScriptCommands(yaml, scripts) {
+  const commands = []
+  for (const line of unitTestStepLines(yaml)) {
+    const match = line.match(/^\s+- run:\s*pnpm run ([\w:-]+)\s*$/)
+    if (!match)
+      continue
+    const name = match[1]
+    const command = scripts?.[name]
+    assert.equal(typeof command, 'string', `package.json must define the CI-invoked script "${name}"`)
+    commands.push({ name, command })
+  }
+  assert.ok(commands.length > 0, 'unit-test job must run at least one `pnpm run <script>` step')
+  return commands
+}
+
+function describe(commands) {
+  return commands.map(({ name, command }) => `${name} -> ${command}`).join(' | ')
+}
+
+test('a resolved CI unit-test script executes the tested checker with the real config', () => {
+  const commands = unitTestScriptCommands(ciYaml, pkg.scripts)
+  const tested = commands.filter(({ command }) => INVOKE_TESTED_CHECKER.test(command))
   assert.ok(
-    steps.includes('      - run: pnpm run test:nano-staged-scope'),
-    'unit-test job is missing the `      - run: pnpm run test:nano-staged-scope` step',
+    tested.length > 0,
+    `no resolved CI script executes check-precommit-hook-chain.mjs; resolved commands: ${describe(commands)}`,
+  )
+  assert.ok(
+    tested.every(({ command }) => USES_REAL_CONFIG.test(command)),
+    `every resolved checker invocation must pass --config package.json; resolved commands: ${describe(tested)}`,
   )
 })
 
-test('package.json defines the test:nano-staged-scope script', () => {
-  assert.equal(pkg.scripts?.['test:nano-staged-scope'], 'node scripts/tests/check-nano-staged-scope.mjs')
+test('no resolved CI unit-test script is legacy-only', () => {
+  const commands = unitTestScriptCommands(ciYaml, pkg.scripts)
+  const legacyOnly = commands
+    .filter(({ command }) => INVOKE_LEGACY_CHECKER.test(command) && !INVOKE_TESTED_CHECKER.test(command))
+    .map(({ name }) => name)
+  assert.deepEqual(
+    legacyOnly,
+    [],
+    `resolved CI scripts still rely only on the untested check-nano-staged-scope.mjs: ${legacyOnly.join(', ')}`,
+  )
+})
+
+test('every tested-checker script also executes both guard test files', () => {
+  const commands = unitTestScriptCommands(ciYaml, pkg.scripts)
+  const tested = commands.filter(({ command }) => INVOKE_TESTED_CHECKER.test(command))
+  assert.ok(tested.length > 0, `no resolved CI script executes check-precommit-hook-chain.mjs; resolved commands: ${describe(commands)}`)
+  assert.ok(
+    tested.every(({ command }) => INVOKE_GUARD_TESTS.every(pattern => pattern.test(command))),
+    `every tested-checker script must execute node --test for both guard test files; resolved commands: ${describe(tested)}`,
+  )
 })
