@@ -12,7 +12,7 @@ function isObject(value) {
 }
 
 function isHandoffObject(value) {
-  return isObject(value) && Object.hasOwn(value, 'status') && Object.hasOwn(value, 'owned_files')
+  return isObject(value) && Object.hasOwn(value, 'status') && Object.hasOwn(value, 'owned_files') && Object.hasOwn(value, 'dispatch') && Object.hasOwn(value, 'gate_check')
 }
 
 function parseMatrix(text) {

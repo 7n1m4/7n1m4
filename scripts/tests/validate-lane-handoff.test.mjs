@@ -99,6 +99,25 @@ test('whitespace-only-line-separated handoffs fail instead of last-wins', (t) =>
   assert.match(result.stderr, /multiple trailing JSON objects/)
 })
 
+test('pretty-printed multi-line earlier handoff is caught as a duplicate', (t) => {
+  const pretty = JSON.stringify(VALID, null, 2)
+  const result = run(t, `${pretty}\n${JSON.stringify(VALID)}\n`)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /multiple trailing JSON objects/)
+})
+
+test('illustrative object with all four handoff keys is caught as a duplicate', (t) => {
+  const illustration = {
+    status: 'BLOCKED',
+    owned_files: ['scripts/tests/validate-lane-handoff.mjs'],
+    dispatch: 'example dispatch (illustration only)',
+    gate_check: 'example gate check (illustration only)',
+  }
+  const result = run(t, `Illustration: ${JSON.stringify(illustration)}\n${JSON.stringify(VALID)}\n`)
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /multiple trailing JSON objects/)
+})
+
 test('bad status fails with an allowed-status message', (t) => {
   const result = run(t, `${JSON.stringify({ ...VALID, status: 'UNKNOWN' })}\n`)
   assert.notEqual(result.status, 0)
@@ -128,6 +147,14 @@ test('valid handoff reports the inferred lane and exits zero', (t) => {
 
 test('inline prose JSON example before the handoff is accepted', (t) => {
   const result = run(t, `Example: {"foo":1}\n${JSON.stringify(VALID)}\n`)
+  assert.equal(result.status, 0)
+  assert.match(result.stdout, /handoff OK: lane L3/)
+  assert.equal(result.stderr, '')
+})
+
+test('partial two-key illustration before the handoff is accepted', (t) => {
+  const illustration = { status: 'READY', owned_files: [] }
+  const result = run(t, `Example: ${JSON.stringify(illustration)}\n${JSON.stringify(VALID)}\n`)
   assert.equal(result.status, 0)
   assert.match(result.stdout, /handoff OK: lane L3/)
   assert.equal(result.stderr, '')
