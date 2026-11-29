@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Pure Dart port of packages/stage-ui/src/stores/modules/speech.ts:
-// toSignedPercent and generateSSML. No registry, profiles or cache.
+// toSignedPercent and generateSSML. The zero-IO registry core lives in
+// speech_provider_registry.dart; IO-backed voice/capability providers are
+// deferred to a follow-up bead.
 // Verified against the repo-pinned xast-util-to-xml: escaping emits numeric
 // character references (`&#x26;`, `&#x3C;`, `&#x22;`), `>` stays literal,
 // and the default attribute order is preserved.
@@ -11,11 +13,7 @@
 /// Mirrors the subset of the TS `VoiceInfo` that the SSML builder reads:
 /// `id`, `gender` and `languages[0].code` (flattened to [languageCode]).
 class SsmlVoice {
-  const SsmlVoice({
-    required this.id,
-    this.gender,
-    this.languageCode = 'en-US',
-  });
+  const SsmlVoice({required this.id, this.gender, this.languageCode = 'en-US'});
 
   final String id;
   final String? gender;
@@ -53,14 +51,15 @@ String generateSSML(
   final rateText = speed == null ? null : _rateText(speed);
   final volumeText = volume == null ? null : toSignedPercent(_asNum(volume));
 
-  final hasProsody = pitchText != null || rateText != null || volumeText != null;
+  final hasProsody =
+      pitchText != null || rateText != null || volumeText != null;
   final body = _escapeText(text);
   final content = hasProsody
       ? '<prosody'
-          '${_attribute('pitch', pitchText)}'
-          '${_attribute('rate', rateText)}'
-          '${_attribute('volume', volumeText)}'
-          '>$body</prosody>'
+            '${_attribute('pitch', pitchText)}'
+            '${_attribute('rate', rateText)}'
+            '${_attribute('volume', volumeText)}'
+            '>$body</prosody>'
       : body;
 
   final language = voice.languageCode.isEmpty ? 'en-US' : voice.languageCode;
