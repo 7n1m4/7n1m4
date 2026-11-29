@@ -123,6 +123,17 @@ pub struct StreamOutcome {
     pub stopped: bool,
 }
 
+/// Per-turn controls for the assistant-id-capable send methods.
+///
+/// Bundles the identity of the assistant row with its cooperative stop flag so
+/// a caller can pre-arm cancellation before the background turn starts.
+pub struct TurnOptions<'a> {
+    /// Use this id for the assistant row instead of minting a fresh one.
+    pub assistant_message_id: Option<&'a str>,
+    /// Checked between stream polls; a pre-armed flag stops the turn at once.
+    pub cancel: Arc<AtomicBool>,
+}
+
 /// How often a running stream checks its stop flag while idle.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -254,7 +265,7 @@ impl ChatService {
 
     /// Return a copy of the service's static registry.
     pub fn registry(&self) -> ProviderRegistry {
-        self.registry.clone()
+        self.registry
     }
 
     /// Create a new untitled session ("New chat") and return it.
@@ -320,8 +331,10 @@ impl ChatService {
             config,
             model,
             text,
-            None,
-            Arc::new(AtomicBool::new(false)),
+            TurnOptions {
+                assistant_message_id: None,
+                cancel: Arc::new(AtomicBool::new(false)),
+            },
         )
         .await
     }
@@ -336,8 +349,7 @@ impl ChatService {
         config: ProviderConfig,
         model: &str,
         text: &str,
-        assistant_message_id: Option<&str>,
-        cancel: Arc<AtomicBool>,
+        turn: TurnOptions<'_>,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session_id,
@@ -346,8 +358,8 @@ impl ChatService {
             model,
             text,
             "",
-            assistant_message_id,
-            cancel,
+            turn.assistant_message_id,
+            turn.cancel,
             false,
             &[],
         )
@@ -363,8 +375,7 @@ impl ChatService {
         config: ProviderConfig,
         model: &str,
         text: &str,
-        assistant_message_id: Option<&str>,
-        cancel: Arc<AtomicBool>,
+        turn: TurnOptions<'_>,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session_id,
@@ -373,8 +384,8 @@ impl ChatService {
             model,
             text,
             "",
-            assistant_message_id,
-            cancel,
+            turn.assistant_message_id,
+            turn.cancel,
             true,
             &[],
         )
@@ -684,9 +695,11 @@ impl ChatService {
         if grounding.is_empty() {
             return Ok(a2ui.then(|| A2UI_SYSTEM_PROMPT.to_string()));
         }
-        let mut system = a2ui
-            .then(|| A2UI_SYSTEM_PROMPT.to_string())
-            .unwrap_or_default();
+        let mut system = if a2ui {
+            A2UI_SYSTEM_PROMPT.to_string()
+        } else {
+            String::new()
+        };
         if !system.is_empty() {
             system.push_str("\n\n");
         }
@@ -709,7 +722,15 @@ impl ChatService {
         messages: Vec<ChatMessage>,
         cancel: Arc<AtomicBool>,
     ) -> Result<StreamOutcome> {
-        self.stream_inner(session, provider_id, config, model, messages, cancel, false)
+        let request = ChatRequest {
+            model,
+            messages,
+            system: None,
+            temperature: None,
+            max_tokens: None,
+            tools: Vec::new(),
+        };
+        self.stream_inner(session, provider_id, config, request, cancel)
             .await
     }
 
@@ -724,7 +745,15 @@ impl ChatService {
         messages: Vec<ChatMessage>,
         cancel: Arc<AtomicBool>,
     ) -> Result<StreamOutcome> {
-        self.stream_inner(session, provider_id, config, model, messages, cancel, true)
+        let request = ChatRequest {
+            model,
+            messages,
+            system: Some(A2UI_SYSTEM_PROMPT.to_string()),
+            temperature: None,
+            max_tokens: None,
+            tools: Vec::new(),
+        };
+        self.stream_inner(session, provider_id, config, request, cancel)
             .await
     }
 
@@ -733,29 +762,13 @@ impl ChatService {
         session: String,
         provider_id: String,
         config: ProviderConfig,
-        model: String,
-        messages: Vec<ChatMessage>,
+        request: ChatRequest,
         cancel: Arc<AtomicBool>,
-        a2ui: bool,
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(&session, "New chat")?;
         self.register_cancel(&session_id, &cancel);
-        self.run_stream(
-            session_id,
-            None,
-            &provider_id,
-            config,
-            ChatRequest {
-                model,
-                messages,
-                system: a2ui.then(|| A2UI_SYSTEM_PROMPT.to_string()),
-                temperature: None,
-                max_tokens: None,
-                tools: Vec::new(),
-            },
-            cancel,
-        )
-        .await
+        self.run_stream(session_id, None, &provider_id, config, request, cancel)
+            .await
     }
 
     /// Load the session or create it on demand.
@@ -1691,8 +1704,10 @@ mod tests {
                 ProviderConfig::default(),
                 "mock-model",
                 "hi there",
-                None,
-                Arc::new(AtomicBool::new(false)),
+                TurnOptions {
+                    assistant_message_id: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
             )
             .await
             .unwrap();
@@ -1829,8 +1844,10 @@ mod tests {
                 ProviderConfig::default(),
                 "mock-model",
                 "widget continuity check",
-                None,
-                Arc::new(AtomicBool::new(false)),
+                TurnOptions {
+                    assistant_message_id: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
             )
             .await
             .unwrap();
@@ -2420,8 +2437,10 @@ mod tests {
                 ProviderConfig::default(),
                 "mock-model",
                 "widget no memory",
-                None,
-                Arc::new(AtomicBool::new(false)),
+                TurnOptions {
+                    assistant_message_id: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
             )
             .await
             .unwrap();
@@ -2540,8 +2559,10 @@ mod tests {
                 ProviderConfig::default(),
                 "mock-model",
                 "stop me",
-                None,
-                cancel,
+                TurnOptions {
+                    assistant_message_id: None,
+                    cancel,
+                },
             )
             .await
             .unwrap();

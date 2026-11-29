@@ -326,9 +326,7 @@ pub fn provider_instance_storage_key(provider_id: &str, instance_id: Option<&str
 pub fn migrate_legacy_provider_credential_keys(
     raw: &serde_json::Value,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let Some(snapshot) = raw.as_object() else {
-        return None;
-    };
+    let snapshot = raw.as_object()?;
     let version_is_v2 = snapshot.get("version").and_then(|v| v.as_u64()) == Some(2);
     let instance_map_is_object_shaped = matches!(
         snapshot.get("instancesByInstanceKey"),

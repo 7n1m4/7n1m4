@@ -435,7 +435,7 @@ fn parse_iso_minute(raw: &str) -> Option<String> {
     // `new Date(iso)` converts an explicit offset to UTC before toISOString.
     let mut offset_minutes = 0;
     let tail = &raw[11..];
-    if let Some(index) = tail.find(|c| c == '+' || c == '-') {
+    if let Some(index) = tail.find(['+', '-']) {
         let sign_index = 11 + index;
         let sign = if bytes[sign_index] == b'-' { -1 } else { 1 };
         let offset = &raw[sign_index + 1..];

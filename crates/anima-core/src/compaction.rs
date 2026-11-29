@@ -118,7 +118,7 @@ fn estimate_tokens(text: &str) -> usize {
     // TS `trimmed.length` counts UTF-16 code units, not Unicode scalars.
     let total = trimmed.encode_utf16().count();
     let non_cjk = total - cjk;
-    (cjk + (non_cjk + 3) / 4).max(1)
+    (cjk + non_cjk.div_ceil(4)).max(1)
 }
 
 /// CJK ranges used by the TS `estimateTokens` helper.
@@ -398,9 +398,9 @@ mod tests {
     fn cap_walks_newest_first_and_restores_original_order() {
         // 1, 2, 3, 4 and 20 tokens respectively; budget = floor(20*.75) = 15.
         let messages = vec![
-            CompactionMessage::text("user", &"a".repeat(80)), // 20, skipped
+            CompactionMessage::text("user", "a".repeat(80)), // 20, skipped
             CompactionMessage::text("assistant", "bbbbbbbb"), // 2
-            CompactionMessage::text("user", "cccccccccccc"),  // 3
+            CompactionMessage::text("user", "cccccccccccc"), // 3
             CompactionMessage::text("assistant", "dddddddddddddddd"), // 4
         ];
         let kept =

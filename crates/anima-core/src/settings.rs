@@ -2631,9 +2631,7 @@ mod tests {
             if let Some(stripped) = rest.strip_prefix('\'') {
                 stripped.split('\'').next().unwrap_or("")
             } else {
-                rest.find(|c: char| c == ',' || c == '}')
-                    .map(|i| &rest[..i])
-                    .unwrap_or(rest)
+                rest.find([',', '}']).map(|i| &rest[..i]).unwrap_or(rest)
             }
         }
 

@@ -763,8 +763,7 @@ impl TurnPacing {
     fn max_fillers(&self) -> u32 {
         finite_or(self.policy.max_fillers_per_turn, 3.0)
             .round()
-            .max(1.0)
-            .min(8.0) as u32
+            .clamp(1.0, 8.0) as u32
     }
 
     fn max_attempts(&self) -> u32 {

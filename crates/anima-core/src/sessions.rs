@@ -44,7 +44,7 @@ fn metadata_eq(left: &serde_json::Value, right: &serde_json::Value) -> bool {
         match value {
             serde_json::Value::Object(map) => {
                 let mut entries: Vec<_> = map.iter().collect();
-                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+                entries.sort_by_key(|(a, _)| *a);
                 serde_json::Value::Object(
                     entries
                         .into_iter()

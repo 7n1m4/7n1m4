@@ -496,7 +496,8 @@ mod tests {
 
     #[test]
     fn execute_assignment_table() {
-        let cases: &[(&str, fn() -> f64, f64)] = &[
+        type AssignmentCase = (&'static str, fn() -> f64, f64);
+        let cases: &[AssignmentCase] = &[
             ("x assign 42", rng_zero, 42.0),
             ("x assign 42abc", rng_zero, 42.0),
             ("x assign -3.5", rng_zero, -3.5),

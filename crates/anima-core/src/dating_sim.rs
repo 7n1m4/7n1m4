@@ -172,21 +172,12 @@ impl Variables {
 }
 
 /// Pure dating-sim state: an enabled flag plus the eight metrics.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DatingSim {
     /// Whether the dating sim is active (TS `enabled`).
     pub enabled: bool,
     /// The eight Amagami metrics.
     pub variables: Variables,
-}
-
-impl Default for DatingSim {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            variables: Variables::default(),
-        }
-    }
 }
 
 impl DatingSim {

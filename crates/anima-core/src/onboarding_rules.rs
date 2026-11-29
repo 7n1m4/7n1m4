@@ -144,7 +144,7 @@ pub fn initial_llm_provider(
     {
         return "web-llm".to_string();
     }
-    if available_providers.iter().any(|id| *id == "kilo") {
+    if available_providers.contains(&"kilo") {
         return "kilo".to_string();
     }
     match available_providers.first() {
