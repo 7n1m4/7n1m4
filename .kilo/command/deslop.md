@@ -1,3 +1,7 @@
+---
+description: Remove AI code slop from the diff against main
+---
+
 # Remove AI code slop
 
 Check the diff against main, and remove all AI generated slop introduced in this branch.
