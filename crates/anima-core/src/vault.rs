@@ -37,6 +37,7 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{bail, Context, Result};
 use base64::Engine;
@@ -495,6 +496,10 @@ struct Manifest {
     counts: serde_json::Map<String, serde_json::Value>,
     notes: Vec<String>,
 }
+
+/// Process-local counter appended to the millisecond timestamp so two scrub
+/// runs in the same millisecond still get distinct, human-readable ids.
+static SCRUB_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -1162,7 +1167,11 @@ pub fn scrub_session_media(
         backup_path,
     };
     ScrubRunRepo::new(db.clone()).insert(&StoredScrubRun {
-        id: format!("scrub-{}", now_millis()),
+        id: format!(
+            "scrub-{}-{}",
+            now_millis(),
+            SCRUB_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+        ),
         started_at: now_millis(),
         sessions_scanned: report.sessions_scanned,
         images_extracted: report.images_found,
@@ -1359,10 +1368,17 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].images_extracted, 1);
 
-        // A second pass finds nothing.
+        // A second pass finds nothing (and records a second, distinct run).
         let report2 = scrub_session_media(&db, &bg, &[], false).expect("second scrub");
         assert_eq!(report2.images_found, 0);
         assert_eq!(report2.backup_path, None);
+
+        // Both immediate runs produced two distinct scrub_runs rows: a
+        // same-millisecond id collision would have failed the second insert.
+        let runs = anima_store::ScrubRunRepo::new(db.clone())
+            .list_recent(10)
+            .expect("runs after second pass");
+        assert_eq!(runs.len(), 2);
     }
 
     #[test]
