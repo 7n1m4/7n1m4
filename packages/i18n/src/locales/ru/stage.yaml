@@ -4,13 +4,13 @@ chat:
       airi: Anima
       core-system: Core система
       you: Ты
-    reasoning_only: Модель сгенерировала только ответ-рассуждение (цепочку мыслей). Проверьте
-      максимальный лимит токенов, чтобы у LLM было достаточно места для создания
-      отображаемого ответа.
+    reasoning_only: Модель сгенерировала только ответ-рассуждение (цепочку мыслей).
+      Проверьте максимальный лимит токенов, чтобы у LLM было достаточно места
+      для создания отображаемого ответа.
   reasoning: Reasoning
-  reasoning_only: Модель сгенерировала только ответ-рассуждение (цепочку мыслей). Проверьте
-    максимальный лимит токенов, чтобы у LLM было достаточно места для создания
-    отображаемого ответа.
+  reasoning_only: Модель сгенерировала только ответ-рассуждение (цепочку мыслей).
+    Проверьте максимальный лимит токенов, чтобы у LLM было достаточно места для
+    создания отображаемого ответа.
 message: Спроси что-нибудь
 operations:
   load-models: Загрузить модели
@@ -42,3 +42,14 @@ profile-switcher:
   save-as-new: Save as New Profile
   manage: Manage Profiles
 waiting: Ожидание
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

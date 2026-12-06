@@ -32,6 +32,22 @@ docs:
   'logging-in': Sedang masuk...
   'account': Akun
   'logout': Keluar
+  status-on: ON
+  status-off: OFF
+  open-gemini-controls: Open Gemini Controls
+  vision-witness: Vision/Witness
+  live-api: Live API
+  capture-now: Capture Now
+  pulse-rate: Pulse Rate
+  model-version: Model Version
+  live-voice: Gemini Live Voice
+  output-mode: Output Mode
+  grounding: Grounding
+  respect-schedule: Respect Schedule
+  cycle-voice: Cycle Voice
+  est-cost: Est. Cost
+  hide: Hide
+  cycle-animation: Cycle Animation
 
 widgets:
   close: Tutup widget
@@ -47,9 +63,13 @@ inlay:
 notice:
   'fade-on-hover':
     title: Memudar saat Disorot
-    intro: Memudarkan karakter secara otomatis saat kursor Anda berada di dekatnya. Ini membantu mengurangi gangguan namun tetap menjaga karakter Anda terlihat.
-    opacity: Setelah diaktifkan, opasitas turun menjadi {value} untuk {targets} saat kursor Anda berada di dekatnya.
-    toggle: Anda dapat menonaktifkannya dengan mengarahkan kursor ke {controls}, lalu mengeklik ikon {icon} lagi.
+    intro: Memudarkan karakter secara otomatis saat kursor Anda berada di dekatnya.
+      Ini membantu mengurangi gangguan namun tetap menjaga karakter Anda
+      terlihat.
+    opacity: Setelah diaktifkan, opasitas turun menjadi {value} untuk {targets} saat
+      kursor Anda berada di dekatnya.
+    toggle: Anda dapat menonaktifkannya dengan mengarahkan kursor ke {controls},
+      lalu mengeklik ikon {icon} lagi.
     controls-label: Controls Island
     icon-label: ikon mata dicoret
     value: '0'
@@ -59,6 +79,22 @@ notice:
     preparing: Menyiapkan…
     read-more: Baca selengkapnya
     preview-title: Apa ini?
+  gemini-onboarding:
+    title: Gemini Quantum Leap
+    intro: Welcome to the next generation of AI interaction. Your character is now
+      powered by Google Gemini, enabling deep multimodal understanding.
+    vision-title: True Vision
+    vision-description: I can finally see your screen and world. Use the Camera icon to trigger a
+      capture or show me things through your lens.
+    voice-title: Advanced Voice
+    voice-description: High-fidelity, low-latency voice interactions with emotional nuance. I can
+      hear your tone and respond accordingly.
+    memory-title: Contextual Memory
+    memory-description: I remember our current session with extreme precision, allowing us to
+      build deeper conversations over time.
+    confirm: Begin Session
+    dont-show-again: Don’t show again
+  estimated-cost: "Estimated cost: {cost}"
 
 about:
   subtitle: Versi Desktop
@@ -106,3 +142,7 @@ about:
       title: Pembaruan Tersedia
       description: Versi baru (v{version}) tersedia.
       no-release-notes-markdown: _Catatan rilis tidak tersedia._
+status-island:
+  connected: WebSocket connected
+  disconnected: WebSocket disconnected
+  open-settings: Open WebSocket settings

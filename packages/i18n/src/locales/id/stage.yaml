@@ -24,7 +24,9 @@ chat:
   images:
     empty: Bagikan pemikiran atau gambar.
     use-vision: Gunakan model visi untuk gambar obrolan
-    use-vision-description: Pilih penyedia dan model di bawah. Model ini membaca gambar yang dilampirkan sebelum model obrolan Anda membalas. Tanpa model visi, gambar dikirim langsung ke model obrolan.
+    use-vision-description: Pilih penyedia dan model di bawah. Model ini membaca
+      gambar yang dilampirkan sebelum model obrolan Anda membalas. Tanpa model
+      visi, gambar dikirim langsung ke model obrolan.
     attach: 'Lampirkan gambar'
     remove: 'Hapus {name}'
     unsupported: 'Gunakan format gambar PNG, JPEG, WebP, atau GIF.'
@@ -32,7 +34,8 @@ chat:
     too-many: 'Lampirkan maksimal {count} gambar sekaligus.'
     total-too-large: 'Total ukuran semua gambar yang dilampirkan maksimal 3 MB.'
     read-failed: 'Tidak dapat membaca gambar ini. Coba lagi.'
-    no-description: 'Model visi tidak mengembalikan deskripsi gambar. Periksa Pengaturan → Modul → Visi dan coba lagi.'
+    no-description: 'Model visi tidak mengembalikan deskripsi gambar. Periksa
+      Pengaturan → Modul → Visi dan coba lagi.'
     reading: 'Membaca gambar…'
     description: 'Lampiran gambar'
   actions:
@@ -45,6 +48,9 @@ chat:
       airi: Anima
       core-system: Sistem Inti
       you: Anda
+    reasoning_only: The model only generated a reasoning response (chain of thought message).
+      Please check your max token budget to ensure the LLM has enough room to
+      generate a displayed response.
   reply:
     cancel: Batal membalas
     message: Pesan
@@ -69,6 +75,9 @@ chat:
     cloud-badge: Disinkronkan ke cloud
     new-chat-fallback: Obrolan baru
     delete: Hapus percakapan
+  reasoning_only: The model only generated a reasoning response (chain of thought message).
+    Please check your max token budget to ensure the LLM has enough room to
+    generate a displayed response.
 render-error:
   title: '{renderer} tidak dapat merender model ini'
   description: Model telah dipilih, tetapi Panggung tidak dapat menampilkannya.
@@ -121,7 +130,8 @@ promo-banner:
       watermark: Bulan
       fallbackLabel: Hadiah Bulan
       title: Masuk 7 Hari
-      eventName: Masuk setiap hari untuk klaim stardust, bingkai avatar, dan hadiah peluncuran.
+      eventName: Masuk setiap hari untuk klaim stardust, bingkai avatar, dan hadiah
+        peluncuran.
       date: 28/03 - 10/04
       reward: Hingga 120 Stardust
       cta: Masuk
@@ -129,7 +139,8 @@ promo-banner:
       watermark: Bangun
       fallbackLabel: Bonus Bangun
       title: Bonus Peti Pasokan
-      eventName: Selesaikan tugas pembangunan untuk mendapatkan kupon bonus dan material ganda.
+      eventName: Selesaikan tugas pembangunan untuk mendapatkan kupon bonus dan
+        material ganda.
       date: 30/03 - 12/04
       reward: 5 Kupon Pasokan + Material Peningkatan
       cta: Lihat Tugas
@@ -137,7 +148,8 @@ promo-banner:
       watermark: Musim Semi
       fallbackLabel: Undian Musim Semi
       title: Karnaval Kapsul
-      eventName: Ikuti undian musim semi untuk membuka gelembung, hiasan, dan furnitur bertema.
+      eventName: Ikuti undian musim semi untuk membuka gelembung, hiasan, dan furnitur
+        bertema.
       date: 01/04 - 18/04
       reward: Tarikan Pertama Setengah Harga + Hiasan Langka
       cta: Undi Sekarang
@@ -145,7 +157,8 @@ promo-banner:
       watermark: Bicara
       fallbackLabel: Kupon
       title: Kupon Isi Ulang
-      eventName: Selesaikan interaksi obrolan untuk mengklaim kupon paket ekspansi dan paket suara.
+      eventName: Selesaikan interaksi obrolan untuk mengklaim kupon paket ekspansi dan
+        paket suara.
       date: 02/04 - 20/04
       reward: Hemat 6 untuk 30 / Hemat 15 untuk 68
       cta: Klaim Kupon
@@ -153,7 +166,8 @@ promo-banner:
       watermark: Beranda
       fallbackLabel: Tema Ruangan
       title: Pembaruan Tema Musim Semi
-      eventName: Buka tema jendela, meja, dan lampu tidur untuk menyegarkan suasana ruangan Anda.
+      eventName: Buka tema jendela, meja, dan lampu tidur untuk menyegarkan suasana
+        ruangan Anda.
       date: 05/04 - 22/04
       reward: Tiket Undian Tema Gratis saat Masuk
       cta: Lihat Tema
@@ -165,4 +179,16 @@ websocket-status:
 
 computer-use:
   label: Gunakan komputer
-  description: Izinkan jendela obrolan ini untuk memeriksa dan mengontrol aplikasi bawaan di komputer ini.
+  description: Izinkan jendela obrolan ini untuk memeriksa dan mengontrol aplikasi
+    bawaan di komputer ini.
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

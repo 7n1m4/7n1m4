@@ -4,11 +4,11 @@ chat:
       airi: Anima
       core-system: 코어
       you: 당신
-    reasoning_only: 모델이 추론 응답(사고 과정 메시지)만 생성했습니다. 표시할 응답을 생성할 충분한 여유 공간이 LLM에 있는지 최대 토큰 예산을
-      확인하세요.
+    reasoning_only: 모델이 추론 응답(사고 과정 메시지)만 생성했습니다. 표시할 응답을 생성할 충분한 여유 공간이 LLM에 있는지 최대
+      토큰 예산을 확인하세요.
   reasoning: 추론
-  reasoning_only: 모델이 추론 응답(사고 과정 메시지)만 생성했습니다. 표시할 응답을 생성할 충분한 여유 공간이 LLM에 있는지 최대 토큰 예산을
-    확인하세요.
+  reasoning_only: 모델이 추론 응답(사고 과정 메시지)만 생성했습니다. 표시할 응답을 생성할 충분한 여유 공간이 LLM에 있는지 최대
+    토큰 예산을 확인하세요.
 message: 듣고 있어요...
 operations:
   load-models: 모델 불러오기
@@ -40,3 +40,14 @@ profile-switcher:
   save-as-new: Save as New Profile
   manage: Manage Profiles
 waiting: 대기 중
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

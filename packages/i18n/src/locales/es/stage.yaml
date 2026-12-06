@@ -4,13 +4,14 @@ chat:
       airi: Anima
       core-system: Sistema Central
       you: Tu
-    reasoning_only: El modelo solo generó una respuesta de razonamiento (mensaje de cadena de
-      pensamiento). Comprueba el límite máximo de tokens para asegurarte de que
-      el LLM tenga suficiente espacio para generar una respuesta visible.
+    reasoning_only: El modelo solo generó una respuesta de razonamiento (mensaje de
+      cadena de pensamiento). Comprueba el límite máximo de tokens para
+      asegurarte de que el LLM tenga suficiente espacio para generar una
+      respuesta visible.
   reasoning: Razonamiento
-  reasoning_only: El modelo solo generó una respuesta de razonamiento (mensaje de cadena de
-    pensamiento). Comprueba el límite máximo de tokens para asegurarte de que el
-    LLM tenga suficiente espacio para generar una respuesta visible.
+  reasoning_only: El modelo solo generó una respuesta de razonamiento (mensaje de
+    cadena de pensamiento). Comprueba el límite máximo de tokens para asegurarte
+    de que el LLM tenga suficiente espacio para generar una respuesta visible.
 message: Dile algo...
 operations:
   load-models: Cargar Modelos
@@ -42,3 +43,14 @@ profile-switcher:
   save-as-new: Save as New Profile
   manage: Manage Profiles
 waiting: Esperando...
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

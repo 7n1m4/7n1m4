@@ -23,8 +23,8 @@ pages:
           {skipped} đã bỏ qua.'
       guidance:
         title: Cách sử dụng các công cụ này
-        note: 'Để thực thi một hành động MCP, chỉ cần yêu cầu AI: "Vui lòng sử dụng
-          tính năng mcp_tool_call để chạy công cụ {tool}..."'
+        note: 'Để thực thi một hành động MCP, chỉ cần yêu cầu AI: "Vui lòng sử dụng tính
+          năng mcp_tool_call để chạy công cụ {tool}..."'
       dashboard:
         server-list: Danh mục máy chủ
         no-servers: Chưa có máy chủ nào được cấu hình.
@@ -73,6 +73,13 @@ pages:
     dock-mode:
       title: Chế độ gắn cửa sổ (Dock)
       description: Gắn cửa sổ này vào một cửa sổ ứng dụng khác.
+    general:
+      hide-app-icon:
+        title: Hide taskbar / Dock icon
+        description: Keep Anima in the tray only. Use the tray menu to open windows or
+          quit. Changes apply immediately.
+        load-error: Failed to load the app icon setting.
+        save-error: Failed to update the app icon setting.
 devtools:
   title: Nhà phát triển
   pages:

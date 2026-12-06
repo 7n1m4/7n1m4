@@ -4,14 +4,15 @@ chat:
       airi: Anima
       core-system: Système central
       you: Vous
-    reasoning_only: Le modèle n'a généré qu'une réponse de raisonnement (message de chaîne de
-      pensée). Veuillez vérifier votre budget maximal de jetons pour vous
-      assurer que le LLM a suffisamment d'espace pour générer une réponse
+    reasoning_only: Le modèle n'a généré qu'une réponse de raisonnement (message de
+      chaîne de pensée). Veuillez vérifier votre budget maximal de jetons pour
+      vous assurer que le LLM a suffisamment d'espace pour générer une réponse
       affichée.
   reasoning: Raisonnement
-  reasoning_only: Le modèle n'a généré qu'une réponse de raisonnement (message de chaîne de
-    pensée). Veuillez vérifier votre budget maximal de jetons pour vous assurer
-    que le LLM a suffisamment d'espace pour générer une réponse affichée.
+  reasoning_only: Le modèle n'a généré qu'une réponse de raisonnement (message de
+    chaîne de pensée). Veuillez vérifier votre budget maximal de jetons pour
+    vous assurer que le LLM a suffisamment d'espace pour générer une réponse
+    affichée.
 message: Dites quelque chose...
 operations:
   load-models: Charger les modèles
@@ -43,3 +44,14 @@ profile-switcher:
   save-as-new: Save as New Profile
   manage: Manage Profiles
 waiting: En attente
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

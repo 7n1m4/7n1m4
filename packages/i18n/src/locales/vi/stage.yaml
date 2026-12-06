@@ -4,11 +4,13 @@ chat:
       airi: Anima
       core-system: Hệ thống lõi
       you: Bạn
-    reasoning_only: Mô hình chỉ tạo phản hồi suy luận (chuỗi suy nghĩ). Vui lòng kiểm tra giới
-      hạn token tối đa để đảm bảo LLM có đủ dung lượng tạo phản hồi hiển thị.
+    reasoning_only: Mô hình chỉ tạo phản hồi suy luận (chuỗi suy nghĩ). Vui lòng
+      kiểm tra giới hạn token tối đa để đảm bảo LLM có đủ dung lượng tạo phản
+      hồi hiển thị.
   reasoning: Suy nghĩ
-  reasoning_only: Mô hình chỉ tạo phản hồi suy luận (chuỗi suy nghĩ). Vui lòng kiểm tra giới
-    hạn token tối đa để đảm bảo LLM có đủ dung lượng tạo phản hồi hiển thị.
+  reasoning_only: Mô hình chỉ tạo phản hồi suy luận (chuỗi suy nghĩ). Vui lòng
+    kiểm tra giới hạn token tối đa để đảm bảo LLM có đủ dung lượng tạo phản hồi
+    hiển thị.
 message: Nói gì đó...
 operations:
   load-models: Tải mô hình
@@ -40,3 +42,14 @@ profile-switcher:
   save-as-new: Save as New Profile
   manage: Manage Profiles
 waiting: Đang chờ
+startup:
+  milestones:
+    core_services: Initializing core system services...
+    sync_engine: Restoring local state and storage...
+    character_card: Loading character persona...
+    stage_actor: Preparing avatar shaders & textures...
+    stage_actor_skipped: Text-only companion active (stage bypassed)
+  ready: Ready!
+  timeout: Startup timed out after 10 seconds.
+  continue-without-model: Continue without avatar
+  retry: Retry

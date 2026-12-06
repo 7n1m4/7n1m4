@@ -25,3 +25,10 @@ menu:
       devtools: DevTools
       troubleshoot_beatsync: Pemecahan Masalah BeatSync...
       quit: Keluar
+      mini_size: Mini (220x315)
+      position: Control Strip Position
+      lock: Lock
+      snapshot: Set As Home
+      restore: Restore Home
+      dock_bottom: Dock to Bottom
+      dock_top: Dock to Top

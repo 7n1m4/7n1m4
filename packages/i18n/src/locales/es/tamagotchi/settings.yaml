@@ -24,9 +24,8 @@ pages:
           {skipped} omitidos.'
       guidance:
         title: Cómo usar estas herramientas
-        note: 'Para ejecutar una acción MCP, simplemente pídele a la IA: "Por favor,
-          usa la capacidad mcp_tool_call para ejecutar la herramienta
-          {tool}..."'
+        note: 'Para ejecutar una acción MCP, simplemente pídele a la IA: "Por favor, usa
+          la capacidad mcp_tool_call para ejecutar la herramienta {tool}..."'
       dashboard:
         server-list: Registro de servidores
         no-servers: No hay servidores configurados.
@@ -75,6 +74,13 @@ pages:
     dock-mode:
       title: Modo de acoplamiento de ventana
       description: Acopla la ventana a otra ventana de aplicación.
+    general:
+      hide-app-icon:
+        title: Hide taskbar / Dock icon
+        description: Keep Anima in the tray only. Use the tray menu to open windows or
+          quit. Changes apply immediately.
+        load-error: Failed to load the app icon setting.
+        save-error: Failed to update the app icon setting.
 devtools:
   title: Desarrollador
   pages:
