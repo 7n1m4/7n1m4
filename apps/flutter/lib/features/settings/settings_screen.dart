@@ -15,6 +15,7 @@ import '../modules/modules_screen.dart';
 import '../providers/providers_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../stage/stage_control_strip_state.dart';
+import 'avatar_model_settings_editor.dart';
 import 'captions_values.dart';
 import 'chat_values.dart';
 import 'memory_signals_screen.dart';
@@ -490,6 +491,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _push(MemorySignalsScreen(client: widget.client));
       case 'area-card':
         _push(CardsScreen(client: widget.client));
+      case 'area-models':
+        _push(AvatarModelSettingsEditor(client: widget.client));
       case 'area-modules':
         _push(ModulesScreen(client: widget.client));
       case 'area-sessions':
@@ -1338,6 +1341,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     switch (node.id) {
       case 'area-card':
         return Icons.person_outline;
+      case 'area-models':
+        return Icons.people_alt_outlined;
       case 'area-memory':
         return Icons.psychology_outlined;
       case 'mem-dream-signals':

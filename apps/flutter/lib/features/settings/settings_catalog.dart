@@ -146,7 +146,7 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     shortLabel: 'Avatars',
     titleKey: 'settings.pages.models.title',
     descriptionKey: 'settings.pages.models.description',
-    description: 'Manage physical assets, animations, and motion mappings for Live2D, VRM, Spine, and MMD. Hidden because no model-asset/animation surface is implemented in this client.',
+    description: 'Manage physical assets, animations, motion mappings, and stage placement for Live2D, VRM, Spine, and MMD.',
     glyph: '体',
     clusterGroup: 'CHARACTER & SCENE 姿',
     route: '/settings/models',
@@ -154,7 +154,6 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     order: 2,
     parentId: 'hub',
     kind: CatalogNodeKind.area,
-    hidden: true,
   ),
   CatalogNodeItem(
     id: 'area-scene',

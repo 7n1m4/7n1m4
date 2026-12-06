@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Round-trip coverage for the companion-avatar editor
+// (lib/features/settings/avatar_model_settings_editor.dart). Each of the five
+// daemon sections (stage-model, live2d, spine, mmd, positioning) must load via
+// settings.get, edit in memory, and write whole via settings.set with unknown
+// keys preserved. A finite numeric is clamped into range; a present wrong-type
+// value fails closed before settings.set.
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/settings/avatar_model_settings_editor.dart';
+
+import 'support/fakes.dart';
+
+void main() {
+  // Per-section daemon blobs. Each carries an `extra` key the editor must
+  // round-trip untouched.
+  Map<String, dynamic> initialSections() => <String, dynamic>{
+    'stage-model': <String, dynamic>{
+      'modelId': 'vrm-1',
+      'catalog': <Map<String, dynamic>>[],
+      'extra': 'keep-stage',
+    },
+    'live2d': <String, dynamic>{
+      'live2dFollowSpeed': 0.5,
+      'live2dShadowEnabled': true,
+      'extra': 'keep-live2d',
+    },
+    'spine': <String, dynamic>{
+      'maxFps': 0,
+      'renderScale': 1.0,
+      'mixDuration': 0.2,
+      'animationSpeed': 1.0,
+      'idleAnimationEnabled': true,
+      'scalePos': <String, dynamic>{'x': 0.0, 'y': 0.0, 'scale': 1.0},
+      'extra': 'keep-spine',
+    },
+    'mmd': <String, dynamic>{
+      'mmdIdleAnimationEnabled': true,
+      'mmdRenderScale': 1.0,
+      'extra': 'keep-mmd',
+    },
+    'positioning': <String, dynamic>{
+      'models': <String, dynamic>{},
+      'extra': 'keep-positioning',
+    },
+  };
+
+  Future<FakeChatClient> pumpEditor(
+    WidgetTester tester, {
+    required Map<String, dynamic> sections,
+    Map<String, Map<String, dynamic>>? writes,
+  }) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final client = FakeChatClient()
+      ..onCall = (action, payload) {
+        if (action == 'settings.get') {
+          final section = payload!['section'] as String;
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'settings': sections[section] ?? <String, dynamic>{},
+            },
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      }
+      ..onSet = (section, settings) {
+        writes?[section] = settings;
+      };
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(home: AvatarModelSettingsEditor(client: client)),
+    );
+    await tester.pumpAndSettle();
+    return client;
+  }
+
+  Finder fieldByLabel(String label) => find.byKey(ValueKey<String>('field-$label'));
+
+  Future<void> editField(WidgetTester tester, String label, String value) async {
+    final finder = fieldByLabel(label);
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.enterText(finder, value);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> tapSave(WidgetTester tester, String label) async {
+    final button = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, label),
+    );
+    button.onPressed!();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('all five sections round-trip with unknown keys preserved', (
+    tester,
+  ) async {
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: initialSections(), writes: writes);
+
+    await editField(tester, 'Model id', 'vrm-2');
+    await tapSave(tester, 'Save stage model');
+
+    await editField(tester, 'Follow speed', '0.9');
+    await tapSave(tester, 'Save Live2D');
+
+    await editField(tester, 'Render scale', '2.0');
+    await tapSave(tester, 'Save Spine');
+
+    await editField(tester, 'MMD render scale', '1.5');
+    await tapSave(tester, 'Save MMD');
+
+    await tapSave(tester, 'Save positioning');
+
+    expect(writes.keys, containsAll(<String>['stage-model', 'live2d', 'spine', 'mmd', 'positioning']));
+
+    expect(writes['stage-model']!['modelId'], 'vrm-2');
+    expect(writes['stage-model']!['extra'], 'keep-stage');
+
+    expect(writes['live2d']!['live2dFollowSpeed'], closeTo(0.9, 1e-9));
+    expect(writes['live2d']!['extra'], 'keep-live2d');
+
+    expect(writes['spine']!['renderScale'], closeTo(2.0, 1e-9));
+    expect(writes['spine']!['extra'], 'keep-spine');
+
+    expect(writes['mmd']!['mmdRenderScale'], closeTo(1.5, 1e-9));
+    expect(writes['mmd']!['extra'], 'keep-mmd');
+
+    expect(writes['positioning']!['extra'], 'keep-positioning');
+  });
+
+  testWidgets('an out-of-range numeric is clamped before it is written', (
+    tester,
+  ) async {
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: initialSections(), writes: writes);
+
+    await editField(tester, 'Follow speed', '5');
+    await tapSave(tester, 'Save Live2D');
+
+    expect(writes['live2d']!['live2dFollowSpeed'], 1.0);
+  });
+
+  testWidgets('a present wrong-type value fails closed before settings.set', (
+    tester,
+  ) async {
+    final sections = initialSections();
+    (sections['live2d'] as Map<String, dynamic>)['live2dShadowEnabled'] = 'oops';
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: sections, writes: writes);
+
+    await tapSave(tester, 'Save Live2D');
+
+    expect(writes.containsKey('live2d'), isFalse, reason: 'no invalid draft is written');
+    expect(find.text('Some values are invalid. Check each field and try again.'), findsOneWidget);
+  });
+}

@@ -57,6 +57,7 @@ void main() {
       settingsCatalogTopology.orderedChildren('hub').map((node) => node.id).toList(),
       <String>[
         'area-card',
+        'area-models',
         'area-memory',
         'area-modules',
         'area-providers',
