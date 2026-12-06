@@ -13,6 +13,11 @@ import 'pcm_source.dart';
 /// Converts a [PcmSource]'s amplitude frames into client-stamped
 /// [LipSyncRmsData] frames. One output frame per amplitude window, no output
 /// for [AmplitudeDone] (the stream simply completes).
+///
+/// [seqOffset] is added to every emitted `seq`. It lets a caller that creates
+/// a fresh generator per utterance keep the wire sequence monotonic across
+/// utterances for one actor by passing the next unused value. Defaults to 0
+/// (a stand-alone generator numbers from 0).
 class LipSyncGenerator {
   LipSyncGenerator({
     required this.actorId,
@@ -20,15 +25,17 @@ class LipSyncGenerator {
     required AbortHandle abort,
     this.windowMs = 50,
     DateTime Function()? now,
-  })  : _tap = AmplitudeTap(source: source, abort: abort, windowMs: windowMs),
-        _now = now ?? DateTime.now;
+    int seqOffset = 0,
+  }) : _tap = AmplitudeTap(source: source, abort: abort, windowMs: windowMs),
+       _now = now ?? DateTime.now,
+       _seq = seqOffset;
 
   final String actorId;
   final int windowMs;
   final AmplitudeTap _tap;
   final DateTime Function() _now;
 
-  int _seq = 0;
+  int _seq;
 
   /// Start (or restart) the stream. A generator keeps its seq counter across
   /// restarts so frames stay monotonic for the actor.

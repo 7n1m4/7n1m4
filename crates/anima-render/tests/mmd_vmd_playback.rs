@@ -43,7 +43,10 @@ fn w_bone(buf: &mut Vec<u8>, name: &str, parent: i32, pos: [f32; 3]) {
     }
     w_index_signed(buf, 2, parent);
     w_i32(buf, 0);
-    w_u16(buf, anima_mmd::bone_flags::ROTATABLE | anima_mmd::bone_flags::ENABLED);
+    w_u16(
+        buf,
+        anima_mmd::bone_flags::ROTATABLE | anima_mmd::bone_flags::ENABLED,
+    );
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v);
     }
@@ -184,9 +187,27 @@ fn build_vmd() -> Vec<u8> {
     w_fixed(&mut buf, "synthetic", 20);
 
     let mut bones = Vec::new();
-    w_bone_key(&mut bones, "センター", 0, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
-    w_bone_key(&mut bones, "センター", 30, [0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
-    w_bone_key(&mut bones, "センター", 60, [0.0, 0.0, 2.0], [0.0, 0.0, 0.0, 1.0]);
+    w_bone_key(
+        &mut bones,
+        "センター",
+        0,
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    w_bone_key(
+        &mut bones,
+        "センター",
+        30,
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    w_bone_key(
+        &mut bones,
+        "センター",
+        60,
+        [0.0, 0.0, 2.0],
+        [0.0, 0.0, 0.0, 1.0],
+    );
     w_u32(&mut buf, 3);
     buf.extend_from_slice(&bones);
 
@@ -243,7 +264,10 @@ impl Harness {
 
 fn load(
     dir: &std::path::Path,
-) -> (MmdNativeRenderer, anima_render::contract::airi_render_handle) {
+) -> (
+    MmdNativeRenderer,
+    anima_render::contract::airi_render_handle,
+) {
     let pmx = dir.join("model.pmx");
     std::fs::write(&pmx, build_pmx()).expect("write pmx");
     let vmd = dir.join("motion.vmd");
@@ -262,7 +286,11 @@ fn load(
 
 /// Vertex 0's position at `time_seconds`, reached by 1/30 s ticks from t=0.
 /// The 0-dt read does not advance the clock.
-fn vertex0_at(renderer: &mut MmdNativeRenderer, handle: anima_render::contract::airi_render_handle, time_seconds: f32) -> [f32; 3] {
+fn vertex0_at(
+    renderer: &mut MmdNativeRenderer,
+    handle: anima_render::contract::airi_render_handle,
+    time_seconds: f32,
+) -> [f32; 3] {
     let target = (time_seconds * 30.0).round() as u32;
     let now = (renderer.motion_time(handle).expect("time") * 30.0).round() as u32;
     for _ in now..target {
@@ -284,8 +312,14 @@ fn vmd_bone_and_morph_keys_sample_at_known_timestamps() {
 
     // t=1.0 (frame 30): translation +1 z, morph weight 1 (+1 x on vertex 0).
     let at30 = vertex0_at(&mut renderer, handle, 1.0);
-    assert!((at30[0] - 0.0).abs() < 1e-5, "x = rest -1 + morph +1, got {at30:?}");
-    assert!((at30[2] - 1.0).abs() < 1e-5, "z = rest 0 + bone +1, got {at30:?}");
+    assert!(
+        (at30[0] - 0.0).abs() < 1e-5,
+        "x = rest -1 + morph +1, got {at30:?}"
+    );
+    assert!(
+        (at30[2] - 1.0).abs() < 1e-5,
+        "z = rest 0 + bone +1, got {at30:?}"
+    );
     assert!((renderer.motion_time(handle).expect("time") - 1.0).abs() < 1e-5);
 
     // t=2.0 (frame 60): translation +2 z.
@@ -306,7 +340,9 @@ fn cp932_japanese_morph_name_resolves_vowel_slot() {
     std::fs::write(&pmx, build_cp932_pmx()).expect("write pmx");
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer.load(pmx.to_str().expect("utf-8")).expect("CP932-model loads");
+    let handle = renderer
+        .load(pmx.to_str().expect("utf-8"))
+        .expect("CP932-model loads");
     assert_eq!(renderer.resolved_vowels(handle), vec![MorphSlot::VowelA]);
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
     assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);

@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// MCP integration surface. Every row comes from a daemon verb: the configured
+// servers and their masked config from `mcp.config.get` / `mcp.status`, the
+// registry from `mcp.list_servers`, and a server's tools from
+// `mcp.tools_list`. Nothing here keeps client-only state: the daemon owns the
+// config, and the masked view it returns is rendered as-is so a credential
+// never reaches the widget tree.
+
+import 'dart:async';
+
+// ignore: deprecated_member_use — material_ui replacement is not a project dependency.
+import 'package:flutter/material.dart';
+
+import '../../connection/connection_error.dart';
+import '../../daemon_client/daemon_client.dart';
+
+/// One configured server from `mcp.config.get`.
+class _ServerConfig {
+  const _ServerConfig({required this.name, required this.config});
+
+  final String name;
+  final Map<String, dynamic> config;
+
+  String get transport => config['transport']?.toString() ?? 'stdio';
+
+  /// The command (stdio) or URL (http) the server is reached through.
+  String get target {
+    final command = config['command']?.toString() ?? '';
+    if (command.isNotEmpty) return command;
+    final url = config['url']?.toString() ?? '';
+    if (url.isNotEmpty) return url;
+    return 'not configured';
+  }
+}
+
+/// One registry entry from `mcp.list_servers`.
+class _RegistryServer {
+  const _RegistryServer({
+    required this.name,
+    required this.description,
+    required this.url,
+  });
+
+  factory _RegistryServer.fromJson(Map<String, dynamic> json) =>
+      _RegistryServer(
+        name: (json['name'] ?? '').toString(),
+        description: (json['description'] ?? '').toString(),
+        url: (json['url'] ?? '').toString(),
+      );
+
+  final String name;
+  final String description;
+  final String url;
+}
+
+class McpConfigScreen extends StatefulWidget {
+  const McpConfigScreen({super.key, required this.client});
+
+  final DaemonClient client;
+
+  @override
+  State<McpConfigScreen> createState() => _McpConfigScreenState();
+}
+
+class _McpConfigScreenState extends State<McpConfigScreen> {
+  Map<String, dynamic> _config = const <String, dynamic>{};
+  List<String> _enabled = const <String>[];
+  List<_RegistryServer> _registry = const <_RegistryServer>[];
+  bool _loading = true;
+  bool _registryLoading = false;
+  String? _error;
+  String? _registryError;
+
+  /// Invalidates reads started before a newer state change so a slower earlier
+  /// read cannot overwrite the newer view.
+  int _loadGen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final gen = ++_loadGen;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    // Independent reads: one failing verb must not erase the other's result,
+    // so each is lifted to a `Future<Object?>` that carries either the value
+    // or the sanitized message.
+    final results = await Future.wait(<Future<Object?>>[
+      widget.client.mcpConfigGet().then<Object?>(
+        (value) => value,
+        onError: (Object error) {
+          return userSafeConnectionError(error, context: 'mcp.config.get');
+        },
+      ),
+      widget.client.mcpStatus().then<Object?>(
+        (value) => value,
+        onError: (Object error) {
+          return userSafeConnectionError(error, context: 'mcp.status');
+        },
+      ),
+    ]);
+    if (!mounted || gen != _loadGen) return;
+    final config = results[0];
+    final enabled = results[1];
+    setState(() {
+      if (config is Map<String, dynamic>) {
+        _config = config;
+      } else if (config is String) {
+        _error = config;
+      }
+      if (enabled is List<String>) {
+        _enabled = enabled;
+      } else if (enabled is String) {
+        _error ??= enabled;
+      }
+      _loading = false;
+    });
+  }
+
+  Future<void> _loadRegistry() async {
+    setState(() {
+      _registryLoading = true;
+      _registryError = null;
+    });
+    try {
+      final servers = await widget.client.mcpListServers();
+      if (!mounted) return;
+      setState(() {
+        _registry = servers
+            .map(_RegistryServer.fromJson)
+            .toList(growable: false);
+        _registryLoading = false;
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _registryError = userSafeConnectionError(
+            error,
+            context: 'mcp.list_servers',
+          );
+          _registryLoading = false;
+        });
+      }
+    }
+  }
+
+  List<_ServerConfig> get _servers {
+    final names = _config.keys.toList()..sort();
+    return <_ServerConfig>[
+      for (final name in names)
+        _ServerConfig(
+          name: name,
+          config: _config[name] is Map<String, dynamic>
+              ? _config[name] as Map<String, dynamic>
+              : const <String, dynamic>{},
+        ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final servers = _servers;
+    return Scaffold(
+      appBar: AppBar(title: const Text('MCP Servers')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _loading ? null : _load,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Reload'),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: <Widget>[
+          const Text(
+            'Configured by the daemon',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (servers.isEmpty)
+            const _McpNotice('No MCP server is configured on the daemon.')
+          else
+            for (final server in servers) _buildServerCard(server),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          const Divider(),
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'Registry',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _registryLoading ? null : _loadRegistry,
+                icon: const Icon(Icons.travel_explore_outlined),
+                label: const Text('Search'),
+              ),
+            ],
+          ),
+          if (_registryLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else
+            for (final server in _registry)
+              ListTile(
+                leading: const Icon(Icons.extension_outlined),
+                title: Text(server.name),
+                subtitle: Text(
+                  server.description.isEmpty
+                      ? server.url
+                      : '${server.description}\n${server.url}',
+                ),
+              ),
+          if (_registryError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _registryError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildServerCard(_ServerConfig server) {
+    final enabled = _enabled.contains(server.name);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    server.name,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Chip(
+                  avatar: Icon(
+                    enabled
+                        ? Icons.check_circle_outline
+                        : Icons.pause_circle_outline,
+                    size: 16,
+                  ),
+                  label: Text(enabled ? 'enabled' : 'disabled'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text('${server.transport} · ${server.target}'),
+            const SizedBox(height: 8),
+            const Text(
+              'Config (secrets masked)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            for (final entry in server.config.entries)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Text('${entry.key}: ${_renderValue(entry.value)}'),
+              ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.tonalIcon(
+                onPressed: _registryLoading ? null : () => _showTools(server),
+                icon: const Icon(Icons.list_alt_outlined),
+                label: const Text('Tools'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Config values are rendered compactly: containers as JSON, everything else
+  /// as its string form. The daemon already masked credentials, so no value is
+  /// filtered here.
+  static String _renderValue(Object? value) {
+    if (value is String) return value.isEmpty ? '(empty)' : value;
+    if (value == null) return 'null';
+    return value.toString();
+  }
+
+  Future<void> _showTools(_ServerConfig server) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) =>
+          _McpToolsDialog(client: widget.client, server: server),
+    );
+  }
+}
+
+class _McpNotice extends StatelessWidget {
+  const _McpNotice(this.message);
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Text(
+        message,
+        style: TextStyle(color: Theme.of(context).colorScheme.outline),
+      ),
+    );
+  }
+}
+
+/// Lists one server's tools through `mcp.tools_list`. The transport target
+/// comes from the masked config the daemon returned, so a stdio server is
+/// spawned with its stored command and args.
+class _McpToolsDialog extends StatefulWidget {
+  const _McpToolsDialog({required this.client, required this.server});
+
+  final DaemonClient client;
+  final _ServerConfig server;
+
+  @override
+  State<_McpToolsDialog> createState() => _McpToolsDialogState();
+}
+
+class _McpToolsDialogState extends State<_McpToolsDialog> {
+  List<Map<String, dynamic>> _tools = const <Map<String, dynamic>>[];
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final config = widget.server.config;
+    final args = config['args'];
+    final env = config['env'];
+    try {
+      final tools = await widget.client.mcpToolsList(
+        command: config['command']?.toString(),
+        args: args is List
+            ? args.whereType<String>().toList(growable: false)
+            : const <String>[],
+        env: env is Map<String, dynamic>
+            ? env.map(
+                (key, value) =>
+                    MapEntry<String, String>(key, value?.toString() ?? ''),
+              )
+            : null,
+        url: config['url']?.toString(),
+        transport: config['transport']?.toString(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _tools = tools;
+        _loading = false;
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = userSafeConnectionError(error, context: 'mcp.tools_list');
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('${widget.server.name} tools'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: _loading
+            ? const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : _error != null
+            ? Text(_error!)
+            : _tools.isEmpty
+            ? const Text('This server exposes no tools.')
+            : ListView(
+                shrinkWrap: true,
+                children: <Widget>[
+                  for (final tool in _tools)
+                    ListTile(
+                      dense: true,
+                      leading: const Icon(Icons.bolt_outlined),
+                      title: Text((tool['name'] ?? '').toString()),
+                      subtitle: Text((tool['description'] ?? '').toString()),
+                    ),
+                ],
+              ),
+      ),
+      actions: <Widget>[
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
+        ),
+      ],
+    );
+  }
+}

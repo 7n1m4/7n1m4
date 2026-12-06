@@ -27,6 +27,7 @@ tracing = { workspace = true }
 anima-store = { path = "../anima-store" }
 anima-llm = { path = "../anima-llm" }
 anima-channel = { path = "../anima-channel" }
+anima-mcp = { path = "../anima-mcp" }
 anima-local-llm = { path = "../anima-local-llm", optional = true }
 reqwest = { workspace = true }
 rusqlite = { workspace = true }

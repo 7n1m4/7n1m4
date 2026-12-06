@@ -27,6 +27,22 @@
 >
 > Retiring TypeScript business logic (the gated opt-in TS remote-sync slice) does **not** reduce the renderer: Flutter stays in scope at full feature parity, and the Vue app remains the behaviour reference while that parity is incomplete. Docs and code drift. For the current topology, invariants, and gateway trust gates read [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md); for the client/daemon contract read [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) and [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md); for where concepts live in the tree read [`docs/rosetta-stone.md`](./docs/rosetta-stone.md). File issues against the fork you actually intend to run.
 
+### What works / what is partial / what is missing
+
+Honest snapshot of the **Flutter renderer against the Rust daemon** as of 2026-12-06
+(`docs/reports/port-audit-2026-12-06.md` holds the ranked evidence; the
+per-capability ledger is
+[`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md)).
+
+| | |
+| :--- | :--- |
+| **Works** | Daemon gateway + wire protocol with a specta drift check; chat send/stream/cancel, GenUI surfaces, cursor de-duplication, history timestamps; card CRUD; sessions list/export; memory (STMM/LTMM/lifetime) reads and writes; providers list/save/delete; settings get/set with 12 typed editors; presence/status events; keyset list cursors; Linux VRM native rendering end to end |
+| **Partial** | Native rendering is **Linux + VRM only** (Spine/MMD C++ backends exist with no registered platform channel, Live2D is behind the licensing gate, and there is no macOS/Windows/mobile host); control-strip presses reach the daemon for `caption` only; data export works but there is no cloud/BYOS sync client; settings editors cover 12 of the 24 daemon sections; audio is RMS analysis only |
+| **Missing** | No Flutter first-run onboarding flow; no audio playback and no mic/STT path; the daemon chat turn is tool-less (`tools: Vec::new()`) and the gateway pump relays only `Delta`/`MessageDone`; no Flutter caller for MCP or ACP; `acp.list_agents` is a daemon stub; no dating-sim daemon verb; no macOS/Windows release workflow and no Android signing config |
+
+The capability table below describes **design scope across the repository**, not
+what the Flutter renderer can do today — read it together with the table above.
+
 <p align="center"><strong>Presence without custody.</strong></p>
 
 <p align="center">

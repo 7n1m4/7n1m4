@@ -58,9 +58,7 @@ pub fn parse_version_bucket(version: &str) -> Option<String> {
         return None;
     }
     match (major, minor) {
-        ("3", "8") | ("4", "0") | ("4", "1") | ("4", "2") => {
-            Some(format!("{major}.{minor}"))
-        }
+        ("3", "8") | ("4", "0") | ("4", "1") | ("4", "2") => Some(format!("{major}.{minor}")),
         _ => None,
     }
 }

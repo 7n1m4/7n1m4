@@ -430,7 +430,12 @@ class DaemonClient {
     if (!_wantsConnection) return;
     _authCompleter = null;
     _authenticated = true;
-    _emit(state: DaemonConnectionState.connected, clearError: true);
+    // Auth accepted: the reconnect budget resets so transient outages
+    // separated by healthy sessions never accumulate toward `failed`.
+    // Consecutive failures (no successful auth in between) still grow
+    // monotonically in _scheduleReconnect.
+    _attempt = 0;
+    _emit(state: DaemonConnectionState.connected, clearError: true, attempt: 0);
     _startHeartbeat();
 
     // Best-effort health probe: a degraded core is surfaced as an error on an
@@ -1496,6 +1501,110 @@ class DaemonClient {
       );
     }
     return data['deleted'] as bool;
+  }
+
+  // --- MCP bridge -----------------------------------------------------------
+  // `mcp.config.get` / `mcp.status` are secret-free daemon projections;
+  // `mcp.config.set` takes the same PATCH shape as `settings.set('mcp', …)`
+  // and answers `{ok: true}` without echoing the stored credentials.
+
+  /// Registered MCP servers from the daemon's registry (`mcp.list_servers`).
+  ///
+  /// [baseUrl] overrides the daemon's registry URL; it is only forwarded when
+  /// set so the daemon default stays in one place.
+  Future<List<Map<String, dynamic>>> mcpListServers({
+    String? query,
+    String? baseUrl,
+    int limit = 50,
+  }) async {
+    final reply = await _callOk(
+      'mcp.list_servers',
+      payload: <String, dynamic>{
+        if (query != null && query.isNotEmpty) 'query': query,
+        if (baseUrl != null && baseUrl.isNotEmpty) 'base_url': baseUrl,
+        'limit': limit,
+      },
+    );
+    return _objects(reply, 'servers');
+  }
+
+  /// Tools exposed by one MCP server (`mcp.tools_list`).
+  ///
+  /// The daemon spawns or connects to the server itself, so the payload
+  /// carries the transport target rather than a stored server name:
+  /// [command]/[args]/[env] for stdio, [url] (plus [token] for a bearer) for
+  /// http. [transport] defaults to the daemon's `stdio` when omitted.
+  Future<List<Map<String, dynamic>>> mcpToolsList({
+    String? command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? url,
+    String? token,
+    String? transport,
+  }) async {
+    final reply = await _callOk(
+      'mcp.tools_list',
+      payload: <String, dynamic>{
+        if (command != null) 'command': command,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (url != null) 'url': url,
+        if (token != null) 'token': token,
+        if (transport != null) 'transport': transport,
+      },
+    );
+    return _objects(reply, 'tools');
+  }
+
+  /// Secret-free MCP config (`mcp.config.get`), keyed by server name.
+  Future<Map<String, dynamic>> mcpConfigGet() async {
+    final reply = await _callOk('mcp.config.get');
+    final data = reply.data;
+    return data is Map<String, dynamic> ? data : const <String, dynamic>{};
+  }
+
+  /// Patch the daemon-owned MCP config (`mcp.config.set`). The reply is
+  /// `{ok: true}` only; the stored credentials are never echoed back.
+  Future<bool> mcpConfigSet(Map<String, dynamic> patch) async {
+    final reply = await _callOk('mcp.config.set', payload: patch);
+    final data = reply.data;
+    return data is Map<String, dynamic> && data['ok'] == true;
+  }
+
+  /// Names of the enabled MCP servers (`mcp.status`).
+  Future<List<String>> mcpStatus() async {
+    final reply = await _callOk('mcp.status');
+    return _strings(reply, 'servers');
+  }
+
+  // --- ACP ------------------------------------------------------------------
+
+  /// Registered ACP agents (`acp.list_agents`).
+  ///
+  /// The daemon has no persistent agent registry yet and answers this verb
+  /// with `rpc_not_implemented`; the DaemonClientException carries that
+  /// message so a status surface can show it verbatim.
+  Future<List<Map<String, dynamic>>> acpListAgents() async {
+    final reply = await _callOk('acp.list_agents');
+    return _objects(reply, 'agents');
+  }
+
+  /// Sessions of one ACP agent (`acp.list_sessions`). [command] is required:
+  /// the daemon spawns the agent process to ask it.
+  Future<List<Map<String, dynamic>>> acpListSessions({
+    required String command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+  }) async {
+    final reply = await _callOk(
+      'acp.list_sessions',
+      payload: <String, dynamic>{
+        'command': command,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+      },
+    );
+    return _objects(reply, 'sessions');
   }
 
   /// Explicit shutdown: no reconnect is scheduled.

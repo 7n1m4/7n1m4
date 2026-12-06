@@ -9,7 +9,7 @@ on:
   pull_request:
     paths:
       - 'packages/stage-ui/src/libs/providers/**'
-      - 'scripts/test-keyless-providers.mjs'
+      - 'scripts/test-keyless-providers.ts'
       - '.github/workflows/ci-keyless-providers.yml'
 
 jobs:

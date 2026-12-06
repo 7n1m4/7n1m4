@@ -290,18 +290,18 @@ fn session_delete_is_daemon_owned_and_idempotent() {
     let profile = tempdir().unwrap();
     let svc = CoreService::open(Some(profile.path().to_path_buf()));
     assert!(svc.available());
-    assert_eq!(svc.snapshot().session_count, 0);
+    assert_eq!(svc.snapshot().unwrap().session_count, 0);
 
     svc.chat_send("del-own-1", "hello").unwrap();
     assert_eq!(svc.chat_stream("del-own-1").unwrap().len(), 1);
-    // The cached counts are a startup snapshot (see `startup_counts_are_cheap_
-    // and_accurate`); the delete refreshes them, so the assertion is on the
-    // post-delete value only.
+    // The cached counts refresh on every write path, so the live snapshot already reflects the insert.
+    assert_eq!(svc.snapshot().unwrap().session_count, 1);
+    assert_eq!(svc.snapshot().unwrap().message_count, 1);
 
     assert!(svc.session_delete("del-own-1").unwrap());
     assert!(svc.chat_stream("del-own-1").unwrap().is_empty());
-    assert_eq!(svc.snapshot().session_count, 0);
-    assert_eq!(svc.snapshot().message_count, 0);
+    assert_eq!(svc.snapshot().unwrap().session_count, 0);
+    assert_eq!(svc.snapshot().unwrap().message_count, 0);
 
     // Already gone: success with `false`, never an error.
     assert!(!svc.session_delete("del-own-1").unwrap());

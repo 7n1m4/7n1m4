@@ -14,7 +14,9 @@ import 'package:flutter/material.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import 'acp_status_screen.dart';
 import 'discord_settings_patch.dart';
+import 'mcp_config_screen.dart';
 
 enum _FieldKind {
   text,
@@ -562,6 +564,12 @@ class _ModulesScreenState extends State<ModulesScreen> {
     }
   }
 
+  /// Open a lazily-loaded integration screen. The read happens when that
+  /// screen is opened, not on every Companion Connectors visit.
+  void _push(Widget screen) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => screen));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -584,8 +592,23 @@ class _ModulesScreenState extends State<ModulesScreen> {
           DiscordSectionEditor(client: widget.client),
           const _UnavailableNotice(
             'Integration modules (MCP and ACP) have no daemon settings '
-            'section in this build. They cannot be configured here without '
-            'client-only state that would not persist.',
+            'section in this build, so they are not edited as settings here. '
+            'Use the dedicated screens below: they read the daemon verbs '
+            'directly and hold no client-only state.',
+          ),
+          ListTile(
+            leading: const Icon(Icons.extension_outlined),
+            title: const Text('MCP servers'),
+            subtitle: const Text(
+              'mcp.config.get · mcp.status · mcp.tools_list',
+            ),
+            onTap: () => _push(McpConfigScreen(client: widget.client)),
+          ),
+          ListTile(
+            leading: const Icon(Icons.smart_toy_outlined),
+            title: const Text('ACP agents'),
+            subtitle: const Text('acp.list_agents · acp.list_sessions'),
+            onTap: () => _push(AcpStatusScreen(client: widget.client)),
           ),
           const Divider(),
           for (final section in _sections)

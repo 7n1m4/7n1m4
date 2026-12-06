@@ -136,11 +136,14 @@ describe('@proj-anima/i18n locale integrity', () => {
     expect(catalogKeys.size).toBe(31)
 
     const enData = yaml.parse(fs.readFileSync(path.join(LOCALES_DIR, 'en', 'settings.yaml'), 'utf8')) || {}
-    const missing = [...catalogKeys].filter(k => getAtPath(enData, k) === undefined)
+    // settings.yaml is flattened under the file's own namespace (`settings.`); strip the
+    // module prefix before walking the parsed document.
+    const toRelative = (key: string) => key.replace(/^settings\./, '')
+    const missing = [...catalogKeys].filter(k => getAtPath(enData, toRelative(k)) === undefined)
     expect(missing, `en/settings.yaml is missing catalog page keys: ${missing.join(', ')}`).toEqual([])
 
     const blank = [...catalogKeys].filter((k) => {
-      const value = getAtPath(enData, k)
+      const value = getAtPath(enData, toRelative(k))
       return typeof value !== 'string' || value.trim() === ''
     })
     expect(blank, `en/settings.yaml has empty catalog page values: ${blank.join(', ')}`).toEqual([])
@@ -175,5 +178,30 @@ describe('@proj-anima/i18n locale integrity', () => {
       const missing = enKeys.filter(k => !targetKeys.has(k))
       expect(missing, `Locale ${locale} is missing keys in shell.yaml: ${missing.slice(0, 5).join(', ')}`).toEqual([])
     }
+  })
+
+  // TODO(i18n-parity): en/settings.yaml still lacks 908 leaf keys that exist in
+  // es/settings.yaml (en now has 541 of the ~1109-key surface). The structural
+  // top-level sections are now present in en; the remaining gap is translated
+  // leaf values, which must be authored rather than invented. Shrink this
+  // allowlist as en is filled in; the count below must match its length.
+  const EN_SETTINGS_PARITY_ALLOWLIST = 908
+
+  it('has every es/settings.yaml leaf key present in en/settings.yaml', () => {
+    const enData = yaml.parse(fs.readFileSync(path.join(LOCALES_DIR, 'en', 'settings.yaml'), 'utf8')) || {}
+    const esData = yaml.parse(fs.readFileSync(path.join(LOCALES_DIR, 'es', 'settings.yaml'), 'utf8')) || {}
+    const enKeys = new Set(extractLeafKeys(enData))
+    const esKeys = extractLeafKeys(esData)
+
+    // The allowlist is the count of known-missing keys, not a set: it must be
+    // updated in lockstep with the real gap so it cannot silently grow.
+    const missing = esKeys.filter(k => !enKeys.has(k))
+    expect(missing.length, `en/settings.yaml is missing ${missing.length} keys present in es (first: ${missing.slice(0, 5).join(', ')})`).toBe(EN_SETTINGS_PARITY_ALLOWLIST)
+
+    // Every structural top-level section in es must exist in en.
+    const esTop = Object.keys(esData)
+    const enTop = new Set(Object.keys(enData))
+    const missingSections = esTop.filter(t => !enTop.has(t))
+    expect(missingSections, `en/settings.yaml is missing top-level sections: ${missingSections.join(', ')}`).toEqual([])
   })
 })

@@ -46,7 +46,6 @@ rusqlite = { version = "0.31", features = [
 dirs = "5"
 
 # LLM / HTTP
-async-openai = "0.31"
 # Wire types: Rust-canonical schema exported to TS (D2). specta-typescript
 # 0.0.15 pins specta =2.0.0-rc.28 exactly — keep both in sync.
 specta = { version = "=2.0.0-rc.28", features = [
@@ -88,22 +87,19 @@ image = { version = "0.25", features = [
 ] }
 png = "0.17"
 
-# ONNX Runtime + HF tokenizers (anima-speech, anima-stt)
+# ONNX Runtime (anima-speech, anima-stt)
 ort = "2.0.0-rc.15"
-tokenizers = { version = "0.22", default-features = false, features = [ "onig" ] }
 
 # Speech (P5 lane)
-rodio = "0.22"
+rodio = "0.23"
+# Audio device layer; rodio 0.23 depends on this same cpal, so anima-stt and
+# anima-speech share one cpal instead of two majors.
+cpal = "0.18.2"
 sha2 = { version = "0.11", features = [ "zeroize" ] }
 hmac = "0.13"
 
-# (Audio deps intentionally omitted; P0 is out of scope)
-
-# Desktop integration (P8 lane 1: tray / hotkeys / notifications / autostart)
+# Desktop integration (P8 lane 1: tray)
 tray-item = { version = "0.10", features = [ "ksni" ] }
-global-hotkey = "0.10"
-notify-rust = "4"
-auto-launch = "0.6"
 dbus = "0.9"
 
 # Testing

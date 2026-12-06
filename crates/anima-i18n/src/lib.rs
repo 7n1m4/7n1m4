@@ -6,7 +6,7 @@
 //! Compile-time embedded locale data generated from `packages/i18n/src/locales/`.
 //! Because the YAML tree is flattened by path, translation keys for the main
 //! locale files keep their file-stem prefix (e.g. `base.base.edition.desktop`,
-//! `settings.settings.title`, `stage.chat.message.character-name.airi`).
+//! `settings.title`, `stage.chat.message.character-name.airi`).
 //! Nested namespaces (`tamagotchi.*`, `docs.*`) are nested under their parent
 //! directory names.
 
@@ -147,8 +147,8 @@ mod tests {
             "base.prompt.prefix",
             "base.prompt.suffix",
             // settings.yaml is flattened under `settings.` prefix
-            "settings.settings.title",
-            "settings.settings.description",
+            "settings.title",
+            "settings.description",
             // stage.yaml is flattened under `stage.` prefix
             "stage.chat.message.character-name.airi",
             "stage.chat.message.character-name.you",
@@ -165,9 +165,9 @@ mod tests {
     fn fallback_to_en_and_key() {
         let missing = tr_locale("en", "this.key.should.not.exist.__test__");
         assert_eq!(missing, "this.key.should.not.exist.__test__");
-        let en_val = tr_locale("en", "settings.settings.title");
-        assert_ne!(en_val, "settings.settings.title");
-        let ja_val = tr_locale("ja", "settings.settings.title");
+        let en_val = tr_locale("en", "settings.title");
+        assert_ne!(en_val, "settings.title");
+        let ja_val = tr_locale("ja", "settings.title");
         assert!(!ja_val.is_empty());
     }
 

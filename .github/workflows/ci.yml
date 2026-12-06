@@ -37,6 +37,11 @@ jobs:
       - name: Boundary graph guard
         id: guard-boundary-graph
         run: node scripts/tests/flutter_boundary_graph.mjs && pnpm run test:boundary-graph-wiring
+      # docs/port-manifest/ is generated; the check mode fails on any drift
+      # between the checked-in markdown and a fresh regeneration.
+      - name: Port manifest freshness
+        id: guard-manifest-freshness
+        run: pnpm run test:manifest-freshness
 
   wire-types:
     name: Wire Types Drift Check
@@ -58,6 +63,29 @@ jobs:
       # Regenerates and diffs the checked-in bindings; fails if crates/anima-channel/src/wire.rs
       # and packages/server-shared/src/types/generated/anima-channel.ts disagree (D2).
       - run: cargo run -p anima-channel --example export-wire-types --locked -- --check
+
+  fmt-clippy:
+    name: Rust Fmt + Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/deps
+            target/debug/.fingerprint
+          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-clippy-
+      # Mirrors the `lint:rust` package.json script (kept in sync manually);
+      # inlined so the job needs no Node/pnpm setup.
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --locked -- -D warnings
 
   rust-test:
     name: Rust Tests
@@ -173,6 +201,9 @@ jobs:
       - run: pnpm run test:ci-repo-selection
       - run: pnpm run test:nano-staged-scope
       - run: pnpm run test:wave-validators
+      # Daemon RPC handler-count drift: gateway.rs insertion/verb counts must
+      # match the counts asserted in the port docs.
+      - run: pnpm run test:handler-count-drift
       # Docs path:line anchors only — wire-type and golden-fixture drift are
       # checked by the wire-types job and crates/anima-channel examples.
       - run: pnpm run test:doc-citations
@@ -248,3 +279,20 @@ jobs:
         working-directory: apps/flutter
       - run: flutter test
         working-directory: apps/flutter
+
+  flutter-anima-render:
+    name: Flutter Anima Render Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - run: flutter pub get
+        working-directory: packages/flutter_anima_render
+      - run: dart analyze
+        working-directory: packages/flutter_anima_render
+      # Tests import package:flutter_test, so they must run under the Flutter
+      # test runner, not `dart test`.
+      - run: flutter test
+        working-directory: packages/flutter_anima_render

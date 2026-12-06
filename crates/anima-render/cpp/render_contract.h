@@ -32,6 +32,11 @@ struct airi_render_backend;
 
 // Frozen ModelKind wire indices (mirror BackendKind in Rust and ModelKind in
 // Dart). Do not reorder.
+// AIRI_RENDER_KIND_LIVE2D is reserved behind the Cubism licensing gate (see
+// docs/design-live2d-legal-gate.md and docs/live2d-integration-notes.md). The
+// dispatch is complete: `airi_render_load` and every other entry point route to
+// the live2d backend, which fails loudly with "Cubism Core not present" and
+// never reports a Live2D frame as rendered.
 #define AIRI_RENDER_KIND_VRM 0
 #define AIRI_RENDER_KIND_SPINE 1
 #define AIRI_RENDER_KIND_MMD 2

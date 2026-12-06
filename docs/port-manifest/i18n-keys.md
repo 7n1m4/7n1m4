@@ -5,115 +5,115 @@ Generated from `packages/i18n/src/locales/<locale>/**/*.yaml`. Leaf-key counts p
 Locale layout: `base.yaml` (prompt/edition/toaster), `settings.yaml`, `stage.yaml` (chat/speech), `onboarding.yaml`, `docs/*.yaml`, `tamagotchi/{settings,stage}.yaml`, `tamagotchi/electron/tray.yaml`, `server/*.yaml` (id only).
 
 Locales: **10** — en, es, fr, id, ja, ko, ru, vi, zh-Hans, zh-Hant
-English reference leaf-key count (mapping keys only): **2360**. Note: `anima-i18n` build.rs (serde_yaml flatten) reports 1329 keys for en because it also counts sequence items; the two counts differ by design and serve as a cross-check.
+English reference leaf-key count (mapping keys only): **2559**. Note: `anima-i18n` build.rs (serde_yaml flatten) reports 1329 keys for en because it also counts sequence items; the two counts differ by design and serve as a cross-check.
 
-- [ ] `en` — 10 YAML files, 2360 leaf keys
+- [ ] `en` — 10 YAML files, 2559 leaf keys
   - `base.yaml`: 8
   - `docs/theme.yaml`: 24
   - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `settings.yaml`: 344
-  - `shell.yaml`: 1025
+  - `onboarding.yaml`: 731
+  - `settings.yaml`: 542
+  - `shell.yaml`: 1024
   - `stage.yaml`: 38
   - `tamagotchi/electron/tray.yaml`: 31
   - `tamagotchi/settings.yaml`: 79
   - `tamagotchi/stage.yaml`: 62
-- [ ] `es` — 10 YAML files, 3098 leaf keys
+- [ ] `es` — 10 YAML files, 3097 leaf keys
   - `base.yaml`: 8
   - `docs/theme.yaml`: 24
   - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `settings.yaml`: 1110
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 29
-  - `tamagotchi/electron/tray.yaml`: 31
-  - `tamagotchi/settings.yaml`: 75
-  - `tamagotchi/stage.yaml`: 47
-- [ ] `fr` — 10 YAML files, 3097 leaf keys
-  - `base.yaml`: 8
-  - `docs/theme.yaml`: 24
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 728
-  - `settings.yaml`: 1110
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 29
-  - `tamagotchi/electron/tray.yaml`: 31
-  - `tamagotchi/settings.yaml`: 75
-  - `tamagotchi/stage.yaml`: 47
-- [ ] `id` — 11 YAML files, 3914 leaf keys
-  - `base.yaml`: 10
-  - `docs/theme.yaml`: 25
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `server/auth.yaml`: 143
-  - `settings.yaml`: 1369
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 134
-  - `tamagotchi/electron/tray.yaml`: 24
-  - `tamagotchi/settings.yaml`: 374
-  - `tamagotchi/stage.yaml`: 61
-- [ ] `ja` — 10 YAML files, 3099 leaf keys
-  - `base.yaml`: 8
-  - `docs/theme.yaml`: 24
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `settings.yaml`: 1110
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 29
-  - `tamagotchi/electron/tray.yaml`: 31
-  - `tamagotchi/settings.yaml`: 75
-  - `tamagotchi/stage.yaml`: 48
-- [ ] `ko` — 10 YAML files, 3096 leaf keys
-  - `base.yaml`: 8
-  - `docs/theme.yaml`: 24
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
+  - `onboarding.yaml`: 731
   - `settings.yaml`: 1108
-  - `shell.yaml`: 1025
+  - `shell.yaml`: 1024
   - `stage.yaml`: 29
   - `tamagotchi/electron/tray.yaml`: 31
   - `tamagotchi/settings.yaml`: 75
   - `tamagotchi/stage.yaml`: 47
-- [ ] `ru` — 10 YAML files, 3113 leaf keys
-  - `base.yaml`: 8
-  - `docs/theme.yaml`: 24
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 728
-  - `settings.yaml`: 1127
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 29
-  - `tamagotchi/electron/tray.yaml`: 30
-  - `tamagotchi/settings.yaml`: 75
-  - `tamagotchi/stage.yaml`: 47
-- [ ] `vi` — 10 YAML files, 3095 leaf keys
-  - `base.yaml`: 8
-  - `docs/theme.yaml`: 22
-  - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `settings.yaml`: 1109
-  - `shell.yaml`: 1025
-  - `stage.yaml`: 29
-  - `tamagotchi/electron/tray.yaml`: 31
-  - `tamagotchi/settings.yaml`: 75
-  - `tamagotchi/stage.yaml`: 47
-- [ ] `zh-Hans` — 10 YAML files, 3118 leaf keys
+- [ ] `fr` — 10 YAML files, 3096 leaf keys
   - `base.yaml`: 8
   - `docs/theme.yaml`: 24
   - `docs/versions.yaml`: 20
   - `onboarding.yaml`: 730
-  - `settings.yaml`: 1116
-  - `shell.yaml`: 1025
+  - `settings.yaml`: 1108
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 29
+  - `tamagotchi/electron/tray.yaml`: 31
+  - `tamagotchi/settings.yaml`: 75
+  - `tamagotchi/stage.yaml`: 47
+- [ ] `id` — 11 YAML files, 3915 leaf keys
+  - `base.yaml`: 10
+  - `docs/theme.yaml`: 25
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 731
+  - `server/auth.yaml`: 143
+  - `settings.yaml`: 1369
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 134
+  - `tamagotchi/electron/tray.yaml`: 24
+  - `tamagotchi/settings.yaml`: 374
+  - `tamagotchi/stage.yaml`: 61
+- [ ] `ja` — 10 YAML files, 3098 leaf keys
+  - `base.yaml`: 8
+  - `docs/theme.yaml`: 24
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 731
+  - `settings.yaml`: 1108
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 29
+  - `tamagotchi/electron/tray.yaml`: 31
+  - `tamagotchi/settings.yaml`: 75
+  - `tamagotchi/stage.yaml`: 48
+- [ ] `ko` — 10 YAML files, 3095 leaf keys
+  - `base.yaml`: 8
+  - `docs/theme.yaml`: 24
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 731
+  - `settings.yaml`: 1106
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 29
+  - `tamagotchi/electron/tray.yaml`: 31
+  - `tamagotchi/settings.yaml`: 75
+  - `tamagotchi/stage.yaml`: 47
+- [ ] `ru` — 10 YAML files, 3112 leaf keys
+  - `base.yaml`: 8
+  - `docs/theme.yaml`: 24
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 730
+  - `settings.yaml`: 1125
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 29
+  - `tamagotchi/electron/tray.yaml`: 30
+  - `tamagotchi/settings.yaml`: 75
+  - `tamagotchi/stage.yaml`: 47
+- [ ] `vi` — 10 YAML files, 3094 leaf keys
+  - `base.yaml`: 8
+  - `docs/theme.yaml`: 22
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 731
+  - `settings.yaml`: 1107
+  - `shell.yaml`: 1024
+  - `stage.yaml`: 29
+  - `tamagotchi/electron/tray.yaml`: 31
+  - `tamagotchi/settings.yaml`: 75
+  - `tamagotchi/stage.yaml`: 47
+- [ ] `zh-Hans` — 10 YAML files, 3117 leaf keys
+  - `base.yaml`: 8
+  - `docs/theme.yaml`: 24
+  - `docs/versions.yaml`: 20
+  - `onboarding.yaml`: 732
+  - `settings.yaml`: 1114
+  - `shell.yaml`: 1024
   - `stage.yaml`: 38
   - `tamagotchi/electron/tray.yaml`: 31
   - `tamagotchi/settings.yaml`: 79
   - `tamagotchi/stage.yaml`: 47
-- [ ] `zh-Hant` — 10 YAML files, 3097 leaf keys
+- [ ] `zh-Hant` — 10 YAML files, 3096 leaf keys
   - `base.yaml`: 8
   - `docs/theme.yaml`: 24
   - `docs/versions.yaml`: 20
-  - `onboarding.yaml`: 729
-  - `settings.yaml`: 1109
-  - `shell.yaml`: 1025
+  - `onboarding.yaml`: 731
+  - `settings.yaml`: 1107
+  - `shell.yaml`: 1024
   - `stage.yaml`: 29
   - `tamagotchi/electron/tray.yaml`: 31
   - `tamagotchi/settings.yaml`: 75

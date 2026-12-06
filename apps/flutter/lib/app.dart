@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'daemon_client/daemon_client.dart';
+import 'features/onboarding/first_run_gate.dart';
+import 'features/onboarding/onboarding_flow.dart';
 import 'l10n/app_localizations.dart';
 import 'navigation/navigation_shell.dart';
 import 'speech/lip_sync_rms_data.dart';
@@ -20,6 +22,7 @@ class AnimaApp extends StatefulWidget {
     this.lipSyncFrames,
     this.sceneStorageDirectory,
     SceneStorageDirectoryProvider? sceneStorageDirectoryProvider,
+    this.firstRunDecision,
   }) : sceneStorageDirectoryProvider =
            sceneStorageDirectoryProvider ?? defaultSceneStorageDirectory;
 
@@ -37,6 +40,9 @@ class AnimaApp extends StatefulWidget {
   /// Resolves the production scene library directory.
   final SceneStorageDirectoryProvider sceneStorageDirectoryProvider;
 
+  /// Overrides the daemon first-run flags (tests only).
+  final FirstRunDecision? firstRunDecision;
+
   @override
   State<AnimaApp> createState() => _AnimaAppState();
 }
@@ -48,22 +54,39 @@ class _AnimaAppState extends State<AnimaApp> {
   StreamSubscription<DaemonStatus>? _statusSub;
   bool _wasConnected = false;
 
+  /// `null` until the first-run flags have been read; only the gate may show
+  /// the V3 wizard, and a null decision keeps the startup spinner up.
+  FirstRunDecision? _firstRun;
+
   @override
   void initState() {
     super.initState();
     _wasConnected = widget.client.snapshot.isConnected;
     _statusSub = widget.client.statusStream.listen((status) {
       final connected = status.state == DaemonConnectionState.connected;
-      if (connected && !_wasConnected) unawaited(_loadTheme());
+      if (connected && !_wasConnected) {
+        unawaited(_loadTheme());
+        unawaited(_decideFirstRun());
+      }
       _wasConnected = connected;
     });
     unawaited(_loadTheme());
+    unawaited(_decideFirstRun());
   }
 
   @override
   void dispose() {
     _statusSub?.cancel();
     super.dispose();
+  }
+
+  /// Ask the gate whether the V3 wizard is still needed. A reconnect re-reads
+  /// the flags so a completion in another window is honoured.
+  Future<void> _decideFirstRun() async {
+    final decision =
+        widget.firstRunDecision ?? await FirstRunGate(widget.client).decide();
+    if (!mounted) return;
+    setState(() => _firstRun = decision);
   }
 
   Future<void> _loadTheme() async {
@@ -77,8 +100,37 @@ class _AnimaAppState extends State<AnimaApp> {
     }
   }
 
+  void _enterStage() => setState(() => _firstRun = FirstRunDecision.enterStage);
+
   @override
   Widget build(BuildContext context) {
+    final firstRun = _firstRun;
+    final Widget home;
+    switch (firstRun) {
+      case null:
+        home = const Scaffold(body: Center(child: CircularProgressIndicator()));
+      case FirstRunDecision.onboard:
+        home = OnboardingFlow(
+          client: widget.client,
+          onFinish: _enterStage,
+          onSkip: _enterStage,
+        );
+      case FirstRunDecision.enterStage:
+        home = Column(
+          children: <Widget>[
+            Expanded(
+              child: NavigationShell(
+                client: widget.client,
+                lipSyncFrames: widget.lipSyncFrames,
+                sceneStorageDirectory: widget.sceneStorageDirectory,
+                sceneStorageDirectoryProvider:
+                    widget.sceneStorageDirectoryProvider,
+              ),
+            ),
+            widget.lipSync,
+          ],
+        );
+    }
     return MaterialApp(
       title: 'Anima',
       debugShowCheckedModeBanner: false,
@@ -90,20 +142,7 @@ class _AnimaAppState extends State<AnimaApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       supportedLocales: const <Locale>[Locale('en')],
-      home: Column(
-        children: <Widget>[
-          Expanded(
-            child: NavigationShell(
-              client: widget.client,
-              lipSyncFrames: widget.lipSyncFrames,
-              sceneStorageDirectory: widget.sceneStorageDirectory,
-              sceneStorageDirectoryProvider:
-                  widget.sceneStorageDirectoryProvider,
-            ),
-          ),
-          widget.lipSync,
-        ],
-      ),
+      home: home,
     );
   }
 }

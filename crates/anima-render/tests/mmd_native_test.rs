@@ -226,7 +226,11 @@ fn mmd_native_loads_synthetic_pmx_with_pages_and_geometry() {
         .expect("synthetic PMX should load through the MMD native driver");
 
     assert_ne!(handle.id, 0, "expected a native model id");
-    assert_ne!(handle.texture_id, u32::MAX, "platform mints the output texture");
+    assert_ne!(
+        handle.texture_id,
+        u32::MAX,
+        "platform mints the output texture"
+    );
     // One base-colour page + the shaded output surface.
     assert_eq!(harness.state().registered.load(Ordering::SeqCst), 2);
     assert_eq!(harness.state().released.load(Ordering::SeqCst), 0);
@@ -290,7 +294,9 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
     assert!((renderer.lip_sync(handle).expect("read back") - 1.0).abs() < 1e-6);
 
     // A blink cue is a separate channel: it does not disturb the mouth.
-    renderer.set_emotion(handle, "happy", "emotion", 1.0).expect("emotion");
+    renderer
+        .set_emotion(handle, "happy", "emotion", 1.0)
+        .expect("emotion");
     for _ in 0..10 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
@@ -300,7 +306,9 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
     );
 
     // Switching emotion cross-fades the expression slots additively.
-    renderer.set_emotion(handle, "sad", "emotion", 1.0).expect("emotion 2");
+    renderer
+        .set_emotion(handle, "sad", "emotion", 1.0)
+        .expect("emotion 2");
     for _ in 0..30 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
@@ -333,7 +341,9 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
     w_vertex(&mut pmx, 0.0, 2.0, 0.0, 0.5, 1.0);
     w_vertex(&mut pmx, 0.0, -2.0, 0.0, 0.5, 0.0);
     w_u32(&mut pmx, 3);
-    for i in [0_u32, 1, 2] { w_index_unsigned(&mut pmx, 2, i); }
+    for i in [0_u32, 1, 2] {
+        w_index_unsigned(&mut pmx, 2, i);
+    }
     w_u32(&mut pmx, 1);
     w_str(&mut pmx, ENC, "body.png");
     w_u32(&mut pmx, 1);
@@ -343,7 +353,9 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
     w_bone(&mut pmx, "足", "leg", 0, [0.0, -1.0, 0.0]);
     // Three decoy morphs, then the vowel morph at index 3.
     w_u32(&mut pmx, 5);
-    for i in 0..3 { w_vertex_morph(&mut pmx, &format!("blink{i}"), &format!("blink{i}")); }
+    for i in 0..3 {
+        w_vertex_morph(&mut pmx, &format!("blink{i}"), &format!("blink{i}"));
+    }
     w_vertex_morph(&mut pmx, "あ", "a");
     // Group morph: member index 3 (the vowel), member weight 0.5.
     w_str(&mut pmx, ENC, "group");
@@ -375,7 +387,9 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
     vmd_bytes.extend_from_slice(&morph_name);
     vmd_bytes.extend_from_slice(&0_u32.to_le_bytes()); // frame
     vmd_bytes.extend_from_slice(&0.5_f32.to_le_bytes()); // weight
-    for _ in 0..3 { vmd_bytes.extend_from_slice(&0_u32.to_le_bytes()); }
+    for _ in 0..3 {
+        vmd_bytes.extend_from_slice(&0_u32.to_le_bytes());
+    }
     let vmd_path = dir.path().join("group.vmd");
     std::fs::write(&vmd_path, &vmd_bytes).expect("write VMD");
     let vmd = anima_mmd::VmdMotion::from_path(&vmd_path).expect("synthetic VMD parses");
@@ -385,7 +399,10 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
     // 0.5 VMD weight and the member's 0.5 weight combine to +0.125; scaling
     // by the member index (3) would yield +0.375 instead.
     let x = frame.geometry.vertices[0].x;
-    assert!((x - (-1.0 + 0.125)).abs() < 1e-4, "group morph moved vertex 0 to x={x}, expected -0.875");
+    assert!(
+        (x - (-1.0 + 0.125)).abs() < 1e-4,
+        "group morph moved vertex 0 to x={x}, expected -0.875"
+    );
 
     renderer.dispose(handle).expect("dispose");
 }
@@ -401,7 +418,10 @@ fn mmd_native_rejects_a_model_without_vowel_morphs_loudly() {
     let mut renderer = MmdNativeRenderer::create(harness.take());
     match renderer.load(&path) {
         Err(MmdNativeError::NoVowelMorphs(model)) => {
-            assert!(model.contains("テストモデル"), "unexpected model name {model}");
+            assert!(
+                model.contains("テストモデル"),
+                "unexpected model name {model}"
+            );
         }
         other => panic!("expected a loud NoVowelMorphs, got {other:?}"),
     }
@@ -439,7 +459,10 @@ fn mmd_native_unknown_handle_and_dispose_are_safe() {
     let mut renderer = MmdNativeRenderer::create(harness.take());
     let handle = renderer.load(&path).expect("load");
 
-    let bogus = airi_render_handle { id: 9999, texture_id: 0 };
+    let bogus = airi_render_handle {
+        id: 9999,
+        texture_id: 0,
+    };
     assert!(renderer.render(bogus, 0.0).is_err());
     assert!(renderer.set_lip_sync(bogus, 0.5).is_err());
     assert!(renderer.pages(bogus).is_err());

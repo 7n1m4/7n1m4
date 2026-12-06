@@ -1,6 +1,14 @@
-# Parity loop charter
+# Parity loop charter — SUPERSEDED (historical)
 
-## 2026-11-26
+> [!WARNING]
+> **Superseded 2026-12-06.** Kept as a dated record of the loop's scope and
+> guardrails. Current parity status is
+> [`docs/feature-parity-checklist.md`](../feature-parity-checklist.md); ranked
+> gaps are in
+> [`docs/reports/port-audit-2026-12-06.md`](../reports/port-audit-2026-12-06.md).
+> Do not start new rounds under this charter.
+
+## 2026-11-26 (historical)
 
 The maintainer asked for an autonomous loop: repeatedly check Rust daemon + Flutter port progress against TypeScript/Vue references, improve the largest useful gap, verify, then scan again. Work runs through Beads-owned slices and subagents; the main context coordinates, integrates, and verifies.
 

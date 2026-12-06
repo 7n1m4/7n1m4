@@ -97,10 +97,17 @@ impl SpineNativeRenderer {
     /// Fails loudly with [`SpineNativeError::MissingRuntime`] when the spine
     /// runtime is not compiled in, and with [`SpineNativeError::Load`] when the
     /// bundle is missing or malformed — never an empty render.
-    pub fn load(&mut self, asset_path: &str) -> Result<(airi_render_handle, RenderFrame), SpineNativeError> {
+    pub fn load(
+        &mut self,
+        asset_path: &str,
+    ) -> Result<(airi_render_handle, RenderFrame), SpineNativeError> {
         let handle = self.backend.load(asset_path).map_err(|err| {
             let message = err.to_string();
-            if message.contains("no native backend") {
+            // A reserved kind (Live2D) reaches the spine renderer only through
+            // a caller that picked the wrong backend; its loud "Cubism Core
+            // not present" is a missing runtime, not a malformed bundle.
+            if message.contains("no native backend") || message.contains("Cubism Core not present")
+            {
                 SpineNativeError::MissingRuntime(
                     "the vendored spine-cpp line was not compiled into this crate",
                 )
@@ -108,7 +115,10 @@ impl SpineNativeRenderer {
                 SpineNativeError::Load(err)
             }
         })?;
-        let frame = self.backend.render(handle, 0.0).map_err(SpineNativeError::Load)?;
+        let frame = self
+            .backend
+            .render(handle, 0.0)
+            .map_err(SpineNativeError::Load)?;
         Ok((handle, frame))
     }
 
@@ -146,7 +156,11 @@ impl SpineNativeRenderer {
     }
 
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.
-    pub fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()> {
+    pub fn set_ambient_phase(
+        &mut self,
+        handle: airi_render_handle,
+        phase: f32,
+    ) -> anyhow::Result<()> {
         self.backend.set_ambient_phase(handle, phase)
     }
 
@@ -236,4 +250,3 @@ pub fn emotion_animation(available: &[String], tag: &str) -> Option<String> {
 pub const EMOTION_ANIMATION_TRACK: usize = EMOTION_TRACK;
 /// The track the renderer keeps the persistent idle loop on.
 pub const IDLE_ANIMATION_TRACK: usize = IDLE_TRACK;
-

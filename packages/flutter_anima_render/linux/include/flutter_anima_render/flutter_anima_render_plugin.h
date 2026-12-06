@@ -15,8 +15,9 @@
 // The texture is an `FlPixelBufferTexture`: the VRM driver shades into an
 // RGBA8 page on the CPU (`crates/anima-render/src/vrm_native/raster.rs`), so
 // the render thread copies that page into the texture and marks a frame
-// available. No GPU API is required, which is what makes this backend real
-// (rather than a stub) on a headless build.
+// available. Spine and MMD use the same CPU-rasterised page path; Live2D is
+// not registered. No GPU API is required, which is what makes these backends
+// real (rather than stubs) on a headless build.
 
 #ifndef FLUTTER_ANIMA_RENDER_LINUX_PLUGIN_H_
 #define FLUTTER_ANIMA_RENDER_LINUX_PLUGIN_H_

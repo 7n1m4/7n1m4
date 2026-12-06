@@ -128,13 +128,13 @@ Total: **45**
 Total: **14**
 
 - [ ] `packages/stage-ui/src/stores/settings/audio-device.ts`
-  - bindings: (no store bindings parsed)
+  - bindings: settings.inputEnabled, settings.selectedInputDevice, settings.selectedOutputDevice
 - [ ] `packages/stage-ui/src/stores/settings/captions.ts`
   - bindings: (no store bindings parsed)
 - [ ] `packages/stage-ui/src/stores/settings/chat.ts`
   - bindings: (no store bindings parsed)
 - [ ] `packages/stage-ui/src/stores/settings/control-strip.ts`
-  - bindings: (no store bindings parsed)
+  - bindings: settings.advancedPositioningOpen, settings.backgroundTint, settings.buttons, settings.buttonsVersion, settings.captionOpen, settings.chatOpen, settings.collapsed, settings.dockedEdge, settings.enabledButtons, settings.orientation, settings.position, settings.selfieIncludeBg
 - [ ] `packages/stage-ui/src/stores/settings/controls-island.ts`
   - bindings: stores/controls-island.ts.
 - [ ] `packages/stage-ui/src/stores/settings/general.ts`
@@ -150,7 +150,7 @@ Total: **14**
 - [ ] `packages/stage-ui/src/stores/settings/spine.ts`
   - bindings: (no store bindings parsed)
 - [ ] `packages/stage-ui/src/stores/settings/stage-model.ts`
-  - bindings: useDisplayModelsStore
+  - bindings: settings.catalog, settings.modelId, useDisplayModelsStore
 - [ ] `packages/stage-ui/src/stores/settings/theme.ts`
   - bindings: (no store bindings parsed)
 - [ ] `packages/stage-ui/src/stores/settings/user-profile.ts`

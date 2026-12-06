@@ -1,4 +1,9 @@
-# Parity loop log
+# Parity loop log — SUPERSEDED (historical)
+
+> [!WARNING]
+> **Superseded 2026-12-06.** Dated record only; the last entry is 2026-11-27.
+> Current parity status is
+> [`docs/feature-parity-checklist.md`](../feature-parity-checklist.md).
 
 ## 2026-11-26 — round 1 (review-triggered fixes)
 

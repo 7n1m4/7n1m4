@@ -3,552 +3,790 @@
 # NEVER use bare YAML strings with colons — always use explicit key: "value" form.
 # For i18n keys that need HTML (like <b>bold</b>), use double-quoted strings.
 
-settings:
-  title: Settings
-  description: Configure your AI assistant.
-  tabs:
-    general: General
-    providers: Providers
-    ui: UI
-    system: System
-    advanced: Advanced
-  general:
-    language:
-      label: Language
-      description: Select the interface language.
-    theme:
-      label: Theme
-      description: Choose the color theme.
-      options:
-        light: Light
-        dark: Dark
-        system: System
-    startup:
-      label: Startup Behavior
-      description: What to do when the app starts.
-      options:
-        dashboard: Dashboard
-        chat: New Chat
-        last: Last Session
-    updates:
-      label: Auto Updates
-      description: Automatically check for and install updates.
-    telemetry:
-      label: Telemetry
-      description: Send anonymous usage data to improve the app.
-  providers:
-    title: Model Providers
-    description: Manage API providers and models for chat, speech, and vision.
-    catalog:
-      title: Provider Catalog
-      description: Browse and add providers.
-      categories:
-        chat: Chat
-        speech: Speech
-        transcription: Transcription
-        vision: Vision
-        embeddings: Embeddings
-        artistry: Artistry
-        storage: Storage
-      add:
-        title: Add Provider
-        description: Add a new provider configuration.
-        button: Add
-      edit:
-        title: Edit Provider
-        description: Edit provider configuration.
-        button: Save
-      delete:
-        title: Delete Provider
-        description: Are you sure you want to delete this provider?
-        button: Delete
-      common:
-        fields:
-          field:
-            api-key:
-              label: API Key
-              description: Your API key for this provider.
-              placeholder: Enter API key
-            base-url:
-              label: Base URL
-              description: Custom base URL (optional).
-              placeholder: https://api.example.com/v1
-            model:
-              label: Model
-              description: Select a model.
-              placeholder: Select model
-    explained:
-      chat: Text generation model providers. e.g. OpenRouter, OpenAI, Ollama.
-      speech: Speech (text-to-speech) model providers. e.g. ElevenLabs, Azure Speech.
-      transcription: Transcription (speech-to-text) model providers. e.g. Whisper.cpp,
-        OpenAI, Azure Speech
-    onboarding:
-      chat:
-        title: New to Chat?
-        description: For a quick start, try <b>Kilo</b> (Coding-optimized free gateway),
-          or <b>Google Gemini</b> (Free Cloud) or <b>OpenRouter</b> (Unified
-          Cloud). If you prefer privacy and have a GPU, use <b>Ollama</b> or
-          <b>LM Studio</b> for a local experience.
-      speech:
-        title: Need a Voice?
-        description: Try <b>Deepgram</b> or <b>Azure Speech</b> for high-quality cloud
-          voices with free tiers. For a completely local and free solution, use
-          the <b>Web Speech API</b> or <b>Kokoro TTS</b>.
-      transcription:
-        title: Voice-to-Text?
-        description: We recommend <b>Deepgram STT</b> for blazing fast cloud
-          transcription. For local use, <b>Web Speech API</b> (Browser) or
-          <b>Local Whisper</b> are excellent free choices.
-      artistry:
-        title: Generate Art?
-        description: The standard for local AI art is <b>ComfyUI</b>. If you prefer
-          cloud-based generation, <b>Replicate</b> offers a wide variety of
-          models with pay-as-you-go pricing.
-      vision:
-        title: See the World?
-        description: Use <b>Google Gemini</b> for powerful and free cloud-based vision.
-          For local vision, <b>Ollama</b> with VLMs works well.
-      storage:
-        title: Need Storage?
-        description: Configure <b>S3-Compatible Storage</b> (MinIO, AWS S3).
-    provider:
-      openai:
-        title: OpenAI
-        description: Official OpenAI API - GPT-4o, GPT-4, GPT-3.5 Turbo
-      anthropic:
-        title: Anthropic
-        description: Official Anthropic API - Claude 3.5 Sonnet, Opus, Haiku
-      google-generative-ai:
-        title: Google Generative AI
-        description: Google AI Studio / Vertex AI - Gemini 1.5 Pro, Flash, 2.0
-      openrouter-ai:
-        title: OpenRouter
-        description: Unified API for 300+ models - free and paid tiers
-      ollama:
-        title: Ollama
-        description: Run models locally - Llama, Mistral, Gemma, Qwen
-      deepseek:
-        title: DeepSeek
-        description: DeepSeek API - DeepSeek V3, R1
-      openai-compatible:
-        title: OpenAI Compatible
-        description: Any OpenAI-compatible API endpoint
-      pollinations:
-        description: Zero Friction Free - Open-source, no key required chat completions
-        title: Pollinations
-      kilo:
-        description: Coding-optimized free gateway — auto-routes to best model
-        title: Kilo
-      mimo:
-        description: Xiaomi MiMo Code - Zero-friction free AI coding assistant
-        title: MiMo
-      featherless:
-        description: Unlimited Tokens - Flat $10/mo fee for 6,700+ models
-        title: Featherless AI
-      lm-studio:
-        description: Local Desktop GUI - Serve any GGUF model locally
-        title: LM Studio
-      vllm:
-        description: High-Efficiency Serving - Industry standard for high-throughput
-          local model serving and self-hosting
-        title: vLLM
-      volcengine:
-        description: Emotional Expression - Cutting-edge ByteDance speech tech for
-          natural interactions
-        fields:
-          field:
-            appId:
-              description: App ID of the project where you can obtain in Console
-              label: App ID
-        title: Volcano Engine
-      groq:
-        description: Fastest on Earth - 400+ t/s via LPU (Free Tier available)
-        title: Groq
-      cohere:
-        description: Cohere API - Command R+, Command R
-        title: Cohere
-      together-ai:
-        description: Together AI - 100+ open models, free tier
-        title: Together AI
-      perplexity-ai:
-        description: Perplexity Sonar - Real-time search with citations
-        title: Perplexity
-      xai:
-        description: xAI Grok - Witty, unfiltered, real-time
-        title: xAI (Grok)
-      nvidia:
-        description: NVIDIA NIM - Optimized inference for NVIDIA GPUs
-        title: NVIDIA
-      cerebras-ai:
-        description: Cerebras - Fastest inference via wafer-scale
-        title: Cerebras
-      fireworks-ai:
-        description: Fireworks AI - Fast open model inference
-        title: Fireworks AI
-      novita-ai:
-        description: Novita AI - Open model inference, free tier
-        title: Novita AI
-      minimax:
-        description: MiniMax - Chinese LLM leader, free tier
-        title: MiniMax
-      zai:
-        description: Z.ai / GLM - Chinese foundation models, free tier
-        title: Z.ai
-      modelscope:
-        description: ModelScope - Alibaba's model hub, free tier
-        title: ModelScope
-      moonshot-ai:
-        description: Moonshot AI - Kimi, long context, free tier
-        title: Moonshot AI
-      mistral-ai:
-        description: Mistral AI - European open models, free tier
-        title: Mistral AI
-      aihubmix:
-        description: AIHubMix - Aggregated model access
-        title: AIHubMix
-      amazon-bedrock:
-        description: AWS Bedrock - Enterprise managed models
-        title: Amazon Bedrock
-      azure-openai:
-        description: Azure OpenAI - Enterprise OpenAI on Azure
-        title: Azure OpenAI
-      azure-ai-foundry:
-        description: Azure AI Foundry - Unified AI platform
-        title: Azure AI Foundry
-      n1n:
-        description: N1N - Aggregated model gateway
-        title: N1N
-      '302-ai':
-        description: 302.AI - Pay-as-you-go model access
-        title: 302.AI
-      comet-api:
-        description: Comet API - Aggregated model access
-        title: Comet API
-      typesafe-ai:
-        description: TypeSafe AI - Type-safe model access
-        title: TypeSafe AI
-      laya-local:
-        description: Laya Local - Local model runner
-        title: Laya Local
-  pages:
-    connection:
-      websocket-url:
-        label: WebSocket URL
-        description: Empty = derive from the daemon-reported gateway settings
-          (tls/hostname/port)
-      auth-token:
-        label: Auth Token
-        description: Bearer token the gateway expects from companion apps and scripts
-        placeholder: Paste the token from the desktop app
-      hf-token:
-        label: Hugging Face Token
-        description: Hugging Face access token used for gated model downloads
-        placeholder: hf_...
-      title: Connection & Downloads
-      description: Configure server endpoints, local channel gateway, and model
-        download credentials.
-    modules:
-      agentic-os:
-        title: 'Agentic OS'
-        description: 'Presence-driven autonomous companion behaviour, memory-driven
-          proactive action, and OS automation hooks'
-      libp2p:
-        title: 'Local Mesh (libp2p)'
-        description: 'Peer-to-peer mesh networking, device pairing, and decentralized
-          data sync'
-      local-sync:
-        title: 'Local Sync'
-        description: 'Peer-to-peer mesh sync via libp2p, plus local filesystem BYOS
-          persistence'
-        meshSync: 'Mesh Sync'
-        enableMeshSync: 'Enable libp2p Mesh Sync'
-        enableMeshSyncDesc: 'Sync memory, vault credentials, and companion cards
-          directly with other Anima instances on your local network'
-        syncTargets: 'Sync Targets'
-        memory: 'Memory (STMM / LTMM / Event Ledger)'
-        vault: 'Vault (BYOS credentials)'
-        companions: 'Companions (character cards)'
-        conflictResolution: 'Conflict Resolution'
-        lastWriterWins: 'Last-writer-wins'
-        vectorClocks: 'Vector clocks'
-        syncNow: 'Sync Now'
-        lastSync: 'Last sync'
-      messaging-friends:
-        title: 'Friends & Companions'
-        description: 'Connect your devices, manage trusted friends, and configure
-          autonomous nap-chat'
-      title: Companion Connectors
-      description: Configure perception sensors, speech, hearing, consciousness, and
-        integrations.
-      artistry:
-        title: Artistry (Deprecated)
-        description: Image generation is deprecated.
-    card:
-      title: AIRI Card Editor
-      description: Create, edit, and manage character cards, import custom presets, or
-        discover new ones online.
-    models:
-      title: Companion Avatars
-      description: Manage physical assets, animations, and motion mappings for Live2D,
-        VRM, Spine, and MMD.
-    scene:
-      title: Stage Backgrounds
-      description: Customize virtual backdrops and stage wallpaper images for your
-        characters.
-    memory:
-      title: Memory Systems
-      description: Review daemon-backed short-term summaries and text journals.
-      dream:
-        title: The Dream State
-        description: Configure idle-time consolidation, journaling density, and dream
-          triggers for the active character.
-    providers:
-      title: Inference Providers
-      description: Set up LLM brains, speech synthesis engines, and transcription providers.
-    sessions:
-      title: Sessions
-      description: Browse, import, and export chats.
-    data:
-      title: Data Management
-      description: Backup, restore, and manage cached assets or IndexedDB persistence
-        stores through the externally supplied data screen.
-    system:
-      title: System Preferences
-      description: Customize app language, 24-color theme palette, vibrancy, and user
-        identity.
-      general:
-        title: General Preferences
-        description: Interface language, date formats, fallback localization, and
-          application startup defaults.
-    stage:
-      title: Floating Controls
-      description: Customize floating action strip slots, docking edge, and quick triggers.
-    docs:
-      title: Documentation
-      description: Access tutorials, architectural overviews, API guides, and manual
-        reference.
-    about:
-      title: About AIRI
-      description: Application version, release changelog, open source credits, and
-        community links.
+title: Settings
+description: Configure your AI assistant.
+tabs:
+  general: General
+  providers: Providers
+  ui: UI
+  system: System
+  advanced: Advanced
+general:
+  language:
+    label: Language
+    description: Select the interface language.
+  theme:
+    label: Theme
+    description: Choose the color theme.
+    options:
+      light: Light
+      dark: Dark
+      system: System
+  startup:
+    label: Startup Behavior
+    description: What to do when the app starts.
+    options:
+      dashboard: Dashboard
+      chat: New Chat
+      last: Last Session
+  updates:
+    label: Auto Updates
+    description: Automatically check for and install updates.
+  telemetry:
+    label: Telemetry
+    description: Send anonymous usage data to improve the app.
+providers:
+  title: Model Providers
+  description: Manage API providers and models for chat, speech, and vision.
+  catalog:
+    title: Provider Catalog
+    description: Browse and add providers.
+    categories:
+      chat: Chat
+      speech: Speech
+      transcription: Transcription
+      vision: Vision
+      embeddings: Embeddings
+      artistry: Artistry
+      storage: Storage
+    add:
+      title: Add Provider
+      description: Add a new provider configuration.
+      button: Add
+    edit:
+      title: Edit Provider
+      description: Edit provider configuration.
+      button: Save
+    delete:
+      title: Delete Provider
+      description: Are you sure you want to delete this provider?
+      button: Delete
+    common:
+      fields:
+        field:
+          api-key:
+            label: API Key
+            description: Your API key for this provider.
+            placeholder: Enter API key
+          base-url:
+            label: Base URL
+            description: Custom base URL (optional).
+            placeholder: https://api.example.com/v1
+          model:
+            label: Model
+            description: Select a model.
+            placeholder: Select model
+  explained:
+    chat: Text generation model providers. e.g. OpenRouter, OpenAI, Ollama.
+    speech: Speech (text-to-speech) model providers. e.g. ElevenLabs, Azure Speech.
+    transcription: Transcription (speech-to-text) model providers. e.g. Whisper.cpp,
+      OpenAI, Azure Speech
+  onboarding:
+    chat:
+      title: New to Chat?
+      description: For a quick start, try <b>Kilo</b> (Coding-optimized free gateway),
+        or <b>Google Gemini</b> (Free Cloud) or <b>OpenRouter</b> (Unified
+        Cloud). If you prefer privacy and have a GPU, use <b>Ollama</b> or
+        <b>LM Studio</b> for a local experience.
+    speech:
+      title: Need a Voice?
+      description: Try <b>Deepgram</b> or <b>Azure Speech</b> for high-quality cloud
+        voices with free tiers. For a completely local and free solution, use
+        the <b>Web Speech API</b> or <b>Kokoro TTS</b>.
+    transcription:
+      title: Voice-to-Text?
+      description: We recommend <b>Deepgram STT</b> for blazing fast cloud
+        transcription. For local use, <b>Web Speech API</b> (Browser) or
+        <b>Local Whisper</b> are excellent free choices.
+    artistry:
+      title: Generate Art?
+      description: The standard for local AI art is <b>ComfyUI</b>. If you prefer
+        cloud-based generation, <b>Replicate</b> offers a wide variety of
+        models with pay-as-you-go pricing.
+    vision:
+      title: See the World?
+      description: Use <b>Google Gemini</b> for powerful and free cloud-based vision.
+        For local vision, <b>Ollama</b> with VLMs works well.
+    storage:
+      title: Need Storage?
+      description: Configure <b>S3-Compatible Storage</b> (MinIO, AWS S3).
+  provider:
+    openai:
+      title: OpenAI
+      description: Official OpenAI API - GPT-4o, GPT-4, GPT-3.5 Turbo
+    anthropic:
+      title: Anthropic
+      description: Official Anthropic API - Claude 3.5 Sonnet, Opus, Haiku
+    google-generative-ai:
+      title: Google Generative AI
+      description: Google AI Studio / Vertex AI - Gemini 1.5 Pro, Flash, 2.0
+    openrouter-ai:
+      title: OpenRouter
+      description: Unified API for 300+ models - free and paid tiers
+    ollama:
+      title: Ollama
+      description: Run models locally - Llama, Mistral, Gemma, Qwen
+    deepseek:
+      title: DeepSeek
+      description: DeepSeek API - DeepSeek V3, R1
+    openai-compatible:
+      title: OpenAI Compatible
+      description: Any OpenAI-compatible API endpoint
+    pollinations:
+      description: Zero Friction Free - Open-source, no key required chat completions
+      title: Pollinations
+    kilo:
+      description: Coding-optimized free gateway — auto-routes to best model
+      title: Kilo
+    mimo:
+      description: Xiaomi MiMo Code - Zero-friction free AI coding assistant
+      title: MiMo
+    featherless:
+      description: Unlimited Tokens - Flat $10/mo fee for 6,700+ models
+      title: Featherless AI
+    lm-studio:
+      description: Local Desktop GUI - Serve any GGUF model locally
+      title: LM Studio
+    vllm:
+      description: High-Efficiency Serving - Industry standard for high-throughput
+        local model serving and self-hosting
+      title: vLLM
+    volcengine:
+      description: Emotional Expression - Cutting-edge ByteDance speech tech for
+        natural interactions
+      fields:
+        field:
+          appId:
+            description: App ID of the project where you can obtain in Console
+            label: App ID
+      title: Volcano Engine
+    groq:
+      description: Fastest on Earth - 400+ t/s via LPU (Free Tier available)
+      title: Groq
+    cohere:
+      description: Cohere API - Command R+, Command R
+      title: Cohere
+    together-ai:
+      description: Together AI - 100+ open models, free tier
+      title: Together AI
+    perplexity-ai:
+      description: Perplexity Sonar - Real-time search with citations
+      title: Perplexity
+    xai:
+      description: xAI Grok - Witty, unfiltered, real-time
+      title: xAI (Grok)
+    nvidia:
+      description: NVIDIA NIM - Optimized inference for NVIDIA GPUs
+      title: NVIDIA
+    cerebras-ai:
+      description: Cerebras - Fastest inference via wafer-scale
+      title: Cerebras
+    fireworks-ai:
+      description: Fireworks AI - Fast open model inference
+      title: Fireworks AI
+    novita-ai:
+      description: Novita AI - Open model inference, free tier
+      title: Novita AI
+    minimax:
+      description: MiniMax - Chinese LLM leader, free tier
+      title: MiniMax
+    zai:
+      description: Z.ai / GLM - Chinese foundation models, free tier
+      title: Z.ai
+    modelscope:
+      description: ModelScope - Alibaba's model hub, free tier
+      title: ModelScope
+    moonshot-ai:
+      description: Moonshot AI - Kimi, long context, free tier
+      title: Moonshot AI
+    mistral-ai:
+      description: Mistral AI - European open models, free tier
+      title: Mistral AI
+    aihubmix:
+      description: AIHubMix - Aggregated model access
+      title: AIHubMix
+    amazon-bedrock:
+      description: AWS Bedrock - Enterprise managed models
+      title: Amazon Bedrock
+    azure-openai:
+      description: Azure OpenAI - Enterprise OpenAI on Azure
+      title: Azure OpenAI
+    azure-ai-foundry:
+      description: Azure AI Foundry - Unified AI platform
+      title: Azure AI Foundry
+    n1n:
+      description: N1N - Aggregated model gateway
+      title: N1N
+    '302-ai':
+      description: 302.AI - Pay-as-you-go model access
+      title: 302.AI
+    comet-api:
+      description: Comet API - Aggregated model access
+      title: Comet API
+    typesafe-ai:
+      description: TypeSafe AI - Type-safe model access
+      title: TypeSafe AI
+    laya-local:
+      description: Laya Local - Local model runner
+      title: Laya Local
+pages:
+  connection:
+    websocket-url:
+      label: WebSocket URL
+      description: Empty = derive from the daemon-reported gateway settings
+        (tls/hostname/port)
+    auth-token:
+      label: Auth Token
+      description: Bearer token the gateway expects from companion apps and scripts
+      placeholder: Paste the token from the desktop app
+    hf-token:
+      label: Hugging Face Token
+      description: Hugging Face access token used for gated model downloads
+      placeholder: hf_...
+    title: Connection & Downloads
+    description: Configure server endpoints, local channel gateway, and model
+      download credentials.
   modules:
+    agentic-os:
+      title: 'Agentic OS'
+      description: 'Presence-driven autonomous companion behaviour, memory-driven
+        proactive action, and OS automation hooks'
     libp2p:
       title: 'Local Mesh (libp2p)'
       description: 'Peer-to-peer mesh networking, device pairing, and decentralized
         data sync'
-      nodeStatus: 'Node Status'
-      running: 'Running'
-      stopped: 'Stopped'
-      enableMesh: 'Enable Local Mesh'
-      enableMeshDesc: 'Start the libp2p node to discover and sync with other Anima
-        instances on your network'
-      peerId: 'Peer ID'
-      copy: 'Copy'
-      nodeName: 'Node Name'
-      nodeNamePlaceholder: 'Anima Node'
-      save: 'Save'
-      listenAddresses: 'Listen Addresses'
-      connections: 'Connections'
-      activeConnections: 'active connections'
-      refresh: 'Refresh'
-      noIdentity: 'No identity generated yet'
-      generateIdentity: 'Generate Identity'
-      identityGenerated: 'Identity generated'
-      nameUpdated: 'Node name updated'
-      copiedPeerId: 'Peer ID copied'
-      copiedName: 'Node name copied'
-      tabNode: 'Node'
-      tabPeers: 'Peers'
-      tabSync: 'Sync'
-      tabDev: 'Developer'
-      transports: 'Transports'
-      tcp: 'TCP'
-      websockets: 'WebSockets'
-      webrtc: 'WebRTC'
-      webtransport: 'WebTransport'
-      bootstrapPeers: 'Bootstrap Peers'
-      addBootstrapPeer: 'Add bootstrap peer'
-      topics: 'Topics'
-      addTopic: 'Add topic'
-      connectedPeers: 'Connected Peers'
-      noConnectedPeers: 'No connected peers'
-      discoveredPeers: 'Discovered Peers'
-      pairNewDevice: 'Pair New Device'
-      ping: 'Ping'
-      meshSync: 'Local Mesh Sync'
-      meshSyncDesc: 'Sync memory, vault credentials, and companion cards with paired
-        Anima instances'
+    local-sync:
+      title: 'Local Sync'
+      description: 'Peer-to-peer mesh sync via libp2p, plus local filesystem BYOS
+        persistence'
+      meshSync: 'Mesh Sync'
+      enableMeshSync: 'Enable libp2p Mesh Sync'
+      enableMeshSyncDesc: 'Sync memory, vault credentials, and companion cards
+        directly with other Anima instances on your local network'
       syncTargets: 'Sync Targets'
       memory: 'Memory (STMM / LTMM / Event Ledger)'
       vault: 'Vault (BYOS credentials)'
       companions: 'Companions (character cards)'
-      triggerMemorySync: 'Sync Memory'
-      triggerVaultSync: 'Sync Vault'
-      triggerCompanionSync: 'Sync Companions'
-      eventLog: 'Event Log'
-      clear: 'Clear'
-      noEvents: 'No events yet'
-      testPublish: 'Test Publish'
-      selectTopic: 'Select topic'
-      messageData: 'Message data'
-      publish: 'Publish'
-      pairingInvitation: 'Pairing Invitation'
-      pairingDesc: 'Scan this QR code with another Anima instance, or share the code below.'
-      close: 'Close'
-      notElectron: 'Local Mesh requires the Anima desktop app'
-      noIdentityOrAddresses: 'Node must be running with an identity to pair'
-      noPeers: 'No peers discovered yet'
-      actions: 'Actions'
-      startNode: 'Start Node'
-      stopNode: 'Stop Node'
       conflictResolution: 'Conflict Resolution'
       lastWriterWins: 'Last-writer-wins'
       vectorClocks: 'Vector clocks'
-      pairingFailed: 'Pairing Failed'
-      add: 'Add'
-      noBootstrapPeers: 'No bootstrap peers configured'
-      bootstrapPeerPlaceholder: 'Enter a multiaddr'
-      topicPlaceholder: 'Enter a topic name'
-      magicCode: 'Pairing Code'
-      magicCodeDesc: 'Share this code with another Anima instance to pair'
-      pairedDevices: 'Paired Devices'
-      noPairedDevices: 'No paired devices yet'
-      pairedAt: 'Paired'
-      aliasPlaceholder: 'Display name for this device'
-      confirmRemove: 'Remove'
-      cancel: 'Cancel'
-      acceptPairing: 'Accept a Pairing'
-      accepting: 'Accepting...'
-      pairingInputRequired: 'Paste the pairing code or scan a QR payload first'
-      pairingInputPlaceholder: 'airi-pair://... or pairing code'
-      pairingAliasPlaceholder: 'Optional name for the device you are pairing with'
-      pairingAccepted: 'Pairing accepted'
-      pairingAliasUpdated: 'Device name updated'
-      pairingDeviceRemoved: 'Device removed'
-      pairingCodeCopied: 'Pairing code copied'
-      expiresAt: 'Expires'
-      regeneratePairing: 'Regenerate'
-      napChatGrantLabel: Allow nap-chat with this device
-      napChatGrantDesc: While you are away, this companion may chat autonomously over
-        the local mesh with the paired device's companion. It runs on local or
-        known-free models only, and the decision is made once, here — refusing
-        it means this pairing does not happen.
-    agentic-os:
-      title: 'Agentic OS'
-      description: 'Autonomous companion behaviour driven by presence detection,
-        memory, and the System-1 decision engine'
-      autonomousMode: 'Autonomous Behaviour'
-      autonomousModeDesc: 'Choose when Anima is allowed to act on its own memory
-        without you speaking first. Unlike proactive heartbeats, which check in
-        while you are at your desk, an autonomous cycle acts when the machine is
-        considered unattended.'
-      modeDisabled: 'Disabled'
-      modeDisabledDesc: 'Anima never acts autonomously. Heartbeats and manual chat
-        work as usual.'
-      modeWhenAway: 'When away'
-      modeWhenAwayDesc: 'Anima runs an autonomous cycle only when presence is derived
-        as away — extended idle with no interaction.'
-      modeAlways: 'Always'
-      modeAlwaysDesc: 'Anima runs an autonomous cycle whenever the cooldown elapses,
-        including while you are present. Use with care: this is the
-        interruption-heavy mode.'
-      cooldown: 'Cooldown between cycles'
-      cooldownDesc: 'Minimum minutes between autonomous cycles. Range 5–30 minutes;
-        the default 15 keeps the behaviour calm.'
-      cooldownMinutes: '%{n} minutes'
-      runNow: 'Run one cycle now'
-      running: 'Running…'
-      presence: 'Presence'
-      presenceDesc: 'Derived from the same OS idle-time polling heartbeats use — no
-        second sensor loop. The companion acts only in the modes above.'
-      presenceActive: 'Active — you are interacting'
-      presenceIdle: 'Idle — quiet input, machine still attended'
-      presenceAway: 'Away — extended idle, unattended'
-      presenceScreenLocked: 'Screen locked'
-      presenceSleep: 'Sleeping'
-      derivableStates: 'Derived states'
-      unavailableStates: 'Not derivable on this system'
-      screenLockedUnavailable: 'Screen-lock state is not exposed to the renderer, so
-        it is never reported. The desktop main process does observe powerMonitor
-        lock events, but only to hide windows — no contract forwards it here.'
-      sleepUnavailable: 'Sleep/wake state is not exposed to the renderer, so it is
-        never reported. A genuine suspend freezes renderer timers, and no
-        contract forwards a resume event here.'
-      httpEndpoint: 'OS automation endpoint'
-      httpEndpointDesc: 'A loopback HTTP endpoint a local automation tool (Home
-        Assistant, cron, a script) can call to read presence or ask for one
-        autonomous cycle. Bound to 127.0.0.1 only — never to the LAN — and
-        requires a bearer token, so it is reachable only by a process on this
-        machine that you configured.'
-      enableHttpEndpoint: 'Enable HTTP endpoint'
-      authToken: 'Bearer token'
-      authTokenDesc: 'Generated on first enable and never shown again after you copy
-        it. Send it as Authorization: Bearer <token>.'
-      rotateToken: 'Rotate token'
-      tokenRotated: 'Token rotated'
-      tokenCopied: 'Token copied'
-      endpointNotRunning: 'Endpoint is not running'
-      endpointAddress: 'Endpoint address'
-      token: 'Token'
-      presenceState: 'Presence state'
-      lastCycle: 'Last cycle'
-      never: 'Never'
-      decisionEngine: 'Decision engine'
-      decisionEngineConfigured: 'System-1 engine configured — autonomous choices are made by the model.'
-      decisionEngineUnconfigured: 'System-1 engine not configured — autonomous choices
-        fall back to the local ranking policy.'
-      rankingPolicy: 'Ranking policy'
-      rankingPolicyDesc: 'How intentions read from your memory are ordered. Pillar
-        provenance 0.10–0.45, recency 0–0.25 (72h half-life), deadline pressure
-        up to 0.40, relationship intensity up to 0.30, then a 0.5^n multiplier
-        per duplicate kind so one theme cannot monopolise every cycle. Ties
-        break by newest memory, then by id.'
-      autonomousLog: 'Autonomous log'
-      autonomousLogDesc: 'Every autonomous action is recorded in the Event Ledger with
-        autonomous: true. Undo is not offered automatically — review what Anima
-        did and carry on from there.'
-      noAutonomousEvents: 'No autonomous actions yet'
-      undoLast: 'Review last decision'
-      consent: 'Companion sharing consent'
-      consentDesc: 'Friend invitation shares a character card plus a bounded memory
-        snapshot. Sharing is off until you grant consent.'
-      consentNotGranted: 'Consent not granted'
-      consentGranted: 'Sharing enabled'
-      shareScope: 'Share scope'
-      scopeCardOnly: 'Card only (default)'
-      scopeCardAndEchoChips: 'Card and echo chips'
-      scopeCardAndLifetime: 'Card and lifetime archive'
-      grantConsent: 'Grant consent'
-      revokeConsent: 'Revoke consent'
-      consentGrantedToast: 'Companion sharing enabled'
-      consentRevokedToast: 'Companion sharing disabled'
-      guestBoundary: 'Guest boundary'
-      sharedCard: 'Shared card'
-      scopeChipsEffect: 'The guest sees your character card and up to 20 of your echo
-        chips — the distilled mood and memory chips this companion built. Your
-        lifetime archive stays private.'
-      scopeLifetimeEffect: 'The guest sees your card, echo chips, and the distilled
-        relational summary. Your raw conversation history is never included.'
-      guestBoundaryDesc: 'A visiting companion reads exactly the scope the host
-        consented to — there is no "read more" request to grant or refuse. The
-        lifetime summary is the distilled relational essence only, never the raw
-        archive.'
-      shareNow: 'Share companion now'
-      shared: 'Companion shared'
-      shareFailed: 'Sharing failed'
-      meshNotRunning: 'Local mesh is not running'
-      nap: Nap
-      napDesc: The companion rests while you are away. It keeps dreaming, and nothing
-        else — no autonomous cycle fires from a resting companion.
-      napEnable: Enable nap
-      napEnableDesc: When off, the companion never rests, however long the machine is
-        unattended.
-      napThreshold: Nap after
-      napThresholdMinutes: '%{n} minutes'
-      napThresholdInherited: 'Nap owns no threshold of its own: it starts once the
-        shared presence AFK threshold is reached. Moving this slider moves that
-        shared threshold, which the heartbeat gate reads too — one number, one
-        owner.'
-      napIndependentOfAutonomousMode: Napping does not require the autonomous mode to
-        be enabled. Resting is not acting — a companion in Disabled mode can
-        still nap.
+      syncNow: 'Sync Now'
+      lastSync: 'Last sync'
+    messaging-friends:
+      title: 'Friends & Companions'
+      description: 'Connect your devices, manage trusted friends, and configure
+        autonomous nap-chat'
+    title: Companion Connectors
+    description: Configure perception sensors, speech, hearing, consciousness, and
+      integrations.
+    artistry:
+      title: Artistry (Deprecated)
+      description: Image generation is deprecated.
+  card:
+    title: AIRI Card Editor
+    description: Create, edit, and manage character cards, import custom presets, or
+      discover new ones online.
+  models:
+    title: Companion Avatars
+    description: Manage physical assets, animations, and motion mappings for Live2D,
+      VRM, Spine, and MMD.
+  scene:
+    title: Stage Backgrounds
+    description: Customize virtual backdrops and stage wallpaper images for your
+      characters.
+  memory:
+    title: Memory Systems
+    description: Review daemon-backed short-term summaries and text journals.
+    dream:
+      title: The Dream State
+      description: Configure idle-time consolidation, journaling density, and dream
+        triggers for the active character.
+  providers:
+    title: Inference Providers
+    description: Set up LLM brains, speech synthesis engines, and transcription providers.
+  sessions:
+    title: Sessions
+    description: Browse, import, and export chats.
+  data:
+    title: Data Management
+    description: Backup, restore, and manage cached assets or IndexedDB persistence
+      stores through the externally supplied data screen.
+  system:
+    title: System Preferences
+    description: Customize app language, 24-color theme palette, vibrancy, and user
+      identity.
+    general:
+      title: General Preferences
+      description: Interface language, date formats, fallback localization, and
+        application startup defaults.
+  stage:
+    title: Floating Controls
+    description: Customize floating action strip slots, docking edge, and quick triggers.
+  docs:
+    title: Documentation
+    description: Access tutorials, architectural overviews, API guides, and manual
+      reference.
+  about:
+    title: About AIRI
+    description: Application version, release changelog, open source credits, and
+      community links.
+modules:
+  libp2p:
+    title: 'Local Mesh (libp2p)'
+    description: 'Peer-to-peer mesh networking, device pairing, and decentralized
+      data sync'
+    nodeStatus: 'Node Status'
+    running: 'Running'
+    stopped: 'Stopped'
+    enableMesh: 'Enable Local Mesh'
+    enableMeshDesc: 'Start the libp2p node to discover and sync with other Anima
+      instances on your network'
+    peerId: 'Peer ID'
+    copy: 'Copy'
+    nodeName: 'Node Name'
+    nodeNamePlaceholder: 'Anima Node'
+    save: 'Save'
+    listenAddresses: 'Listen Addresses'
+    connections: 'Connections'
+    activeConnections: 'active connections'
+    refresh: 'Refresh'
+    noIdentity: 'No identity generated yet'
+    generateIdentity: 'Generate Identity'
+    identityGenerated: 'Identity generated'
+    nameUpdated: 'Node name updated'
+    copiedPeerId: 'Peer ID copied'
+    copiedName: 'Node name copied'
+    tabNode: 'Node'
+    tabPeers: 'Peers'
+    tabSync: 'Sync'
+    tabDev: 'Developer'
+    transports: 'Transports'
+    tcp: 'TCP'
+    websockets: 'WebSockets'
+    webrtc: 'WebRTC'
+    webtransport: 'WebTransport'
+    bootstrapPeers: 'Bootstrap Peers'
+    addBootstrapPeer: 'Add bootstrap peer'
+    topics: 'Topics'
+    addTopic: 'Add topic'
+    connectedPeers: 'Connected Peers'
+    noConnectedPeers: 'No connected peers'
+    discoveredPeers: 'Discovered Peers'
+    pairNewDevice: 'Pair New Device'
+    ping: 'Ping'
+    meshSync: 'Local Mesh Sync'
+    meshSyncDesc: 'Sync memory, vault credentials, and companion cards with paired
+      Anima instances'
+    syncTargets: 'Sync Targets'
+    memory: 'Memory (STMM / LTMM / Event Ledger)'
+    vault: 'Vault (BYOS credentials)'
+    companions: 'Companions (character cards)'
+    triggerMemorySync: 'Sync Memory'
+    triggerVaultSync: 'Sync Vault'
+    triggerCompanionSync: 'Sync Companions'
+    eventLog: 'Event Log'
+    clear: 'Clear'
+    noEvents: 'No events yet'
+    testPublish: 'Test Publish'
+    selectTopic: 'Select topic'
+    messageData: 'Message data'
+    publish: 'Publish'
+    pairingInvitation: 'Pairing Invitation'
+    pairingDesc: 'Scan this QR code with another Anima instance, or share the code below.'
+    close: 'Close'
+    notElectron: 'Local Mesh requires the Anima desktop app'
+    noIdentityOrAddresses: 'Node must be running with an identity to pair'
+    noPeers: 'No peers discovered yet'
+    actions: 'Actions'
+    startNode: 'Start Node'
+    stopNode: 'Stop Node'
+    conflictResolution: 'Conflict Resolution'
+    lastWriterWins: 'Last-writer-wins'
+    vectorClocks: 'Vector clocks'
+    pairingFailed: 'Pairing Failed'
+    add: 'Add'
+    noBootstrapPeers: 'No bootstrap peers configured'
+    bootstrapPeerPlaceholder: 'Enter a multiaddr'
+    topicPlaceholder: 'Enter a topic name'
+    magicCode: 'Pairing Code'
+    magicCodeDesc: 'Share this code with another Anima instance to pair'
+    pairedDevices: 'Paired Devices'
+    noPairedDevices: 'No paired devices yet'
+    pairedAt: 'Paired'
+    aliasPlaceholder: 'Display name for this device'
+    confirmRemove: 'Remove'
+    cancel: 'Cancel'
+    acceptPairing: 'Accept a Pairing'
+    accepting: 'Accepting...'
+    pairingInputRequired: 'Paste the pairing code or scan a QR payload first'
+    pairingInputPlaceholder: 'airi-pair://... or pairing code'
+    pairingAliasPlaceholder: 'Optional name for the device you are pairing with'
+    pairingAccepted: 'Pairing accepted'
+    pairingAliasUpdated: 'Device name updated'
+    pairingDeviceRemoved: 'Device removed'
+    pairingCodeCopied: 'Pairing code copied'
+    expiresAt: 'Expires'
+    regeneratePairing: 'Regenerate'
+    napChatGrantLabel: Allow nap-chat with this device
+    napChatGrantDesc: While you are away, this companion may chat autonomously over
+      the local mesh with the paired device's companion. It runs on local or
+      known-free models only, and the decision is made once, here — refusing
+      it means this pairing does not happen.
+  agentic-os:
+    title: 'Agentic OS'
+    description: 'Autonomous companion behaviour driven by presence detection,
+      memory, and the System-1 decision engine'
+    autonomousMode: 'Autonomous Behaviour'
+    autonomousModeDesc: 'Choose when Anima is allowed to act on its own memory
+      without you speaking first. Unlike proactive heartbeats, which check in
+      while you are at your desk, an autonomous cycle acts when the machine is
+      considered unattended.'
+    modeDisabled: 'Disabled'
+    modeDisabledDesc: 'Anima never acts autonomously. Heartbeats and manual chat
+      work as usual.'
+    modeWhenAway: 'When away'
+    modeWhenAwayDesc: 'Anima runs an autonomous cycle only when presence is derived
+      as away — extended idle with no interaction.'
+    modeAlways: 'Always'
+    modeAlwaysDesc: 'Anima runs an autonomous cycle whenever the cooldown elapses,
+      including while you are present. Use with care: this is the
+      interruption-heavy mode.'
+    cooldown: 'Cooldown between cycles'
+    cooldownDesc: 'Minimum minutes between autonomous cycles. Range 5–30 minutes;
+      the default 15 keeps the behaviour calm.'
+    cooldownMinutes: '%{n} minutes'
+    runNow: 'Run one cycle now'
+    running: 'Running…'
+    presence: 'Presence'
+    presenceDesc: 'Derived from the same OS idle-time polling heartbeats use — no
+      second sensor loop. The companion acts only in the modes above.'
+    presenceActive: 'Active — you are interacting'
+    presenceIdle: 'Idle — quiet input, machine still attended'
+    presenceAway: 'Away — extended idle, unattended'
+    presenceScreenLocked: 'Screen locked'
+    presenceSleep: 'Sleeping'
+    derivableStates: 'Derived states'
+    unavailableStates: 'Not derivable on this system'
+    screenLockedUnavailable: 'Screen-lock state is not exposed to the renderer, so
+      it is never reported. The desktop main process does observe powerMonitor
+      lock events, but only to hide windows — no contract forwards it here.'
+    sleepUnavailable: 'Sleep/wake state is not exposed to the renderer, so it is
+      never reported. A genuine suspend freezes renderer timers, and no
+      contract forwards a resume event here.'
+    httpEndpoint: 'OS automation endpoint'
+    httpEndpointDesc: 'A loopback HTTP endpoint a local automation tool (Home
+      Assistant, cron, a script) can call to read presence or ask for one
+      autonomous cycle. Bound to 127.0.0.1 only — never to the LAN — and
+      requires a bearer token, so it is reachable only by a process on this
+      machine that you configured.'
+    enableHttpEndpoint: 'Enable HTTP endpoint'
+    authToken: 'Bearer token'
+    authTokenDesc: 'Generated on first enable and never shown again after you copy
+      it. Send it as Authorization: Bearer <token>.'
+    rotateToken: 'Rotate token'
+    tokenRotated: 'Token rotated'
+    tokenCopied: 'Token copied'
+    endpointNotRunning: 'Endpoint is not running'
+    endpointAddress: 'Endpoint address'
+    token: 'Token'
+    presenceState: 'Presence state'
+    lastCycle: 'Last cycle'
+    never: 'Never'
+    decisionEngine: 'Decision engine'
+    decisionEngineConfigured: 'System-1 engine configured — autonomous choices are made by the model.'
+    decisionEngineUnconfigured: 'System-1 engine not configured — autonomous choices
+      fall back to the local ranking policy.'
+    rankingPolicy: 'Ranking policy'
+    rankingPolicyDesc: 'How intentions read from your memory are ordered. Pillar
+      provenance 0.10–0.45, recency 0–0.25 (72h half-life), deadline pressure
+      up to 0.40, relationship intensity up to 0.30, then a 0.5^n multiplier
+      per duplicate kind so one theme cannot monopolise every cycle. Ties
+      break by newest memory, then by id.'
+    autonomousLog: 'Autonomous log'
+    autonomousLogDesc: 'Every autonomous action is recorded in the Event Ledger with
+      autonomous: true. Undo is not offered automatically — review what Anima
+      did and carry on from there.'
+    noAutonomousEvents: 'No autonomous actions yet'
+    undoLast: 'Review last decision'
+    consent: 'Companion sharing consent'
+    consentDesc: 'Friend invitation shares a character card plus a bounded memory
+      snapshot. Sharing is off until you grant consent.'
+    consentNotGranted: 'Consent not granted'
+    consentGranted: 'Sharing enabled'
+    shareScope: 'Share scope'
+    scopeCardOnly: 'Card only (default)'
+    scopeCardAndEchoChips: 'Card and echo chips'
+    scopeCardAndLifetime: 'Card and lifetime archive'
+    grantConsent: 'Grant consent'
+    revokeConsent: 'Revoke consent'
+    consentGrantedToast: 'Companion sharing enabled'
+    consentRevokedToast: 'Companion sharing disabled'
+    guestBoundary: 'Guest boundary'
+    sharedCard: 'Shared card'
+    scopeChipsEffect: 'The guest sees your character card and up to 20 of your echo
+      chips — the distilled mood and memory chips this companion built. Your
+      lifetime archive stays private.'
+    scopeLifetimeEffect: 'The guest sees your card, echo chips, and the distilled
+      relational summary. Your raw conversation history is never included.'
+    guestBoundaryDesc: 'A visiting companion reads exactly the scope the host
+      consented to — there is no "read more" request to grant or refuse. The
+      lifetime summary is the distilled relational essence only, never the raw
+      archive.'
+    shareNow: 'Share companion now'
+    shared: 'Companion shared'
+    shareFailed: 'Sharing failed'
+    meshNotRunning: 'Local mesh is not running'
+    nap: Nap
+    napDesc: The companion rests while you are away. It keeps dreaming, and nothing
+      else — no autonomous cycle fires from a resting companion.
+    napEnable: Enable nap
+    napEnableDesc: When off, the companion never rests, however long the machine is
+      unattended.
+    napThreshold: Nap after
+    napThresholdMinutes: '%{n} minutes'
+    napThresholdInherited: 'Nap owns no threshold of its own: it starts once the
+      shared presence AFK threshold is reached. Moving this slider moves that
+      shared threshold, which the heartbeat gate reads too — one number, one
+      owner.'
+    napIndependentOfAutonomousMode: Napping does not require the autonomous mode to
+      be enabled. Resting is not acting — a companion in Disabled mode can
+      still nap.
+common:
+  save: Save
+animations:
+  stage-transitions:
+    title: Disable Stage Transitions
+  use-page-specific-transitions:
+    description: Some pages will have their own transitions, this will override the
+      stage transitions
+    title: Use Page-Specific Transitions
+dialogs:
+  onboarding:
+    title: Welcome to Anima!
+    description: Let's set up your first AI provider to get started.
+    selectProvider: Choose an AI Provider
+    configureProvider: Configure {provider}
+    apiKey: API Key
+    apiKeyHelp: Get your API key from {provider} and paste it here
+    baseUrl: Base URL
+    baseUrlHelp: API endpoint URL (use the default if you're not sure)
+    accountId: Account ID
+    validationSuccess: Configuration validated successfully
+    validationFailed: Configuration validation failed
+    validationError: "Validation error: {error}"
+    skipForNow: Skip for now
+    saveAndContinue: Save and Continue
+    next: Next
+    retry: Try again
+    start: Let's do this!
+    select-model: Select model
+    no-models: No models available
+    no-models-help: Please go back to the previous step and check your API key or
+      network connection.
+    permissions:
+      title: Notifications
+      description: You can allow notifications now or continue and set it up later.
+      notificationsTitle: Notifications
+      notificationsDescription: Allow reminders and important status updates.
+      notificationsAction: Request notification permission
+      notificationsNotGrantedHint: If denied, you can enable notifications later
+        from iOS Settings.
+      openSettings: Open iOS Settings
+      optionalHint: You can continue even if notification permission is not granted.
+      stateUnknown: Not requested
+      stateRequesting: Requesting...
+      stateGranted: Granted
+      stateNotGranted: Not granted
+    modeSelection:
+      title: How would you like to start?
+      description: Choose the experience that best fits your preferences.
+      easy:
+        title: Quick setup
+        description: Get started instantly with our recommended cloud providers.
+      custom:
+        title: Advanced setup
+        description: I want to configure my own local or custom providers.
+    senseSetup:
+      title: Sense portal
+      description: Set up your companion's core senses to get started.
+      consciousness: Consciousness (LLM)
+      speech: Speech and hearing
+      getOpenRouterKey: Get an OpenRouter key
+      openRouterSubtext: Fast, high-quality, free models. No complex verification.
+      deepgramSubtext: $200 in credits for new users. Includes about 50 hours of
+        voice and transcription services.
+      senseKey: Sense Key
+      senseKeyHelp: Enter your Deepgram API key to enable the voice senses.
+      getDeepgramKey: Get a Deepgram key
+    validationPartial: Configuration partially validated
+    testGeneration: Test generation
+    testGenerationRunning: Testing...
+    testGenerationFailed: Generation test failed
+    skipPermanently: Skip permanently
+    starter:
+      title: Choose your starter companion
+      description: Select a companion to begin your adventure.
+      relu: ReLU
+      relu_desc: A connection with a soul that evolves alongside your data and your
+        heart.
+      aria: Dr. Aria
+      aria_desc: A bright, witty guide who runs Anima's research layer.
+      lupin: Lupin
+      lupin_desc: A loyal wolf girl with fierce instincts and a protective heart.
+      import: Custom
+      import_desc: Import your own soul from .json or .png character cards.
+      footer: 'Explore more amazing creations from the community, or import your
+        own later:'
+language:
+  title: Language
+  description: |
+    Change the interface language of Anima. This will not affect the language of
+    the character's responses.
+controls-island:
+  icon-size:
+    title: Control island icon size
+    description: Adjust the size of the control island icons
+    auto: Automatic (adaptive)
+    large: Large (default)
+    small: Small
+live2d:
+  change-model:
+    from-file: Load from File
+    from-file-select: Select
+    from-url: Load from URL
+    from-url-confirm: Load
+    from-url-placeholder: Enter the Live2D model URL
+    title: Change Model
+  edit-motion-map:
+    title: Edit motion map
+  map-motions:
+    play: Play Motion
+    title: Map Motions
+  title: Live2D Settings
+  scale-and-position:
+    title: Scale and Position
+    scale: Scale
+    x: X
+    y: Y
+  switch-to-vrm:
+    title: Switch to a 3D avatar?
+    change-to-vrm: Click here to switch to the 3D avatar (VRM) settings
+  theme-color-from-model:
+    title: Extract colors from the model
+    button-extract:
+      title: Extract
+  focus:
+    title: Disable model mouse tracking
+    button-disable:
+      title: Disable
+  fps:
+    title: FPS
+    description: Limit the frame rate
+    options:
+      unlimited: Unlimited
+  customization:
+    tabs:
+      expressions: Expressions
+      animations: Motions
+microphone: Microphone
+models: Model
+sections:
+  section:
+    general:
+      title: General
+theme:
+  title: Theme
+  description: |
+    Change the base theme of Anima, Light or Dark mode.
+voices: Voice
+vrm:
+  change-model:
+    from-file: Load from File
+    from-file-select: Select
+    from-url: Load from URL
+    from-url-confirm: Load
+    from-url-placeholder: Enter the VRM model URL
+    title: Change Model
+  title: VRM Settings
+  scale-and-position:
+    model-info-title: Model Size Information
+    model-info-x: Width (X)
+    model-info-y: Height (Y)
+    model-info-z: Depth (Z)
+    tips: |
+      Edit the initial position of the VRM model.
+      The coordinate axes are visualized.
+    scale: Scale
+    x: Offset X
+    y: Offset Y
+    z: Offset Z
+    fov: FOV (degrees)
+    rotation-y: Rotation (Y axis)
+    camera-distance: Camera distance
+    eye-tracking-mode:
+      title: Looking at
+      options:
+        option:
+          camera: Camera
+          mouse: Mouse
+          disabled: Disabled
+    mouse-tracking: Mouse tracking
+    mouse-tracking-desc: The avatar follows the mouse movement with its head and eyes
+    follow-speed: Follow speed
+    options:
+      option:
+        camera: Camera
+        mouse: Mouse
+        disabled: Disabled
+  switch-to-vrm:
+    title: Switch to a Live2D avatar?
+    change-to-vrm: Click here to switch to the Live2D avatar settings
+  theme-color-from-model:
+    button-extract:
+      title: Extract
+  skybox:
+    skybox-intensity: SkyBox Intensity
+    skybox-specular-mix: Specular Mix
+  idle-animation:
+    title: Default idle animation
+wip:
+  title: Work in Progress
+  description: This feature is currently under development and not yet publicly
+    available. Check back in future updates for this functionality.
+groups:
+  character:
+    title: Character and scene
+  intelligence:
+    title: Intelligence
+chat:
+  send-mode:
+    title: Send key
+    description: Choose how you want the chat input to send a message.
+    options:
+      enter: Enter to send
+      ctrl-enter: Ctrl+Enter to send
+      double-enter: Double Enter to send
+  stream-idle-timeout:
+    title: Stream idle timeout
+    description: Cancel the response if the model stream stops producing events for
+      too long.
+    options:
+      10s: 10 seconds
+      15s: 15 seconds
+      30s: 30 seconds
+      45s: 45 seconds
+      60s: 60 seconds
+      120s: 2 minutes
+spine:
+  animation:
+    idle-animation: Idle animation
+    mix-duration: Mix Duration
+    speed: Speed
+  variant:
+    current-variant: Current variant
+  skin:
+    current-skin: Current skin
+  scale-and-position:
+    scale: Scale
+    x: Position X
+    y: Position Y

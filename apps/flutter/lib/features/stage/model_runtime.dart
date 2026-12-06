@@ -102,10 +102,11 @@ ModelRuntimeInfo runtimeFor(ModelKind kind) =>
 
 /// Model kinds whose native renderer is actually registered on [platform].
 ///
-/// The in-tree plugin currently ships only the frozen VRM channel on Linux,
-/// and no native renderer at all on the other targets. A kind absent here is
-/// hidden from the stage's model choices instead of offering a card that can
-/// only fail with `runtime-unavailable`.
+/// The in-tree plugin registers the frozen VRM, Spine and MMD channels on
+/// Linux, and no native renderer at all on the other targets. A kind absent
+/// here is hidden from the stage's model choices instead of offering a card
+/// that can only fail with `runtime-unavailable` (Live2D is additionally
+/// blocked by the Cubism licensing gate, so it is never listed).
 ///
 /// Override [registeredKinds] in tests or embedding hosts that ship more
 /// renderers; production derives it from the platform's plugin registrations.
@@ -113,9 +114,14 @@ List<ModelKind> supportedModelKinds(
   TargetPlatform platform, {
   Set<ModelKind>? registeredKinds,
 }) {
-  final registered = registeredKinds ??
+  final registered =
+      registeredKinds ??
       switch (platform) {
-        TargetPlatform.linux => const <ModelKind>{ModelKind.vrm},
+        TargetPlatform.linux => const <ModelKind>{
+          ModelKind.vrm,
+          ModelKind.spine,
+          ModelKind.mmd,
+        },
         _ => const <ModelKind>{},
       };
   return kModelRuntimes

@@ -2,17 +2,16 @@
 
 Generated from `packages/stage-ui/src/stores/**` and `apps/stage-tamagotchi/src/renderer/stores/**` (excluding `.test.ts`).
 
-Total store/module files: **188** (stage-ui 172 + renderer 16)
+Total store/module files: **189** (stage-ui 173 + renderer 16)
 
 ## packages/stage-ui
 
-## (root) (50)
+## (root) (51)
 
 - [ ] `packages/stage-ui/src/stores/agentic-intentions.ts`
 - [ ] `packages/stage-ui/src/stores/agentic.ts`
 - [ ] `packages/stage-ui/src/stores/animadex-wizard.ts`
 - [ ] `packages/stage-ui/src/stores/audio.ts`
-- [ ] `packages/stage-ui/src/stores/auth.ts`
 - [ ] `packages/stage-ui/src/stores/background.ts`
 - [ ] `packages/stage-ui/src/stores/backup.ts`
 - [ ] `packages/stage-ui/src/stores/cadence-delivery.ts`
@@ -57,6 +56,8 @@ Total store/module files: **188** (stage-ui 172 + renderer 16)
 - [ ] `packages/stage-ui/src/stores/stickers.ts`
 - [ ] `packages/stage-ui/src/stores/sync-engine-merge.ts`
 - [ ] `packages/stage-ui/src/stores/sync-engine.ts`
+- [ ] `packages/stage-ui/src/stores/sync-lease.ts`
+- [ ] `packages/stage-ui/src/stores/sync-tombstones.ts`
 - [ ] `packages/stage-ui/src/stores/vhack.ts`
 ## ai (1)
 

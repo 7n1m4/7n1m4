@@ -24,6 +24,8 @@ dependencies:
   file_picker: ^13.4.1
   path_provider: ^2.1.6
   url_launcher: ^6.3.3
+  # Real audio OUTPUT for locally synthesized speech PCM (speech/pcm_player.dart).
+  audioplayers: ^6.0.0
 
 dev_dependencies:
   flutter_test:

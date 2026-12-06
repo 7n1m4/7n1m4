@@ -74,6 +74,7 @@ fn main() {
     backends.file(manifest_dir.join("cpp/render_contract.cpp"));
     backends.file(manifest_dir.join("cpp/vrm_backend.cpp"));
     backends.file(manifest_dir.join("cpp/mmd_backend.cpp"));
+    backends.file(manifest_dir.join("cpp/live2d_backend.cpp"));
     backends.compile("airi_render_backends");
 
     build.compile("airi_spine_cpp");
@@ -97,7 +98,9 @@ fn main() {
     );
     println!(
         "cargo:rerun-if-changed={}",
-        manifest_dir.join("cpp/render_contract_internal.h").display()
+        manifest_dir
+            .join("cpp/render_contract_internal.h")
+            .display()
     );
     println!(
         "cargo:rerun-if-changed={}",
@@ -114,6 +117,14 @@ fn main() {
     println!(
         "cargo:rerun-if-changed={}",
         manifest_dir.join("cpp/mmd_backend.h").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir.join("cpp/live2d_backend.cpp").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir.join("cpp/live2d_backend.h").display()
     );
     emit_rerun_if_changed(&src_dir);
     emit_rerun_if_changed(&include_dir);

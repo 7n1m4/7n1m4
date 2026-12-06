@@ -453,12 +453,16 @@ impl SettingsRepo {
     }
 
     /// List all keys with an optional prefix.
+    ///
+    /// LIKE metacharacters (`\`, `%`, `_`) in `prefix` are escaped so the
+    /// prefix matches literally; the pattern is bound as a parameter.
     pub fn list_keys(&self, prefix: Option<&str>) -> Result<Vec<String>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         if let Some(prefix) = prefix {
-            let mut stmt =
-                conn.prepare("select key from settings where key like ?1 order by key")?;
-            let rows = stmt.query_map(params![format!("{prefix}%")], |row| row.get(0))?;
+            let escaped = escape_like(prefix);
+            let mut stmt = conn
+                .prepare("select key from settings where key like ?1 escape '\\' order by key")?;
+            let rows = stmt.query_map(params![format!("{escaped}%")], |row| row.get(0))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         } else {
@@ -726,16 +730,36 @@ impl SessionRepo {
     }
 
     /// Update session title and/or metadata.
+    /// The read-modify-write runs inside a single IMMEDIATE transaction so a
+    /// concurrent writer cannot interleave between the read and the write.
     pub fn update(
         &self,
         id: &str,
         title: Option<&str>,
         metadata: Option<&serde_json::Value>,
     ) -> Result<bool> {
-        let existing = self.get(id)?;
-        let Some(mut s) = existing else {
+        let mut conn = self.db.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing = tx
+            .query_row(
+                "select id, title, created_at, updated_at, metadata from sessions where id = ?1",
+                params![id],
+                |row| {
+                    Ok(SessionRow {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        created_at: row.get(2)?,
+                        updated_at: row.get(3)?,
+                        metadata: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(existing) = existing else {
+            tx.commit()?;
             return Ok(false);
         };
+        let mut s = row_to_session(existing)?;
         if let Some(t) = title {
             s.title = t.to_string();
         }
@@ -743,8 +767,7 @@ impl SessionRepo {
             s.metadata = m.clone();
         }
         s.updated_at = now_ms();
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let n = conn.execute(
+        let n = tx.execute(
             "update sessions set title = ?1, updated_at = ?2, metadata = ?3 where id = ?4",
             params![
                 s.title,
@@ -753,6 +776,7 @@ impl SessionRepo {
                 id
             ],
         )?;
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -3121,11 +3145,13 @@ impl CardRepo {
         Ok(n > 0)
     }
 
-    /// Delete a card.
+    /// Delete a card and its local metadata in one transaction.
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let n = conn.execute("delete from cards where id = ?1", params![id])?;
-        conn.execute("delete from card_metadata where card_id = ?1", params![id])?;
+        let mut conn = self.db.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        let n = tx.execute("delete from cards where id = ?1", params![id])?;
+        tx.execute("delete from card_metadata where card_id = ?1", params![id])?;
+        tx.commit()?;
         Ok(n > 0)
     }
 

@@ -170,15 +170,16 @@ fn spine_native_missing_bundle_fails_loudly_not_empty() {
 
 #[test]
 fn spine_native_rejects_a_non_spine_kind_as_missing_runtime() {
-    // A Live2D-kind backend has no native spine backend; the renderer surfaces
-    // that as a typed MissingRuntime rather than an empty frame. (VRM and MMD
-    // now have native backends of their own — see vrm_native_test /
+    // A Live2D-kind backend has no native spine backend; the reserved kind's
+    // own backend fails loudly ("Cubism Core not present"), which the renderer
+    // surfaces as a typed MissingRuntime rather than an empty frame. (VRM and
+    // MMD now have native backends of their own — see vrm_native_test /
     // mmd_native_test.)
     let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
     let registry = TextureRegistry::new(register, release, state);
-    // Build a renderer whose backend is the wrong kind (Live2D): the spine
-    // contract rejects it as "no native backend", which the renderer surfaces
-    // as a typed MissingRuntime rather than an empty frame.
+    // Build a renderer whose backend is the wrong kind (Live2D): the reserved
+    // kind's backend fails loudly, which the renderer surfaces as a typed
+    // MissingRuntime rather than an empty frame.
     let backend = anima_render::contract::ffi::RenderBackend::create(kind::LIVE2D, registry);
     let mut renderer = SpineNativeRenderer::create_with_backend(backend);
     let err = renderer.load("/nonexistent").unwrap_err();

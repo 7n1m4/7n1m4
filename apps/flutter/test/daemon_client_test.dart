@@ -279,6 +279,7 @@ void main() {
       },
       reconnectPolicy: const ReconnectPolicy(
         initialDelay: Duration(milliseconds: 10),
+        jitterRatio: 0,
       ),
       authTimeout: const Duration(seconds: 2),
       rpcTimeout: const Duration(seconds: 2),
@@ -1485,6 +1486,7 @@ void main() {
       },
       reconnectPolicy: const ReconnectPolicy(
         initialDelay: Duration(milliseconds: 10),
+        jitterRatio: 0,
       ),
       authTimeout: const Duration(seconds: 2),
       rpcTimeout: const Duration(seconds: 2),
@@ -1524,6 +1526,7 @@ void main() {
       },
       reconnectPolicy: const ReconnectPolicy(
         initialDelay: Duration(milliseconds: 10),
+        jitterRatio: 0,
       ),
       authTimeout: const Duration(seconds: 2),
       rpcTimeout: const Duration(seconds: 2),
@@ -1543,5 +1546,63 @@ void main() {
     expect(opened, 1, reason: 'a bad token is not retried');
     expect(client.snapshot.state, DaemonConnectionState.failed);
     expect(client.snapshot.error?.code, 'invalid_token');
+  });
+
+  test('a successful re-auth resets the reconnect budget', () async {
+    final transports = <FakeTransport>[];
+    final client = DaemonClient(
+      transportFactory: () {
+        final transport = FakeTransport();
+        transports.add(transport);
+        return transport;
+      },
+      reconnectPolicy: const ReconnectPolicy(
+        initialDelay: Duration(milliseconds: 10),
+        maxAttempts: 2,
+        jitterRatio: 0,
+      ),
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+
+    Future<void> handshake(FakeTransport transport) async {
+      transport.receive('{"type":"auth","ok":true}');
+      await _pump();
+      final probe = jsonDecode(transport.sent[1]) as Map<String, dynamic>;
+      transport.receive(
+        jsonEncode(<String, dynamic>{
+          'type': 'rpc',
+          'action': 'core.status',
+          'ok': true,
+          'data': _healthyCore,
+          'id': probe['id'],
+        }),
+      );
+      await _pump();
+    }
+
+    final connecting = client.connect(
+      const ConnectionSettings(authToken: 'tok'),
+    );
+    await _pump();
+    await handshake(transports.single);
+    await connecting;
+
+    // Each drop+reconnect round-trips through a full auth handshake. With
+    // maxAttempts: 2 a cumulative (never-reset) counter would exhaust the
+    // budget after two reconnects and park the client in `failed`.
+    for (var cycle = 0; cycle < 3; cycle++) {
+      final before = transports.length;
+      transports.last.fail(const TransportClosed());
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        transports,
+        hasLength(before + 1),
+        reason: 'cycle $cycle must schedule a fresh socket after auth reset',
+      );
+      await handshake(transports.last);
+      expect(client.snapshot.state, DaemonConnectionState.connected);
+    }
   });
 }

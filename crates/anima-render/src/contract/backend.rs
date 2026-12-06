@@ -80,7 +80,10 @@ pub trait RendererBackend: Send {
     fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)>;
 
     /// Texture pages for a loaded model, in page-index order.
-    fn pages(&mut self, handle: airi_render_handle) -> anyhow::Result<Vec<super::frame::TexturePayload>>;
+    fn pages(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<Vec<super::frame::TexturePayload>>;
 
     /// Advance by `delta_seconds` and return the fully-resolved geometry.
     fn render(
@@ -102,11 +105,7 @@ pub trait RendererBackend: Send {
     ) -> anyhow::Result<()>;
 
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.
-    fn set_ambient_phase(
-        &mut self,
-        handle: airi_render_handle,
-        phase: f32,
-    ) -> anyhow::Result<()>;
+    fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()>;
 
     /// Release all native resources for `handle` (and its texture). Idempotent.
     fn dispose(&mut self, handle: airi_render_handle) -> anyhow::Result<()>;

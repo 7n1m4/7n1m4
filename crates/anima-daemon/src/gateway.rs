@@ -517,13 +517,18 @@ impl Gateway {
         // mutates core health at runtime today; the publisher dedupes further
         // repeats so `core.status` RPCs never echo an unchanged reading as a
         // fresh event. Publishing before any bind is harmless (no lanes yet).
-        let reply = gateway.core.status_reply();
-        gateway.publisher().status_changed(
-            reply.core_available,
-            reply.store_available,
-            reply.store_health,
-            None,
-        );
+        if let Ok(reply) = gateway.core.status_reply() {
+            gateway.publisher().status_changed(
+                reply.core_available,
+                reply.store_available,
+                reply.store_health,
+                None,
+            );
+        } else {
+            gateway
+                .publisher()
+                .status_changed(false, false, "unavailable", None);
+        }
 
         // 2. Load/heal the persisted config, then bind.
         match load_or_heal(&gateway.config_path) {
@@ -901,11 +906,13 @@ impl Gateway {
                 "core.status".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
                     if !core.available() {
-                        let snap = core.snapshot();
-                        let reason = snap.reason.unwrap_or_else(|| "unavailable".to_string());
+                        let reason = core
+                            .snapshot()
+                            .map(|s| s.reason.unwrap_or_else(|| "unavailable".to_string()))
+                            .unwrap_or_else(|e| e);
                         return Err(format!("core unavailable: {reason}"));
                     }
-                    let reply = core.status_reply();
+                    let reply = core.status_reply()?;
                     publisher.status_changed(
                         reply.core_available,
                         reply.store_available,
@@ -1027,6 +1034,27 @@ impl Gateway {
                         serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
                 ),
+            );
+        }
+        {
+            // Read-only and ungated: embedded locale data is public constant
+            // data, so any client can resolve a key without an `allowActions`
+            // opt-in. Unknown locales/keys fall back to English, then the key
+            // itself (see `anima_i18n::tr_locale`), so the reply always
+            // carries a `value`.
+            m.insert(
+                "i18n.translate".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let locale = value
+                        .get("locale")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing locale".to_string())?;
+                    let key = value
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing key".to_string())?;
+                    Ok(serde_json::json!({ "value": anima_i18n::tr_locale(locale, key) }))
+                }),
             );
         }
         {
@@ -1447,6 +1475,7 @@ impl Gateway {
                                         Some(&assistant_message_id),
                                         cancel_flag,
                                         gen_ui,
+                                        false,
                                         &attachments,
                                     )
                                     .await;
@@ -3864,13 +3893,10 @@ mod tests {
     fn fresh_gateway() -> (Gateway, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("server-channel");
-        // Isolate from the real data dir by overriding paths directly.
         let gateway = test_gateway(dir.clone(), dir.join(CERTS_DIR));
-        // Heal the log path: write a fresh config and bind. The fixture is
-        // fail-closed (`allow_actions: None`) regardless of what
-        // `ChannelConfig::healed()` provisions in production.
-        let mut config = ChannelConfig::healed();
-        config.allow_actions = None;
+        // Bind a freshly healed config (fail-closed: `allow_actions: None`).
+        // Tests that need mutating verbs opt in via `allow_actions = Some(true)`.
+        let config = ChannelConfig::healed();
         fs::create_dir_all(&dir).unwrap();
         let json = serde_json::to_string_pretty(&config).unwrap();
         fs::write(&gateway.config_path, json).unwrap();
@@ -3955,10 +3981,7 @@ mod tests {
                 last_attempt: Instant::now() - RETRY_INTERVAL,
             }),
         };
-        let mut config = ChannelConfig::healed();
-        // Fail-closed fixture: mutating verbs stay denied unless a test opts
-        // in via `enable_actions` (production healing opts in for loopback).
-        config.allow_actions = None;
+        let config = ChannelConfig::healed(); // fail-closed: no `allow_actions`
         fs::create_dir_all(&dir).unwrap();
         fs::write(
             &gateway.config_path,
@@ -6995,6 +7018,50 @@ mod tests {
             serde_json::from_str(reply["settings"].as_str().unwrap()).unwrap();
         assert_eq!(settings["language"], "de");
         assert_eq!(settings["disableTransitions"], false);
+    }
+
+    #[test]
+    fn i18n_translate_resolves_locale_keys_without_actions() {
+        let (gateway, _tmp) = isolated_gateway();
+        // No `enable_actions`: the verb is read-only and must stay ungated.
+        let handlers = handlers(&gateway);
+        let translate = handlers
+            .get("i18n.translate")
+            .expect("i18n.translate registered");
+
+        let reply = translate(
+            "i18n.translate",
+            &serde_json::json!({ "locale": "en", "key": "settings.title" }),
+        )
+        .expect("i18n.translate Ok");
+        assert_eq!(reply["value"], "Settings");
+
+        // A key only present in a non-English locale resolves in that locale
+        // and falls back to English when the locale lacks it.
+        let es = translate(
+            "i18n.translate",
+            &serde_json::json!({ "locale": "es", "key": "settings.title" }),
+        )
+        .unwrap();
+        assert_ne!(es["value"], "Settings");
+        let fallback = translate(
+            "i18n.translate",
+            &serde_json::json!({ "locale": "es", "key": "settings.modules.libp2p.title" }),
+        )
+        .unwrap();
+        assert_eq!(fallback["value"], "Local Mesh (libp2p)");
+
+        // Unknown keys echo the key; a missing param is an error.
+        let missing = translate(
+            "i18n.translate",
+            &serde_json::json!({ "locale": "en", "key": "settings.does.not.exist" }),
+        )
+        .unwrap();
+        assert_eq!(missing["value"], "settings.does.not.exist");
+        assert!(
+            translate("i18n.translate", &serde_json::json!({ "locale": "en" })).is_err(),
+            "a translate without a key must fail"
+        );
     }
 
     #[test]

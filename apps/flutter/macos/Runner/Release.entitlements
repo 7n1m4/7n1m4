@@ -4,5 +4,7 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
+\t<key>com.apple.security.network.client</key>
+\t<true/>
 </dict>
 </plist>

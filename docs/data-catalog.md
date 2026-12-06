@@ -52,6 +52,14 @@ its BYOS outbox/`sync-engine.ts` reconciliation (§1, §6), memory lanes, and th
 | :--- | :--- | :--- | :--- |
 | `card_metadata` (schema v6) | `card_id text primary key, liked int, bookmarked int, updated_at int` — one row per card; absent row = both flags false | `anima_store::CardMetadataRepo` (`crates/anima-store/src/lib.rs`) | none — daemon-owned local state; exposed to clients via `cards.metadata` / `cards.metadata.set` RPCs (`crates/anima-daemon/src/gateway.rs`) |
 | `cards` (schema v7) | `id text primary key, name text, document text, created_at int, updated_at int` — one row per card; `document` is the verbatim full-fidelity AiriCard JSON (opaque to the daemon), `name` a denormalized copy for listing | `anima_store::CardRepo` (`crates/anima-store/src/lib.rs`) | none — daemon-owned local state; CRUD via `cards.create`/`cards.get`/`cards.list`/`cards.update`/`cards.delete`/`cards.import` RPCs (`crates/anima-daemon/src/gateway.rs`) |
+| `sessions` (schema v1) | `id text primary key, title text not null default '', created_at int, updated_at int, metadata text not null default '{}'` — one row per chat session; `metadata` is opaque JSON (universe / fork / retag keys) | `anima_store::SessionRepo` (`crates/anima-store/src/lib.rs`, `StoredSession`) | none — daemon-owned local state; listed/exported/forked through `sessions.list` / `sessions.export` / `sessions.fork` / `sessions.activate` / `sessions.universe.set` / `sessions.delete` (`crates/anima-daemon/src/gateway.rs`), all keyset-paged by `{ updatedAt, rowId }` |
+| `messages` (schema v1) | `id text primary key, session_id text not null references sessions(id) on delete cascade, role text not null, content text not null, created_at int, metadata text not null default '{}'` + indexes `idx_messages_session_id`, `idx_messages_created_at` — one row per turn; `metadata` carries `attachments` on user turns only | `anima_store::MessageRepo` (`crates/anima-store/src/lib.rs`, `StoredMessage`) | none — daemon-owned local state; read through `chat.history` (keyset `{ createdAt, rowId }`, inline attachment payloads redacted) and appended by the chat turn path |
+| `summaries` (schema v2) = STMM daily blocks | `id text primary key, day text not null, content text not null, source_session_ids text not null default '[]', token_estimate int not null default 0, created_at int` + index `idx_summaries_day` — one row per summarization run, `day` a local `YYYY-MM-DD` key | `anima_store::SummaryRepo` (`crates/anima-store/src/lib.rs`, `StoredSummary`) | none — daemon-owned local state; written by the gated `stmm.upsert` (100-block cap) and read by `stmm.list`, rebuilt by `stmm.rebuild`, dropped by `stmm.delete` (`crates/anima-daemon/src/gateway.rs`) |
+| `journal_entries` (schema v2) | `id text primary key, kind text not null default 'note', content text not null, embedding text, created_at int, updated_at int` + index `idx_journal_created` — append-only LTMM ledger; `kind` ∈ `note` \| `dream` \| `milestone` \| `summary` | `anima_store::JournalRepo` (`crates/anima-store/src/lib.rs`) | none — daemon-owned local state; `journal.append` / `journal.search` (`crates/anima-daemon/src/gateway.rs`) |
+| `memory_embeddings` (schema v3, `summary` rows re-keyed at v5) | `id text primary key, kind text not null, content text not null, vector text not null, created_at int` + index `idx_mem_emb_kind` — one row per embedded chunk, `vector` a JSON float array | `anima_store::MemoryEmbeddingRepo` (`crates/anima-store/src/lib.rs`, `MemoryEmbeddingRecord`) | none — daemon-owned local state; backfilled/read by the retrieval lane |
+| `scrub_runs` (schema v4) | `id text primary key, started_at int, sessions_scanned int default 0, images_extracted int default 0, bytes_extracted int default 0, backup_path text` + index `idx_scrub_runs_started` — one row per completed media scrub | `anima_store::ScrubRunRepo` (`crates/anima-store/src/lib.rs`, `StoredScrubRun`) | none — daemon-owned local state; recorded by `sessions.media.scrub` |
+| `settings` (schema v1) | `key text primary key, value text not null, updated_at int` — one row per `settings/<section>` blob; `value` is the typed section JSON | `anima_store::SettingsRepo` (`crates/anima-store/src/lib.rs`) | none — daemon-owned local state; read/written only through `settings.get` / `settings.set` (`crates/anima-daemon/src/gateway.rs`), which resolve the section against `settings_sections!` (`crates/anima-daemon/src/core.rs`) |
+| `providers` (schema v1) | `id text primary key, kind text not null, config text not null, enabled int not null default 1, updated_at int` — one row per configured provider instance; `config` is secret-stripped JSON | `anima_store::ProviderRepo` (`crates/anima-store/src/lib.rs`, `StoredProvider`) | none — daemon-owned local state; `providers.list` / `.save` / `.delete` (`crates/anima-daemon/src/gateway.rs`) |
 
 `settings/stage-model` is daemon-owned (`StageModelSettings` in `crates/anima-core/src/settings.rs`) and stores `modelId` plus a `catalog` of `CatalogDescriptor` entries (`id`, `name`, `format`, `source`, `file`, `url`; formats `vrm`, `live2d-zip`, `live2d-directory`, `spine-zip`, `pmx-zip`, `pmx-directory`, `pmd`). Clients resolve an id through `display-model.resolve` (`crates/anima-daemon/src/gateway.rs`); there is no `local:*` mirror of this section.
 
@@ -97,6 +105,9 @@ verbatim; only older daemons without a cursor fall back to a numeric offset
 `gateway.rs:1652-1665`; Flutter's typed wrapper is at `daemon_client.dart:1003-1065`
 (`airi-bmt5`), while the TS `local:memory/short-term/*` lane (§1.7) remains a
 migration reference, not a daemon mirror.
+
+The daemon's `settings` table (§4.22) is the only store for the 24 typed
+sections; the `local:*` keys in §4 are the TS reference lane, not mirrors.
 
 ### Mobile release notice packaging (airi-kji9)
 
@@ -1538,6 +1549,49 @@ The daemon also owns a typed `settings/mcp` section keyed by server name
 mask-echo or omitted-secret PATCH preserves the stored value (`core.rs:150-231`).
 The `settings/mcp/server-*` and `mcp/connected` rows above are the TS
 localStorage behaviour reference, not the daemon section.
+
+### 4.22 Daemon settings sections (`settings/*`, typed)
+
+All 24 sections below are registered in `settings_sections!`
+(`crates/anima-daemon/src/core.rs`) and defined in
+`crates/anima-core/src/settings.rs`. They live in the daemon `settings` table
+(“Daemon-owned SQLite” above) under `settings/<name>`; there is **no** `local:*` mirror. Reads go
+through `settings.get`, writes through the gated `settings.set`, which is a
+recursive PATCH: a client that sends one field cannot wipe its siblings, and
+undeclared keys already in the stored blob are re-injected after the typed
+round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`).
+
+| Section key | Type | Shape (wire field names) | Default | Flutter editor |
+| :--- | :--- | :--- | :--- | :--- |
+| `settings/general` | `GeneralSettings` | `language`, `disableTransitions`, `usePageSpecificTransitions`, `remoteSyncEnabled`, `websocketSecureEnabled`, `autostart` | `''`, `true`, `true`, `false`, `false`, `false` | `features/settings/settings_screen.dart` |
+| `settings/chat` | `ChatSettings` | `sendMode` (`enter` \| `ctrl-enter` \| `double-enter` \| `disabled`), `suggestMode`, `streamIdleTimeoutMs`, `showDirectorNotes`, `combineSystemMessages` | `enter`, `double-enter`, `600000`, `true`, `false` | read-only in `features/chat/chat_composer_controller.dart` |
+| `settings/theme` | `ThemeSettings` | `hue`, `hueDynamic`, `chromaMultiplier`, `dark` | `220.44`, `false`, `1.0`, `true` | theme surfaces |
+| `settings/control-strip` | `ControlStripSettings` | `orientation`, `stageMode`, `advancedPositioningOpen`, `stageEnabled`, `chatOpen`, `captionOpen`, `backgroundTint`, `collapsed`, `selfieIncludeBg`, `dockedEdge`, `position`, `buttons`, `buttonsVersion`, `enabledButtons`, `avatarFavoritesByChar`, `voiceFavorites`, `characterFavoritesGlobal` | see `Default for ControlStripSettings` | control-strip surfaces |
+| `settings/cards` | `CardsSettings` | `activeCardId` (`''` = none) | `''` | `navigation/navigation_shell.dart` |
+| `settings/stage-model` | `StageModelSettings` | `modelId`, `catalog` (`CatalogDescriptor[]`) | `''`, `[]` | stage model surfaces |
+| `settings/captions` | `CaptionsSettings` | `enabled`, `fontSize`, `opacity`, `docking` (`top` \| `bottom` \| `head` \| `none`), `followStageVisibility`, `followStagePosition`, `layoutMode`, `resetTrigger`, `headTetheredCaptionEnabled`, `headTetheredCaptionOffset`, `headTetheredCaptionFollowStrength` | see `Default for CaptionsSettings` | `captions_values.dart` (§4.12) |
+| `settings/stage-window` | `StageWindowSettings` | `x` (nullable), `y` (nullable), `width`, `height`, `visible` | `null`, `null`, `450`, `300`, `true` | stage window surfaces |
+| `settings/positioning` | `PositioningSettings` | `models: Record<modelId, { x, y, scale }>` | `{}` | stage positioning surfaces |
+| `settings/spine` | `SpineSettings` | `maxFps`, `renderScale`, `mixDuration`, `animationSpeed`, `idleAnimationEnabled`, `scalePos` | `0`, `1.0`, `0.2`, `1.0`, `true`, `{0,0,1}` | model surfaces |
+| `settings/mmd` | `MmdSettings` | `mmdIdleAnimationEnabled`, `mmdRenderScale` | `true`, `1.0` | model surfaces |
+| `settings/live2d` | `Live2dSettings` | `live2dDisableFocus`, `live2dFollowSpeed`, `live2dIdleAnimationEnabled`, `live2dAutoBlinkEnabled`, `live2dForceAutoBlinkEnabled`, `live2dShadowEnabled`, `live2dMaxFps` | `false`, `0.5`, `true`, `true`, `false`, `true`, `0` | model surfaces |
+| `settings/audio-device` | `AudioDeviceSettings` | `selectedInputDevice`, `selectedOutputDevice`, `inputEnabled` | `''`, `''`, `false` | `modules_screen.dart` |
+| `settings/user-profile` | `UserProfileSettings` | `name`, `description`, `prompt`, `voiceProfileId` | `"Richy"`, seeded description, `''`, `''` | `user_profile_values.dart` |
+| `settings/local-llm` | `LocalLlmSettings` | `modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers` | `''`, `2048`, `0.8`, `512`, `0` | `modules_screen.dart` |
+| `settings/consciousness` | `ConsciousnessSettings` | `activeProvider`, `activeModel`, `activeCustomModel` | `''` ×3 | `modules_screen.dart` (§4.3) |
+| `settings/chat-provider` | `ChatProviderSettings` | `activeProvider`, `activeModel` | `''` ×2 | `features/providers/providers_screen.dart` (§4.2c) |
+| `settings/speech` | `SpeechSettings` | primary TTS keys + opaque `voiceProfiles` | see `Default for SpeechSettings` | `modules_screen.dart` (§4.4) |
+| `settings/hearing` | `HearingSettings` | STT keys + `speechProviderSettings` / `transcriptionProviderSettings` | see `Default for HearingSettings` | `modules_screen.dart` (§4.5) |
+| `settings/vision` | `VisionSettings` | `strategy`, provider/model keys, witness/schedule flags | see `Default for VisionSettings` | `modules_screen.dart` (§4.6) |
+| `settings/faculties` | `FacultiesSettings` | `consciousness`, `speech`, `hearing`, `vision` (`FacultyConfig` each) | see `Default for FacultiesSettings` | — (§4.2b) |
+| `settings/mcp` | `McpSettings` = `Record<name, McpServerSettings>` | `transport`, `command`, `cwd`, `url`, `args`, `env`, `headers`, `token`, `enabled` | `{}` | deferred (§4.21) |
+| `settings/discord` | `DiscordSettings` | token + `hasToken` (read-only bit) | see `Default for DiscordSettings` | `discord_settings_patch.dart` (§4.7) |
+| `settings/onboarding` | `OnboardingSettings` | `draft` (opaque JSON), `completed`, `skipped` | `{}`, `false`, `false` | first-run flow is a gap (§4.19) |
+
+Flutter has a real editor for 12 of the 24 sections; the rest are
+daemon-only until their editor lands. `settings.cards` and
+`settings.stage-model` are additionally read by the shell for the active
+card and model restore.
 
 ---
 

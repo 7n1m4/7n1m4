@@ -47,7 +47,10 @@ fn w_bone(buf: &mut Vec<u8>, name: &str, parent: i32, pos: [f32; 3]) {
     }
     w_index_signed(buf, 2, parent);
     w_i32(buf, 0);
-    w_u16(buf, anima_mmd::bone_flags::ROTATABLE | anima_mmd::bone_flags::ENABLED);
+    w_u16(
+        buf,
+        anima_mmd::bone_flags::ROTATABLE | anima_mmd::bone_flags::ENABLED,
+    );
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v);
     }
@@ -156,7 +159,11 @@ impl Drop for Harness {
     }
 }
 
-fn load(dir: &std::path::Path, name: &str, morphs: &[(&str, &str)]) -> (MmdNativeRenderer, airi_render_handle) {
+fn load(
+    dir: &std::path::Path,
+    name: &str,
+    morphs: &[(&str, &str)],
+) -> (MmdNativeRenderer, airi_render_handle) {
     let path = dir.join(name);
     std::fs::write(&path, build_pmx(morphs)).expect("write model");
     let mut harness = Harness::new();
@@ -195,11 +202,7 @@ fn mouth_open_lands_on_the_vowel_a_slot_capped_at_point_seven() {
 #[test]
 fn lip_sync_never_touches_the_blink_slot() {
     let dir = tempfile::tempdir().expect("temp dir");
-    let (mut renderer, handle) = load(
-        dir.path(),
-        "m.pmx",
-        &[("あ", "a"), ("まばたき", "blink")],
-    );
+    let (mut renderer, handle) = load(dir.path(), "m.pmx", &[("あ", "a"), ("まばたき", "blink")]);
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
     assert_eq!(renderer.slot_weight(handle, MorphSlot::Blink), 0.0);
@@ -224,7 +227,9 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
     );
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    renderer.set_emotion(handle, "happy", "emotion", 1.0).expect("emotion");
+    renderer
+        .set_emotion(handle, "happy", "emotion", 1.0)
+        .expect("emotion");
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
@@ -232,7 +237,9 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
     assert!(renderer.slot_weight(handle, MorphSlot::Smile) > 0.7);
 
     // A second, opposite emotion cross-fades the expression slots only.
-    renderer.set_emotion(handle, "angry", "emotion", 1.0).expect("emotion 2");
+    renderer
+        .set_emotion(handle, "angry", "emotion", 1.0)
+        .expect("emotion 2");
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }

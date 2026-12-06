@@ -29,11 +29,19 @@ pub struct Image {
 impl Image {
     /// A zero-filled RGBA8 image of the given size.
     pub fn new(width: u32, height: u32) -> Self {
-        Self { width, height, pixels: vec![0u8; (width * height * 4) as usize] }
+        Self {
+            width,
+            height,
+            pixels: vec![0u8; (width * height * 4) as usize],
+        }
     }
     /// Replace the pixels, asserting the buffer is tightly packed RGBA8.
     pub fn with_pixels(mut self, pixels: Vec<u8>) -> Self {
-        assert_eq!(pixels.len(), self.width as usize * self.height as usize * 4, "image pixels must be tightly packed RGBA8");
+        assert_eq!(
+            pixels.len(),
+            self.width as usize * self.height as usize * 4,
+            "image pixels must be tightly packed RGBA8"
+        );
         self.pixels = pixels;
         self
     }
@@ -49,7 +57,10 @@ pub struct Camera {
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { center: [0.0, 0.0], scale: 1.0 }
+        Self {
+            center: [0.0, 0.0],
+            scale: 1.0,
+        }
     }
 }
 
@@ -82,7 +93,11 @@ impl RasterTarget {
     }
     /// Convert into the plain RGBA8 image the platform uploads.
     pub fn into_image(self) -> Image {
-        Image { width: self.width, height: self.height, pixels: self.pixels }
+        Image {
+            width: self.width,
+            height: self.height,
+            pixels: self.pixels,
+        }
     }
 }
 
@@ -104,7 +119,10 @@ pub(crate) fn rasterize(model: &Model, target: &mut RasterTarget, camera: &Camer
             None
         };
         let page = if material_index >= 0 {
-            model.page_by_material.get(&(material_index as u32)).copied()
+            model
+                .page_by_material
+                .get(&(material_index as u32))
+                .copied()
         } else {
             None
         };

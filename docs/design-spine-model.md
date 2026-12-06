@@ -32,6 +32,25 @@ AI actors drive the model via `<|ACT: ...|>` tokens (emotion / motion / vfx),
 mapped to animations by `constants/emotions.ts` and played through the store's
 one-shot / idle tracks.
 
+## Native runtime (Flutter/Linux)
+
+The native Spine path is separate from the web/stage-ui Spine above. The
+`flutter_anima_render` Linux plugin registers
+`org.moeru.airi/anima/model/spine` backed by `AIRI_RENDER_KIND_SPINE` in
+`crates/anima-render/cpp/render_contract.cpp`, which drives the vendored
+spine-cpp runtime through `cpp/spine_shell.{h,cpp}` (`airi_spine_create`,
+`airi_spine_load`, `airi_spine_update`, `airi_spine_collect_draws`,
+`airi_spine_destroy`). Assets arrive as a single bundle blob whose first byte
+is `AIRI_RENDER_KIND_SPINE` (`0x01`), followed by an `skel_is_binary` flag,
+the little-endian `.skel`/`.json` length and bytes, then the `.atlas` length
+and bytes. The plugin mints one platform texture per atlas page plus the
+shaded output page; Dart holds only the opaque texture id. The Spine channel
+is wired but has no end-to-end desktop integration coverage yet; the web
+runtime remains the reference for hit-testing and gesture semantics.
+
+Live2D is not part of this document; see `design-live2d-legal-gate.md` and
+`live2d-integration-notes.md`.
+
 ## Related
 
 - Card schema & `extensions.airi`: [`design-airi-card.md`](./design-airi-card.md)

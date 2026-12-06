@@ -10,15 +10,23 @@ import '../speech/speech.dart';
 
 /// Feeds real TTS PCM through [LipSyncGenerator] and exposes the resulting
 /// client-stamped frames to [LipSyncRenderer].
+///
+/// Each utterance gets a fresh generator, but `seq` must stay monotonic for
+/// the actor across utterances: every downstream sink (LipSyncRenderer, the
+/// stage surface) keeps a persistent `_lastSeq` and drops frames with
+/// `seq <= last`. The controller therefore carries a high-water mark
+/// ([_nextSeq]) across utterances and seeds each new generator with it.
 class LipSyncController {
-  LipSyncController({
-    required this.actorId,
-    required this.engine,
-  });
+  LipSyncController({required this.actorId, required this.engine});
 
   final String actorId;
   final TtsEngine engine;
   AbortHandle? _abort;
+
+  /// Next `seq` value to hand out. Never decreases for the life of this
+  /// controller, so sinks that drop non-increasing frames accept every
+  /// utterance, not just the first.
+  int _nextSeq = 0;
 
   final StreamController<LipSyncRmsData> _frames =
       StreamController<LipSyncRmsData>.broadcast();
@@ -46,15 +54,20 @@ class LipSyncController {
     _abort?.abort();
     final handle = abort ?? AbortHandle();
     _abort = handle;
+    // Seed this utterance's generator with the running high-water mark so
+    // frames continue where the last utterance stopped instead of restarting
+    // at 0 (which downstream sinks would drop as stale).
     final generator = LipSyncGenerator(
       actorId: actorId,
       source: source,
       abort: handle,
+      seqOffset: _nextSeq,
     );
     try {
       await for (final frame in generator.frames()) {
         if (_frames.isClosed || !identical(_abort, handle)) break;
         _frames.add(frame);
+        _nextSeq = frame.seq + 1;
       }
     } finally {
       if (identical(_abort, handle)) _abort = null;

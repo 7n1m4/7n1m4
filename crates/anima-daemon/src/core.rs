@@ -44,14 +44,75 @@ fn mask_secret_map(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+/// Mask the credential half of a secret-shaped CLI argument (`--token=…`,
+/// `--api-key=…`). The flag name is kept so the argument stays recognizable
+/// for editing; only the value is replaced.
+///
+/// A bare positional value has no flag to key on and is left alone: masking
+/// every string would also wipe paths, subcommands and tool names.
+fn mask_secret_arg(arg: &str) -> String {
+    let Some((flag, value)) = arg.split_once('=') else {
+        return arg.to_string();
+    };
+    if value.is_empty() || !anima_core::providers::is_secret_config_key(flag) {
+        return arg.to_string();
+    }
+    let mut masked = String::with_capacity(flag.len() + 1 + MCP_SECRET_MASK.len());
+    masked.push_str(flag);
+    masked.push('=');
+    masked.push_str(MCP_SECRET_MASK);
+    masked
+}
+
+/// Recursively project a value into its secret-free shape: `env`/`headers`
+/// maps and any key matching the shared secret-config-key predicate (e.g.
+/// `token`, `apiKey`, `clientSecret`) are replaced wholesale with
+/// [`MCP_SECRET_MASK`]; other objects recurse, arrays map elementwise.
+fn mask_mcp_value(key: Option<&str>, value: &serde_json::Value) -> serde_json::Value {
+    if let Some(key) = key {
+        if key == "env" || key == "headers" || anima_core::providers::is_secret_config_key(key) {
+            return match value {
+                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                    mask_secret_map(value)
+                }
+                serde_json::Value::String(_) => {
+                    serde_json::Value::String(MCP_SECRET_MASK.to_string())
+                }
+                other => other.clone(),
+            };
+        }
+    }
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), mask_mcp_value(Some(k), v)))
+                .collect(),
+        ),
+        // A stdio server can carry a credential in a CLI flag; mask the value
+        // half of any secret-shaped argument instead of passing it through.
+        serde_json::Value::Array(items) => serde_json::Value::Array(
+            items
+                .iter()
+                .map(|v| match v {
+                    serde_json::Value::String(arg) => {
+                        serde_json::Value::String(mask_secret_arg(arg))
+                    }
+                    other => mask_mcp_value(None, other),
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// Project a stored MCP config into a secret-free reply.
 ///
 /// `env`/`headers` values and any credential-shaped field (including `token`)
 /// are replaced with [`MCP_SECRET_MASK`]; server names, transports, commands
 /// and URLs stay visible so a client can render and edit its config. The top
 /// level is the server map, so names are never mistaken for secret fields.
-/// NOTICE: `args` is passed through verbatim; a stdio server may place a
-/// credential in a CLI argument, so that residual is not masked here.
+/// Secret-shaped `args` entries (`--token=…`) are masked in place; other
+/// arguments stay visible so the command can still be rendered and edited.
 fn mask_mcp_config(value: &serde_json::Value) -> serde_json::Value {
     let Some(servers) = value.as_object() else {
         return serde_json::Value::Object(serde_json::Map::new());
@@ -59,27 +120,7 @@ fn mask_mcp_config(value: &serde_json::Value) -> serde_json::Value {
     serde_json::Value::Object(
         servers
             .iter()
-            .map(|(name, server)| {
-                let masked = match server.as_object() {
-                    Some(fields) => serde_json::Value::Object(
-                        fields
-                            .iter()
-                            .map(|(key, field)| {
-                                let value = if key == "env" || key == "headers" {
-                                    mask_secret_map(field)
-                                } else if anima_core::providers::is_secret_config_key(key) {
-                                    serde_json::Value::String(MCP_SECRET_MASK.to_string())
-                                } else {
-                                    field.clone()
-                                };
-                                (key.clone(), value)
-                            })
-                            .collect(),
-                    ),
-                    None => serde_json::Value::Null,
-                };
-                (name.clone(), masked)
-            })
+            .map(|(name, server)| (name.clone(), mask_mcp_value(None, server)))
             .collect(),
     )
 }
@@ -360,6 +401,19 @@ fn discord_view(store: &anima_core::settings::SettingsStore) -> Result<serde_jso
     serde_json::to_value(settings.public_view()).map_err(|_| "serialize failed".to_string())
 }
 
+/// Project the stored MCP section into its secret-free wire view.
+///
+/// Shared by `settings_get` and `mcp_config_get` so the data-layer read and
+/// the gateway's dedicated read cannot drift apart. Fails closed on a
+/// missing or undecodable blob rather than echoing stored credentials.
+fn mcp_view(store: &anima_core::settings::SettingsStore) -> Result<serde_json::Value, String> {
+    let stored = store
+        .load_opt::<serde_json::Value>(anima_core::settings::McpSettings::KEY)
+        .map_err(|_| "load failed".to_string())?
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+    Ok(mask_mcp_config(&stored))
+}
+
 /// Merge a primary PATCH and its mirror selection, then commit both in one
 /// transaction so a rejected mirror cannot leave a half-applied selection.
 fn save_mirrored<P, M>(
@@ -520,21 +574,34 @@ impl CoreService {
         self.inner.lock().map(|g| g.available).unwrap_or(false)
     }
 
+    /// Recompute the cached session/message counts from the store.
+    /// Best-effort: a failed count leaves the last known counts in place.
+    fn refresh_counts_locked(guard: &mut CoreInner) {
+        let counts = guard
+            .core
+            .as_ref()
+            .and_then(|core| Self::quick_counts(&core.db).ok());
+        if let Some((sessions, messages)) = counts {
+            guard.session_count = sessions;
+            guard.message_count = messages;
+        }
+    }
+
     /// Read a snapshot without holding the lock across await.
-    pub fn snapshot(&self) -> CoreSnapshot {
-        let g = self.inner.lock().expect("core service mutex poisoned");
-        CoreSnapshot {
+    pub fn snapshot(&self) -> Result<CoreSnapshot, String> {
+        let g = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        Ok(CoreSnapshot {
             available: g.available,
             reason: g.reason.clone(),
             session_count: g.session_count,
             message_count: g.message_count,
-        }
+        })
     }
 
     /// Map a snapshot into the channel wire DTO.
-    pub fn status_reply(&self) -> anima_channel::wire::CoreStatusReply {
-        let snap = self.snapshot();
-        anima_channel::wire::CoreStatusReply {
+    pub fn status_reply(&self) -> Result<anima_channel::wire::CoreStatusReply, String> {
+        let snap = self.snapshot()?;
+        Ok(anima_channel::wire::CoreStatusReply {
             app: env!("CARGO_PKG_NAME").to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             core_available: snap.available,
@@ -547,7 +614,7 @@ impl CoreService {
             protocol: "airi-channel/1".to_string(),
             session_count: snap.session_count,
             message_count: snap.message_count,
-        }
+        })
     }
 
     /// List all configured providers (metadata only, no secrets).
@@ -773,9 +840,14 @@ impl CoreService {
         // Discord's bot token is a write-only credential. Project it here in
         // the data layer so *every* caller of `settings_get`, not only the
         // gateway handler, receives the token-free view.
+        // MCP config holds env/headers/token secrets; it is projected here for
+        // the same reason (the gateway handler used to mask it itself). The gateway's
+        // dedicated branch is now redundant; leave it in place as a second line of defense.
         let value_str = if section == "discord" {
             serde_json::to_string(&discord_view(&store)?)
                 .map_err(|_| "serialize failed".to_string())?
+        } else if section == "mcp" {
+            serde_json::to_string(&mcp_view(&store)?).map_err(|_| "serialize failed".to_string())?
         } else {
             let (load, _) = settings_section(section)
                 .ok_or_else(|| format!("unknown settings section: {section}"))?;
@@ -894,12 +966,7 @@ impl CoreService {
             .core
             .as_ref()
             .ok_or_else(|| "store unavailable".to_string())?;
-        let stored = core
-            .settings()
-            .load_opt::<serde_json::Value>(anima_core::settings::McpSettings::KEY)
-            .map_err(|_| "load failed".to_string())?
-            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
-        Ok(mask_mcp_config(&stored))
+        mcp_view(&core.settings())
     }
 
     /// Name-only projection of the MCP config for `mcp.status`.
@@ -1029,13 +1096,17 @@ impl CoreService {
         session_id: &str,
         content: &str,
     ) -> Result<anima_store::StoredMessage, String> {
-        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        let core = guard
-            .core
-            .as_ref()
-            .ok_or_else(|| "store unavailable".to_string())?;
-        core.append_user_turn_with_session(session_id, content)
-            .map_err(|_| "message append failed".to_string())
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let msg = {
+            let core = guard
+                .core
+                .as_ref()
+                .ok_or_else(|| "store unavailable".to_string())?;
+            core.append_user_turn_with_session(session_id, content)
+                .map_err(|_| "message append failed".to_string())?
+        };
+        Self::refresh_counts_locked(&mut guard);
+        Ok(msg)
     }
 
     /// Persist a user turn with validated attachment descriptors through the
@@ -1050,13 +1121,17 @@ impl CoreService {
         content: &str,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
     ) -> Result<anima_store::StoredMessage, String> {
-        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        let core = guard
-            .core
-            .as_ref()
-            .ok_or_else(|| "store unavailable".to_string())?;
-        core.append_user_turn_with_attachments(session_id, content, attachments)
-            .map_err(|_| "message append failed".to_string())
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let msg = {
+            let core = guard
+                .core
+                .as_ref()
+                .ok_or_else(|| "store unavailable".to_string())?;
+            core.append_user_turn_with_attachments(session_id, content, attachments)
+                .map_err(|_| "message append failed".to_string())?
+        };
+        Self::refresh_counts_locked(&mut guard);
+        Ok(msg)
     }
 
     /// Ensure the requested session row exists before `send_message` runs.
@@ -1068,20 +1143,28 @@ impl CoreService {
     /// wrong one). This creates the session only — `send_message` writes the
     /// user turn, so there is no duplicate message.
     pub fn ensure_chat_session(&self, session_id: &str) -> Result<(), String> {
-        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = guard
             .core
             .as_ref()
             .ok_or_else(|| "store unavailable".to_string())?;
-        let sessions = anima_store::SessionRepo::new(core.db.clone());
-        if sessions
-            .get(session_id)
-            .map_err(|_| "session query failed".to_string())?
-            .is_none()
-        {
-            sessions
-                .create(session_id, session_id)
-                .map_err(|_| "session create failed".to_string())?;
+        let created = {
+            let sessions = anima_store::SessionRepo::new(core.db.clone());
+            if sessions
+                .get(session_id)
+                .map_err(|_| "session query failed".to_string())?
+                .is_none()
+            {
+                sessions
+                    .create(session_id, session_id)
+                    .map_err(|_| "session create failed".to_string())?;
+                true
+            } else {
+                false
+            }
+        };
+        if created {
+            Self::refresh_counts_locked(&mut guard);
         }
         Ok(())
     }
@@ -1802,13 +1885,26 @@ mod tests {
         )
         .unwrap();
 
-        let reply = svc.settings_get("mcp").unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
-        let server = &stored["filesystem"];
+        // settings_get returns the masked projection, so read the stored
+        // secrets straight from the settings store instead.
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        let server = &raw["filesystem"];
         assert_eq!(server["command"], "node");
         assert_eq!(server["token"], "TOKEN-SECRET");
         assert_eq!(server["env"]["API_KEY"], "ENV-SECRET");
         assert_eq!(server["headers"]["Authorization"], "HEADER-SECRET");
+        // The wire projection masks the same fields.
+        let reply = svc.settings_get("mcp").unwrap();
+        let projected: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        assert_eq!(projected["filesystem"]["token"], MCP_SECRET_MASK);
+        assert_eq!(projected["filesystem"]["env"]["API_KEY"], MCP_SECRET_MASK);
+        assert_eq!(
+            projected["filesystem"]["headers"]["Authorization"],
+            MCP_SECRET_MASK
+        );
 
         // An explicit null is a masked/omitted credential in a client PATCH,
         // not a delete instruction: it must not wipe the stored secrets.
@@ -1819,11 +1915,13 @@ mod tests {
             }),
         )
         .unwrap();
-        let reply = svc.settings_get("mcp").unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
-        assert_eq!(stored["filesystem"]["env"]["API_KEY"], "ENV-SECRET");
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(raw["filesystem"]["env"]["API_KEY"], "ENV-SECRET");
         assert_eq!(
-            stored["filesystem"]["headers"]["Authorization"],
+            raw["filesystem"]["headers"]["Authorization"],
             "HEADER-SECRET"
         );
 
@@ -1853,6 +1951,52 @@ mod tests {
             svc.mcp_status().unwrap(),
             serde_json::json!({ "servers": ["filesystem"] })
         );
+    }
+
+    #[test]
+    fn mcp_config_masks_secret_shaped_args() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "mcp",
+            serde_json::json!({
+                "proxy": {
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": [
+                        "server.js",
+                        "--token=CLI-TOKEN-SECRET",
+                        "--api-key=CLI-KEY-SECRET",
+                        "--port=8080",
+                        "--verbose"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+
+        let safe = svc.mcp_config_get().unwrap();
+        let text = safe.to_string();
+        assert!(!text.contains("CLI-TOKEN-SECRET"), "{text}");
+        assert!(!text.contains("CLI-KEY-SECRET"), "{text}");
+        assert_eq!(
+            safe["proxy"]["args"],
+            serde_json::json!([
+                "server.js",
+                format!("--token={MCP_SECRET_MASK}"),
+                format!("--api-key={MCP_SECRET_MASK}"),
+                "--port=8080",
+                "--verbose"
+            ])
+        );
+        // The non-secret flags and the command survive so the config stays
+        // editable, and the stored credential is untouched.
+        assert_eq!(safe["proxy"]["command"], "node");
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(raw["proxy"]["args"][1], "--token=CLI-TOKEN-SECRET");
     }
 
     #[test]
@@ -1891,7 +2035,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
         assert!(svc.available());
-        let snap = svc.snapshot();
+        let snap = svc.snapshot().unwrap();
         assert!(snap.available);
         assert!(snap.reason.is_none());
     }
@@ -1904,7 +2048,7 @@ mod tests {
         std::fs::create_dir_all(&db_path).unwrap();
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
         assert!(!svc.available());
-        let snap = svc.snapshot();
+        let snap = svc.snapshot().unwrap();
         assert!(!snap.available);
         assert!(snap.reason.is_some());
     }
@@ -1914,13 +2058,18 @@ mod tests {
         let dir = tempdir().unwrap();
         {
             let svc = CoreService::open(Some(dir.path().to_path_buf()));
-            assert_eq!(svc.snapshot().session_count, 0);
+            assert_eq!(svc.snapshot().unwrap().session_count, 0);
             svc.chat_send("s1", "one").unwrap();
+            // chat_send refreshes the cached counts, so the live snapshot already reflects the insert.
+            assert_eq!(svc.snapshot().unwrap().session_count, 1);
+            assert_eq!(svc.snapshot().unwrap().message_count, 1);
             svc.chat_send("s2", "two").unwrap();
+            assert_eq!(svc.snapshot().unwrap().session_count, 2);
+            assert_eq!(svc.snapshot().unwrap().message_count, 2);
         }
         // Reopening must count rows without materializing the messages table.
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
-        let snap = svc.snapshot();
+        let snap = svc.snapshot().unwrap();
         assert_eq!(snap.session_count, 2);
         assert_eq!(snap.message_count, 2);
     }
@@ -1932,6 +2081,10 @@ mod tests {
         svc.chat_send("atomic", "first").unwrap();
         svc.chat_send("atomic", "second").unwrap();
 
+        let snap = svc.snapshot().unwrap();
+        assert_eq!(snap.session_count, 1);
+        assert_eq!(snap.message_count, 2);
+
         let turns = svc.chat_stream("atomic").unwrap();
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].content, "first");
@@ -1941,7 +2094,9 @@ mod tests {
             .all(|m| m.role == "user" && m.session_id == "atomic"));
 
         // Reopen recomputes counts from disk: exactly one session, two turns.
-        let snap = CoreService::open(Some(dir.path().to_path_buf())).snapshot();
+        let snap = CoreService::open(Some(dir.path().to_path_buf()))
+            .snapshot()
+            .unwrap();
         assert_eq!(snap.session_count, 1);
         assert_eq!(snap.message_count, 2);
     }
@@ -1967,7 +2122,7 @@ mod tests {
 
         let sessions = anima_store::SessionRepo::new(db);
         assert!(sessions.get("rolled-back").unwrap().is_none());
-        let snap = CoreService::open(Some(dir.path().to_path_buf())).snapshot();
+        let snap = svc.snapshot().unwrap();
         assert_eq!(snap.session_count, 0);
         assert_eq!(snap.message_count, 0);
     }

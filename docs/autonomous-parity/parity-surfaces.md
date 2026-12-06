@@ -1,6 +1,11 @@
-# Parity surfaces checked each scan
+# Parity surfaces checked each scan — SUPERSEDED (historical)
 
-## 2026-11-26
+> [!WARNING]
+> **Superseded 2026-12-06.** The surfaces below are still the right things to
+> check, but this list is no longer the tracking mechanism. Current status is
+> [`docs/feature-parity-checklist.md`](../feature-parity-checklist.md).
+
+## 2026-11-26 (historical)
 
 - **Wire contract:** `crates/anima-channel/src/wire.rs` (events/DTOs), generated TS in `packages/server-shared/src/types/generated/anima-channel.ts`, Dart mirror in `apps/flutter/lib/daemon_client/protocol.dart`, golden fixtures in `crates/anima-channel/fixtures/golden/`. Drift check: `cargo run -p anima-channel --example export-golden-fixtures -- --check`, `cargo test -p anima-channel`, `flutter test test/golden_fixtures_test.dart`.
 - **Daemon RPC surface:** `crates/anima-daemon/src/gateway.rs` handlers vs `apps/flutter/lib/daemon_client/daemon_client.dart` typed calls vs Vue/TS stores in `packages/stage-ui/src/stores/`.

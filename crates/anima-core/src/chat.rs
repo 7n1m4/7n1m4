@@ -15,10 +15,16 @@
 //! Flow is one-way: core → broadcast → the UI pump. Events carry the session and
 //! message ids so subscribers can correlate deltas to a rendered bubble.
 //!
+//! Tool calling is opt-in per turn ([`TurnOptions::tools_enabled`], default
+//! `false`). When enabled, the turn advertises the tools of the daemon's
+//! enabled MCP servers ([`crate::settings::McpSettings`]) and runs a bounded
+//! loop: a model tool call is executed through `anima-mcp`, the result is
+//! appended as a `tool` message, and the request is re-issued.
+//! [`ChatStatus::WaitingOnTool`] marks that round trip; a turn is capped at
+//! [`MAX_TOOL_ROUNDS`] tool rounds and still honours the cancel flag.
+//!
 //! Current limitations (later phases):
 //!
-//! - No tool calling yet; [`ChatStatus::WaitingOnTool`] is reserved for the
-//!   tool round trip to land with the LLM worker's `ToolSpec` API.
 //! - The assistant message is persisted once the stream finishes (or is
 //!   stopped); deltas are *not* written incrementally because
 //!   `airi-store`'s `MessageRepo` has no update path yet.
@@ -33,6 +39,7 @@ use std::time::Duration;
 
 use anima_llm::{
     build_client, ChatMessage, ChatProvider, ChatRequest, ProviderConfig, ProviderRegistry, Role,
+    ToolSpec,
 };
 use anima_store::{
     CardRepo, Database, MessageRepo, ProviderRepo, SessionRepo, SettingsRepo, StoredMessage,
@@ -55,7 +62,7 @@ use crate::memory::ShortTermMemoryService;
 use crate::recent_topics::{score_recent_topics, RecentTopicsInput};
 #[cfg(feature = "local-llm")]
 use crate::settings::LocalLlmSettings;
-use crate::settings::{CardsSettings, ChatProviderSettings, SettingsSection};
+use crate::settings::{CardsSettings, ChatProviderSettings, McpSettings, SettingsSection};
 use crate::{new_id, now_ms};
 
 /// Lifecycle status of a chat session.
@@ -132,10 +139,22 @@ pub struct TurnOptions<'a> {
     pub assistant_message_id: Option<&'a str>,
     /// Checked between stream polls; a pre-armed flag stops the turn at once.
     pub cancel: Arc<AtomicBool>,
+    /// Advertise the daemon's enabled MCP server tools and run the tool-call
+    /// loop for this turn. Every call site that does not set it keeps the
+    /// default `false`, so tool calling stays opt-in.
+    pub tools_enabled: bool,
 }
 
 /// How often a running stream checks its stop flag while idle.
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Hard cap on tool-call round trips in one turn.
+///
+/// One round is a model completion that asked for a tool plus the `tools/call`
+/// that satisfied it. Once the cap is reached the turn stops: the assistant
+/// text collected so far is persisted and no further model call is made, so a
+/// model that keeps asking for tools can never spin forever.
+const MAX_TOOL_ROUNDS: usize = 8;
 
 /// Estimated-token ceiling for a turn's prompt copy. Above it the newest
 /// messages that fit [`WINNOW_TARGET_BUDGET_RATIO`] of this threshold are kept.
@@ -184,6 +203,358 @@ pub struct ChatService {
     /// Test-only embedder override for semantic-memory retrieval. Production
     /// builds it from daemon-owned provider config on each opt-in turn.
     retrieval_embedder: Option<Arc<dyn Embedder>>,
+    /// Shared scratch tree for one-shot MCP stdio servers, removed on drop.
+    mcp_scratch: Arc<Mutex<Option<std::path::PathBuf>>>,
+}
+
+/// One MCP server connection opened for a turn.
+///
+/// The blocking `anima-mcp` clients are only ever used on a blocking thread;
+/// this enum keeps the two transports behind one uniform surface.
+enum ToolClient {
+    /// A stdio server.
+    Stdio(anima_mcp::McpStdioClient),
+    /// A streamable-HTTP server.
+    Http(anima_mcp::McpHttpClient),
+}
+
+impl ToolClient {
+    /// Run the MCP `initialize` handshake.
+    fn initialize(&mut self) -> std::result::Result<(), String> {
+        match self {
+            ToolClient::Stdio(client) => client.initialize().map(|_| ()).map_err(|e| e.to_string()),
+            ToolClient::Http(client) => client.initialize().map(|_| ()).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// List the tools this server advertises.
+    fn tools_list(&self) -> std::result::Result<Vec<anima_mcp::McpToolDescriptor>, String> {
+        match self {
+            ToolClient::Stdio(client) => client.tools_list().map_err(|e| e.to_string()),
+            ToolClient::Http(client) => client.tools_list().map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Invoke one tool and return its structured result.
+    fn tools_call(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> std::result::Result<anima_mcp::McpToolResult, String> {
+        match self {
+            ToolClient::Stdio(client) => client
+                .tools_call(name, arguments)
+                .map_err(|e| e.to_string()),
+            ToolClient::Http(client) => client
+                .tools_call(name, arguments)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Run the handshake, then list this server's tools.
+    fn initialize_and_list(
+        &mut self,
+    ) -> std::result::Result<Vec<anima_mcp::McpToolDescriptor>, String> {
+        self.initialize()?;
+        self.tools_list()
+    }
+
+    /// Run the handshake, then invoke one tool.
+    fn initialize_and_call(
+        &mut self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> std::result::Result<anima_mcp::McpToolResult, String> {
+        self.initialize()?;
+        self.tools_call(name, arguments)
+    }
+
+    /// Shut the server down, consuming the client.
+    fn close(self) {
+        match self {
+            ToolClient::Stdio(client) => client.close(),
+            ToolClient::Http(client) => client.close(),
+        }
+    }
+}
+
+/// Owns a `ToolClient` so the server is shut down when the guard drops.
+///
+/// `anima-mcp`'s `close` takes `self`, which a `Drop` impl cannot do; the
+/// guard moves the client out in `drop` and closes it there.
+struct ToolClientGuard(Option<ToolClient>);
+
+impl ToolClientGuard {
+    fn new(client: ToolClient) -> Self {
+        Self(Some(client))
+    }
+
+    fn with_mut<R>(&mut self, run: impl FnOnce(&mut ToolClient) -> R) -> R {
+        run(self.0.as_mut().expect("tool client already closed"))
+    }
+}
+
+impl Drop for ToolClientGuard {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            client.close();
+        }
+    }
+}
+
+impl Drop for ChatService {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.mcp_scratch.lock() {
+            if let Some(dir) = guard.take() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// One model completion that asked for a tool.
+struct ToolRound {
+    /// Assistant content produced before the calls (usually empty).
+    content: String,
+    /// The calls the model asked for.
+    calls: Vec<anima_llm::ToolCall>,
+}
+
+/// Map one MCP tool descriptor onto the LLM-facing [`ToolSpec`].
+///
+/// MCP tool names are bare on the wire, but one turn can span several servers,
+/// so the spec name is qualified as `server::tool` (the `TOOL_NAME_SEPARATOR`
+/// convention) and split back apart on dispatch.
+fn tool_spec_for(server: &str, tool: &anima_mcp::McpToolDescriptor) -> ToolSpec {
+    ToolSpec::new(
+        format!("{server}{}{}", anima_mcp::TOOL_NAME_SEPARATOR, tool.name),
+        tool.description.clone().unwrap_or_default(),
+        serde_json::Value::Object(tool.input_schema.clone()).to_string(),
+    )
+}
+
+/// Split a qualified `server::tool` name back into its parts.
+///
+/// A name that was never qualified (a model echoing a bare name) keeps the
+/// whole string as the tool and reports no server.
+fn split_tool_name(name: &str) -> (Option<&str>, &str) {
+    match name.split_once(anima_mcp::TOOL_NAME_SEPARATOR) {
+        Some((server, tool)) if !server.is_empty() && !tool.is_empty() => (Some(server), tool),
+        _ => (None, name),
+    }
+}
+
+/// Render a `tools/call` result as the text of a `tool` message.
+///
+/// Text blocks are joined; a structured result is appended as compact JSON so
+/// non-text tools stay usable. A tool-level failure is prefixed so the model
+/// sees it instead of the turn silently dropping the call.
+fn tool_result_text(result: &anima_mcp::McpToolResult) -> String {
+    let mut out = result.text();
+    if let Some(structured) = &result.structured_content {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&structured.to_string());
+    }
+    if out.is_empty() {
+        out = result
+            .content
+            .iter()
+            .map(|block| match block {
+                anima_mcp::McpToolContent::Text(text) => text.clone(),
+                anima_mcp::McpToolContent::Other { content_type, raw } => {
+                    format!("[{content_type}] {raw}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if result.is_error {
+        out = format!("tool error: {out}");
+    }
+    out
+}
+
+/// Parse a model-produced argument string into the object `tools/call` needs.
+///
+/// An empty or blank string means "no arguments" (`{}`). A non-object or
+/// unparsable payload is returned as an error string rather than aborting the
+/// turn, so the model can correct itself on the next round.
+fn parse_tool_arguments(arguments: &str) -> std::result::Result<serde_json::Value, String> {
+    let trimmed = arguments.trim();
+    if trimmed.is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(value @ serde_json::Value::Object(_)) => Ok(value),
+        Ok(other) => Err(format!(
+            "tool arguments must be a JSON object, got {}",
+            match other {
+                serde_json::Value::Array(_) => "an array",
+                serde_json::Value::String(_) => "a string",
+                serde_json::Value::Number(_) => "a number",
+                serde_json::Value::Bool(_) => "a boolean",
+                serde_json::Value::Null => "null",
+                _ => "an unknown value",
+            }
+        )),
+        Err(err) => Err(format!("tool arguments are not valid JSON: {err}")),
+    }
+}
+
+/// Open one MCP server connection from its stored settings.
+///
+/// `scratch` is the service-wide scratch tree; it is created (and later
+/// removed with the service) so stdio launchers that assume a writable working
+/// directory have somewhere to land. HTTP servers use the stored bearer token
+/// when one is configured.
+fn open_tool_client(
+    name: &str,
+    server: &crate::settings::McpServerSettings,
+    scratch: Option<&std::path::Path>,
+) -> std::result::Result<ToolClient, String> {
+    let transport = server.transport.trim().to_ascii_lowercase();
+    match transport.as_str() {
+        "http" | "https" | "streamable-http" | "streamable_http" | "remote" => {
+            if server.url.trim().is_empty() {
+                return Err(format!("MCP server `{name}` has no url"));
+            }
+            let token = (!server.token.is_empty()).then_some(server.token.as_str());
+            let client = anima_mcp::McpHttpClient::connect_with_auth(&server.url, token)
+                .map_err(|e| format!("MCP server `{name}`: {e}"))?;
+            Ok(ToolClient::Http(client))
+        }
+        _ => {
+            if server.command.trim().is_empty() {
+                return Err(format!("MCP server `{name}` has no command"));
+            }
+            if let Some(root) = scratch {
+                let dir = root.join(name);
+                if let Err(err) = std::fs::create_dir_all(&dir) {
+                    tracing::warn!("MCP server `{name}` cwd unavailable ({dir:?}): {err:#}");
+                }
+            }
+            let args: Vec<&str> = server.args.iter().map(String::as_str).collect();
+            let env: Vec<(String, String)> = server
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let env = (!env.is_empty()).then_some(env);
+            let client = anima_mcp::McpStdioClient::spawn(&server.command, &args, env.as_deref())
+                .map_err(|e| format!("MCP server `{name}`: {e}"))?;
+            Ok(ToolClient::Stdio(client))
+        }
+    }
+}
+
+/// Recover tool calls from a model that emitted them as text.
+///
+/// Some providers (and the native llama.cpp bridge) do not parse the
+/// `tool_calls` wire shape and instead write the call as a JSON object in the
+/// content, e.g. `{"name":"server::tool","arguments":{"city":"Kyoto"}}` or an
+/// OpenAI-style `{"tool_calls":[{"id":…,"function":{"name":…,"arguments":…}}]}`.
+/// This pulls those out so the loop still runs; anything unrecognized yields an
+/// empty list, i.e. the text is treated as the final answer.
+fn drain_tool_calls(content: &str) -> Vec<anima_llm::ToolCall> {
+    let mut calls = Vec::new();
+    for (start, _) in content.match_indices('{') {
+        let tail = &content[start..];
+        let Some(end) = matching_brace(tail) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&tail[..=end]) else {
+            continue;
+        };
+        if let Some(call) = tool_call_from_value(&value) {
+            calls.push(call);
+            continue;
+        }
+        if let Some(nested) = value.get("tool_calls").and_then(|v| v.as_array()) {
+            for item in nested {
+                if let Some(call) = tool_call_from_value(item) {
+                    calls.push(call);
+                }
+            }
+        }
+    }
+    calls
+}
+
+/// Byte offset of the `}` matching the `{` at the start of `text`, or `None`.
+///
+/// String literals are skipped so braces inside quoted arguments do not end the
+/// object early.
+fn matching_brace(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    debug_assert_eq!(bytes.first(), Some(&b'{'));
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, byte) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Map one decoded JSON object onto a [`anima_llm::ToolCall`], if it looks like one.
+fn tool_call_from_value(value: &serde_json::Value) -> Option<anima_llm::ToolCall> {
+    let object = value.as_object()?;
+    // OpenAI wire shape: {"id": …, "function": {"name": …, "arguments": "…"}}
+    if let Some(function) = object.get("function").and_then(|f| f.as_object()) {
+        let name = function.get("name").and_then(|n| n.as_str())?;
+        return Some(anima_llm::ToolCall {
+            id: object
+                .get("id")
+                .and_then(|id| id.as_str())
+                .map(str::to_string),
+            name: name.to_string(),
+            arguments: arguments_to_string(function.get("arguments")?),
+        });
+    }
+    // Flat shape: {"name": …, "arguments": {…}}
+    let name = object.get("name").and_then(|n| n.as_str())?;
+    let arguments = object.get("arguments")?;
+    Some(anima_llm::ToolCall {
+        id: object
+            .get("id")
+            .and_then(|id| id.as_str())
+            .map(str::to_string),
+        name: name.to_string(),
+        arguments: arguments_to_string(arguments),
+    })
+}
+
+/// Render a tool-call `arguments` member as the string `tools/call` expects.
+///
+/// A JSON string is passed through (the model already serialized it); any other
+/// JSON value is serialized compactly.
+fn arguments_to_string(arguments: &serde_json::Value) -> String {
+    match arguments {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 impl ChatService {
@@ -208,6 +579,11 @@ impl ChatService {
     fn build(db: Database, providers: Arc<Mutex<HashMap<String, Arc<dyn ChatProvider>>>>) -> Self {
         let (bus, _) = broadcast::channel(64);
         let settings = SettingsRepo::new(db.clone());
+        // One shared scratch tree for the stdio MCP servers this service spawns.
+        let scratch = std::env::temp_dir().join(format!("airi-mcp-{}", new_id()));
+        if let Err(err) = std::fs::create_dir_all(&scratch) {
+            tracing::warn!("MCP stdio scratch directory unavailable ({scratch:?}): {err:#}");
+        }
         Self {
             db: db.clone(),
             sessions: SessionRepo::new(db.clone()),
@@ -219,6 +595,7 @@ impl ChatService {
             cancels: Arc::new(Mutex::new(HashMap::new())),
             bus,
             retrieval_embedder: None,
+            mcp_scratch: Arc::new(Mutex::new(Some(scratch))),
         }
     }
 
@@ -334,6 +711,7 @@ impl ChatService {
             TurnOptions {
                 assistant_message_id: None,
                 cancel: Arc::new(AtomicBool::new(false)),
+                tools_enabled: false,
             },
         )
         .await
@@ -361,6 +739,7 @@ impl ChatService {
             turn.assistant_message_id,
             turn.cancel,
             false,
+            turn.tools_enabled,
             &[],
         )
         .await
@@ -387,6 +766,7 @@ impl ChatService {
             turn.assistant_message_id,
             turn.cancel,
             true,
+            turn.tools_enabled,
             &[],
         )
         .await
@@ -410,6 +790,7 @@ impl ChatService {
         assistant_message_id: Option<&str>,
         cancel: Arc<AtomicBool>,
         a2ui: bool,
+        tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
@@ -422,6 +803,7 @@ impl ChatService {
             assistant_message_id,
             cancel,
             a2ui,
+            tools_enabled,
             attachments,
         )
         .await
@@ -439,6 +821,7 @@ impl ChatService {
         assistant_message_id: Option<&str>,
         cancel: Arc<AtomicBool>,
         a2ui: bool,
+        tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text)?;
@@ -465,6 +848,11 @@ impl ChatService {
         let system = self
             .build_system_prompt_with_persona(&session_id, text, a2ui, persona)
             .await?;
+        let tools = if tools_enabled {
+            self.collect_tool_specs().await
+        } else {
+            Vec::new()
+        };
         self.run_stream(
             session_id,
             assistant_message_id.map(str::to_string),
@@ -476,7 +864,7 @@ impl ChatService {
                 system,
                 temperature: None,
                 max_tokens: None,
-                tools: Vec::new(),
+                tools,
             },
             cancel,
         )
@@ -487,15 +875,27 @@ impl ChatService {
     /// editor envelope or a spec-wrapped CC v2/v3 document. Cards are stored
     /// verbatim, so both grounding gates parse through the same seam.
     fn active_airi_extension(&self) -> Option<AiriExtension> {
-        let Ok(Some(cards)) = self.settings.get::<CardsSettings>(CardsSettings::KEY) else {
-            return None;
-        };
+        let cards = self
+            .settings
+            .get::<CardsSettings>(CardsSettings::KEY)
+            .map_err(|e| {
+                tracing::warn!("grounding gates disabled: cards settings unreadable ({e:#})");
+                e
+            })
+            .ok()??;
         if cards.active_card_id.is_empty() {
             return None;
         }
-        let Ok(Some(card)) = CardRepo::new(self.db.clone()).get(&cards.active_card_id) else {
-            return None;
-        };
+        let card = CardRepo::new(self.db.clone())
+            .get(&cards.active_card_id)
+            .map_err(|e| {
+                tracing::warn!(
+                    "grounding gates disabled: active card {} unreadable ({e:#})",
+                    cards.active_card_id
+                );
+                e
+            })
+            .ok()??;
         parse_card_json(card.document.as_bytes())
             .ok()
             .and_then(|card| card.airi_extension().cloned())
@@ -545,13 +945,23 @@ impl ChatService {
         if let Some(embedder) = &self.retrieval_embedder {
             return Some(embedder.clone());
         }
-        let rows = ProviderRepo::new(self.db.clone()).list().ok()?;
-        let selection = self
+        let rows = ProviderRepo::new(self.db.clone())
+            .list()
+            .map_err(|e| {
+                tracing::warn!("retrieval embedder unavailable: provider list failed: {e:#}");
+                e
+            })
+            .ok()?;
+        let selection = match self
             .settings
             .get::<ChatProviderSettings>(ChatProviderSettings::KEY)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        {
+            Ok(selection) => selection.unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!("retrieval embedder: chat-provider settings unreadable ({err:#}); using defaults");
+                ChatProviderSettings::default()
+            }
+        };
         let resolution = crate::providers::resolve_provider_selection(
             |key| std::env::var(key).ok(),
             &rows,
@@ -595,7 +1005,10 @@ impl ChatService {
         // abort a turn or discard the user's message.
         let context = ShortTermMemoryService::new(self.db.clone())
             .build_context(&days)
-            .unwrap_or_default();
+            .unwrap_or_else(|err| {
+                tracing::warn!("short-term memory grounding skipped: {err:#}");
+                String::new()
+            });
         let mut blocks = Vec::new();
         if !context.is_empty() {
             blocks.push(GroundingBlock::short_term_memory(context));
@@ -641,10 +1054,13 @@ impl ChatService {
         // TS injects topics only for cards that opt in (chat.ts:841). Both
         // topic sources are best-effort for the same reason as continuity.
         if self.grounding_topics_enabled() {
-            let turns = self
+            let turns: Vec<String> = self
                 .messages
                 .list(session_id)
-                .unwrap_or_default()
+                .unwrap_or_else(|err| {
+                    tracing::warn!("recent-topics grounding: message list failed for session {session_id}: {err:#}");
+                    Vec::new()
+                })
                 .into_iter()
                 .filter(|m| m.role == "user" || m.role == "assistant")
                 .map(|m| m.content)
@@ -656,15 +1072,20 @@ impl ChatService {
             // Summaries have no character column; scope known rows to this
             // session and keep legacy rows with no source list.
             for day in &days {
-                if let Ok(rows) = summaries.list_by_day(day) {
-                    summary_texts.extend(
+                match summaries.list_by_day(day) {
+                    Ok(rows) => summary_texts.extend(
                         rows.into_iter()
                             .filter(|s| {
                                 s.source_session_ids.is_empty()
                                     || s.source_session_ids.iter().any(|id| id == session_id)
                             })
                             .map(|s| s.content),
-                    );
+                    ),
+                    Err(err) => {
+                        tracing::warn!(
+                            "recent-topics grounding: summary read failed for {day}: {err:#}"
+                        )
+                    }
                 }
             }
             // shortcut: no Rust echo-chip store exists yet, so chips stay empty.
@@ -823,6 +1244,202 @@ impl ChatService {
             .insert(session_id.to_string(), cancel.clone());
     }
 
+    /// Build the turn's `ToolSpec` list from the daemon's MCP servers.
+    ///
+    /// Reads `settings/mcp` (`{ name: McpServerSettings }`) and keeps only
+    /// servers with `enabled` set. Each server is connected once, initialised
+    /// and asked for its tools on a blocking thread; the whole sweep is
+    /// best-effort, so an unreachable server (or a locked settings row) only
+    /// drops its own tools instead of failing the turn. Tool names are
+    /// qualified as `server::tool` so several servers can coexist.
+    async fn collect_tool_specs(&self) -> Vec<ToolSpec> {
+        let servers: McpSettings = match self.settings.get(McpSettings::KEY) {
+            Ok(Some(servers)) => servers,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                tracing::warn!(
+                    "MCP tools disabled for this turn: settings/mcp unreadable ({err:#})"
+                );
+                return Vec::new();
+            }
+        };
+        let enabled: Vec<(String, crate::settings::McpServerSettings)> = servers
+            .into_iter()
+            .filter(|(_, server)| server.enabled)
+            .collect();
+        if enabled.is_empty() {
+            return Vec::new();
+        }
+        let scratch = self.mcp_scratch.lock().ok().and_then(|guard| guard.clone());
+        let mut specs = Vec::new();
+        for (name, server) in enabled {
+            let scratch = scratch.clone();
+            let owned_name = name.clone();
+            let tools = tokio::task::spawn_blocking(move || {
+                let mut guard = ToolClientGuard::new(open_tool_client(
+                    &owned_name,
+                    &server,
+                    scratch.as_deref(),
+                )?);
+                guard.with_mut(ToolClient::initialize_and_list)
+            })
+            .await;
+            match tools {
+                Ok(Ok(descriptors)) => {
+                    specs.extend(descriptors.iter().map(|tool| tool_spec_for(&name, tool)))
+                }
+                Ok(Err(err)) => {
+                    tracing::warn!("MCP server `{name}` contributed no tools: {err}")
+                }
+                Err(err) => tracing::warn!("MCP server `{name}` tool listing failed: {err}"),
+            }
+        }
+        specs
+    }
+
+    /// Execute one model tool call and render the `tool` message content.
+    ///
+    /// The lookup uses the advertised specs, so a model inventing a name is
+    /// answered with an error message the model can react to instead of
+    /// reaching a server. Blocking MCP I/O runs on a blocking thread.
+    async fn run_tool_call(&self, name: &str, arguments: &str, specs: &[ToolSpec]) -> String {
+        let Some(spec) = specs.iter().find(|spec| spec.name == name) else {
+            let known: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+            return format!(
+                "tool error: unknown tool `{name}`; available tools: {}",
+                known.join(", ")
+            );
+        };
+        let arguments = match parse_tool_arguments(arguments) {
+            Ok(arguments) => arguments,
+            Err(err) => return format!("tool error: {err}"),
+        };
+        let (server_name, bare_name) = split_tool_name(&spec.name);
+        let server_name = server_name.unwrap_or_default().to_string();
+        let settings = match self.settings.get::<McpSettings>(McpSettings::KEY) {
+            Ok(Some(settings)) => settings,
+            Ok(None) => return format!("tool error: no MCP server `{server_name}` configured"),
+            Err(err) => return format!("tool error: settings/mcp unreadable ({err:#})"),
+        };
+        let Some(server) = settings.get(&server_name) else {
+            return format!("tool error: no MCP server `{server_name}` configured");
+        };
+        let tool = bare_name.to_string();
+        let served = server.clone();
+        let scratch = self.mcp_scratch.lock().ok().and_then(|guard| guard.clone());
+        let attempt = tokio::task::spawn_blocking(move || {
+            let mut guard =
+                ToolClientGuard::new(open_tool_client(&server_name, &served, scratch.as_deref())?);
+            guard.with_mut(|client| client.initialize_and_call(&tool, arguments))
+        })
+        .await;
+        match attempt {
+            Ok(Ok(result)) => tool_result_text(&result),
+            Ok(Err(err)) => format!("tool error: {err}"),
+            Err(err) => format!("tool error: tool call task failed: {err}"),
+        }
+    }
+
+    /// Drain one model stream, returning its text, finish reason and tool calls.
+    ///
+    /// Returns `Ok(None)` when the turn was cancelled; `Ok(Some(round))` with
+    /// an empty `calls` list means the model answered normally.
+    #[allow(clippy::type_complexity)]
+    async fn stream_completion(
+        &self,
+        session_id: &str,
+        assistant_message_id: &str,
+        client: Arc<dyn ChatProvider>,
+        request: ChatRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Option<(ToolRound, Option<String>)>> {
+        let mut stream = client.stream(request).await?;
+        let mut content = String::new();
+        let mut finish_reason: Option<String> = None;
+        let mut calls: Vec<anima_llm::ToolCall> = Vec::new();
+        let mut ticker = tokio::time::interval(STOP_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        loop {
+            tokio::select! {
+                maybe = stream.next() => {
+                    match maybe {
+                        Some(Ok(chunk)) => {
+                            if !chunk.delta.is_empty() {
+                                content.push_str(&chunk.delta);
+                                let _ = self.bus.send(ChatEvent::Delta {
+                                    session: session_id.to_string(),
+                                    message: assistant_message_id.to_string(),
+                                    delta: chunk.delta,
+                                });
+                            }
+                            // Providers stream tool calls as fragments; the
+                            // same id repeats until its arguments are complete.
+                            for call in chunk.tool_calls {
+                                match calls.iter_mut().find(|pending| {
+                                    pending.id.is_some() && pending.id == call.id
+                                }) {
+                                    Some(pending) => pending.arguments.push_str(&call.arguments),
+                                    None => calls.push(call),
+                                }
+                            }
+                            if let Some(reason) = chunk.finish_reason {
+                                finish_reason = Some(reason);
+                            }
+                            // `reasoning` deltas (providers with a separate
+                            // thinking channel) are dropped for now; a
+                            // Reasoning SSE event can be added later.
+                        }
+                        Some(Err(err)) => return Err(anyhow!(err).context("llm stream failed")),
+                        None => break,
+                    }
+                }
+                _ = ticker.tick() => {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        drop(stream);
+
+        let asked_for_tools = finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("tool_calls"));
+        if asked_for_tools && calls.is_empty() {
+            calls = drain_tool_calls(&content);
+        }
+        Ok(Some((ToolRound { content, calls }, finish_reason)))
+    }
+
+    /// Persist the assistant row and broadcast its completion.
+    fn persist_assistant(
+        &self,
+        session_id: &str,
+        assistant_message_id: &str,
+        provider_id: &str,
+        content: &str,
+        finish_reason: Option<&str>,
+    ) -> Result<()> {
+        let message = StoredMessage {
+            id: assistant_message_id.to_string(),
+            session_id: session_id.to_string(),
+            role: "assistant".to_string(),
+            content: content.to_string(),
+            created_at: now_ms(),
+            metadata: serde_json::json!({
+                "providerId": provider_id,
+                "finishReason": finish_reason,
+            }),
+        };
+        self.messages.insert(&message)?;
+        let _ = self.bus.send(ChatEvent::MessageDone {
+            session: session_id.to_string(),
+            message: assistant_message_id.to_string(),
+        });
+        Ok(())
+    }
+
     async fn run_stream(
         &self,
         session_id: String,
@@ -873,77 +1490,104 @@ impl ChatService {
         assistant_message_id: &str,
         provider_id: &str,
         config: ProviderConfig,
-        request: ChatRequest,
+        mut request: ChatRequest,
         cancel: &AtomicBool,
     ) -> Result<StreamOutcome> {
-        // Captured before `resolve_client` consumes `config` and `stream`
+        // Captured before `resolve_client` consumes `config` and the loop
         // consumes `request` — needed for the post-reply auto-title call.
         let config_for_title = config.clone();
         let model_for_title = request.model.clone();
         let client = self.resolve_client(provider_id, config).await?;
-        let mut stream = client.stream(request).await?;
+        // Empty unless the turn opted in (every send path defaults to off), so
+        // the loop below is a single pass with no tool calls. Only the tools
+        // are taken: `system` (A2UI + grounding, set by the send path) stays.
+        let specs: Vec<ToolSpec> = request.tools.clone();
+
         let mut content = String::new();
         let mut finish_reason: Option<String> = None;
         let mut stopped = false;
-
-        let mut ticker = tokio::time::interval(STOP_POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Tool rounds already executed; the cap bounds both the model calls
+        // and the `tools/call`s a single turn can make.
+        let mut rounds = 0usize;
 
         loop {
-            tokio::select! {
-                maybe = stream.next() => {
-                    match maybe {
-                        Some(Ok(chunk)) => {
-                            if !chunk.delta.is_empty() {
-                                content.push_str(&chunk.delta);
-                                let _ = self.bus.send(ChatEvent::Delta {
-                                    session: session_id.to_string(),
-                                    message: assistant_message_id.to_string(),
-                                    delta: chunk.delta,
-                                });
-                            }
-                            if let Some(reason) = chunk.finish_reason {
-                                finish_reason = Some(reason);
-                            }
-                            // `reasoning` deltas (providers with a separate
-                            // thinking channel) are dropped for now; a
-                            // Reasoning SSE event can be added later.
-                        }
-                        Some(Err(err)) => {
-                            return Err(anyhow!(err).context("llm stream failed"));
-                        }
-                        None => break,
-                    }
-                }
-                _ = ticker.tick() => {
-                    if cancel.load(Ordering::SeqCst) {
-                        stopped = true;
-                        break;
-                    }
-                }
+            // Only the history grows between rounds; model, system and tools
+            // are identical on every re-issue.
+            let round_request = request.clone();
+            let round = self
+                .stream_completion(
+                    session_id,
+                    assistant_message_id,
+                    client.clone(),
+                    round_request,
+                    cancel,
+                )
+                .await?;
+            let Some((round, reason)) = round else {
+                stopped = true;
+                break;
+            };
+            content.push_str(&round.content);
+            // The answer is a round with no tool calls; a round that also
+            // produced text is final regardless of the provider's wording.
+            if round.calls.is_empty() {
+                finish_reason = reason.or(Some("stop".to_string()));
+                break;
             }
+            if !round.content.is_empty() {
+                finish_reason = reason.or(Some("stop".to_string()));
+                break;
+            }
+            if rounds >= MAX_TOOL_ROUNDS {
+                // Cap reached: keep the text collected so far and stop instead
+                // of re-issuing the request forever.
+                finish_reason = Some("tool_calls".to_string());
+                tracing::warn!(
+                    "tool-call cap ({MAX_TOOL_ROUNDS}) reached in session {session_id}; ending turn"
+                );
+                break;
+            }
+            rounds += 1;
+            self.set_status(session_id, ChatStatus::WaitingOnTool);
+            // The assistant turn that asked for the calls has to be in the
+            // re-issued history before the `tool` results that answer it.
+            request.messages.push(ChatMessage {
+                role: Role::Assistant,
+                content: round.content.clone(),
+                tool_call_id: None,
+            });
+            for call in &round.calls {
+                if cancel.load(Ordering::SeqCst) {
+                    stopped = true;
+                    break;
+                }
+                let result = self
+                    .run_tool_call(&call.name, &call.arguments, &specs)
+                    .await;
+                request.messages.push(ChatMessage {
+                    role: Role::Tool,
+                    content: result,
+                    tool_call_id: call.id.clone(),
+                });
+            }
+            // Every re-issued request advertises the same tools.
+            request.tools = specs.clone();
+            if stopped {
+                break;
+            }
+            self.set_status(session_id, ChatStatus::Streaming);
         }
-        drop(stream);
 
         let persisted_id = if content.is_empty() {
             None
         } else {
-            let message = StoredMessage {
-                id: assistant_message_id.to_string(),
-                session_id: session_id.to_string(),
-                role: "assistant".to_string(),
-                content: content.clone(),
-                created_at: now_ms(),
-                metadata: serde_json::json!({
-                    "providerId": provider_id,
-                    "finishReason": finish_reason,
-                }),
-            };
-            self.messages.insert(&message)?;
-            let _ = self.bus.send(ChatEvent::MessageDone {
-                session: session_id.to_string(),
-                message: assistant_message_id.to_string(),
-            });
+            self.persist_assistant(
+                session_id,
+                assistant_message_id,
+                provider_id,
+                &content,
+                finish_reason.as_deref(),
+            )?;
             Some(assistant_message_id.to_string())
         };
 
@@ -1078,6 +1722,36 @@ impl ChatService {
         }
         self.sessions.update(session_id, Some(&title), None)
     }
+
+    /// Test seam: run a turn over an explicit tool list, bypassing MCP config.
+    #[cfg(test)]
+    pub(crate) async fn stream_inner_for_test(
+        &self,
+        session: String,
+        tools: Vec<ToolSpec>,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<StreamOutcome> {
+        let request = ChatRequest {
+            model: "mock-model".to_string(),
+            messages: vec![ChatMessage {
+                role: Role::User,
+                content: "run the tool".to_string(),
+                tool_call_id: None,
+            }],
+            system: None,
+            temperature: None,
+            max_tokens: None,
+            tools,
+        };
+        self.stream_inner(
+            session,
+            "mock".to_string(),
+            ProviderConfig::default(),
+            request,
+            cancel,
+        )
+        .await
+    }
 }
 
 /// Prepend the client's persona to the daemon-owned system tail (A2UI +
@@ -1164,6 +1838,10 @@ fn llama_cpp_provider(local_llm: Option<&SettingsRepo>) -> Result<Arc<dyn ChatPr
     let stored = local_llm
         .and_then(|repo| {
             repo.get::<LocalLlmSettings>(LocalLlmSettings::KEY)
+                .map_err(|e| {
+                    tracing::warn!("local-llm settings unreadable ({e:#}); using defaults");
+                    e
+                })
                 .ok()
                 .flatten()
         })
@@ -1353,6 +2031,35 @@ mod tests {
         pace: Duration,
         fail_on_stream: bool,
         requests: Option<Arc<Mutex<Vec<ChatRequest>>>>,
+        /// One scripted completion per call, consumed in order.
+        rounds: Option<Arc<Mutex<Vec<Round>>>>,
+    }
+
+    /// One scripted provider completion.
+    #[derive(Clone)]
+    struct Round {
+        text: String,
+        calls: Vec<anima_llm::ToolCall>,
+    }
+
+    impl Round {
+        fn text(text: &str) -> Self {
+            Self {
+                text: text.to_string(),
+                calls: Vec::new(),
+            }
+        }
+
+        fn tool(name: &str, arguments: &str) -> Self {
+            Self {
+                text: String::new(),
+                calls: vec![anima_llm::ToolCall {
+                    id: Some("call-1".to_string()),
+                    name: name.to_string(),
+                    arguments: arguments.to_string(),
+                }],
+            }
+        }
     }
 
     impl MockChatClient {
@@ -1362,7 +2069,21 @@ mod tests {
                 pace: Duration::ZERO,
                 fail_on_stream: false,
                 requests: None,
+                rounds: None,
             }
+        }
+
+        /// Script one completion per provider call, recording each request.
+        fn scripting(rounds: Vec<Round>) -> (Self, Arc<Mutex<Vec<ChatRequest>>>) {
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let client = Self {
+                deltas: Vec::new(),
+                pace: Duration::ZERO,
+                fail_on_stream: false,
+                requests: Some(requests.clone()),
+                rounds: Some(Arc::new(Mutex::new(rounds))),
+            };
+            (client, requests)
         }
 
         /// Record every request reaching the provider so tests can inspect
@@ -1374,6 +2095,7 @@ mod tests {
                 pace: Duration::ZERO,
                 fail_on_stream: false,
                 requests: Some(requests.clone()),
+                rounds: None,
             };
             (client, requests)
         }
@@ -1384,6 +2106,7 @@ mod tests {
                 pace: Duration::MAX,
                 fail_on_stream: false,
                 requests: None,
+                rounds: None,
             }
         }
 
@@ -1393,6 +2116,7 @@ mod tests {
                 pace: Duration::ZERO,
                 fail_on_stream: true,
                 requests: None,
+                rounds: None,
             }
         }
     }
@@ -1424,6 +2148,26 @@ mod tests {
                 return Ok(Box::pin(futures_util::stream::pending()));
             }
             let mut events: Vec<Result<ChatChunk, anima_llm::LlmError>> = Vec::new();
+            if let Some(rounds) = &self.rounds {
+                let round = {
+                    let mut guard = rounds.lock().unwrap();
+                    if guard.is_empty() {
+                        // Script exhausted: end the turn instead of looping.
+                        events.push(Ok(ChatChunk::finish("stop")));
+                        return Ok(Box::pin(futures_util::stream::iter(events)));
+                    }
+                    guard.remove(0)
+                };
+                if !round.text.is_empty() {
+                    events.push(Ok(ChatChunk::text(round.text)));
+                }
+                if round.calls.is_empty() {
+                    events.push(Ok(ChatChunk::finish("stop")));
+                } else {
+                    events.push(Ok(ChatChunk::tool_calls(round.calls)));
+                }
+                return Ok(Box::pin(futures_util::stream::iter(events)));
+            }
             for delta in &self.deltas {
                 events.push(Ok(ChatChunk::text(delta.clone())));
             }
@@ -1707,6 +2451,7 @@ mod tests {
                 TurnOptions {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    tools_enabled: false,
                 },
             )
             .await
@@ -1847,6 +2592,7 @@ mod tests {
                 TurnOptions {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    tools_enabled: false,
                 },
             )
             .await
@@ -2440,6 +3186,7 @@ mod tests {
                 TurnOptions {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
+                    tools_enabled: false,
                 },
             )
             .await
@@ -2562,6 +3309,7 @@ mod tests {
                 TurnOptions {
                     assistant_message_id: None,
                     cancel,
+                    tools_enabled: false,
                 },
             )
             .await
@@ -2603,6 +3351,7 @@ mod tests {
                 "",
                 None,
                 Arc::new(AtomicBool::new(false)),
+                false,
                 false,
                 &attachments,
             )
@@ -2648,6 +3397,7 @@ mod tests {
                 None,
                 Arc::new(AtomicBool::new(false)),
                 true,
+                false,
                 &[],
             )
             .await
@@ -3156,5 +3906,123 @@ mod tests {
             "unknown-role rows must not reach the provider"
         );
         assert_eq!(request.messages.last().unwrap().content, "final question");
+    }
+
+    fn tool_specs() -> Vec<ToolSpec> {
+        vec![ToolSpec::new(
+            "srv::echo",
+            "echo the text back",
+            r#"{"type":"object","properties":{"text":{"type":"string"}}}"#,
+        )]
+    }
+
+    async fn tool_turn(
+        service: &ChatService,
+        session: &str,
+        tools: Vec<ToolSpec>,
+    ) -> Result<StreamOutcome> {
+        service
+            .stream_inner_for_test(session.to_string(), tools, Arc::new(AtomicBool::new(false)))
+            .await
+    }
+
+    #[tokio::test]
+    async fn tools_are_not_advertised_by_default() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service.register_client("mock", Arc::new(client));
+
+        service
+            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .await
+            .unwrap();
+
+        let recorded = requests.lock().unwrap();
+        assert!(
+            recorded.iter().all(|request| request.tools.is_empty()),
+            "a turn that did not opt in must not advertise tools"
+        );
+        assert_eq!(recorded.len(), 1, "the default path is a single request");
+    }
+
+    #[tokio::test]
+    async fn tool_result_is_appended_and_request_reissued() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        // No MCP server is configured, so the call resolves to an error string
+        // the model can see; the loop shape is what this test pins.
+        let (client, requests) = MockChatClient::scripting(vec![
+            Round::tool("srv::echo", r#"{"text":"hi"}"#),
+            Round::text("done"),
+        ]);
+        service.register_client("mock", Arc::new(client));
+
+        let session = service.new_session_with_title("Custom title").unwrap();
+        let outcome = tool_turn(&service, &session.id, tool_specs())
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.content, "done");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2, "the request must be re-issued once");
+        let second = &recorded[1];
+        // Assistant turn first, then the tool result answering it.
+        let assistant = second
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Assistant)
+            .expect("assistant tool-call turn missing");
+        assert!(assistant.content.is_empty());
+        let tool = second
+            .messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool result message missing");
+        assert_eq!(tool.tool_call_id.as_deref(), Some("call-1"));
+        assert!(
+            tool.content.starts_with("tool error:"),
+            "an unconfigured server must surface as a tool error, got {:?}",
+            tool.content
+        );
+        assert_eq!(
+            second.messages.last().unwrap().role,
+            Role::Tool,
+            "the re-issued request ends with the tool result"
+        );
+        assert!(
+            second.tools.iter().any(|spec| spec.name == "srv::echo"),
+            "re-issued requests keep advertising the tools"
+        );
+        // The tool round trip is visible to the UI pump.
+        let _ = db;
+    }
+
+    #[tokio::test]
+    async fn tool_loop_stops_at_the_round_cap() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        // The model asks for a tool on every completion, forever.
+        let rounds: Vec<Round> = (0..MAX_TOOL_ROUNDS + 4)
+            .map(|_| Round::tool("srv::echo", r#"{"text":"again"}"#))
+            .collect();
+        let (client, requests) = MockChatClient::scripting(rounds);
+        service.register_client("mock", Arc::new(client));
+
+        let session = service.new_session_with_title("Custom title").unwrap();
+        let outcome = tool_turn(&service, &session.id, tool_specs())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            MAX_TOOL_ROUNDS + 1,
+            "the cap bounds both the tool calls and the re-issued requests"
+        );
+        assert!(
+            outcome.assistant_message_id.is_none(),
+            "a capped turn produced no assistant text to persist"
+        );
+        assert!(!outcome.stopped, "the cap is not a cancellation");
     }
 }

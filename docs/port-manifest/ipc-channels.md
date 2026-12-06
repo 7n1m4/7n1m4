@@ -2,85 +2,12 @@
 
 Generated from `apps/stage-tamagotchi/src/shared/eventa.ts`.
 
- Exported eventa constants: **102**; unique channel string literals containing `:`: **89**
-
- > **Count reconciliation:** this file reports 102 exports from `shared/eventa.ts` alone. `design-electrobun-port.md:72-76` reports **227** total channels across `shared/eventa.ts` ∪ `packages/electron-eventa/src` ∪ `packages/stage-shared/src`. The 227 figure includes channels from the other two packages; the 102 figure is the subset defined in the one file this manifest was generated from. Both numbers are correct within their stated scope.
+Exported eventa constants: **102**; unique channel string literals containing `:`: **106**
 
 Raw channel literals:
 
-- [ ] `
-
-export interface ElectronAcpAgentConfig {
-  command: string
-  args?: string[]
-  env?: Record<string, string>
-  cwd?: string
-  enabled?: boolean
-  permissionPolicy?: ElectronAcpPermissionPolicy
-}
-
-export interface ElectronAcpConfigFile {
-  agents: Record<string, ElectronAcpAgentConfig>
-}
-
-export interface ElectronAcpRuntimeStatus {
-  path: string
-  agents: Array<{
-    name: string
-    state: `
-- [ ] `
-    command: string
-    args: string[]
-    pid: number | null
-    lastError?: string
-  }>
-  updatedAt: number
-}
-
-export interface ElectronAcpSessionStatus {
-  id: string
-  agentName: string
-  acpSessionId: string
-  cwd: string
-}
-
-export interface ElectronAcpApplyResult {
-  path: string
-  started: Array<{ name: string }>
-  failed: Array<{ name: string, error: string }>
-  skipped: Array<{ name: string, reason: string }>
-}
-
-export const electronAcpOpenConfigFile = defineInvokeEventa<{ path: string }>(`
-- [ ] `)
-
-export interface ElectronAcpSessionUpdatePayload {
-  sessionId: string
-  update: Record<string, unknown>
-}
-
-export interface ElectronAcpPermissionRequestPayload {
-  requestId: string
-  sessionId: string
-  toolCall: Record<string, unknown>
-  options: Array<{ optionId: string, name?: string, kind?: string }>
-}
-
-export const electronAcpSessionUpdate = defineEventa<ElectronAcpSessionUpdatePayload>(`
-- [ ] `)
-export const electronAcpCancel = defineInvokeEventa<void, { sessionId: string }>(`
-- [ ] `)
-export const electronAcpCloseSession = defineInvokeEventa<void, { sessionId: string }>(`
-- [ ] `)
-export const electronAcpCreateSession = defineInvokeEventa<ElectronAcpSessionStatus, { agentName: string, cwd?: string }>(`
-- [ ] `)
-export const electronAcpPrompt = defineInvokeEventa<{ stopReason: string, finalText: string }, { sessionId: string, text: string }>(`
-- [ ] `)
-export const electronAcpRespondPermission = defineInvokeEventa<void, { requestId: string, outcome: `
-- [ ] `)
-export const widgetsRemoveEvent = defineEventa<{ id: string }>(`
-- [ ] `)
-export const widgetsUpdateEvent = defineEventa<{ id: string, componentProps?: Record<string, any> }>(`
+- [ ] `eventa:event:electron:acp:permission-request`
+- [ ] `eventa:event:electron:acp:session-update`
 - [ ] `eventa:event:electron:show-toast`
 - [ ] `eventa:event:electron:splash:state-changed`
 - [ ] `eventa:event:electron:windows:caption-overlay:follow-stage-position-changed`
@@ -88,12 +15,33 @@ export const widgetsUpdateEvent = defineEventa<{ id: string, componentProps?: Re
 - [ ] `eventa:event:electron:windows:lifecycle:changed`
 - [ ] `eventa:event:electron:windows:main:config-changed`
 - [ ] `eventa:event:electron:windows:settings:navigate`
+- [ ] `eventa:event:electron:windows:widgets:clear`
+- [ ] `eventa:event:electron:windows:widgets:remove`
+- [ ] `eventa:event:electron:windows:widgets:render`
+- [ ] `eventa:event:electron:windows:widgets:update`
 - [ ] `eventa:event:stage-three-runtime-trace:forwarded`
 - [ ] `eventa:event:stage-three-runtime-trace:remote-disable`
 - [ ] `eventa:event:stage-three-runtime-trace:remote-enable`
+- [ ] `eventa:invoke:electron:acp:apply-and-restart`
+- [ ] `eventa:invoke:electron:acp:cancel`
+- [ ] `eventa:invoke:electron:acp:close-session`
+- [ ] `eventa:invoke:electron:acp:create-session`
+- [ ] `eventa:invoke:electron:acp:get-config`
+- [ ] `eventa:invoke:electron:acp:get-runtime-status`
+- [ ] `eventa:invoke:electron:acp:list-sessions`
+- [ ] `eventa:invoke:electron:acp:open-config-file`
+- [ ] `eventa:invoke:electron:acp:prompt`
+- [ ] `eventa:invoke:electron:acp:respond-permission`
+- [ ] `eventa:invoke:electron:acp:update-config`
+- [ ] `eventa:invoke:electron:app-icon:get`
+- [ ] `eventa:invoke:electron:app-icon:set`
 - [ ] `eventa:invoke:electron:app:quit`
 - [ ] `eventa:invoke:electron:beat-sync:ensure`
+- [ ] `eventa:invoke:electron:cors-bypass:get-urls`
+- [ ] `eventa:invoke:electron:cors-bypass:set-urls`
 - [ ] `eventa:invoke:electron:dialog:select-directories`
+- [ ] `eventa:invoke:electron:i18n:get-locale`
+- [ ] `eventa:invoke:electron:i18n:set-locale`
 - [ ] `eventa:invoke:electron:mcp:apply-and-restart`
 - [ ] `eventa:invoke:electron:mcp:call-tool`
 - [ ] `eventa:invoke:electron:mcp:get-config`
@@ -121,6 +69,7 @@ export const widgetsUpdateEvent = defineEventa<{ id: string, componentProps?: Re
 - [ ] `eventa:invoke:electron:window:hide`
 - [ ] `eventa:invoke:electron:window:set-always-on-top`
 - [ ] `eventa:invoke:electron:window:set-ignore-mouse-events`
+- [ ] `eventa:invoke:electron:window:set-title`
 - [ ] `eventa:invoke:electron:windows:apply-size-preset`
 - [ ] `eventa:invoke:electron:windows:caption-overlay:get-follow-stage-position`
 - [ ] `eventa:invoke:electron:windows:caption-overlay:get-follow-stage-visibility`
@@ -139,6 +88,10 @@ export const widgetsUpdateEvent = defineEventa<{ id: string, componentProps?: Re
 - [ ] `eventa:invoke:electron:windows:lifecycle:get`
 - [ ] `eventa:invoke:electron:windows:main:devtools:open`
 - [ ] `eventa:invoke:electron:windows:main:get-config`
+- [ ] `eventa:invoke:electron:windows:onboarding:close`
+- [ ] `eventa:invoke:electron:windows:onboarding:completed`
+- [ ] `eventa:invoke:electron:windows:onboarding:open`
+- [ ] `eventa:invoke:electron:windows:onboarding:skipped`
 - [ ] `eventa:invoke:electron:windows:reset-positions`
 - [ ] `eventa:invoke:electron:windows:settings:devtools:open`
 - [ ] `eventa:invoke:electron:windows:settings:open`
@@ -159,9 +112,6 @@ export const widgetsUpdateEvent = defineEventa<{ id: string, componentProps?: Re
 - [ ] `invoke:page-mounted`
 - [ ] `invoke:page-unmounted`
 - [ ] `proj-airi:plugin-sdk:apis:protocol:resources:providers:list-providers`
-- [ ] `s canonical `document.title` (single source of truth) up to
-// the main process so the native window chrome stays in sync as routes change.
-export const electronWindowSetTitle = defineInvokeEventa<void, { title: string }>(`
 
 Exported constants grouped by domain:
 

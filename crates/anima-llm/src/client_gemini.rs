@@ -207,6 +207,7 @@ impl ChatProvider for GoogleGeminiClient {
                     delta: text,
                     finish_reason: finish,
                     reasoning: None,
+                    tool_calls: Vec::new(),
                 }))
             }),
         ))

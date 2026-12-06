@@ -4,10 +4,11 @@ Generated from `packages/stage-ui/src/stores/modules/**` (module stores) and `pr
 
 Pipeline shape: mic/system-audio capture → `hearing` store (`hearing-speech-input-pipeline`) → VAD (`vad` ai-model store) → STT (provider registry `transcription`) → chat LLM → TTS (provider registry `speech`) → `speech-runtime` playback queue → speaker.
 
-Total entries: **25**
+Total entries: **26**
 
 - [ ] `packages/stage-ui/src/stores/ai/models/vad.ts`
 - [ ] `packages/stage-ui/src/stores/audio.ts`
+- [ ] `packages/stage-ui/src/stores/modules/README-speech-transformer.md`
 - [ ] `packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts`
 - [ ] `packages/stage-ui/src/stores/modules/hearing-store.ts`
 - [ ] `packages/stage-ui/src/stores/modules/hearing.ts`

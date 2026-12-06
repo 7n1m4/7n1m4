@@ -93,7 +93,10 @@ const SHADOW_RECORD_LEN: usize = 4 + 1 + 4; // 9
 /// first NUL.
 fn decode_fixed(raw: &[u8]) -> String {
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-    SHIFT_JIS.decode_without_bom_handling(&raw[..end]).0.into_owned()
+    SHIFT_JIS
+        .decode_without_bom_handling(&raw[..end])
+        .0
+        .into_owned()
 }
 
 /// A single bone keyframe.

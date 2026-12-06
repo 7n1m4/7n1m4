@@ -11,7 +11,9 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::raw::c_int;
 use std::ptr::NonNull;
 
-use super::frame::{DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex};
+use super::frame::{
+    DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
+};
 
 /// Opaque backend handle (one per model kind).
 #[repr(C)]
@@ -124,10 +126,7 @@ extern "C" {
         handle: airi_render_handle,
         phase: f32,
     ) -> i32;
-    fn airi_render_dispose(
-        backend: *mut airi_render_backend,
-        handle: airi_render_handle,
-    ) -> i32;
+    fn airi_render_dispose(backend: *mut airi_render_backend, handle: airi_render_handle) -> i32;
     fn airi_render_get_lip_sync(
         backend: *mut airi_render_backend,
         handle: airi_render_handle,
@@ -155,7 +154,9 @@ fn cstr_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
-    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The platform texture registry the backend calls back into. The `ctx` is an
@@ -169,7 +170,11 @@ pub struct TextureRegistry {
 impl TextureRegistry {
     /// Build a registry from the platform's texture callbacks and opaque ctx.
     pub fn new(register: RegisterTexture, release: ReleaseTexture, ctx: *mut c_void) -> Self {
-        TextureRegistry { register, release, ctx }
+        TextureRegistry {
+            register,
+            release,
+            ctx,
+        }
     }
 }
 
@@ -189,7 +194,11 @@ pub(crate) struct TextureRollback {
 
 impl TextureRollback {
     pub(crate) fn new(registry: &TextureRegistry) -> Self {
-        Self { ids: Vec::new(), release: registry.release, ctx: registry.ctx }
+        Self {
+            ids: Vec::new(),
+            release: registry.release,
+            ctx: registry.ctx,
+        }
     }
 
     pub(crate) fn track(&mut self, id: u32) {
@@ -224,14 +233,8 @@ impl RenderBackend {
     /// Create a backend for `kind` (`AIRI_RENDER_KIND_*`) with the platform's
     /// texture registry callbacks.
     pub fn create(kind: i32, registry: TextureRegistry) -> Self {
-        let handle = unsafe {
-            airi_render_create(
-                kind,
-                registry.register,
-                registry.release,
-                registry.ctx,
-            )
-        };
+        let handle =
+            unsafe { airi_render_create(kind, registry.register, registry.release, registry.ctx) };
         RenderBackend {
             handle: NonNull::new(handle).expect("airi_render_create returned null"),
             _registry: registry,
@@ -266,7 +269,10 @@ impl RenderBackend {
     /// Load the self-contained spine bundle at `asset_path`.
     pub fn load(&mut self, asset_path: &str) -> anyhow::Result<airi_render_handle> {
         let cpath = cstring(asset_path);
-        let mut out = airi_render_handle { id: 0, texture_id: 0 };
+        let mut out = airi_render_handle {
+            id: 0,
+            texture_id: 0,
+        };
         let rc = unsafe { airi_render_load(self.handle.as_ptr(), cpath.as_ptr(), &mut out) };
         if rc != 0 {
             anyhow::bail!("airi_render_load failed: {}", self.last_error());
@@ -277,7 +283,15 @@ impl RenderBackend {
     /// Texture pages for a loaded model (name/format/pma; pixels may be null).
     pub fn pages(&mut self, handle: airi_render_handle) -> anyhow::Result<Vec<TexturePayload>> {
         let mut count = 0usize;
-        unsafe { airi_render_pages(self.handle.as_ptr(), handle, std::ptr::null_mut(), 0, &mut count) };
+        unsafe {
+            airi_render_pages(
+                self.handle.as_ptr(),
+                handle,
+                std::ptr::null_mut(),
+                0,
+                &mut count,
+            )
+        };
         let mut raw: Vec<airi_render_page> = vec![
             airi_render_page {
                 name: std::ptr::null(),
@@ -332,13 +346,7 @@ impl RenderBackend {
     ) -> anyhow::Result<RenderFrame> {
         let (mut nv, mut ni, mut nd) = (0usize, 0usize, 0usize);
         unsafe {
-            airi_render_frame_counts(
-                self.handle.as_ptr(),
-                handle,
-                &mut nv,
-                &mut ni,
-                &mut nd,
-            );
+            airi_render_frame_counts(self.handle.as_ptr(), handle, &mut nv, &mut ni, &mut nd);
         }
         let mut vertices = vec![airi_render_vertex::default(); nv];
         let mut indices = vec![0u32; ni];
@@ -442,7 +450,10 @@ impl RenderBackend {
     }
 
     /// Read back the current emotion (tag, kind, intensity).
-    pub fn get_emotion(&mut self, handle: airi_render_handle) -> anyhow::Result<(String, String, f32)> {
+    pub fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32)> {
         let mut tag: *const c_char = std::ptr::null();
         let mut kind: *const c_char = std::ptr::null();
         let mut intensity = 0f32;
@@ -494,7 +505,11 @@ impl RendererBackend for RenderBackend {
         Ok((handle, frame))
     }
 
-    fn render(&mut self, handle: airi_render_handle, delta_seconds: f32) -> anyhow::Result<RenderFrame> {
+    fn render(
+        &mut self,
+        handle: airi_render_handle,
+        delta_seconds: f32,
+    ) -> anyhow::Result<RenderFrame> {
         self.render(handle, delta_seconds)
     }
 
@@ -532,4 +547,3 @@ pub mod kind {
     pub const MMD: i32 = 2;
     pub const LIVE2D: i32 = 3;
 }
-

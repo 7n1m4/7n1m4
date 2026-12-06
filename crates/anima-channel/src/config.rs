@@ -12,7 +12,7 @@
 //! anything else is tolerated on read but dropped on write):
 //!
 //! ```json
-//! { "hostname": "127.0.0.1", "authToken": "<uuid-v4>", "tlsConfig": {}, "allowActions": true }
+//! { "hostname": "127.0.0.1", "authToken": "<uuid-v4>", "tlsConfig": {} }
 //! ```
 //!
 //! `tlsConfig` is an opaque flag object: absent/`null` = plaintext listener,
@@ -20,10 +20,10 @@
 //! SAN-covered server certificate (see [`crate::certs`]).
 //!
 //! `allowActions` is the strict opt-in for mutating WS verbs (chat.send,
-//! settings.set, journal.append, MCP/ACP, …). A freshly healed config — the
-//! single-user loopback daemon — writes `true`; parsing preserves only a
-//! literal `true` (anything else stays absent, fail-closed); healing an
-//! unparseable config drops it. Non-loopback binds stay fail-closed; see
+//! settings.set, journal.append, MCP/ACP, …). A freshly healed config is
+//! fail-closed: only a literal `true` in the file opts in; parsing preserves
+//! that literal, and healing an unparseable config drops it. Operators opt in
+//! explicitly with `allowActions: true`. Non-loopback binds stay fail-closed; see
 //! `docs/design-daemon-gateway.md` (airi-f03).
 
 use std::fs;
@@ -70,18 +70,16 @@ pub struct ChannelConfig {
 impl ChannelConfig {
     /// Construct a fresh config with a random token bound to loopback.
     ///
-    /// The fresh config carries `"allowActions": true`: the healed default is
-    /// the single-user loopback daemon, where thin clients (Flutter/Vue)
-    /// need the mutating verbs (chat.send, settings.set, journal.append, …) to
-    /// work out of the box. Non-loopback binds stay fail-closed — the gateway
-    /// forces TLS there and operators must opt in explicitly. See
-    /// `docs/design-daemon-gateway.md` (airi-f03).
+    /// The fresh config leaves `allowActions` unset: the healed default is
+    /// fail-closed, so thin clients cannot call mutating verbs until the
+    /// operator writes `"allowActions": true`. Non-loopback binds stay
+    /// fail-closed regardless. See `docs/design-daemon-gateway.md` (airi-f03).
     pub fn healed() -> Self {
         Self {
             hostname: DEFAULT_HOSTNAME.to_string(),
             auth_token: uuid_v4(),
             tls_config: None,
-            allow_actions: Some(true),
+            allow_actions: None,
         }
     }
 }
@@ -363,17 +361,17 @@ mod tests {
     }
 
     #[test]
-    fn healed_config_opts_into_actions_for_local_use() {
-        // Production healing is the single-user loopback daemon: it provisions
-        // `allowActions: true` so thin clients' mutating verbs work out of the
-        // box. Non-loopback binds stay fail-closed (see gateway docs).
+    fn healed_config_is_fail_closed_for_local_use() {
+        // Production healing is fail-closed: a fresh config carries no
+        // `allowActions`, so mutating verbs stay disabled until the operator
+        // opts in explicitly. Non-loopback binds stay fail-closed regardless.
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let cfg = load_or_heal(&path).unwrap();
-        assert_eq!(cfg.allow_actions, Some(true));
+        assert_eq!(cfg.allow_actions, None);
         let raw: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(raw["allowActions"], serde_json::json!(true));
+        assert!(raw.get("allowActions").is_none());
     }
 
     #[test]
@@ -381,7 +379,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // Literal true survives; everything else stays absent (fail-closed).
         for (raw, expected) in [
-            (r#"{ "authToken": "t", "allowActions": true }"#, Some(true)),
+            (r#"{ "authToken": "t", "allowActions": true }"#, Some(true)), // explicit opt-in survives
             (r#"{ "authToken": "t", "allowActions": false }"#, None),
             (r#"{ "authToken": "t", "allowActions": "true" }"#, None),
             (r#"{ "authToken": "t", "allowActions": 1 }"#, None),

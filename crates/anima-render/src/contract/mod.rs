@@ -25,12 +25,12 @@
 
 pub mod backend;
 pub mod contract;
-pub mod frame;
 pub mod ffi;
+pub mod frame;
 
 pub use backend::{BackendKind, RendererBackend};
 pub use contract::{render_contract_json, CONTRACT_VERSION};
+pub use ffi::{airi_render_handle, kind, RenderBackend, TextureRegistry};
 pub use frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
 };
-pub use ffi::{airi_render_handle, kind, RenderBackend, TextureRegistry};

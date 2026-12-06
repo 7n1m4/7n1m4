@@ -8,15 +8,19 @@
 // backends and asset cache to [ModelStage], which owns the `cards.get` read,
 // kind routing and the loud failure when the card names an unresolvable asset.
 // Everything the overlays show is client-local render state; the daemon keeps
-// ownership of cards, sessions and settings.
+// ownership of cards, sessions and settings. The strip's `caption` button
+// persists its visibility flip through `settings.set` (`captions.docking`);
+// every other strip intent stays reported-only.
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../speech/lip_sync_rms_data.dart';
+import '../../ui/app_snackbar.dart';
 import '../../ui/model_stage.dart';
 import 'method_channel_backend.dart';
 import 'model_asset_resolver.dart';
@@ -123,9 +127,13 @@ class _StageScreenState extends State<StageScreen> {
           create: (ModelRuntimeInfo info) =>
               MethodChannelModelBackend(info.kind, info.channelName),
         );
-    _resolver = widget.resolver ??
-        ModelAssetResolver(cacheDirectoryProvider: widget.cacheDirectoryProvider);
-    _render = widget.render ??
+    _resolver =
+        widget.resolver ??
+        ModelAssetResolver(
+          cacheDirectoryProvider: widget.cacheDirectoryProvider,
+        );
+    _render =
+        widget.render ??
         StageRenderState(
           background: widget.background ?? StageBackground.none,
           captions: widget.captionStyle ?? const StageCaptionStyle(),
@@ -266,26 +274,75 @@ class _StageScreenState extends State<StageScreen> {
         _strip.setCollapsed(false);
         setState(() {});
       case 'stage':
+        // Vue toggles the persisted `stageEnabled` control-strip flag. That
+        // flag gates the desktop Stage window itself, which has no Flutter
+        // equivalent (the stage is this screen). TODO(airi-84fo): no client
+        // verb exists for the daemon's stage-window visibility toggle, so
+        // only the panel toggle is applied locally; the daemon field stays
+        // untouched.
         _strip.togglePanel('stage');
         setState(() {});
       case 'caption':
-        _strip.togglePanel('caption');
-        final open = _strip.openPanel == 'caption';
-        final current = _render.captionStyle;
-        _render.setCaptionStyle(
-          StageCaptionStyle(
-            enabled: current.enabled,
-            docking: open
-                ? StageCaptionDocking.bottom
-                : StageCaptionDocking.none,
-            fontSize: current.fontSize,
-            opacity: current.opacity,
-          ),
-        );
-        setState(() {});
+        // Vue flips `captionOpen` (control-strip section), which the shell
+        // mirrors into the standalone caption window. Here the caption
+        // surface is the in-stage overlay, so the equivalent visibility
+        // switch is the `docking` field of the daemon-owned `captions`
+        // section: persist the flip through `settings.set` (a PATCH; the
+        // daemon keeps the sibling keys) and apply it locally at the same
+        // time so the overlay reacts without a round trip.
+        final showing = _render.captionStyle.isVisible;
+        // A persisted `enabled: false` with a non-none docking must also be
+        // re-enabled, otherwise the next tap would flip `docking` to `none`
+        // with no visible effect and the toggle would look dead.
+        final enabled = showing ? null : true;
+        final docking = showing
+            ? 'none'
+            : (_render.captionStyle.docking == StageCaptionDocking.none
+                  ? 'bottom'
+                  : _render.captionStyle.docking.name);
+        unawaited(_applyCaptionVisibility(docking: docking, enabled: enabled));
       default:
-        // Unknown ids are reported intent only; nothing to apply locally.
+        // TODO(airi-84fo): no daemon action dispatch exists for this button
+        // id yet. It stays a reported intent only; do not render it as if it
+        // were wired.
         break;
+    }
+  }
+
+  /// Persist a `captions` docking/enabled change and mirror it into the local
+  /// render state. The overlay reads `docking`/`enabled` only, so this is the
+  /// whole effect of a caption-visibility toggle on this client.
+  Future<void> _applyCaptionVisibility({
+    required String docking,
+    bool? enabled,
+  }) async {
+    final dockingValue = StageCaptionDocking.values.firstWhere(
+      (value) => value.name == docking,
+      orElse: () => StageCaptionDocking.none,
+    );
+    final current = _render.captionStyle;
+    final next = StageCaptionStyle(
+      enabled: enabled ?? current.enabled,
+      docking: dockingValue,
+      fontSize: current.fontSize,
+      opacity: current.opacity,
+    );
+    _render.setCaptionStyle(next);
+    if (mounted) setState(() {});
+    try {
+      final patch = <String, dynamic>{'docking': docking};
+      if (enabled != null) patch['enabled'] = enabled;
+      await widget.client.settingsSet('captions', patch);
+    } on Object catch (error) {
+      if (!mounted) return;
+      // The daemon write is the source of truth; on failure the local toggle
+      // is rolled back so the strip never claims a state the daemon rejected.
+      _render.setCaptionStyle(current);
+      setState(() {});
+      showAppSnackbar(
+        context,
+        userSafeConnectionError(error, context: 'settings.set:captions'),
+      );
     }
   }
 

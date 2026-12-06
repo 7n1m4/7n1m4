@@ -157,6 +157,7 @@ impl ChatProvider for OpenAiCompatibleClient {
                     delta: content.to_owned(),
                     finish_reason: finish,
                     reasoning,
+                    tool_calls: Vec::new(),
                 }))
             }),
         ))

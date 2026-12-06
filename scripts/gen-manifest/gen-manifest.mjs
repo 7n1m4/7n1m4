@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Deterministic port-manifest generator for the native desktop app.
 // Writes markdown files into docs/port-manifest/.
-// Usage: node scripts/gen-manifest/gen-manifest.mjs
+// Usage: node scripts/gen-manifest/gen-manifest.mjs [--check]
+//   (default) regenerate docs/port-manifest/ in place
+//   --check  regenerate into memory, diff against the checked-in files, exit 1
+//            on drift. Sidecars (ticks/waivers) are never rewritten in this mode.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
@@ -50,8 +53,16 @@ function walk(dir, filter = () => true) {
 
 function rel(p) { return relative(root, p).replaceAll('\\', '/') }
 function write(name, content) {
+  const body = `${content.trimEnd()}\n`
+  if (CHECK) {
+    const current = join(outDir, name)
+    const existing = existsSync(current) ? readFileSync(current, 'utf8') : null
+    if (existing !== body)
+      drift.push(name)
+    return
+  }
   mkdirSync(outDir, { recursive: true })
-  writeFileSync(join(outDir, name), `${content.trimEnd()}\n`)
+  writeFileSync(join(outDir, name), body)
   console.log('wrote', join(outDir, name))
 }
 function heading(title, body) { return `# ${title}\n\n${body}` }
@@ -305,7 +316,9 @@ function settingsPanels() {
 function ipcChannels() {
   const text = readFileSync(REPO.eventa, 'utf8')
   const exported = [...text.matchAll(/export\s+const\s+(\w+)\s*=\s*define(Invoke)?Eventa/g)].map(m => m[1]).sort()
-  const channels = [...text.matchAll(/'([^']+)'/g)].map(m => m[1]).filter(s => s.includes(':')).sort()
+  // NOTICE: the literal must stay on one line and carry no quote character —
+  // a cross-line `'([^']+)'` swallowed whole interface bodies into the manifest.
+  const channels = [...text.matchAll(/'([^'\n]+)'/g)].map(m => m[1]).filter(s => s.includes(':')).sort()
   const channelSet = new Set(channels)
 
   const domains = [
@@ -548,7 +561,12 @@ function electronServices() {
   write('electron-services.md', md)
 }
 
+const CHECK = process.argv.includes('--check')
+const drift = []
+
 mkdirSync(outDir, { recursive: true })
+if (!CHECK)
+  loadTicks() // sidecar migration must not run against a read-only check
 features()
 windows()
 settingsPanels()
@@ -558,4 +576,14 @@ speech()
 stores()
 i18nKeys()
 electronServices()
-console.log('done')
+if (CHECK) {
+  if (drift.length) {
+    console.error(`port-manifest drift in ${drift.length} file(s): ${drift.join(', ')}`)
+    console.error('run `node scripts/gen-manifest/gen-manifest.mjs` and commit the result')
+    process.exit(1)
+  }
+  console.log('port-manifest is fresh')
+}
+else {
+  console.log('done')
+}

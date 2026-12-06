@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../chat/chat_screen.dart';
+import '../data/daemon_vault_ports.dart' show VaultFilePorts, vaultFilePorts;
 
 final DateFormat _sessionDateFormat = DateFormat('MMM d, yyyy HH:mm');
 
@@ -48,6 +51,7 @@ class SessionsScreen extends StatefulWidget {
 class _SessionsScreenState extends State<SessionsScreen> {
   final TextEditingController _importController = TextEditingController();
   final TextEditingController _filterController = TextEditingController();
+  VaultFilePorts get _files => vaultFilePorts;
   Map<String, dynamic>? _core;
   Map<String, dynamic>? _vault;
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
@@ -82,7 +86,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
       final coreReply = await widget.client.call('core.status');
       if (!coreReply.ok) {
         if (mounted && generation == _loadGeneration) {
-          setState(() => _error = coreReply.error?.message ?? 'core.status failed');
+          setState(
+            () => _error = coreReply.error?.message ?? 'core.status failed',
+          );
         }
         return;
       }
@@ -90,7 +96,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
       final page = await widget.client.sessionsListPage();
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _core = (coreReply.data is Map<String, dynamic>) ? coreReply.data as Map<String, dynamic> : null;
+        _core = (coreReply.data is Map<String, dynamic>)
+            ? coreReply.data as Map<String, dynamic>
+            : null;
         _vault = (vaultReply.ok && vaultReply.data is Map<String, dynamic>)
             ? vaultReply.data as Map<String, dynamic>
             : null;
@@ -142,14 +150,34 @@ class _SessionsScreenState extends State<SessionsScreen> {
     });
     try {
       final jsonl = await widget.client.sessionsExport(id);
-      if (mounted) {
-        setState(() => _status = 'Exported session $id (${jsonl.length} chars)');
+      if (!mounted) return;
+      if (jsonl.trim().isEmpty) {
+        setState(
+          () => _error = 'Session $id exported no data; nothing was saved.',
+        );
+        return;
       }
+      final saved = await _files.saveJsonl(
+        'anima-session-${_safeFileName(id)}.jsonl',
+        utf8.encode(jsonl),
+      );
+      if (!mounted) return;
+      final status = saved == null
+          ? 'Export cancelled: session $id was not saved.'
+          : 'Exported session $id to ${saved.path.isEmpty ? saved : saved.path}';
+      setState(() => _status = status);
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Could not save the export: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  static String _safeFileName(String value) {
+    final cleaned = value.replaceAll(RegExp(r'[^A-Za-z0-9._-]+'), '-');
+    return cleaned.isEmpty ? 'session' : cleaned;
   }
 
   Future<void> _delete(String id) async {
@@ -157,7 +185,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
       context: context,
       builder: (BuildContext context) => AlertDialog(
         title: const Text('Delete session?'),
-        content: Text('Delete "$id" and all of its messages? This cannot be undone.'),
+        content: Text(
+          'Delete "$id" and all of its messages? This cannot be undone.',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -182,7 +212,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
       if (!mounted) return;
       // A missing session reports `false`; that is still success, so the row
       // goes away either way instead of leaving a stale entry on screen.
-      setState(() => _status = deleted ? 'Deleted session $id' : 'Session $id was already gone');
+      setState(
+        () => _status = deleted
+            ? 'Deleted session $id'
+            : 'Session $id was already gone',
+      );
       await _load();
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -200,23 +234,31 @@ class _SessionsScreenState extends State<SessionsScreen> {
       _status = null;
     });
     try {
-      final reply = await widget.client.call('sessions.import', payload: <String, dynamic>{
-        'jsonl': jsonl,
-      });
+      final reply = await widget.client.call(
+        'sessions.import',
+        payload: <String, dynamic>{'jsonl': jsonl},
+      );
       if (!reply.ok) {
         if (mounted) {
-          setState(() => _error = reply.error?.message ?? 'sessions.import failed');
+          setState(
+            () => _error = reply.error?.message ?? 'sessions.import failed',
+          );
         }
         return;
       }
-      final data = reply.data is Map<String, dynamic> ? reply.data as Map<String, dynamic> : null;
+      final data = reply.data is Map<String, dynamic>
+          ? reply.data as Map<String, dynamic>
+          : null;
       final status = data?['status']?.toString() ?? 'unknown';
       final revision = data?['revision']?.toString() ?? '?';
       if (status == 'applied') {
-        if (mounted) setState(() => _status = 'Imported snapshot (revision $revision)');
+        if (mounted)
+          setState(() => _status = 'Imported snapshot (revision $revision)');
         if (mounted) await _load();
       } else if (mounted) {
-        setState(() => _status = 'Snapshot not applied ($status, revision $revision)');
+        setState(
+          () => _status = 'Snapshot not applied ($status, revision $revision)',
+        );
       }
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -229,13 +271,21 @@ class _SessionsScreenState extends State<SessionsScreen> {
   List<Map<String, dynamic>> get _visibleSessions => _query.isEmpty
       ? _sessions
       : _sessions
-          .where((s) =>
-              ((s['title'] as String?) ?? '').toLowerCase().contains(_query) ||
-              ((s['id'] as String?) ?? '').toLowerCase().contains(_query))
-          .toList(growable: false);
+            .where(
+              (s) =>
+                  ((s['title'] as String?) ?? '').toLowerCase().contains(
+                    _query,
+                  ) ||
+                  ((s['id'] as String?) ?? '').toLowerCase().contains(_query),
+            )
+            .toList(growable: false);
 
   Future<void> _newChat() async {
-    await Navigator.of(context).push<void>(MaterialPageRoute<void>(builder: (_) => ChatScreen(client: widget.client)));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => ChatScreen(client: widget.client),
+      ),
+    );
   }
 
   @override
@@ -263,29 +313,47 @@ class _SessionsScreenState extends State<SessionsScreen> {
                 padding: const EdgeInsets.all(16),
                 children: <Widget>[
                   if (_error != null)
-                    Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
                   if (_status != null) Text(_status!),
                   TextField(
                     key: const Key('sessions-filter'),
                     controller: _filterController,
-                    decoration: const InputDecoration(labelText: 'Filter sessions'),
+                    decoration: const InputDecoration(
+                      labelText: 'Filter sessions',
+                    ),
                     onChanged: (_) => setState(() {}),
                   ),
-                  ListTile(title: const Text('Session count (core)'), trailing: Text(_core?['sessionCount']?.toString() ?? '—')),
-                  ListTile(title: const Text('Message count (core)'), trailing: Text(_core?['messageCount']?.toString() ?? '—')),
+                  ListTile(
+                    title: const Text('Session count (core)'),
+                    trailing: Text(_core?['sessionCount']?.toString() ?? '—'),
+                  ),
+                  ListTile(
+                    title: const Text('Message count (core)'),
+                    trailing: Text(_core?['messageCount']?.toString() ?? '—'),
+                  ),
                   if (chats is Map<String, dynamic>) ...<Widget>[
-                    ListTile(title: const Text('Chat sessions (vault)'), trailing: Text(chats['sessions']?.toString() ?? '—')),
-                    ListTile(title: const Text('Chat messages (vault)'), trailing: Text(chats['messages']?.toString() ?? '—')),
+                    ListTile(
+                      title: const Text('Chat sessions (vault)'),
+                      trailing: Text(chats['sessions']?.toString() ?? '—'),
+                    ),
+                    ListTile(
+                      title: const Text('Chat messages (vault)'),
+                      trailing: Text(chats['messages']?.toString() ?? '—'),
+                    ),
                   ],
                   TextField(
                     controller: _importController,
-                    decoration: const InputDecoration(labelText: 'JSONL snapshot'),
+                    decoration: const InputDecoration(
+                      labelText: 'JSONL snapshot',
+                    ),
                     maxLines: 3,
                   ),
-                  FilledButton(
-                    onPressed: _import,
-                    child: const Text('Import'),
-                  ),
+                  FilledButton(onPressed: _import, child: const Text('Import')),
                   const ListTile(title: Text('Sessions'), dense: true),
                   if (_sessionsTruncated)
                     TextButton(
@@ -296,11 +364,20 @@ class _SessionsScreenState extends State<SessionsScreen> {
                       ),
                     ),
                   if (_visibleSessions.isEmpty)
-                    ListTile(title: Text(_sessions.isEmpty ? 'No sessions' : 'No sessions match the filter'), dense: true)
+                    ListTile(
+                      title: Text(
+                        _sessions.isEmpty
+                            ? 'No sessions'
+                            : 'No sessions match the filter',
+                      ),
+                      dense: true,
+                    )
                   else
                     for (final s in _visibleSessions)
                       ListTile(
-                        title: Text((s['title'] as String?) ?? (s['id'] as String?) ?? ''),
+                        title: Text(
+                          (s['title'] as String?) ?? (s['id'] as String?) ?? '',
+                        ),
                         subtitle: Text(_sessionSubtitle(s)),
                         // Opening a session replays its persisted turns via
                         // chat.history on the chat screen.
@@ -318,12 +395,14 @@ class _SessionsScreenState extends State<SessionsScreen> {
                             IconButton(
                               icon: const Icon(Icons.download),
                               tooltip: 'Export session as JSONL',
-                              onPressed: () => _export((s['id'] as String?) ?? ''),
+                              onPressed: () =>
+                                  _export((s['id'] as String?) ?? ''),
                             ),
                             IconButton(
                               icon: const Icon(Icons.delete),
                               tooltip: 'Delete session',
-                              onPressed: () => _delete((s['id'] as String?) ?? ''),
+                              onPressed: () =>
+                                  _delete((s['id'] as String?) ?? ''),
                             ),
                           ],
                         ),

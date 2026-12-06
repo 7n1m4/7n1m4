@@ -16,15 +16,20 @@ both fixed, and neither changes without a version bump
 
 `FlutterAnimaRender(kind)` addresses one model kind over the frozen method
 channel `org.moeru.airi/anima/model/<kind>` (`kind` ∈ `vrm`, `spine`, `mmd`,
-`live2d`). The Dart surface is kind-generic, but **the only plugin host
-implemented today is Linux, and it registers only the VRM channel**:
-`linux/flutter_anima_render_plugin.cc` creates one `AIRI_RENDER_KIND_VRM`
-backend and registers `org.moeru.airi/anima/model/vrm`. Spine, MMD and Live2D
-have no registered platform channel on any host; calling them fails loudly at
-the method channel rather than returning a fabricated texture. macOS/Windows
-have no plugin implementation (`pubspec.yaml` declares no such platform), and
-Android/iOS are not wired either. `load(assetPath)` returns a
-`NativeRenderTexture`:
+`live2d`). The Dart surface is kind-generic. **The only plugin host
+implemented today is Linux, and it registers the VRM, Spine and MMD channels**:
+`linux/flutter_anima_render_plugin.cc` creates one backend per kind
+(`AIRI_RENDER_KIND_VRM`, `AIRI_RENDER_KIND_SPINE`, `AIRI_RENDER_KIND_MMD`) and
+registers `org.moeru.airi/anima/model/vrm`, `org.moeru.airi/anima/model/spine`
+and `org.moeru.airi/anima/model/mmd`. Live2D has no registered platform channel
+on any host (it is gated on the Cubism user-fetch; see
+`docs/design-live2d-legal-gate.md`); calling an unregistered channel fails
+loudly at the method channel rather than returning a fabricated texture.
+macOS/Windows have no plugin implementation (`pubspec.yaml` declares no such
+platform), and Android/iOS are not wired either. `pubspec.yaml` declares only
+the `linux` platform; channels are not declared per-platform there — the
+channel list lives in `linux/flutter_anima_render_plugin.cc` and is mirrored
+here. `load(assetPath)` returns a
 
 | method | arguments | returns |
 | --- | --- | --- |
@@ -64,16 +69,21 @@ The C ABI is implemented once (`cpp/render_contract.cpp`). The Linux plugin
 links the Rust staticlib `libanima_render.a` plus the C++ backend archives
 (`libairi_render_backends.a`, `libairi_spine_cpp.a`); build them with
 `packages/flutter_anima_render/linux/build_native.sh` before a desktop build.
-The live host registers only the VRM C++ backend (`cpp/vrm_backend.*`), which
-writes RGBA pixels into platform-minted `FlTexture`s; the app's VRM desktop
-integration test proves real frame output through this path. A spine-cpp
-shell (`cpp/spine_shell.*`) exists but has no registered platform channel, and
-MMD (`cpp/mmd_backend.*`) plus Live2D are not host-wired. The GPU layer
-(texture mint/release, raster) is injected by the platform, so the contract is
-designed to back other OSes. **Follow-ups:** macOS/Windows/Android/iOS hosts,
-Metal/Vulkan/EGL backends, registered Spine/MMD channels, and the gated Live2D
-renderer land in their own phases (see
-`docs/plan-flutter-native-model-rendering.md`).
+The live host registers a backend per implemented kind: VRM
+(`cpp/vrm_backend.*`, a Rust-driven CPU rasterizer writing RGBA into
+platform-minted `FlTexture`s), Spine (`cpp/spine_shell.*` over the vendored
+spine-cpp runtime, dispatched through `AIRI_RENDER_KIND_SPINE`), and MMD
+(`cpp/mmd_backend.*`, the Rust-side `anima_render::mmd_native` driver behind
+`AIRI_RENDER_KIND_MMD`). Each kind gets its own backend instance, method
+channel and model table inside the plugin; handle ids are minted per backend,
+so models are scoped per kind. The app's VRM desktop integration test proves
+real frame output through this path; the Spine and MMD channels are registered
+the same way but have no end-to-end desktop integration coverage yet. Live2D
+has no native backend and no registered channel. The GPU layer (texture
+mint/release, raster) is injected by the platform, so the contract is designed
+to back other OSes. **Follow-ups:** macOS/Windows/Android/iOS hosts,
+Metal/Vulkan/EGL backends, and the gated Live2D renderer land in their own
+phases (see `docs/plan-flutter-native-model-rendering.md`).
 
 ## Testing
 

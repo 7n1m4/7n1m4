@@ -12,6 +12,7 @@
 #include "render_contract_internal.h"
 #include "vrm_backend.h"
 #include "mmd_backend.h"
+#include "live2d_backend.h"
 
 // The VRM backend's per-model state, defined in vrm_backend.cpp.
 struct VrmModel;
@@ -85,6 +86,7 @@ extern "C" void airi_render_destroy(airi_render_backend *backend) {
     }
     airi_vrm_shutdown(backend);
     airi_mmd_shutdown(backend);
+    airi_live2d_shutdown(backend);
     delete backend;
 }
 
@@ -109,6 +111,11 @@ extern "C" int32_t airi_render_load(airi_render_backend *backend,
         int32_t mmd_status = airi_mmd_load(backend, asset_path, &mmd_handle);
         if (mmd_status == 0) *out_handle = mmd_handle;
         return mmd_status;
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        // Reserved kind: the backend is compiled in and fails loudly with
+        // "Cubism Core not present" until the user fetches the Cubism SDK.
+        return airi_live2d_load(backend, asset_path, out_handle);
     }
     if (backend->kind != AIRI_RENDER_KIND_SPINE) {
         // Every other kind still has no native backend.
@@ -189,6 +196,10 @@ extern "C" int32_t airi_render_pages(airi_render_backend *backend,
     if (backend->kind == AIRI_RENDER_KIND_VRM) {
         return airi_vrm_pages(backend, handle, out_pages, page_cap, out_count);
     }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_pages(backend, handle, out_pages, page_cap,
+                                 out_count);
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
         backend->lastError = "airi_render_pages: unknown handle";
@@ -223,6 +234,11 @@ extern "C" void airi_render_frame_counts(airi_render_backend *backend,
         airi_mmd_frame_counts(backend, handle, out_vertices, out_indices, out_draws);
         return;
     }
+    if (backend && backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        airi_live2d_frame_counts(backend, handle, out_vertices, out_indices,
+                                 out_draws);
+        return;
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
         if (out_vertices) *out_vertices = 0;
@@ -253,6 +269,11 @@ extern "C" int32_t airi_render_render(airi_render_backend *backend,
         return airi_mmd_render(backend, handle, delta_seconds, out_vertices,
                                vertex_cap, out_indices, index_cap, out_draws,
                                draw_cap);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_render(backend, handle, delta_seconds, out_vertices,
+                                  vertex_cap, out_indices, index_cap, out_draws,
+                                  draw_cap);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
@@ -303,6 +324,9 @@ extern "C" int32_t airi_render_set_lip_sync(airi_render_backend *backend,
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_set_lip_sync(backend, handle, weight);
     }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_set_lip_sync(backend, handle, weight);
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
         backend->lastError = "airi_render_set_lip_sync: unknown handle";
@@ -324,6 +348,9 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_set_emotion(backend, handle, tag, kind, intensity);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_set_emotion(backend, handle, tag, kind, intensity);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
@@ -347,6 +374,9 @@ extern "C" int32_t airi_render_set_ambient_phase(airi_render_backend *backend,
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_set_ambient_phase(backend, handle, phase);
     }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_set_ambient_phase(backend, handle, phase);
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
         backend->lastError = "airi_render_set_ambient_phase: unknown handle";
@@ -364,6 +394,9 @@ extern "C" int32_t airi_render_dispose(airi_render_backend *backend,
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_dispose(backend, handle);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_dispose(backend, handle);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) return 0; // idempotent
@@ -386,6 +419,9 @@ extern "C" int32_t airi_render_get_lip_sync(airi_render_backend *backend, airi_r
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_get_lip_sync(backend, handle, out_weight);
     }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_get_lip_sync(backend, handle, out_weight);
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) { backend->lastError = "airi_render_get_lip_sync: unknown handle"; return 2; }
     if (out_weight) *out_weight = it->second.lipSync;
@@ -402,6 +438,10 @@ extern "C" int32_t airi_render_get_emotion(airi_render_backend *backend, airi_re
         return airi_mmd_get_emotion(backend, handle, out_tag, out_kind,
                                     out_intensity);
     }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_get_emotion(backend, handle, out_tag, out_kind,
+                                       out_intensity);
+    }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) { backend->lastError = "airi_render_get_emotion: unknown handle"; return 2; }
     if (out_tag) *out_tag = it->second.emotionTag.c_str();
@@ -417,6 +457,9 @@ extern "C" int32_t airi_render_get_ambient_phase(airi_render_backend *backend, a
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_get_ambient_phase(backend, handle, out_phase);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_get_ambient_phase(backend, handle, out_phase);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) { backend->lastError = "airi_render_get_ambient_phase: unknown handle"; return 2; }

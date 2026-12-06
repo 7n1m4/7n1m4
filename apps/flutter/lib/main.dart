@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
@@ -9,6 +10,7 @@ import 'app.dart';
 import 'daemon_client/daemon_client.dart';
 import 'features/chat/chat_terminal_frame.dart';
 import 'navigation/navigation_shell.dart';
+import 'speech/pcm_player.dart';
 import 'speech/speech.dart';
 import 'ui/lip_sync_controller.dart';
 import 'ui/lipsync_renderer.dart';
@@ -27,7 +29,14 @@ void main() {
     // answers, starter defaults apply to every terminal turn; the holder is
     // re-read on every turn.
     final reloadState = UstOptionsReloadState();
-    _speakCompletedTurns(client, controller, () => ustOptions);
+    // Real audio OUTPUT for the synthesized turn, alongside the existing
+    // lip-sync frame path (controller.speak still drives the renderer).
+    _speakCompletedTurns(
+      client,
+      controller,
+      () => ustOptions,
+      player: PcmPlayer(),
+    );
     reloadUstOptionsOnSettingsChanged(
       client,
       (options) => ustOptions = options,
@@ -69,8 +78,14 @@ LipSyncController? _localLipSync() {
 void _speakCompletedTurns(
   DaemonClient client,
   LipSyncController controller,
-  UstOptions Function() optionsForTurn,
-) => speakCompletedTurns(client, controller, optionsForTurn: optionsForTurn);
+  UstOptions Function() optionsForTurn, {
+  PcmPlayer? player,
+}) => speakCompletedTurns(
+  client,
+  controller,
+  optionsForTurn: optionsForTurn,
+  player: player,
+);
 
 /// Shared coordination between the startup load and `settings.changed`
 /// reloads. Both paths must be given the *same* instance (as `main` does) so a
@@ -203,13 +218,36 @@ void speakCompletedTurns(
   LipSyncController controller, {
   SpeechIntentQueue? queue,
   UstOptions Function()? optionsForTurn,
+  PcmPlayer? player,
 }) {
   // One client-local queue per bridge: it serializes synthesis and aborts the
   // in-flight source on replace/interrupt. No daemon state is duplicated here.
   final speechQueue =
       queue ??
       SpeechIntentQueue(
-        sink: controller.speak,
+        sink: (text, {AbortHandle? abort}) async {
+          // The lip-sync path stays intact (controller.speak drives the
+          // renderer). With a player wired, synthesize once, feed the same PCM
+          // to the tap for frames, and play it for real audio output.
+          if (player == null) return controller.speak(text, abort: abort);
+          final source = await controller.engine.synthesizeToSource(text);
+          final samples = <double>[];
+          await for (final sample in source.open()) {
+            if (abort?.isAborted ?? false) break;
+            samples.add(sample);
+          }
+          if (samples.isEmpty) return;
+          final memory = MemoryPcmSource(
+            sampleRate: source.sampleRate,
+            channels: source.channels,
+            samples: samples,
+          );
+          await controller.feed(memory, abort: abort);
+          await player.play(
+            _pcm16Bytes(samples),
+            sampleRate: source.sampleRate,
+          );
+        },
         onError: (error, intent) =>
             debugPrint('speech failed for ${intent.intentId}: $error'),
       );
@@ -252,4 +290,16 @@ void speakCompletedTurns(
       );
     }
   });
+}
+
+/// Pack interleaved `double` samples in `[-1, 1]` into signed 16-bit
+/// little-endian PCM for [PcmPlayer].
+Uint8List _pcm16Bytes(List<double> samples) {
+  final out = Uint8List(samples.length * 2);
+  final view = ByteData.sublistView(out);
+  for (var i = 0; i < samples.length; i++) {
+    final clamped = samples[i].clamp(-1.0, 1.0);
+    view.setInt16(i * 2, (clamped * 32767.0).round(), Endian.little);
+  }
+  return out;
 }

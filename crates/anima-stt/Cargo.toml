@@ -24,9 +24,11 @@ futures-util = { workspace = true }
 bytes = { workspace = true }
 dirs = { workspace = true }
 reqwest = { workspace = true }
-cpal = "0.18"
+cpal = { workspace = true }
 ort = "2.0.0-rc.15"
-tokio-tungstenite = { version = "0.30", default-features = false, features = [
+# Keep tokio-tungstenite on the workspace tungstenite 0.24 line: a single
+# tungstenite major in the lock file instead of 0.24 (anima-discord) + 0.30.
+tokio-tungstenite = { version = "0.24", default-features = false, features = [
   "rustls-tls-webpki-roots",
   "connect"
 ] }

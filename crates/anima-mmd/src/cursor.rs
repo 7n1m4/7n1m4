@@ -199,7 +199,10 @@ mod tests {
     fn cp932_japanese_name_decodes_before_matching() {
         assert_eq!(decode_string(&[0x82, 0xa0], PmxEncoding::Utf8), "あ");
         assert_eq!(
-            decode_string(&[0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab], PmxEncoding::Utf8),
+            decode_string(
+                &[0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab],
+                PmxEncoding::Utf8
+            ),
             "まばたき"
         );
     }

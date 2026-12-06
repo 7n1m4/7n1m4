@@ -124,7 +124,11 @@ fn build_full_fixture() -> Vec<u8> {
 
     let mut morphs = Vec::new();
     // CP932 bytes for `まばたき`.
-    w_fixed_bytes(&mut morphs, &[0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab], 15);
+    w_fixed_bytes(
+        &mut morphs,
+        &[0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab],
+        15,
+    );
     w_u32(&mut morphs, 5);
     w_f32(&mut morphs, 0.8);
 
@@ -196,14 +200,20 @@ fn parses_synthetic_motion_all_sections() {
     // Interpolation pattern written by the fixture: 0x00..0x3f.
     assert_eq!(motion.bones[0].interpolation[0], 0x00);
     assert_eq!(motion.bones[0].interpolation[63], 0x3f);
-    assert_eq!(motion.bones[0].name_raw[..6], [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e]);
+    assert_eq!(
+        motion.bones[0].name_raw[..6],
+        [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e]
+    );
 
     assert_eq!(motion.morphs.len(), 1);
     let m = &motion.morphs[0];
     assert_eq!(m.frame, 5);
     assert_f32(m.weight, 0.8);
     assert_eq!(m.name, "まばたき");
-    assert_eq!(m.name_raw[..8], [0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab]);
+    assert_eq!(
+        m.name_raw[..8],
+        [0x82, 0xdc, 0x82, 0xce, 0x82, 0xbd, 0x82, 0xab]
+    );
 
     assert_eq!(motion.camera_count, 1);
     assert_eq!(motion.light_count, 1);

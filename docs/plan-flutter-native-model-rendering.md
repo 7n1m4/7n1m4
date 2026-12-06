@@ -1,6 +1,6 @@
 # Native character rendering in Flutter (`airi-hxz1`) — implementation plan
 
-Status: accepted plan artifact, 2026-11-25; refreshed 2026-11-26 (`airi-sl85`). Scope: dependency-ordered path from the current Flutter model-stage seam to native VRM, Spine and MMD rendering; Live2D stays behind its licensing gate. The Dart method-channel contract is frozen for this plan. Current runtime coverage is **Linux/VRM only**: the plugin declares only `linux`, the host registers only the VRM channel, and Spine/MMD backends exist in C++ without a registered platform channel.
+Status: accepted plan artifact, 2026-11-25; refreshed 2026-11-26 (`airi-sl85`), 2026-12-04 (Linux host now registers VRM, Spine and MMD channels). Scope: dependency-ordered path from the current Flutter model-stage seam to native VRM, Spine and MMD rendering; Live2D stays behind its licensing gate. The Dart method-channel contract is frozen for this plan. Current runtime coverage is **Linux/VRM+Spine+MMD**: the plugin declares only `linux`, and the host registers `org.moeru.airi/anima/model/vrm`, `…/spine` and `…/mmd` (one backend instance and one model table per kind; handle ids are minted per backend). Spine/MMD channels are wired but have no end-to-end desktop integration coverage yet; Live2D remains unregistered by design.
 
 ## What is already fixed, and why the plan is shaped this way
 

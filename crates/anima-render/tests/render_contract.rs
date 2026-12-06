@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::contract::{airi_render_handle, kind, RenderBackend, TextureRegistry};
 
-
 const ATLAS: &str =
     "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\nmouth\nbounds:0,0,16,16\n";
 
@@ -92,8 +91,14 @@ fn contract_loads_renders_and_disposes_releasing_texture() {
     backend.set_lip_sync(handle, 0.5).expect("lip sync");
     let spoken = backend.render(handle, 0.0).expect("spoken frame");
     let alphas: Vec<f32> = spoken.geometry.draws.iter().map(|d| d.alpha).collect();
-    assert!(alphas.iter().any(|a| (*a - 0.5).abs() < 1e-5), "no mouth draw was modulated by lip sync: {alphas:?}");
-    assert!(alphas.iter().any(|a| (*a - 1.0).abs() < 1e-5), "the body draw must stay opaque: {alphas:?}");
+    assert!(
+        alphas.iter().any(|a| (*a - 0.5).abs() < 1e-5),
+        "no mouth draw was modulated by lip sync: {alphas:?}"
+    );
+    assert!(
+        alphas.iter().any(|a| (*a - 1.0).abs() < 1e-5),
+        "the body draw must stay opaque: {alphas:?}"
+    );
     backend
         .set_emotion(handle, "happy", "emotion", 0.8)
         .expect("emotion");
@@ -116,10 +121,10 @@ fn contract_loads_renders_and_disposes_releasing_texture() {
 
 #[test]
 fn contract_rejects_a_backend_kind_without_a_native_renderer_loudly() {
-    // Live2D still has no native backend behind the contract; VRM, Spine and
-    // MMD do, and are covered by vrm_native_test / spine_native_test /
-    // mmd_native_test / the test above. An MMD backend reached with a missing
-    // file fails loudly through its own driver instead.
+    // Live2D is reserved: its compiled backend fails loudly with "Cubism Core
+    // not present" instead of an empty frame. VRM, Spine and MMD have native
+    // backends and are covered by vrm_native_test / spine_native_test /
+    // mmd_native_test / the test above.
     for unsupported in [kind::LIVE2D] {
         let probe = Box::into_raw(Box::new(RegistryState {
             next: AtomicU32::new(1),
@@ -128,7 +133,7 @@ fn contract_rejects_a_backend_kind_without_a_native_renderer_loudly() {
         let registry = TextureRegistry::new(register, release, probe);
         let mut backend = RenderBackend::create(unsupported, registry);
         let err = backend.load("/nonexistent").unwrap_err().to_string();
-        assert!(err.contains("no native backend"), "unexpected: {err}");
+        assert!(err.contains("Cubism Core not present"), "unexpected: {err}");
         drop(backend);
         unsafe { drop(Box::from_raw(probe as *mut RegistryState)) };
     }

@@ -73,6 +73,23 @@ impl ToolSpec {
     }
 }
 
+/// One tool invocation the model asked for.
+///
+/// Providers report these on a chunk whose `finish_reason` is `"tool_calls"`.
+/// `arguments` is the raw JSON object text the model produced; it may be empty
+/// or arrive split across chunks, so callers concatenate before use.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ToolCall {
+    /// Provider-assigned correlation id; the tool result must echo it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Tool name to invoke.
+    pub name: String,
+    /// Tool arguments as a JSON object string (may be empty).
+    #[serde(default)]
+    pub arguments: String,
+}
+
 /// Chat request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRequest {
@@ -125,6 +142,10 @@ pub struct ChatChunk {
     /// Incremental reasoning delta, for providers with a separate reasoning channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
+    /// Tool calls the model requested in this chunk. Non-empty only on the
+    /// `"tool_calls"` finish path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
 }
 
 impl ChatChunk {
@@ -134,6 +155,7 @@ impl ChatChunk {
             delta: text.into(),
             finish_reason: None,
             reasoning: None,
+            tool_calls: Vec::new(),
         }
     }
 
@@ -143,6 +165,7 @@ impl ChatChunk {
             delta: String::new(),
             finish_reason: None,
             reasoning: Some(text.into()),
+            tool_calls: Vec::new(),
         }
     }
 
@@ -152,6 +175,17 @@ impl ChatChunk {
             delta: String::new(),
             finish_reason: Some(reason.into()),
             reasoning: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// Terminal chunk that asks the caller to run `tool_calls`.
+    pub fn tool_calls(calls: Vec<ToolCall>) -> Self {
+        Self {
+            delta: String::new(),
+            finish_reason: Some("tool_calls".to_string()),
+            reasoning: None,
+            tool_calls: calls,
         }
     }
 }

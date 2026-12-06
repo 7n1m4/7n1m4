@@ -131,9 +131,7 @@ impl MorphSlot {
             MorphSlot::VowelO => &["お", "o", "O"],
             MorphSlot::Blink => &["まばたき", "blink", "Blink"],
             MorphSlot::BlinkLeft => &["ウィンク", "ウインク", "wink", "Wink"],
-            MorphSlot::BlinkRight => {
-                &["ウィンク右", "ウインク右", "ウィンク2", "wink_r", "Wink_R"]
-            }
+            MorphSlot::BlinkRight => &["ウィンク右", "ウインク右", "ウィンク2", "wink_r", "Wink_R"],
             MorphSlot::Smile => &["笑い", "にこり", "わらい", "smile", "Smile"],
             MorphSlot::Anger => &["怒り", "いかり", "anger", "Anger"],
             MorphSlot::Sad => &["悲しい", "悲しむ", "sad", "Sad"],
@@ -218,9 +216,7 @@ fn emotion_preset(tag: &str) -> Option<EmotionPreset> {
         "curious" => EmotionPreset {
             influences: &[(Surprise, 0.35), (Smile, 0.25)],
         },
-        "neutral" => EmotionPreset {
-            influences: &[],
-        },
+        "neutral" => EmotionPreset { influences: &[] },
         _ => return None,
     };
     Some(preset)
@@ -561,7 +557,12 @@ impl Model {
         let dt = delta_seconds.max(0.0);
         self.time_seconds += dt;
         if let Some(motion) = &self.motion {
-            self.pose = Pose::sample(motion, self.time_seconds, &self.bone_by_name, &self.morph_by_name);
+            self.pose = Pose::sample(
+                motion,
+                self.time_seconds,
+                &self.bone_by_name,
+                &self.morph_by_name,
+            );
         }
         self.advance_emotion(dt);
         self.reassert_lip_sync();
@@ -815,9 +816,7 @@ impl Model {
             };
             let index_offset = indices.len() as u32;
             for chunk in index_bytes.chunks_exact(4) {
-                indices.push(u32::from_le_bytes([
-                    chunk[0], chunk[1], chunk[2], chunk[3],
-                ]));
+                indices.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
             if indices.len() as u32 > index_offset {
                 draws.push(DrawCommand {
@@ -990,9 +989,7 @@ impl MmdNativeRenderer {
         }
         let mixer = MorphMixer::resolve(&document);
         if mixer.resolved_vowels().is_empty() {
-            return Err(MmdNativeError::NoVowelMorphs(
-                document.name.clone(),
-            ));
+            return Err(MmdNativeError::NoVowelMorphs(document.name.clone()));
         }
 
         // Decode each material's base colour once and let the platform mint a
@@ -1017,7 +1014,14 @@ impl MmdNativeRenderer {
                             "{asset_path} material {index} base colour is not decodable"
                         ))
                     })?;
-                    let texture_id = self.backend.register_texture(image.width, image.height).map_err(|err| MmdNativeError::UnsupportedDocument(format!("{asset_path}: platform refused a texture: {err}")))?;
+                    let texture_id = self
+                        .backend
+                        .register_texture(image.width, image.height)
+                        .map_err(|err| {
+                            MmdNativeError::UnsupportedDocument(format!(
+                                "{asset_path}: platform refused a texture: {err}"
+                            ))
+                        })?;
                     rollback.track(texture_id);
                     page_by_source.insert(source, pages.len() as u32);
                     pages.push(image);
@@ -1029,7 +1033,14 @@ impl MmdNativeRenderer {
 
         // The output surface is the model's own texture, minted by the
         // platform, never an id this driver invents.
-        let output_texture_id = self.backend.register_texture(OUTPUT_SIZE, OUTPUT_SIZE).map_err(|err| MmdNativeError::UnsupportedDocument(format!("{asset_path}: platform refused the output surface: {err}")))?;
+        let output_texture_id = self
+            .backend
+            .register_texture(OUTPUT_SIZE, OUTPUT_SIZE)
+            .map_err(|err| {
+                MmdNativeError::UnsupportedDocument(format!(
+                    "{asset_path}: platform refused the output surface: {err}"
+                ))
+            })?;
         rollback.track(output_texture_id);
 
         let bone_by_name = document
@@ -1044,11 +1055,7 @@ impl MmdNativeRenderer {
             .enumerate()
             .map(|(index, morph)| (morph.name.clone(), index))
             .collect();
-        let uv0 = document
-            .vertices
-            .iter()
-            .map(|vertex| vertex.uv)
-            .collect();
+        let uv0 = document.vertices.iter().map(|vertex| vertex.uv).collect();
 
         let mut model = Model {
             rest,

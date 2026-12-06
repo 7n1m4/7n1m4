@@ -314,7 +314,7 @@ pub(crate) fn spawn_ws_pump(
             match cmd {
                 StreamCommand::Pcm(samples) => {
                     if sink
-                        .send(Message::Binary(s16le_bytes(&samples)))
+                        .send(Message::Binary(s16le_bytes(&samples).to_vec()))
                         .await
                         .is_err()
                     {
