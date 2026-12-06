@@ -30,7 +30,7 @@
 | [`apps/server`](../apps/server) | 4 | 29 | Server Character & Provider API Endpoints / Services |
 | [`packages/pipelines-audio`](../packages/pipelines-audio) | 4 | 30 | Audio Speech Pipeline, Lead Coordinator, Pause Aligner, TTS Chunker |
 | [`packages/stage-shared`](../packages/stage-shared) | 9 | 78 | Audio Format Detection, Text Normalization, Caption Sentiment Scoring, Directional Light Orbit, Local Storage Manual Reset, Peers & Transport Registry |
-| [`packages/cap-vite`](../packages/cap-vite) | 4 | 22 | Capacitor Vite Plugin, CLI Integration & Native Wrappers |
+
 | [`packages/plugin-sdk`](../packages/plugin-sdk) | 1 | 22 | Plugin SDK Host Core Lifecycle |
 | [`packages/server-runtime`](../packages/server-runtime) | 5 | 21 | Server Route Middleware, Config, Env, Server Bootstrap |
 | [`packages/server-sdk`](../packages/server-sdk) | 2 | 7 | Server SDK Client & Node Process Utilities |
@@ -184,7 +184,7 @@
 | **OpenAI-Compatible Validator** | [`packages/stage-ui/src/libs/providers/validators/openai-compatible.test.ts`](../packages/stage-ui/src/libs/providers/validators/openai-compatible.test.ts) | 5 | Node / Pure TS | Blocking in CI | Endpoint URL and authentication schema validation. | Pure schema validation. |
 | **Audio Format Converters** | [`packages/stage-ui/src/stores/providers/converters.test.ts`](../packages/stage-ui/src/stores/providers/converters.test.ts) | 4 | Node / Pure TS | Blocking in CI | PCM, WAV, MP3, and Base64 format converters. | Audio buffer transformation unit tests. |
 | **Provider Registry Wiring** | [`packages/stage-ui/src/stores/providers/registry/index.test.ts`](../packages/stage-ui/src/stores/providers/registry/index.test.ts) | 3 | Node / Pure TS | Blocking in CI | Backend registry registration, capability lookup, and factory resolution. | Registry lookup tests. |
-| **Provider Catalog** | [`packages/stage-ui/src/stores/provider-catalog.test.ts`](../packages/stage-ui/src/stores/provider-catalog.test.ts) | 2 | Node / Pure TS | Blocking in CI | Catalog enumeration and model capability filtering. | In-memory catalog inspection. |
+
 | **Portable Provider Runtime Matrix** | [`packages/stage-ui/src/libs/providers/runtime-matrix.test.ts`](../packages/stage-ui/src/libs/providers/runtime-matrix.test.ts) | 162 | Node / Pure TS | Blocking in CI | Universal runtime matrix verifying all 39 provider directories and 40 definitions meet metadata, schema, and localization contracts. | Metadata contract compliance; does not execute live network calls. |
 | **Tool Schema Sanitizer** | [`packages/stage-ui/src/libs/providers/tool-schema.test.ts`](../packages/stage-ui/src/libs/providers/tool-schema.test.ts) | 10 | Node / Pure TS | Blocking in CI | Collapses nullable `anyOf` unions into `['string', 'null']` for Azure and Grok, cleans unsupported schema attributes recursively. | Pure JSON schema transformation. |
 | **Azure OpenAI Provider** | [`packages/stage-ui/src/libs/providers/providers/azure-openai/index.test.ts`](../packages/stage-ui/src/libs/providers/providers/azure-openai/index.test.ts) | 3 | Node / Pure TS | Blocking in CI | Custom completions endpoint URL mapping, `api-version` injection, and tool schema sanitization. | Tests mapping logic with mocked fetch. |
@@ -304,14 +304,14 @@
 | Invariant / Subsystem | Test Path | Tests | Runner / Env | CI Inclusion | What Assertions Directly Establish | Coverage Boundary & Known Limits |
 |---|---|:---:|:---:|:---:|---|---|
 | **Plugin Host Core** | [`packages/plugin-sdk/src/plugin-host/core.test.ts`](../packages/plugin-sdk/src/plugin-host/core.test.ts) | 22 | Node / Pure TS | Blocking in CI | Plugin host lifecycle, hook registration, sandboxing, and inter-plugin events. | Verifies event dispatch; mocks external plugin packages. |
-| **Capacitor Native Config** | [`packages/cap-vite/src/native.test.ts`](../packages/cap-vite/src/native.test.ts) | 11 | Node / Pure TS | Blocking in CI | Capacitor native bridge configuration generation. | Configuration builder unit tests. |
-| **Server Character Routes** | [`apps/server/src/routes/__test__/characters.test.ts`](../apps/server/src/routes/__test__/characters.test.ts) | 9 | Node / Fastify Mocks | Blocking in CI | REST API endpoints for character card listing, retrieval, and updates. | Fastify route injections with mock service layer. |
+
+
 | **Server Route Middleware** | [`packages/server-runtime/src/middlewares/route.test.ts`](../packages/server-runtime/src/middlewares/route.test.ts) | 9 | Node / Pure TS | Blocking in CI | Server routing middleware, path normalization, and error handling. | Middleware execution tests. |
-| **Server Provider Routes** | [`apps/server/src/routes/__test__/providers.test.ts`](../apps/server/src/routes/__test__/providers.test.ts) | 8 | Node / Fastify Mocks | Blocking in CI | REST API endpoints for provider status and configuration. | Fastify route injections with mock service layer. |
-| **Capacitor CLI Integration** | [`packages/cap-vite/src/cli.test.ts`](../packages/cap-vite/src/cli.test.ts) | 6 | Node / Pure TS | Blocking in CI | Capacitor CLI commands and build target arguments. | CLI argument parsing unit tests. |
-| **Server Provider Service** | [`apps/server/src/services/__test__/providers.test.ts`](../apps/server/src/services/__test__/providers.test.ts) | 6 | Node / DB Mocks | Blocking in CI | Provider management service and connection checking. | Mocks provider backend calls. |
-| **Cap-Vite Plugin Core** | [`packages/cap-vite/src/index.test.ts`](../packages/cap-vite/src/index.test.ts) | 4 | Node / Pure TS | Blocking in CI | Cap-vite plugin initialization and configuration hooks. | Vite plugin hooks unit tests. |
-| **Vite Config Wrapper** | [`packages/cap-vite/src/vite-wrapper-config.test.ts`](../packages/cap-vite/src/vite-wrapper-config.test.ts) | 1 | Node / Pure TS | Blocking in CI | Vite config wrapper resolution for Capacitor mobile packaging. | Config builder test. |
+
+
+
+
+
 
 #### Internationalization & Localization Architecture
 | Invariant / Subsystem | Test Path | Tests | Runner / Env | CI Inclusion | What Assertions Directly Establish | Coverage Boundary & Known Limits |
@@ -346,7 +346,7 @@
 | **server** | [`packages/server-runtime/src/server.test.ts`](../packages/server-runtime/src/server.test.ts) | 1 | Node | Blocking in CI | getLocalIPs returns array | Focused suite; does not cover neighboring modules. |
 | **client** | [`packages/server-sdk/src/client.test.ts`](../packages/server-sdk/src/client.test.ts) | 6 | Node | Blocking in CI | constructs and connects; handles message dispatch; send and close …(+3) | Focused suite; does not cover neighboring modules. |
 | **process** | [`packages/server-sdk/src/utils/node/process.test.ts`](../packages/server-sdk/src/utils/node/process.test.ts) | 1 | Node | Blocking in CI | runs | Focused suite; does not cover neighboring modules. |
-| **index** | [`packages/server-shared/src/index.test.ts`](../packages/server-shared/src/index.test.ts) | 1 | Node | Blocking in CI | loads the entrypoint module | Focused suite; does not cover neighboring modules. |
+
 | **chem** | [`packages/speech-transformer-chem/src/chem.test.ts`](../packages/speech-transformer-chem/src/chem.test.ts) | 2 | Node | Blocking in CI | rebuilds species from the TeX of mhchemParser; keeps states, hydrates, gas, precipitates, and arrow conditions | Focused suite; does not cover neighboring modules. |
 | **en** | [`packages/speech-transformer-chem/src/locales/en.test.ts`](../packages/speech-transformer-chem/src/locales/en.test.ts) | 10 | Node | Blocking in CI | ends an ion of an equation with the word ion, so its plus is not the plus between species | Focused suite; does not cover neighboring modules. |
 | **ja** | [`packages/speech-transformer-chem/src/locales/ja.test.ts`](../packages/speech-transformer-chem/src/locales/ja.test.ts) | 9 | Node | Blocking in CI | reads school compounds of an equation by their names; reads a hydrate alone by its symbols, because its name was heard wrongly; reads one reactant that yields several products as a decomposition …(+1) | Focused suite; does not cover neighboring modules. |
@@ -377,7 +377,7 @@
 | **snapshots** | [`packages/stage-ui-three/src/trace/snapshots.test.ts`](../packages/stage-ui-three/src/trace/snapshots.test.ts) | 3 | Node | Blocking in CI | reads renderer info without requiring performance.memory; returns zeroed scene summary when vrm is unavailable; summarizes mesh, material, texture, and action counts from a vrm scene | Focused suite; does not cover neighboring modules. |
 | **model-lighting.browser** | [`packages/stage-ui/src/components/scenarios/settings/model-settings/model-lighting.browser.test.ts`](../packages/stage-ui/src/components/scenarios/settings/model-settings/model-lighting.browser.test.ts) | 3 | Node | Blocking in CI | persists and updates VRM directional and ambient light settings; persists and updates MMD directional and ambient light settings with aliases; calculates proper directional light orbit coordinates around avatar | Focused suite; does not cover neighboring modules. |
 | **vrm-fps.browser** | [`packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-fps.browser.test.ts`](../packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-fps.browser.test.ts) | 1 | Node | Blocking in CI | persists VRM frame limits without changing the model view | Focused suite; does not cover neighboring modules. |
-| **api** | [`packages/stage-ui/src/composables/api.test.ts`](../packages/stage-ui/src/composables/api.test.ts) | 2 | Node | Blocking in CI | is defined; invokes fetch with credentials included | Focused suite; does not cover neighboring modules. |
+
 | **normalize-plan-actions** | [`packages/stage-ui/src/composables/arcade/normalize-plan-actions.test.ts`](../packages/stage-ui/src/composables/arcade/normalize-plan-actions.test.ts) | 8 | Node | Blocking in CI | returns empty array for non-array input; passes through non-object and unknown actions unchanged; normalizes click with alternative coordinate keys and clamps …(+5) | Focused suite; does not cover neighboring modules. |
 | **index** | [`packages/stage-ui/src/composables/arcade/profiles/index.test.ts`](../packages/stage-ui/src/composables/arcade/profiles/index.test.ts) | 12 | Node | Blocking in CI | matches simcity titles; does not match unrelated titles; exposes metadata …(+9) | Focused suite; does not cover neighboring modules. |
 | **diff-utils** | [`packages/stage-ui/src/composables/arcade/utils/diff-utils.test.ts`](../packages/stage-ui/src/composables/arcade/utils/diff-utils.test.ts) | 34 | Node | Blocking in CI | returns empty for null/empty points; single point cluster; groups nearby points …(+31) | Focused suite; does not cover neighboring modules. |
@@ -392,7 +392,7 @@
 | **use-inference-status** | [`packages/stage-ui/src/composables/use-inference-status.test.ts`](../packages/stage-ui/src/composables/use-inference-status.test.ts) | 7 | Node | Blocking in CI | creates status with defaults when missing; updates existing status in place; removes status …(+4) | Focused suite; does not cover neighboring modules. |
 | **use-model-preload** | [`packages/stage-ui/src/composables/use-model-preload.test.ts`](../packages/stage-ui/src/composables/use-model-preload.test.ts) | 21 | Node | Blocking in CI | exposes idle defaults; returns the composable api; ignores an empty task list …(+18) | Focused suite; does not cover neighboring modules. |
 | **use-number-string** | [`packages/stage-ui/src/composables/use-number-string.test.ts`](../packages/stage-ui/src/composables/use-number-string.test.ts) | 5 | Node | Blocking in CI | returns empty string when numberRef is null; returns number string when numberRef has value; sets numberRef to null when value is empty string …(+2) | Focused suite; does not cover neighboring modules. |
-| **auth** | [`packages/stage-ui/src/libs/auth.test.ts`](../packages/stage-ui/src/libs/auth.test.ts) | 13 | Node | Blocking in CI | exports constants; isRemoteSyncEnabled false when no localStorage; isRemoteSyncEnabled reads localStorage …(+10) | Focused suite; does not cover neighboring modules. |
+
 | **classifier** | [`packages/stage-ui/src/libs/cadence/classifier.test.ts`](../packages/stage-ui/src/libs/cadence/classifier.test.ts) | 13 | Node | Blocking in CI | returns single bubble for text without newlines without calling System 1; keeps lines joined when score is below splitThreshold; respects maxBubbles ceiling …(+9) | Focused suite; does not cover neighboring modules. |
 | **mapping** | [`packages/stage-ui/src/libs/cadence/mapping.test.ts`](../packages/stage-ui/src/libs/cadence/mapping.test.ts) | 7 | Node | Blocking in CI | assigns ordered segments to the grocery bubbles; resolves repeated identical lines by occurrence via cursor; attaches specials by point, gap points to the next bubble …(+4) | Focused suite; does not cover neighboring modules. |
 | **character-media-resolver** | [`packages/stage-ui/src/libs/character-media-resolver.test.ts`](../packages/stage-ui/src/libs/character-media-resolver.test.ts) | 4 | Node | Blocking in CI | getContrastingComplementaryColor returns hex; getLatestSelfie returns null on no store; extractModelIcon missing model …(+1) | Focused suite; does not cover neighboring modules. |
@@ -457,7 +457,7 @@
 | **agentic-intentions** | [`packages/stage-ui/src/stores/agentic-intentions.test.ts`](../packages/stage-ui/src/stores/agentic-intentions.test.ts) | 28 | Node | Blocking in CI | ranks a lifetime archive above an event-log entry for identical recency | Focused suite; does not cover neighboring modules. |
 | **agentic.gate** | [`packages/stage-ui/src/stores/agentic.gate.test.ts`](../packages/stage-ui/src/stores/agentic.gate.test.ts) | 17 | Node | Blocking in CI | refuses every trigger when the mode is disabled | Focused suite; does not cover neighboring modules. |
 | **audio** | [`packages/stage-ui/src/stores/audio.test.ts`](../packages/stage-ui/src/stores/audio.test.ts) | 34 | Node | Blocking in CI | calculateVolume linear | Focused suite; does not cover neighboring modules. |
-| **auth** | [`packages/stage-ui/src/stores/auth.test.ts`](../packages/stage-ui/src/stores/auth.test.ts) | 9 | Node | Blocking in CI | initial state | Focused suite; does not cover neighboring modules. |
+
 | **backup** | [`packages/stage-ui/src/stores/backup.test.ts`](../packages/stage-ui/src/stores/backup.test.ts) | 12 | Node | Blocking in CI | initializes defaults | Focused suite; does not cover neighboring modules. |
 | **cadence-delivery** | [`packages/stage-ui/src/stores/cadence-delivery.test.ts`](../packages/stage-ui/src/stores/cadence-delivery.test.ts) | 6 | Node | Blocking in CI | staggers voiced bubbles behind arrival plus beat | Focused suite; does not cover neighboring modules. |
 | **notebook** | [`packages/stage-ui/src/stores/character/notebook.test.ts`](../packages/stage-ui/src/stores/character/notebook.test.ts) | 12 | Node | Blocking in CI | adds entries of each kind | Focused suite; does not cover neighboring modules. |
@@ -684,7 +684,7 @@ This appendix records the empirical evolution of the test suite from initial dia
 | Subsystem | Failing File | Root Cause | Resolution Applied |
 |---|---|---|---|
 | **Build Virtuals** | `packages/stage-ui/src/stores/memory-text-journal.test.ts` | Vitest could not resolve `~build/time` and `~build/git` imported via `use-build-info.ts`. | Added virtual module aliases/mocks in `packages/stage-ui/vitest.config.ts`. |
-| **Missing Export** | `packages/stage-ui/src/stores/provider-catalog.test.ts` | Failed to resolve `@lemonneko/crop-empty-pixels` via `stage-ui-live2d/src/utils/live2d-preview.ts`. | Aliased missing export in `packages/stage-ui/vitest.config.ts`. |
+
 | **Transitive Preview** | `packages/stage-ui/src/stores/modules/speech.test.ts` | Transitive `@lemonneko/crop-empty-pixels` resolution failure. | Resolved via vitest config alias. |
 | **External Fixtures** | `packages/live2d-runtime/test/headless-scenario-runner.test.ts` | Expected downloaded Steam models in `SCRATCH_TMP_DIR`. | Wrapped in `it.skipIf(!hasScratchModels)` for clean CI execution. |
 | **External Fixtures** | `packages/live2d-runtime/test/integration-extracted-models.test.ts` | Expected downloaded Steam models in `SCRATCH_TMP_DIR`. | Wrapped in `it.skipIf(!hasScratchModels)`. |
