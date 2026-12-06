@@ -219,6 +219,7 @@ mod tests {
             gen_ui: false,
             persona: None,
             attachments: Vec::new(),
+            tools_enabled: None,
         };
         let ack = call(
             fixture,
@@ -542,6 +543,7 @@ mod tests {
             gen_ui: false,
             persona: None,
             attachments: Vec::new(),
+            tools_enabled: None,
         };
         let ack = call(
             &fixture,
@@ -721,6 +723,7 @@ mod tests {
                 gen_ui: false,
                 persona: None,
                 attachments: Vec::new(),
+                tools_enabled: None,
             };
             let err = dispatch(
                 &fixture,

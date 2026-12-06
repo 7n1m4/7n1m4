@@ -328,6 +328,14 @@ export type ChatSendRequest = {
 	 *  request stays byte-identical on the wire.
 	 */
 	attachments?: AttachmentDescriptor[],
+	/**
+	 *  Opt this turn into the daemon's bounded tool-call loop.
+	 *
+	 *  Defaults to `false` (absent or explicit `false`) so legacy clients keep
+	 *  plain text-only turns; only a request that sets `true` advertises the
+	 *  daemon's enabled MCP tools and runs tool calls.
+	 */
+	toolsEnabled?: boolean | null,
 };
 
 /**

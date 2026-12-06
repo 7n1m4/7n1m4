@@ -430,6 +430,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 gen_ui: false,
                 persona: None,
                 attachments: Vec::new(),
+                tools_enabled: None,
             })?,
         ),
         (
@@ -454,6 +455,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                     dating_sim_scene: Some("PLACE".into()),
                 }),
                 attachments: Vec::new(),
+                tools_enabled: None,
             })?,
         ),
         (

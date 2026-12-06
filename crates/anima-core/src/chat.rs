@@ -702,6 +702,23 @@ impl ChatService {
         model: &str,
         text: &str,
     ) -> Result<StreamOutcome> {
+        self.send_message_with_options(session_id, provider_id, config, model, text, false)
+            .await
+    }
+
+    /// Like [`Self::send_message`] but lets the caller opt the turn into the
+    /// daemon's bounded tool-call loop. `tools_enabled` mirrors the
+    /// `chat.send` request flag; `false` (the default-off path) keeps the
+    /// plain text-only turn every existing caller relies on.
+    pub async fn send_message_with_options(
+        &self,
+        session_id: Option<&str>,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        text: &str,
+        tools_enabled: bool,
+    ) -> Result<StreamOutcome> {
         self.send_message_with_assistant_id(
             session_id,
             provider_id,
@@ -711,7 +728,7 @@ impl ChatService {
             TurnOptions {
                 assistant_message_id: None,
                 cancel: Arc::new(AtomicBool::new(false)),
-                tools_enabled: false,
+                tools_enabled,
             },
         )
         .await
@@ -741,6 +758,7 @@ impl ChatService {
             false,
             turn.tools_enabled,
             &[],
+            None,
         )
         .await
     }
@@ -768,6 +786,7 @@ impl ChatService {
             true,
             turn.tools_enabled,
             &[],
+            None,
         )
         .await
     }
@@ -805,6 +824,7 @@ impl ChatService {
             a2ui,
             tools_enabled,
             attachments,
+            None,
         )
         .await
     }
@@ -823,6 +843,7 @@ impl ChatService {
         a2ui: bool,
         tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
+        tools_override: Option<Vec<ToolSpec>>,
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text)?;
         self.register_cancel(&session_id, &cancel);
@@ -849,7 +870,10 @@ impl ChatService {
             .build_system_prompt_with_persona(&session_id, text, a2ui, persona)
             .await?;
         let tools = if tools_enabled {
-            self.collect_tool_specs().await
+            match tools_override {
+                Some(tools) => tools,
+                None => self.collect_tool_specs().await,
+            }
         } else {
             Vec::new()
         };
@@ -1749,6 +1773,33 @@ impl ChatService {
             ProviderConfig::default(),
             request,
             cancel,
+        )
+        .await
+    }
+
+    /// Test seam: run a turn through the tools-enabled gate with an explicit
+    /// tool list, so the opt-in flag can be proven to advertise tools without
+    /// spawning a real MCP server.
+    #[cfg(test)]
+    pub(crate) async fn send_message_with_options_for_test(
+        &self,
+        session: Option<&str>,
+        tools: Vec<ToolSpec>,
+        tools_enabled: bool,
+    ) -> Result<StreamOutcome> {
+        self.send_message_inner(
+            session,
+            "mock",
+            ProviderConfig::default(),
+            "mock-model",
+            "hi",
+            "",
+            None,
+            Arc::new(AtomicBool::new(false)),
+            false,
+            tools_enabled,
+            &[],
+            Some(tools),
         )
         .await
     }
@@ -3944,6 +3995,47 @@ mod tests {
             "a turn that did not opt in must not advertise tools"
         );
         assert_eq!(recorded.len(), 1, "the default path is a single request");
+    }
+
+    #[tokio::test]
+    async fn tools_enabled_flag_controls_tool_advertisement() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+
+        // Opt-in: the flag drives the gate and the request carries tools.
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service.register_client("mock", Arc::new(client));
+        service
+            .send_message_with_options_for_test(None, tool_specs(), true)
+            .await
+            .unwrap();
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| !request.tools.is_empty()),
+            "an opted-in turn must advertise tools on the request"
+        );
+
+        // Default-off: the same explicit tools are withheld when the flag is
+        // false, so the request stays tool-free.
+        let (_dir2, db2) = test_db();
+        let service2 = ChatService::new(db2);
+        let (client2, requests2) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service2.register_client("mock", Arc::new(client2));
+        service2
+            .send_message_with_options_for_test(None, tool_specs(), false)
+            .await
+            .unwrap();
+        assert!(
+            requests2
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| request.tools.is_empty()),
+            "the default-off path must not advertise tools"
+        );
     }
 
     #[tokio::test]

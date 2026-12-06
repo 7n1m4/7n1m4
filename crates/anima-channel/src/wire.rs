@@ -623,6 +623,13 @@ pub struct ChatSendRequest {
     )]
     #[specta(type = Vec<AttachmentDescriptor>)]
     pub attachments: Vec<AttachmentDescriptor>,
+    /// Opt this turn into the daemon's bounded tool-call loop.
+    ///
+    /// Defaults to `false` (absent or explicit `false`) so legacy clients keep
+    /// plain text-only turns; only a request that sets `true` advertises the
+    /// daemon's enabled MCP tools and runs tool calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools_enabled: Option<bool>,
 }
 
 /// Reply payload for `chat.send` (initial ack; deltas stream as events).
@@ -2250,6 +2257,7 @@ mod tests {
                 file_name: Some("shot.png".into()),
                 url: Some("file:///shot.png".into()),
             }],
+            tools_enabled: None,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(
