@@ -1605,4 +1605,149 @@ void main() {
       expect(client.snapshot.state, DaemonConnectionState.connected);
     }
   });
+
+  test('session lifecycle verbs send fixed payloads and decode replies', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    // sessions.fork sends {session_id, at_index?} and reads {session_id}.
+    final forking = client.sessionsFork('s1', atIndex: 3);
+    final forkRequest = lastRequest(fake);
+    expect(forkRequest['action'], 'sessions.fork');
+    expect(forkRequest['payload'], <String, dynamic>{
+      'session_id': 's1',
+      'at_index': 3,
+    });
+    reply(fake, forkRequest, <String, dynamic>{'session_id': 's1-fork'});
+    expect(await forking, 's1-fork');
+
+    // at_index omitted is not sent, matching the daemon's optional contract.
+    final forkingWhole = client.sessionsFork('s1');
+    final forkWholeRequest = lastRequest(fake);
+    expect(forkWholeRequest['payload'], <String, dynamic>{'session_id': 's1'});
+    reply(fake, forkWholeRequest, <String, dynamic>{'session_id': 's1-fork2'});
+    expect(await forkingWhole, 's1-fork2');
+
+    // sessions.activate sends {session_id} and reads {ok, session_id}.
+    final activating = client.sessionsActivate('s2');
+    final activateRequest = lastRequest(fake);
+    expect(activateRequest['action'], 'sessions.activate');
+    expect(activateRequest['payload'], <String, dynamic>{'session_id': 's2'});
+    reply(fake, activateRequest, <String, dynamic>{
+      'ok': true,
+      'session_id': 's2',
+    });
+    expect(await activating, 's2');
+
+    // sessions.universe.set sends both ids and reads back the universe id.
+    final retagging = client.sessionsUniverseSet('s1', 'uni-7');
+    final universeRequest = lastRequest(fake);
+    expect(universeRequest['action'], 'sessions.universe.set');
+    expect(universeRequest['payload'], <String, dynamic>{
+      'session_id': 's1',
+      'universe_id': 'uni-7',
+    });
+    reply(fake, universeRequest, <String, dynamic>{
+      'ok': true,
+      'session_id': 's1',
+      'universe_id': 'uni-7',
+    });
+    expect(await retagging, 'uni-7');
+  });
+
+  test('mcp test and tool-call verbs send transports and decode replies', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    // mcp.test forwards the transport target and reads {ok, toolCount}.
+    final testing = client.mcpTest(command: 'node', args: <String>['srv.js']);
+    final testRequest = lastRequest(fake);
+    expect(testRequest['action'], 'mcp.test');
+    expect(testRequest['payload'], <String, dynamic>{
+      'command': 'node',
+      'args': <String>['srv.js'],
+    });
+    reply(fake, testRequest, <String, dynamic>{'ok': true, 'toolCount': 4});
+    expect(await testing, 4);
+
+    // mcp.tools_call sends {tool, arguments, ...transport} and decodes the
+    // flattened result plus the typed content array and error flag.
+    final calling = client.mcpToolsCall(
+      tool: 'echo',
+      arguments: <String, dynamic>{'text': 'hi'},
+      command: 'node',
+      args: <String>['srv.js'],
+    );
+    final callRequest = lastRequest(fake);
+    expect(callRequest['action'], 'mcp.tools_call');
+    expect(callRequest['payload'], <String, dynamic>{
+      'tool': 'echo',
+      'arguments': <String, dynamic>{'text': 'hi'},
+      'command': 'node',
+      'args': <String>['srv.js'],
+    });
+    reply(fake, callRequest, <String, dynamic>{
+      'text': 'hi',
+      'content': <Map<String, dynamic>>[
+        <String, dynamic>{'type': 'text', 'text': 'hi'},
+      ],
+      'structuredContent': null,
+      'isError': false,
+    });
+    final result = await calling;
+    expect(result.text, 'hi');
+    expect(result.content, hasLength(1));
+    expect(result.isError, isFalse);
+  });
+
+  test('discord lifecycle verbs are token-free and decode their replies', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    // discord.status reads {running, has_token} with no request payload.
+    final status = client.discordStatus();
+    final statusRequest = lastRequest(fake);
+    expect(statusRequest['action'], 'discord.status');
+    reply(fake, statusRequest, <String, dynamic>{
+      'running': true,
+      'has_token': true,
+    });
+    final decoded = await status;
+    expect(decoded.running, isTrue);
+    expect(decoded.hasToken, isTrue);
+
+    // discord.start / discord.stop send no token and read {ok: true}.
+    final starting = client.discordStart();
+    final startRequest = lastRequest(fake);
+    expect(startRequest['action'], 'discord.start');
+    reply(fake, startRequest, <String, dynamic>{'ok': true});
+    expect(await starting, isTrue);
+
+    final stopping = client.discordStop();
+    final stopRequest = lastRequest(fake);
+    expect(stopRequest['action'], 'discord.stop');
+    reply(fake, stopRequest, <String, dynamic>{'ok': true});
+    expect(await stopping, isTrue);
+  });
+
+  test('cardsOutfitsSet sends id and outfits and decodes the applied array', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    final outfits = <Map<String, dynamic>>[
+      <String, dynamic>{'id': 'default', 'name': 'Default'},
+    ];
+    final setting = client.cardsOutfitsSet('c1', outfits);
+    final request = lastRequest(fake);
+    expect(request['action'], 'cards.outfits.set');
+    expect(request['payload'], <String, dynamic>{
+      'id': 'c1',
+      'outfits': outfits,
+    });
+    reply(fake, request, <String, dynamic>{
+      'id': 'c1',
+      'outfits': outfits,
+    });
+    expect(await setting, outfits);
+  });
 }

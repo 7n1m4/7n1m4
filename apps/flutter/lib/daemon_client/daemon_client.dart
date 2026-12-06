@@ -146,6 +146,29 @@ class SessionMediaScrubResult {
   final String? backupPath;
 }
 
+/// Result of one `mcp.tools_call`: the daemon's flattened tool output plus the
+/// typed content array, structured payload, and error flag.
+class McpToolCallResult {
+  const McpToolCallResult({
+    required this.text,
+    required this.content,
+    this.structuredContent,
+    this.isError = false,
+  });
+  final String text;
+  final List<Map<String, dynamic>> content;
+  final Object? structuredContent;
+  final bool isError;
+}
+
+/// Token-free projection of the daemon-local Discord lifecycle
+/// (`discord.status`).
+class DiscordStatus {
+  const DiscordStatus({required this.running, required this.hasToken});
+  final bool running;
+  final bool hasToken;
+}
+
 enum DaemonConnectionState {
   disconnected,
   connecting,
@@ -1426,6 +1449,25 @@ class DaemonClient {
     return data['deleted'] as bool;
   }
 
+  /// Replace a card's `extensions.airi.outfits` array (`cards.outfits.set`).
+  ///
+  /// Splices [outfits] into the stored card document as-is, preserving every
+  /// sibling key, and returns the applied outfits array. The daemon rejects a
+  /// non-array or an array with non-object items before any write.
+  ///
+  /// TODO: no outfit-editing UI hook exists in cards_screen.dart yet; this
+  /// wrapper is the seam for it. Wire a caller when an outfit editor lands.
+  Future<List<Map<String, dynamic>>> cardsOutfitsSet(
+    String id,
+    List<Map<String, dynamic>> outfits,
+  ) async {
+    final reply = await _callOk(
+      'cards.outfits.set',
+      payload: <String, dynamic>{'id': id, 'outfits': outfits},
+    );
+    return _requiredObjects(reply, 'outfits');
+  }
+
   static CardWriteResult _cardWriteResult(
     RpcReply reply, {
     required String fallbackName,
@@ -1503,6 +1545,59 @@ class DaemonClient {
     return data['deleted'] as bool;
   }
 
+  /// Fork one chat session into a new session (`sessions.fork`).
+  ///
+  /// Copies the source's message prefix `[0, atIndex)` into a fresh session
+  /// with new message ids; [atIndex] omitted (null) forks the whole history,
+  /// matching the daemon's optional-`atIndex` contract. Returns the new
+  /// session id.
+  Future<String> sessionsFork(
+    String sessionId, {
+    int? atIndex,
+  }) async {
+    final reply = await _callOk(
+      'sessions.fork',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        if (atIndex != null) 'at_index': atIndex,
+      },
+    );
+    return _requiredString(reply, 'session_id');
+  }
+
+  /// Persist the active session id (`sessions.activate`).
+  ///
+  /// With [sessionId] the daemon validates it before writing; with none it
+  /// heals an absent/orphaned stored choice to the busiest session. Returns
+  /// the resolved active session id.
+  Future<String> sessionsActivate([String? sessionId]) async {
+    final reply = await _callOk(
+      'sessions.activate',
+      payload: <String, dynamic>{
+        if (sessionId != null) 'session_id': sessionId,
+      },
+    );
+    return _requiredString(reply, 'session_id');
+  }
+
+  /// Retag a session with a universe id (`sessions.universe.set`).
+  ///
+  /// Rewrites only the `universeId` key in the session metadata blob,
+  /// preserving sibling keys. Returns the applied universe id.
+  Future<String> sessionsUniverseSet(
+    String sessionId,
+    String universeId,
+  ) async {
+    final reply = await _callOk(
+      'sessions.universe.set',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        'universe_id': universeId,
+      },
+    );
+    return _requiredString(reply, 'universe_id');
+  }
+
   // --- MCP bridge -----------------------------------------------------------
   // `mcp.config.get` / `mcp.status` are secret-free daemon projections;
   // `mcp.config.set` takes the same PATCH shape as `settings.set('mcp', …)`
@@ -1575,6 +1670,109 @@ class DaemonClient {
   Future<List<String>> mcpStatus() async {
     final reply = await _callOk('mcp.status');
     return _strings(reply, 'servers');
+  }
+
+  /// Invoke one tool on an MCP server (`mcp.tools_call`).
+  ///
+  /// The payload carries the same transport target as [mcpToolsList]
+  /// ([command]/[args]/[env] for stdio, [url]/[token] for http) plus the
+  /// [tool] name and [arguments] map. The reply is the daemon's tool result:
+  /// flattened `text`, a typed `content` array, `structuredContent`, and an
+  /// `isError` flag.
+  Future<McpToolCallResult> mcpToolsCall({
+    required String tool,
+    Map<String, dynamic> arguments = const <String, dynamic>{},
+    String? command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? url,
+    String? token,
+    String? transport,
+  }) async {
+    final reply = await _callOk(
+      'mcp.tools_call',
+      payload: <String, dynamic>{
+        'tool': tool,
+        'arguments': arguments,
+        if (command != null) 'command': command,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (url != null) 'url': url,
+        if (token != null) 'token': token,
+        if (transport != null) 'transport': transport,
+      },
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid mcp.tools_call reply.',
+      );
+    }
+    final text = data['text'];
+    final content = data['content'];
+    return McpToolCallResult(
+      text: text is String ? text : '',
+      content: content is List
+          ? content.whereType<Map<String, dynamic>>().toList(growable: false)
+          : const <Map<String, dynamic>>[],
+      structuredContent: data['structuredContent'],
+      isError: data['isError'] == true,
+    );
+  }
+
+  /// Connectivity probe for one MCP server (`mcp.test`).
+  ///
+  /// The daemon initializes the server and lists its tools, then answers a
+  /// secret-free `{ok: true, toolCount: n}`; neither tool payloads nor
+  /// credentials cross the wire. Returns the reported tool count.
+  Future<int> mcpTest({
+    String? command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? url,
+    String? token,
+    String? transport,
+  }) async {
+    final reply = await _callOk(
+      'mcp.test',
+      payload: <String, dynamic>{
+        if (command != null) 'command': command,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (url != null) 'url': url,
+        if (token != null) 'token': token,
+        if (transport != null) 'transport': transport,
+      },
+    );
+    return _requiredInt(reply, 'toolCount');
+  }
+
+  // --- Discord lifecycle ----------------------------------------------------
+  // Start/stop flip a daemon-local flag and answer `{ok: true}`; the status
+  // read is a token-free projection. No token argument is ever sent or echoed.
+
+  /// Current Discord lifecycle status (`discord.status`).
+  ///
+  /// [running] is whether the daemon-local lifecycle is started; [hasToken]
+  /// is whether a non-empty bot token is stored, without revealing it.
+  Future<DiscordStatus> discordStatus() async {
+    final reply = await _callOk('discord.status');
+    return DiscordStatus(
+      running: _requiredBool(reply, 'running'),
+      hasToken: _requiredBool(reply, 'has_token'),
+    );
+  }
+
+  /// Start the daemon-local Discord lifecycle (`discord.start`).
+  Future<bool> discordStart() async => _okReply(await _callOk('discord.start'));
+
+  /// Stop the daemon-local Discord lifecycle (`discord.stop`).
+  Future<bool> discordStop() async => _okReply(await _callOk('discord.stop'));
+
+  static bool _okReply(RpcReply reply) {
+    final data = reply.data;
+    return data is Map<String, dynamic> && data['ok'] == true;
   }
 
   // --- ACP ------------------------------------------------------------------

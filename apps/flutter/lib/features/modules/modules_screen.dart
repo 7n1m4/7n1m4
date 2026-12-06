@@ -983,6 +983,8 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
   Map<String, String> _choices = <String, String>{};
   bool _loading = false;
   bool _saving = false;
+  bool _lifecycleBusy = false;
+  DiscordStatus? _lifecycle;
   String? _status;
   String? _error;
   void Function()? _unsubscribeEvents;
@@ -1113,6 +1115,54 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
     }
   }
 
+  Future<void> _refreshLifecycle() async {
+    try {
+      final status = await widget.client.discordStatus();
+      if (!mounted) return;
+      setState(() => _lifecycle = status);
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = userSafeConnectionError(
+            error,
+            context: 'discord.status',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _setDiscordRunning({required bool start}) async {
+    setState(() {
+      _lifecycleBusy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final ok = start
+          ? await widget.client.discordStart()
+          : await widget.client.discordStop();
+      if (!mounted) return;
+      setState(
+        () => _status = ok
+            ? (start ? 'Discord started.' : 'Discord stopped.')
+            : 'Discord lifecycle change was not applied.',
+      );
+      await _refreshLifecycle();
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = userSafeConnectionError(
+            error,
+            context: start ? 'discord.start' : 'discord.stop',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _lifecycleBusy = false);
+    }
+  }
+
   static String _label(String key) => switch (key) {
     'executionMode' => 'Execution mode',
     'chatMode' => 'Chat mode',
@@ -1133,6 +1183,42 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
             const Text(
               'Discord',
               style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                OutlinedButton.icon(
+                  key: const Key('modules-discord-status'),
+                  onPressed: _lifecycleBusy ? null : _refreshLifecycle,
+                  icon: const Icon(Icons.info_outline),
+                  label: Text(
+                    _lifecycle == null
+                        ? 'Status'
+                        : _lifecycle!.running
+                        ? 'Running'
+                        : 'Stopped',
+                  ),
+                ),
+                FilledButton.icon(
+                  key: const Key('modules-discord-start'),
+                  onPressed: _lifecycleBusy
+                      ? null
+                      : () => _setDiscordRunning(start: true),
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Start'),
+                ),
+                FilledButton.icon(
+                  key: const Key('modules-discord-stop'),
+                  onPressed: _lifecycleBusy
+                      ? null
+                      : () => _setDiscordRunning(start: false),
+                  icon: const Icon(Icons.stop),
+                  label: const Text('Stop'),
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             if (view == null)

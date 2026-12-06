@@ -8,6 +8,7 @@
 // never reaches the widget tree.
 
 import 'dart:async';
+import 'dart:convert';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
@@ -351,6 +352,26 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
   List<Map<String, dynamic>> _tools = const <Map<String, dynamic>>[];
   bool _loading = true;
   String? _error;
+  String? _testStatus;
+
+  /// Transport args/env forwarded to `mcp.test` / `mcp.tools_call` (token is
+  /// never read from or echoed back to the UI).
+  List<String> get _args {
+    final args = widget.server.config['args'];
+    return args is List
+        ? args.whereType<String>().toList(growable: false)
+        : const <String>[];
+  }
+
+  Map<String, String>? get _env {
+    final env = widget.server.config['env'];
+    return env is Map<String, dynamic>
+        ? env.map(
+            (key, value) =>
+                MapEntry<String, String>(key, value?.toString() ?? ''),
+          )
+        : null;
+  }
 
   @override
   void initState() {
@@ -360,20 +381,11 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
 
   Future<void> _load() async {
     final config = widget.server.config;
-    final args = config['args'];
-    final env = config['env'];
     try {
       final tools = await widget.client.mcpToolsList(
         command: config['command']?.toString(),
-        args: args is List
-            ? args.whereType<String>().toList(growable: false)
-            : const <String>[],
-        env: env is Map<String, dynamic>
-            ? env.map(
-                (key, value) =>
-                    MapEntry<String, String>(key, value?.toString() ?? ''),
-              )
-            : null,
+        args: _args,
+        env: _env,
         url: config['url']?.toString(),
         transport: config['transport']?.toString(),
       );
@@ -388,6 +400,108 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
           _error = userSafeConnectionError(error, context: 'mcp.tools_list');
           _loading = false;
         });
+      }
+    }
+  }
+
+  Future<void> _test() async {
+    final config = widget.server.config;
+    setState(() => _testStatus = 'Testing…');
+    try {
+      final count = await widget.client.mcpTest(
+        command: config['command']?.toString(),
+        args: _args,
+        env: _env,
+        url: config['url']?.toString(),
+        transport: config['transport']?.toString(),
+      );
+      if (!mounted) return;
+      setState(() => _testStatus = 'OK · $count tool(s)');
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _testStatus = userSafeConnectionError(
+            error,
+            context: 'mcp.test',
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _callTool(Map<String, dynamic> tool) async {
+    final name = (tool['name'] ?? '').toString();
+    if (name.isEmpty) return;
+    final args = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Call $name'),
+        content: TextField(
+          controller: args,
+          decoration: const InputDecoration(
+            labelText: 'Arguments (JSON object)',
+            hintText: '{}',
+          ),
+          maxLines: 3,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Call'),
+          ),
+        ],
+      ),
+    );
+    final raw = args.text.trim();
+    args.dispose();
+    if (confirmed != true) return;
+
+    Map<String, dynamic> parsed;
+    try {
+      final value = raw.isEmpty ? <String, dynamic>{} : jsonDecode(raw);
+      if (value is! Map<String, dynamic>) {
+        throw const FormatException('arguments must be a JSON object');
+      }
+      parsed = value;
+    } on FormatException catch (e) {
+      if (mounted) setState(() => _testStatus = e.message);
+      return;
+    }
+
+    final config = widget.server.config;
+    setState(() => _testStatus = 'Calling $name…');
+    try {
+      final result = await widget.client.mcpToolsCall(
+        tool: name,
+        arguments: parsed,
+        command: config['command']?.toString(),
+        args: _args,
+        env: _env,
+        url: config['url']?.toString(),
+        transport: config['transport']?.toString(),
+      );
+      if (!mounted) return;
+      final preview = result.text.isNotEmpty
+          ? result.text
+          : '${result.content.length} content item(s)';
+      setState(
+        () => _testStatus = result.isError
+            ? 'Error: $preview'
+            : 'Result: $preview',
+      );
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _testStatus = userSafeConnectionError(
+            error,
+            context: 'mcp.tools_call',
+          ),
+        );
       }
     }
   }
@@ -410,17 +524,32 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
             : ListView(
                 shrinkWrap: true,
                 children: <Widget>[
+                  if (_testStatus != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(_testStatus!),
+                    ),
                   for (final tool in _tools)
                     ListTile(
                       dense: true,
                       leading: const Icon(Icons.bolt_outlined),
                       title: Text((tool['name'] ?? '').toString()),
                       subtitle: Text((tool['description'] ?? '').toString()),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.play_arrow),
+                        tooltip: 'Call tool',
+                        onPressed: () => _callTool(tool),
+                      ),
                     ),
                 ],
               ),
       ),
       actions: <Widget>[
+        OutlinedButton.icon(
+          onPressed: _test,
+          icon: const Icon(Icons.wifi_tethering),
+          label: const Text('Test'),
+        ),
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Close'),

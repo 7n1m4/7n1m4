@@ -225,6 +225,41 @@ class _SessionsScreenState extends State<SessionsScreen> {
     }
   }
 
+  Future<void> _fork(String id) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final newId = await widget.client.sessionsFork(id);
+      if (!mounted) return;
+      setState(() => _status = 'Forked session $id into $newId');
+      await _load();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _activate(String id) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final activeId = await widget.client.sessionsActivate(id);
+      if (!mounted) return;
+      setState(() => _status = 'Activated session $activeId');
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _import() async {
     final jsonl = _importController.text;
     if (jsonl.trim().isEmpty) return;
@@ -392,6 +427,18 @@ class _SessionsScreenState extends State<SessionsScreen> {
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
+                            IconButton(
+                              icon: const Icon(Icons.call_split),
+                              tooltip: 'Fork session',
+                              onPressed: () =>
+                                  _fork((s['id'] as String?) ?? ''),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.play_arrow),
+                              tooltip: 'Activate session',
+                              onPressed: () =>
+                                  _activate((s['id'] as String?) ?? ''),
+                            ),
                             IconButton(
                               icon: const Icon(Icons.download),
                               tooltip: 'Export session as JSONL',
