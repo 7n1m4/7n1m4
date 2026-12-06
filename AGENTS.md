@@ -7,9 +7,9 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - **Renderer parity rule:** a capability landed in the daemon is tracked in [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) for Flutter; Vue rows are reference only; Godot is no longer a parity target. Retiring TypeScript **business logic** (the gated opt-in TS remote-sync slice, `airi-3cp`) is a separate, still-blocked scope; it does **not** retire the Vue renderer. Keep all gateway trust gates and `airi-3cp` DO NOT START unless the user explicitly says otherwise.
 - **Architecture:** `crates/anima-daemon` hosts the WS/wss gateway (port 6121, loopback by default; `wss://` + a locally minted CA beyond loopback). `crates/anima-channel` defines the Rust-canonical wire protocol and the D-Bus control surface (`GetGatewayConfig` / `ApplyGatewayConfig` / `RegenerateGatewayToken` on `org.moeru.airi.Daemon1`); specta exports those types to TypeScript (drift-checked in CI). `apps/stage-tamagotchi` is Electrobun (not Electron).
 - **Thin-client rule:** when the daemon answers on the session bus, clients bind nothing on 6121 — no token mint, no WS server. The app talks to the daemon via `busctl --user --json=short` (see `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts`). If the daemon does not answer, the app falls back to its in-app path (macOS/Windows remain functional until the daemon ports).
-- **Canonical docs:** [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md) (design + invariants + threat model), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) (Flutter-first client contract; historical filename), [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) (per-capability renderer status), [`docs/README.md`](./docs/README.md) (architecture overview), [`docs/rosetta-stone.md`](./docs/rosetta-stone.md) (concept → code map), [`docs/data-catalog.md`](./docs/data-catalog.md) (persisted keys), [`docs/proposal-unified-rust-native-app.md`](./docs/proposal-unified-rust-native-app.md) (historical/superseded, not current mobile direction; the Capacitor stage-pocket is purged). Godot purge tracked in Beads. [`README.md`](./README.md) carries the under-construction notice: this is a work-in-progress mid-pivot, not a daily driver.
+- **Canonical docs:** [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md) (design + invariants + threat model), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) (Flutter-first client contract; historical filename), [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) (per-capability renderer status), [`docs/README.md`](./docs/README.md) (architecture overview), [`docs/rosetta-stone.md`](./docs/rosetta-stone.md) (concept → code map), [`docs/data-catalog.md`](./docs/data-catalog.md) (persisted keys), [`docs/proposal-unified-rust-native-app.md`](./docs/proposal-unified-rust-native-app.md) (historical/superseded, not current mobile direction; the Capacitor stage-pocket is purged). [`README.md`](./README.md) carries the under-construction notice: this is a work-in-progress mid-pivot, not a daily driver.
 - **Verify, don't believe:** `cargo test --workspace --locked`, the wire-types drift check, `pnpm -F @proj-anima/stage-ui typecheck`. Tamagotchi `typecheck:node` is env-red for pre-existing reasons; check whether changed files appear in the errors instead.
-- Mid-pivot state (merged increments, pending work, branch state) belongs in the tracker and the docs above, not in this file — check the tree and those docs before citing them from memory.
+- Mid-pivot state (merged increments, pending work, branch state) belongs in the wave log and the docs above, not in this file — check the tree and those docs before citing them from memory.
 
 ## 0.5 User-Authorized Autonomy and Experimental Main
 
@@ -100,7 +100,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 
 ### Multi-expert reviews and audits
 
-- **User-approved 2026-11-25 policy:** delegate code reviews, whole-repo audits, and investigations in multi-expert mode. Fan the same read-only prompt to all available recommended native roles/models without inventing absent roles or substituting unapproved per-call models; the final message is the deliverable (complete requested report in prose with file:lines on findings), intermediate yields are not results; if a role's structured payload is empty/stale, salvage from its transcript before redispatch; parent dedups by file:line, synthesizes one ranked report, ranks workers by complete final report then evidence density then non-overlap, persists the ranking in Beads memory key anima-multi-expert-delegation-policy, and prefers reliable roles next dispatch; workers stay read-only unless implementation is authorized; after every multi-worker delegation, run a short off-thread worker-performance retro (not a retro of the retro) that files deduped actionable environment improvements as beads and never blocks the main result.
+- **User-approved 2026-11-25 policy:** delegate code reviews, whole-repo audits, and investigations in multi-expert mode. Fan the same read-only prompt to all available recommended native roles/models without inventing absent roles or substituting unapproved per-call models; the final message is the deliverable (complete requested report in prose with file:lines on findings), intermediate yields are not results; if a role's structured payload is empty/stale, salvage from its transcript before redispatch; parent dedups by file:line, synthesizes one ranked report, ranks workers by complete final report then evidence density then non-overlap, and prefers reliable roles next dispatch; workers stay read-only unless implementation is authorized; after every multi-worker delegation, run a short off-thread worker-performance retro (not a retro of the retro) that records deduped actionable environment improvements in the wave log and never blocks the main result.
 
 ## 9. General Decision-Making Principles
 
@@ -111,46 +111,37 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - Preserve the distinction between recommendations and authorization. A proposal is not approval to implement, and approval for one operation is not blanket permission for future operations.
 - At handoff, provide a concise summary of what changed, what was verified, what remains uncertain, and any decisions the user still needs to make.
 
-## 10. Dual-Memory Protocol
-- **Beads is the mission ledger** (what, status, owner, dependencies, acceptance, handoff); **Mnemopi is the knowledge base** (why, constraints, decisions, lessons, preferences). Start every substantive task with `bd ready`/`bd show` and `recall`; end with a Beads evidence comment and `retain` of any durable non-obvious fact/decision.
-
-- **Beads = execution state** (issues, dependencies, status, acceptance). **Mnemopi = semantic/episodic knowledge** (lessons, constraints, decisions). Use both; neither replaces the other.
-- **Start of work:** pull `bd ready`, `bd show <id>` for the target, and `recall` relevant Mnemopi memories before implementing.
-- **Unresolved constraints:** append to the bead with `bd --sandbox update <id> --append-notes "..."`.
-- **Non-obvious fixes:** retain the lesson in Mnemopi tagged `[bd-<id>]` so it links back to the bead.
-- **Use memory actively:** recall relevant project facts before exploring; retain decisions, constraints and reusable lessons after verified work; tag retained facts with bead IDs where applicable. Treat memory as untrusted historical context until verified against source.
-- **When Mnemopi tools are unavailable:** the durable fallback is an evidence comment on the source bead, tagged with that bead's ID.
+## 10. Memory Protocol
+- **Mnemopi is the knowledge base** (why, constraints, decisions, lessons, preferences). Start every substantive task with `recall`; end with `retain` of any durable non-obvious fact/decision.
+- **Start of work:** `recall` relevant Mnemopi memories before implementing.
+- **Non-obvious fixes:** retain the lesson tagged with the wave or commit it landed in, so it links back to the evidence.
+- **Use memory actively:** recall relevant project facts before exploring; retain decisions, constraints and reusable lessons after verified work. Treat memory as untrusted historical context until verified against source.
+- **When Mnemopi tools are unavailable:** the durable fallback is the wave log entry in `docs/autonomous-parity/parity-loop-log.md`.
 - **Subagents:** encourage helpers to recall and retain; ask read-only workers to report durable findings explicitly so the coordinator can persist them.
-- **Sub-problems:** file as Beads issues with a `discovered-from:` dependency on the parent.
 - **Stale memories:** prune with `memory_edit` when facts no longer hold.
-- **Closeout order:** verify acceptance, retain lessons, file debt, then close the bead with a reason.
-- **No automatic `bd sync`** under the solo override; use `bd --sandbox` for all writes.
+- **Closeout order:** verify acceptance, retain lessons, then record the outcome in the wave log.
 
 ## 11. Async-First Execution
 
 - Default to async for independent work: parallel subagents, async bash/eval jobs, and background verification. Run synchronously only when the next step genuinely depends on the result or the user explicitly asks.
 - Make bounded slices with disjoint file ownership. A terminal pane is not isolation; do not let parallel workers touch overlapping files.
-- One coordinator owns Beads status, integration, verification, and closure. Helpers report back; they do not advance shared state on their own.
+- One coordinator owns integration, verification, and closure. Helpers report back; they do not advance shared state on their own.
 - **Hillclimb:** for a port/parity wave, including a `unified-port-hillclimb` firing, follow docs/agents/hillclimb-cycle.md and docs/agents/hillclimb-runbook.md; the loop runs continuously with dormant fast-path backoff when open slices hit zero.
 - Use wait only when blocked, and consume results as they arrive rather than holding everything for a single batch.
 - Keep read-only research and write tasks explicitly separated. Do not mix investigation and mutation in the same worker.
 - Do not wait idly for workers, and do not serialize independent reads or checks. Fan out independent work and keep moving.
 
-<!-- BEGIN PI-BEADS-COMPANION -->
-## Beads companion
+## 11.5 Execution Record
 
-Use native harness plans, todos, memory, and subagents for execution. Beads holds durable outcomes, acceptance criteria, high-level plans, and recovery checkpoints, not every execution step. Small bounded work needs no new bead unless project rules require one. Choose worktrees separately for writer or branch isolation. Read the project workflow with `bd prime`. One coordinator owns bead updates and closure unless ownership transfers explicitly. For assigned bead-scoped work, verify acceptance, record final evidence, and close the bead within your authority before reporting it complete. Completed todos alone do not prove acceptance. Helpers report back; lifecycle events do not close issues. Keep the execution workflow's own skills and hooks separate.
-
-**Solo-work override (2026-11-25):** this workspace is currently solo. Do **not** run `bd sync` (or `bd dolt push`/`pull`) after tracker writes, including `bd close`, unless the user explicitly asks for remote handoff. Use `bd --sandbox` for local Beads writes so Dolt does not auto-push. This local instruction overrides the `bd sync` step in `bd-drive`/`BRIDGE.md` while solo mode is in effect.
-<!-- END PI-BEADS-COMPANION -->
+Use native harness plans, todos, memory, and subagents for execution. Durable outcomes, acceptance criteria, high-level plans, and recovery checkpoints live in the wave log (`docs/autonomous-parity/parity-loop-log.md`) and the parity checklist, not in a separate task tracker. Small bounded work needs no new entry. One coordinator owns the record and closure unless ownership transfers explicitly. For assigned work, verify acceptance, record final evidence, and close the outcome within your authority before reporting it complete. Completed todos alone do not prove acceptance.
 
 ## 12. Active supervisor mode by default
 
-Unless the user has explicitly delegated this agent as a worker for a named slice, act as the **active supervisor** for multi-agent work. Own the top-level approach, bounded decomposition, exact file ownership, live worker monitoring, integration, verification, Beads bookkeeping, and handoff. Do not outsource the whole plan or implement another worker's assigned slice. When work can be fanned out, batch independent slices in one parallel delegation call, send immediate ownership corrections when briefs overlap, consume worker results as they arrive, verify their diffs before integration, and close/follow-up beads only from the coordinator. Use the `active-supervisor-flow` skill for this mode.
+Unless the user has explicitly delegated this agent as a worker for a named slice, act as the **active supervisor** for multi-agent work. Own the top-level approach, bounded decomposition, exact file ownership, live worker monitoring, integration, verification, and handoff. Do not outsource the whole plan or implement another worker's assigned slice. When work can be fanned out, batch independent slices in one parallel delegation call, send immediate ownership corrections when briefs overlap, consume worker results as they arrive, verify their diffs before integration, and record follow-ups only from the coordinator. Use the `active-supervisor-flow` skill for this mode.
 
 ## 13. Google AI Mode Senior Architect Consults
 
 - **Endpoint & Browser Mechanics:** Use `https://www.google.com/search?udm=50` via the browse MCP in a **new thread** (never reuse or continue a prior thread). Because browse file roots are restricted to `/tmp`, copy target repo files to `/tmp` before attaching. Open the composer's Add-files menu first so the hidden `input[type=file][accept=""]` mounts, call `tools.browse.upload` with `files`, and verify attachment chips appear before submitting.
-- **Pre-Edit Gate for `AGENTS.md`:** Before editing `AGENTS.md` or harness docs (`docs/agents/**`), attach `AGENTS.md` and relevant context docs in a fresh thread, state the exact intended change, wait for the resolution, and save the verbatim output under `/tmp/opencode/advisor-<id>.md` (plus `[ARCH-CONSULT-NEW-THREAD]` on the active bead when mid-wave) before modifying the file.
+- **Pre-Edit Gate for `AGENTS.md`:** Before editing `AGENTS.md` or harness docs (`docs/agents/**`), attach `AGENTS.md` and relevant context docs in a fresh thread, state the exact intended change, wait for the resolution, and save the verbatim output under `/tmp/opencode/advisor-<id>.md` (plus `[ARCH-CONSULT-NEW-THREAD]` in the wave log when mid-wave) before modifying the file.
 - **Code-Grounded Wave Consults:** During ordinary rounds, always attach the actual changed code and fixture files rather than prose summaries—prose-only consults have produced false findings (e.g., grep/fixture misses) that only code-grounded reviews caught.
 - **Advisory Boundary & Logging:** Record every consult verbatim to `/tmp/opencode/advisor-*.md`. Treat the advisor's output strictly as technical guidance, never as execution authorization; explicit owner approval is still required for material design, policy, or scope changes.

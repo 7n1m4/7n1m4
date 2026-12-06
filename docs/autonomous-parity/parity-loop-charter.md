@@ -10,7 +10,7 @@
 
 ## 2026-11-26 (historical)
 
-The maintainer asked for an autonomous loop: repeatedly check Rust daemon + Flutter port progress against TypeScript/Vue references, improve the largest useful gap, verify, then scan again. Work runs through Beads-owned slices and subagents; the main context coordinates, integrates, and verifies.
+The maintainer asked for an autonomous loop: repeatedly check Rust daemon + Flutter port progress against TypeScript/Vue references, improve the largest useful gap, verify, then scan again. Work runs through coordinator-owned slices and subagents; the main context coordinates, integrates, and verifies.
 
 Scope:
 
@@ -19,14 +19,14 @@ Scope:
 
 Guardrails:
 
-1. Beads is the ledger; every improvement and follow-up gets a bead with evidence comments and is closed only after the coordinator sees passing verification output.
+1. The wave log is the ledger; every improvement and follow-up gets a dated entry with evidence and is closed only after the coordinator sees passing verification output.
 2. Flutter stays a full-feature renderer. Vue is a behaviour reference, not a second active renderer.
 3. Check the committed baseline plus the live worktree before choosing a gap; stale review advisories are treated as untrusted.
 4. Each round ends with a checkpoint comment and an updated wiki log; the loop stays open until the maintainer calls it done.
 
 ## Blocked-Surface Quarantine
 
-A blocked slice is quarantined, not retried. Beads in `ready-for-human` state or with an expired lease are invisible to the cartographer's candidate pool in every later round. Log a blocked bead once in the quarantine ledger with its blocker ID; later rounds neither re-audit nor re-file it unless its status changes. The "largest useful gap" is the highest-impact delta among unquarantined slices — quarantine never counts as remaining progress and never terminates the loop.
+A blocked slice is quarantined, not retried. A slice marked blocked in the wave log is invisible to the cartographer's candidate pool in every later round. Log a blocked slice once in the quarantine ledger with its blocker ID; later rounds neither re-audit nor re-file it unless its status changes. The "largest useful gap" is the highest-impact delta among unquarantined slices — quarantine never counts as remaining progress and never terminates the loop.
 
 ## Quarantine Ledger Rule
 

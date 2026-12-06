@@ -7,7 +7,7 @@
 > [`docs/feature-parity-checklist.md`](../feature-parity-checklist.md) (per-capability
 > Flutter status), the ranked gaps live in
 > [`docs/reports/port-audit-2026-12-06.md`](../reports/port-audit-2026-12-06.md),
-> and durable execution state lives in Beads. The last dated entry in
+> and durable execution state lives in the wave log. The last dated entry in
 > `parity-loop-log.md` is 2026-11-27; nothing after that was recorded here.
 > Do not cite this wiki as current status, and do not add new rounds to it.
 

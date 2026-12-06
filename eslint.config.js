@@ -58,9 +58,6 @@ export default defineConfig({
     // these ignores stand. Remove them when @moeru/eslint-config fixes projectService.
     'docs/',
     'apps/stage-tamagotchi/',
-    // NOTICE: bd rewrites its backup state locally and gitignores it, so any
-    // formatting fix here is immediately undone on the next bd command.
-    '.beads/backup/**',
     // NOTICE: moved here from the former desktop shell's scripts dir, so the root lint reaches
     // it for the first time. Its 9 diagnostics (2 `style/max-statements-per-line`,
     // 6 `no-console` for the progress lines it prints, 1 import ordering) are

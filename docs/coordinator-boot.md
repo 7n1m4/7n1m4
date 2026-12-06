@@ -1,6 +1,6 @@
 # Round 17 coordinator boot
 
-Beads is **PAUSED**. `state/` is the source of truth; the four pinned guards are read-only inputs that are never owned by a lane.
+The wave record is **PAUSED**. `state/` is the source of truth; the four pinned guards are read-only inputs that are never owned by a lane.
 
 Boot and verify (every command must exit `0`):
 
