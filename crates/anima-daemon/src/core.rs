@@ -50,18 +50,70 @@ fn mask_secret_map(value: &serde_json::Value) -> serde_json::Value {
 ///
 /// A bare positional value has no flag to key on and is left alone: masking
 /// every string would also wipe paths, subcommands and tool names.
+
+/// Whether a CLI flag name is credential-bearing. Broader than
+/// [`is_secret_config_key`] because MCP args may use `--auth` / `--bearer`
+/// spellings that are not config keys, but inline credentials still leak.
+fn secret_arg_flag(flag: &str) -> bool {
+    if anima_core::providers::is_secret_config_key(flag) {
+        return true;
+    }
+    let normalized: String = flag
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    // Keep this list in sync with the secret-like shapes masked below.
+    [
+        "auth",
+        "authorization",
+        "bearer",
+        "token",
+        "secret",
+        "password",
+        "credential",
+        "apikey",
+    ]
+    .iter()
+    .any(|needle| normalized.contains(needle))
+}
+
 fn mask_secret_arg(arg: &str) -> String {
-    let Some((flag, value)) = arg.split_once('=') else {
-        return arg.to_string();
-    };
-    if value.is_empty() || !anima_core::providers::is_secret_config_key(flag) {
+    // `key=value` (or `--flag=value`) form: keep the flag, mask the value.
+    if let Some((flag, value)) = arg.split_once('=') {
+        if !value.is_empty() && secret_arg_flag(flag) {
+            let mut masked = String::with_capacity(flag.len() + 1 + MCP_SECRET_MASK.len());
+            masked.push_str(flag);
+            masked.push('=');
+            masked.push_str(MCP_SECRET_MASK);
+            return masked;
+        }
+        // Even when the flag is not itself secret-shaped, a `bearer …` value
+        // is credential material.
+        let lower_value = value.to_ascii_lowercase();
+        if lower_value.starts_with("bearer ") || lower_value == "bearer" {
+            return format!("{}={}", flag, MCP_SECRET_MASK);
+        }
         return arg.to_string();
     }
-    let mut masked = String::with_capacity(flag.len() + 1 + MCP_SECRET_MASK.len());
-    masked.push_str(flag);
-    masked.push('=');
-    masked.push_str(MCP_SECRET_MASK);
-    masked
+    // Space-separated bearer token, e.g. `Authorization: Bearer abc` or
+    // `--auth secret`.
+    let lower = arg.to_ascii_lowercase();
+    if let Some(idx) = lower.find("bearer ") {
+        let end = idx + "bearer ".len();
+        if end < arg.len() {
+            return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
+        }
+    }
+    for prefix in ["--auth ", "--token ", "--secret ", "--password "] {
+        if lower.starts_with(prefix) {
+            let end = prefix.len();
+            if end < arg.len() {
+                return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
+            }
+        }
+    }
+    arg.to_string()
 }
 
 /// Recursively project a value into its secret-free shape: `env`/`headers`
@@ -1997,6 +2049,48 @@ mod tests {
             .unwrap()
             .expect("mcp blob");
         assert_eq!(raw["proxy"]["args"][1], "--token=CLI-TOKEN-SECRET");
+    }
+
+    #[test]
+    fn mcp_config_masks_bearer_and_space_separated_args() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "mcp",
+            serde_json::json!({
+                "proxy": {
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": [
+                        "server.js",
+                        "Authorization: Bearer ABC.def.ghi",
+                        "--auth SUPER-SECRET",
+                        "--port=8080"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+
+        let safe = svc.mcp_config_get().unwrap();
+        let text = safe.to_string();
+        assert!(!text.contains("ABC.def.ghi"), "{text}");
+        assert!(!text.contains("SUPER-SECRET"), "{text}");
+        assert_eq!(
+            safe["proxy"]["args"],
+            serde_json::json!([
+                "server.js",
+                format!("Authorization: Bearer {MCP_SECRET_MASK}"),
+                format!("--auth {MCP_SECRET_MASK}"),
+                "--port=8080"
+            ])
+        );
+        // The stored credential is untouched; only the read view is masked.
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(raw["proxy"]["args"][1], "Authorization: Bearer ABC.def.ghi");
     }
 
     #[test]
