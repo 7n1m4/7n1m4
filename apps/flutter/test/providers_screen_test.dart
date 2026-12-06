@@ -43,7 +43,6 @@ Map<String, dynamic> _seededProvider() => <String, dynamic>{
   'model': 'gpt',
   'baseUrl': 'https://api.openai.com/v1',
   'enabled': true,
-  'updatedAt': 1,
 };
 
 Future<_RecordingProviderClient> _pump(
@@ -324,9 +323,9 @@ void main() {
     tester,
   ) async {
     // The daemon's list reply is the only source of tile text: the screen
-    // projects id/kind/model/baseUrl/enabled and invents no status, health,
-    // or validation field of its own. Extra keys in the reply are ignored
-    // rather than decoded into a claim the daemon never made.
+    // projects id/kind/model/baseUrl/enabled/updatedAt and invents no status,
+    // health, or validation field of its own. Extra keys in the reply are
+    // ignored rather than decoded into a claim the daemon never made.
     await _pump(
       tester,
       providers: <Map<String, dynamic>>[
@@ -541,5 +540,23 @@ void main() {
     );
     await revealStatus(tester, error);
     expect(error, findsWidgets);
+  });
+
+  testWidgets('the tile shows the updatedAt the daemon reports', (
+    tester,
+  ) async {
+    // `providers.list` projects `ProviderInfo.updatedAt` (ms epoch) for every
+    // row; the tile must surface it instead of dropping it on the floor.
+    await _pump(
+      tester,
+      providers: <Map<String, dynamic>>[
+        <String, dynamic>{..._seededProvider(), 'updatedAt': 1700000000000},
+      ],
+    );
+
+    // 1700000000000 ms epoch is Nov 15, 2023 01:13 in the test locale.
+    final tile = find.textContaining('updated Nov 15, 2023 01:13');
+    await reveal(tester, tile);
+    expect(tile, findsOneWidget);
   });
 }

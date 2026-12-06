@@ -24,7 +24,7 @@ called out.
 | 3 | Daemon chat turn is tool-less | gap | `crates/anima-core/src/chat.rs:479,764,787,1070` all pass `tools: Vec::new()`; gateway pump `crates/anima-daemon/src/gateway.rs:1373-1470` relays only `Delta`/`MessageDone` |
 | 4 | No audio output, no mic/STT in Flutter | gap | `apps/flutter/pubspec.yaml:10-27` has no `audioplayers`/`just_audio`/`flutter_sound`; grep `microphone\|speech_to_text` in `apps/flutter/lib` = 0; `crates/anima-stt/src/lib.rs` has a full mic/VAD/STT stack with no Flutter binding |
 | 5 | Control-strip daemon dispatch | partial | `apps/flutter/lib/features/stage/stage_screen.dart:269-296` — only `caption` reaches the daemon (`settingsSet('captions', …)`); `stage` and all other ids are report-only |
-| 6 | i18n strategy + en key deficit | gap | `crates/anima-i18n` has **no** dependent in `crates/*/Cargo.toml` or `apps/flutter`; en `settings.yaml` has **375** leaf keys vs 1109–1367 for every other locale (orchestrator count via YAML parse) |
+| 6 | i18n strategy + en key deficit | gap | `crates/anima-i18n` **is** wired into the daemon (`crates/anima-daemon/Cargo.toml:32`), so the gap is key coverage, not dependents; en `settings.yaml` has **375** leaf keys vs 1109–1367 for every other locale (orchestrator count via YAML parse) |
 | 7 | Flutter sync/backup path | partial | `apps/flutter/lib/features/data/data_screen.dart:249-370` has vault archive export/import only; no BYOS/S3/R2 client (grep `sync` in `apps/flutter/lib` finds no outbound sync) |
 | 8 | MCP/ACP end-to-end or unlisted | gap | daemon verbs exist (`crates/anima-daemon/src/gateway.rs:2393-2872`), zero Flutter callers (grep `mcp\|acp` in `apps/flutter/lib` = 0); `acp.list_agents` is a stub (`gateway.rs:2866-2872`) |
 | 9 | Release builds that launch | partial | macOS `Release.entitlements:4-8` has `network.client`; Android manifest has INTERNET; but no macOS/Windows release workflow, Android signing config not wired in `release-flutter-mobile.yml`, Linux install layout untested in CI |
@@ -44,7 +44,7 @@ called out.
 | `allowActions:true` default on fresh config | absent (fail-closed) | `crates/anima-channel/src/config.rs:95-104`; `crates/anima-daemon/src/gateway.rs:315-340`; test `gateway.rs:6183-6198` |
 | `ChatMessage` camelCase/snake_case drift | present | `crates/anima-channel/src/wire.rs:693-711` has no `rename_all` while `ChatDelta` (`:655`) does; generated TS confirms snake_case |
 | `ChatDelta.cursor` / `StreamCursor` | dead | `wire.rs:640-652,670` defined+exported; grep `StreamCursor` in `crates/anima-daemon/src` + `crates/anima-core/src` = **0 producers** |
-| Dead crates | 6 orphans | no inbound edge for `anima-sync`, `anima-speech`, `anima-stt`, `anima-i18n`, `anima-discord`, `anima-supervisor` (`crates/anima-daemon/Cargo.toml:28-34`, `crates/anima-render/Cargo.toml:19`) |
+| Dead crates | 5 orphans | no inbound edge for `anima-sync`, `anima-speech`, `anima-stt`, `anima-discord`, `anima-supervisor` (`crates/anima-daemon/Cargo.toml:28-35`); `anima-i18n` **is** a daemon dependency (`crates/anima-daemon/Cargo.toml:32`), so blocker 6 is an en-key deficit, not an orphan |
 | genui 0.10.4 | discontinued | `apps/flutter/pubspec.yaml:17`; notice `apps/flutter/assets/notices/THIRD_PARTY_NOTICES.md:160` |
 | Dead workspace deps | 5 | `Cargo.toml:49` async-openai, `:90` tokenizers, `:101` global-hotkey, `:102` notify-rust, `:103` auto-launch |
 | Duplicate majors | 2 pairs | tungstenite 0.24 (`Cargo.toml:115`) vs tokio-tungstenite 0.30 (`crates/anima-stt/Cargo.toml:29`); cpal 0.18 (`anima-stt/Cargo.toml:27`) vs rodio 0.22→cpal 0.17 (`Cargo.toml:93`) |
@@ -105,7 +105,7 @@ called out.
 
 ## 5. Recommended order of work
 
-1. Wire `anima-i18n` into the daemon (or delete it) and close the en `settings.yaml` 734-key deficit.
+1. Close the en `settings.yaml` 734-key deficit (`crates/anima-i18n` is already wired into the daemon — `crates/anima-daemon/Cargo.toml:32` — so this is a key-coverage gap, not a wiring one).
 2. Add a tool loop to `send_message_inner` + gateway pump (blocker 3).
 3. Add `audioplayers` playback and a mic/STT path bound to `crates/anima-stt` (blocker 4).
 4. Build the Flutter V3 onboarding flow against the already-present daemon draft/completed flags (blocker 2).
@@ -114,7 +114,7 @@ called out.
    `docs/autonomous-parity/` superseded (blocker 10).
 7. Fix `ChatMessage` serde drift, remove or populate `StreamCursor`, mask MCP inline args, stop carrying
    forward stale `allowActions`.
-8. Delete the 6 orphan crates or wire them; drop the 5 dead workspace deps; collapse duplicate majors.
+8. Delete the 5 orphan crates or wire them; drop the 5 dead workspace deps; collapse duplicate majors.
 
 ## 6. Explicit non-findings
 

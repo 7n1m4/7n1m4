@@ -194,7 +194,7 @@ SOFTWARE.
 Rust dependencies are the usual GPL-3.0-or-later-compatible set (`anyhow`,
 `serde`, `tokio`, `rusqlite` with bundled SQLite, `reqwest`/`rustls`, `gltf`,
 `image`, `zip`, `sha2`, `rodio`, `ort`, `tokenizers`, `tungstenite`,
-`tray-item`, `notify-rust`, `tempfile`, …); see `Cargo.lock`. The GPL-3.0-or-later
+`notify-rust`, `tempfile`, …); see `Cargo.lock`. The GPL-3.0-or-later
 text is `LICENSES/GPL-3.0-or-later.txt` and covers the combined work.
 
 ## 6. Fonts

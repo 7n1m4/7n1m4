@@ -3,10 +3,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../connection/connection_error.dart';
 import '../../ui/loading_placeholder.dart';
+
+final DateFormat _providerUpdatedFormat = DateFormat('MMM d, yyyy HH:mm');
 
 /// Read-only projection of a provider row. Only allowlisted metadata from
 /// `providers.list` reaches the widget tree: credentials never do.
@@ -17,30 +20,50 @@ class _ProviderRow {
     required this.model,
     required this.baseUrl,
     required this.enabled,
+    required this.updatedAt,
   });
 
   factory _ProviderRow.fromJson(Map<String, dynamic> json) => _ProviderRow(
-        id: (json['id'] ?? '').toString(),
-        kind: (json['kind'] ?? '').toString(),
-        model: (json['model'] ?? '').toString(),
-        baseUrl: (json['baseUrl'] ?? json['base_url'] ?? '').toString(),
-        enabled: json['enabled'] == true,
-      );
+    id: (json['id'] ?? '').toString(),
+    kind: (json['kind'] ?? '').toString(),
+    model: (json['model'] ?? '').toString(),
+    baseUrl: (json['baseUrl'] ?? json['base_url'] ?? '').toString(),
+    enabled: json['enabled'] == true,
+    updatedAt: _providerUpdated(json['updatedAt'] ?? json['updated_at']),
+  );
 
   final String id;
   final String kind;
   final String model;
   final String baseUrl;
   final bool enabled;
+
+  /// The daemon's `ProviderInfo.updatedAt` (ms epoch); null when the reply
+  /// carries no usable timestamp.
+  final DateTime? updatedAt;
+}
+
+DateTime? _providerUpdated(Object? value) {
+  if (value is! num) return null;
+  // toInt() throws on NaN/Infinity, which can arrive from a malformed wire
+  // reply; reject those before converting.
+  if (value is double && !value.isFinite) return null;
+  final milliseconds = value.toInt();
+  if (milliseconds <= 0) return null;
+  try {
+    return DateTime.fromMillisecondsSinceEpoch(milliseconds);
+  } catch (_) {
+    return null;
+  }
 }
 
 class _ProviderModel {
   const _ProviderModel({required this.id, this.ownedBy});
 
   factory _ProviderModel.fromJson(Map<String, dynamic> json) => _ProviderModel(
-        id: (json['id'] ?? '').toString(),
-        ownedBy: json['ownedBy']?.toString() ?? json['owned_by']?.toString(),
-      );
+    id: (json['id'] ?? '').toString(),
+    ownedBy: json['ownedBy']?.toString() ?? json['owned_by']?.toString(),
+  );
 
   final String id;
   final String? ownedBy;
@@ -56,7 +79,11 @@ const List<String> _providerKinds = <String>[
 ];
 
 class ProvidersScreen extends StatefulWidget {
-  const ProvidersScreen({super.key, required this.client, this.initialProviderId});
+  const ProvidersScreen({
+    super.key,
+    required this.client,
+    this.initialProviderId,
+  });
   final DaemonClient client;
 
   /// Provider to select on arrival (the tail of a provider deep link). The
@@ -118,9 +145,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       for (final item in providers) {
         rows.add(_ProviderRow.fromJson(item));
       }
-      final activeReply = await widget.client.call('settings.get', payload: <String, dynamic>{
-        'section': _activeSection,
-      });
+      final activeReply = await widget.client.call(
+        'settings.get',
+        payload: <String, dynamic>{'section': _activeSection},
+      );
       if (!activeReply.ok) {
         throw DaemonClientException(
           kind: DaemonFailureKind.rpc,
@@ -162,15 +190,17 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         }
       }
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() {
-        _error = userSafeConnectionError(e, context: 'providers.list:');
-        _status = null;
-      });
+      if (mounted)
+        setState(() {
+          _error = userSafeConnectionError(e, context: 'providers.list:');
+          _status = null;
+        });
     } catch (e) {
-      if (mounted) setState(() {
-        _error = userSafeConnectionError(e, context: 'providers.list:');
-        _status = null;
-      });
+      if (mounted)
+        setState(() {
+          _error = userSafeConnectionError(e, context: 'providers.list:');
+          _status = null;
+        });
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -194,9 +224,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       if (mounted) setState(() => onSuccess(data));
       await _load();
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = userSafeConnectionError(e, context: context));
+      if (mounted)
+        setState(() => _error = userSafeConnectionError(e, context: context));
     } catch (e) {
-      if (mounted) setState(() => _error = userSafeConnectionError(e, context: context));
+      if (mounted)
+        setState(() => _error = userSafeConnectionError(e, context: context));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -226,18 +258,22 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       payload['apiKey'] = _apiKey.text;
       payload['rotateSecrets'] = true;
     }
-    await _mutate('providers.save:', () async {
-      final savedId = await widget.client.providersSave(payload);
-      // A save that the daemon cannot resolve into a usable model is not a
-      // success: surface the validation error rather than an optimistic
-      // 'Saved' message on top of a broken row.
-      await widget.client.providersModels(savedId);
-      return savedId;
-    }, (data) {
-      final savedId = data?.toString() ?? id;
-      _status = 'Saved provider $savedId';
-      _apiKey.clear();
-    });
+    await _mutate(
+      'providers.save:',
+      () async {
+        final savedId = await widget.client.providersSave(payload);
+        // A save that the daemon cannot resolve into a usable model is not a
+        // success: surface the validation error rather than an optimistic
+        // 'Saved' message on top of a broken row.
+        await widget.client.providersModels(savedId);
+        return savedId;
+      },
+      (data) {
+        final savedId = data?.toString() ?? id;
+        _status = 'Saved provider $savedId';
+        _apiKey.clear();
+      },
+    );
   }
 
   Future<void> _delete() async {
@@ -249,23 +285,31 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       });
       return;
     }
-    await _mutate('providers.delete:', () => widget.client.providersDelete(id), (_) {
-      _status = 'Deleted provider $id';
-      _clearForm();
-    });
+    await _mutate(
+      'providers.delete:',
+      () => widget.client.providersDelete(id),
+      (_) {
+        _status = 'Deleted provider $id';
+        _clearForm();
+      },
+    );
   }
 
   /// Partial update: the daemon keeps stored credentials when a save omits
   /// them, so toggling enabled must never send a (possibly empty) key.
   /// It omits `rotateSecrets` too, so a toggle never rotates the stored credential.
   Future<void> _setEnabled(_ProviderRow row, bool enabled) async {
-    await _mutate('providers.save:', () => widget.client.providersSave(<String, dynamic>{
-      'id': row.id,
-      'kind': row.kind,
-      'enabled': enabled,
-    }), (_) {
-      _status = '${enabled ? 'Enabled' : 'Disabled'} provider ${row.id}';
-    });
+    await _mutate(
+      'providers.save:',
+      () => widget.client.providersSave(<String, dynamic>{
+        'id': row.id,
+        'kind': row.kind,
+        'enabled': enabled,
+      }),
+      (_) {
+        _status = '${enabled ? 'Enabled' : 'Disabled'} provider ${row.id}';
+      },
+    );
   }
 
   void _onActiveProviderChanged(String? id) {
@@ -293,9 +337,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         });
       }
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _modelsError = userSafeConnectionError(e, context: 'providers.models:'));
+      if (mounted)
+        setState(
+          () => _modelsError = userSafeConnectionError(
+            e,
+            context: 'providers.models:',
+          ),
+        );
     } catch (e) {
-      if (mounted) setState(() => _modelsError = userSafeConnectionError(e, context: 'providers.models:'));
+      if (mounted)
+        setState(
+          () => _modelsError = userSafeConnectionError(
+            e,
+            context: 'providers.models:',
+          ),
+        );
     } finally {
       if (mounted) setState(() => _modelsLoading = false);
     }
@@ -311,10 +367,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       _status = null;
     });
     try {
-      final ok = await widget.client.settingsSet(_activeSection, <String, dynamic>{
-        'activeProvider': providerId,
-        'activeModel': model,
-      });
+      final ok = await widget.client.settingsSet(
+        _activeSection,
+        <String, dynamic>{'activeProvider': providerId, 'activeModel': model},
+      );
       if (mounted) {
         setState(() {
           if (ok) {
@@ -329,14 +385,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         });
       }
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = userSafeConnectionError(e, context: 'settings.set:'));
+      if (mounted)
+        setState(
+          () => _error = userSafeConnectionError(e, context: 'settings.set:'),
+        );
     } catch (e) {
-      if (mounted) setState(() => _error = userSafeConnectionError(e, context: 'settings.set:'));
+      if (mounted)
+        setState(
+          () => _error = userSafeConnectionError(e, context: 'settings.set:'),
+        );
     } finally {
-      if (mounted) setState(() {
-        _busy = false;
-        _activeSaving = false;
-      });
+      if (mounted)
+        setState(() {
+          _busy = false;
+          _activeSaving = false;
+        });
     }
   }
 
@@ -361,9 +424,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         });
       }
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _modelsError = userSafeConnectionError(e, context: 'providers.models:'));
+      if (mounted)
+        setState(
+          () => _modelsError = userSafeConnectionError(
+            e,
+            context: 'providers.models:',
+          ),
+        );
     } catch (e) {
-      if (mounted) setState(() => _modelsError = userSafeConnectionError(e, context: 'providers.models:'));
+      if (mounted)
+        setState(
+          () => _modelsError = userSafeConnectionError(
+            e,
+            context: 'providers.models:',
+          ),
+        );
     } finally {
       if (mounted) setState(() => _modelsLoading = false);
     }
@@ -381,7 +456,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   void _edit(_ProviderRow row) {
     setState(() {
       _id.text = row.id;
-      _kind = _providerKinds.contains(row.kind) ? row.kind : _providerKinds.first;
+      _kind = _providerKinds.contains(row.kind)
+          ? row.kind
+          : _providerKinds.first;
       _model.text = row.model;
       _baseUrl.text = row.baseUrl;
       _apiKey.clear();
@@ -440,34 +517,50 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                         children: <Widget>[
                           TextField(
                             controller: _id,
-                            decoration: const InputDecoration(labelText: 'Provider ID'),
+                            decoration: const InputDecoration(
+                              labelText: 'Provider ID',
+                            ),
                           ),
                           DropdownButtonFormField<String>(
                             value: _kind,
-                            decoration: const InputDecoration(labelText: 'Kind'),
+                            decoration: const InputDecoration(
+                              labelText: 'Kind',
+                            ),
                             items: <DropdownMenuItem<String>>[
                               for (final kind in _providerKinds)
-                                DropdownMenuItem<String>(value: kind, child: Text(kind)),
+                                DropdownMenuItem<String>(
+                                  value: kind,
+                                  child: Text(kind),
+                                ),
                             ],
-                            onChanged: (value) => setState(() => _kind = value ?? _providerKinds.first),
+                            onChanged: (value) => setState(
+                              () => _kind = value ?? _providerKinds.first,
+                            ),
                           ),
                           TextField(
                             controller: _model,
-                            decoration: const InputDecoration(labelText: 'Model'),
+                            decoration: const InputDecoration(
+                              labelText: 'Model',
+                            ),
                           ),
                           TextField(
                             controller: _baseUrl,
-                            decoration: const InputDecoration(labelText: 'Base URL'),
+                            decoration: const InputDecoration(
+                              labelText: 'Base URL',
+                            ),
                           ),
                           TextField(
                             controller: _apiKey,
                             obscureText: true,
-                            decoration: const InputDecoration(labelText: 'API key (write-only)'),
+                            decoration: const InputDecoration(
+                              labelText: 'API key (write-only)',
+                            ),
                           ),
                           CheckboxListTile(
                             title: const Text('Enabled'),
                             value: _enabled,
-                            onChanged: (value) => setState(() => _enabled = value ?? false),
+                            onChanged: (value) =>
+                                setState(() => _enabled = value ?? false),
                           ),
                           Row(
                             children: <Widget>[
@@ -493,55 +586,95 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
-                          const Text('Active chat provider', style: TextStyle(fontWeight: FontWeight.bold)),
+                          const Text(
+                            'Active chat provider',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
                           const SizedBox(height: 8),
                           DropdownButtonFormField<String>(
                             value: _activeProviderId,
-                            decoration: const InputDecoration(labelText: 'Provider for chat'),
+                            decoration: const InputDecoration(
+                              labelText: 'Provider for chat',
+                            ),
                             hint: const Text('Automatic (first enabled)'),
                             items: <DropdownMenuItem<String>>[
-                              const DropdownMenuItem<String>(value: null, child: Text('Automatic (first enabled)')),
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('Automatic (first enabled)'),
+                              ),
                               if (_activeProviderId != null &&
-                                  !_providers.any((p) => p.enabled && p.id == _activeProviderId))
+                                  !_providers.any(
+                                    (p) =>
+                                        p.enabled && p.id == _activeProviderId,
+                                  ))
                                 DropdownMenuItem<String>(
                                   value: _activeProviderId,
-                                  child: Text('$_activeProviderId (unavailable)'),
+                                  child: Text(
+                                    '$_activeProviderId (unavailable)',
+                                  ),
                                 ),
-                              for (final row in _providers.where((p) => p.enabled))
-                                DropdownMenuItem<String>(value: row.id, child: Text(row.id)),
+                              for (final row in _providers.where(
+                                (p) => p.enabled,
+                              ))
+                                DropdownMenuItem<String>(
+                                  value: row.id,
+                                  child: Text(row.id),
+                                ),
                             ],
                             onChanged: _busy ? null : _onActiveProviderChanged,
                           ),
                           DropdownButtonFormField<String>(
                             value: _activeModelId,
-                            decoration: const InputDecoration(labelText: 'Model for chat'),
+                            decoration: const InputDecoration(
+                              labelText: 'Model for chat',
+                            ),
                             hint: const Text('Provider default'),
                             items: <DropdownMenuItem<String>>[
-                              const DropdownMenuItem<String>(value: null, child: Text('Provider default')),
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('Provider default'),
+                              ),
                               if (_activeModelId != null &&
-                                  !(_modelsByProvider[_activeProviderId] ?? const <_ProviderModel>[])
+                                  !(_modelsByProvider[_activeProviderId] ??
+                                          const <_ProviderModel>[])
                                       .any((m) => m.id == _activeModelId))
-                                DropdownMenuItem<String>(value: _activeModelId, child: Text(_activeModelId!)),
-                              for (final model in _modelsByProvider[_activeProviderId] ?? const <_ProviderModel>[])
-                                DropdownMenuItem<String>(value: model.id, child: Text(model.id)),
+                                DropdownMenuItem<String>(
+                                  value: _activeModelId,
+                                  child: Text(_activeModelId!),
+                                ),
+                              for (final model
+                                  in _modelsByProvider[_activeProviderId] ??
+                                      const <_ProviderModel>[])
+                                DropdownMenuItem<String>(
+                                  value: model.id,
+                                  child: Text(model.id),
+                                ),
                             ],
                             onChanged: _busy || _activeProviderId == null
                                 ? null
-                                : (value) => setState(() => _activeModelId = value),
+                                : (value) =>
+                                      setState(() => _activeModelId = value),
                           ),
-                          if (_modelsLoading && _modelsProviderId == _activeProviderId)
+                          if (_modelsLoading &&
+                              _modelsProviderId == _activeProviderId)
                             const Padding(
                               padding: EdgeInsets.only(top: 8),
                               child: LinearProgressIndicator(),
                             ),
-                          if (_modelsError != null && _modelsProviderId == _activeProviderId)
+                          if (_modelsError != null &&
+                              _modelsProviderId == _activeProviderId)
                             Padding(
                               padding: const EdgeInsets.only(top: 8),
-                              child: Text(_modelsError!, style: TextStyle(color: colorScheme.error)),
+                              child: Text(
+                                _modelsError!,
+                                style: TextStyle(color: colorScheme.error),
+                              ),
                             ),
                           const SizedBox(height: 8),
                           FilledButton(
-                            onPressed: _busy || _activeSaving ? null : _saveActiveSelection,
+                            onPressed: _busy || _activeSaving
+                                ? null
+                                : _saveActiveSelection,
                             child: const Text('Use for chat'),
                           ),
                         ],
@@ -561,7 +694,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             subtitle: Text(
                               '${row.kind} · ${row.model}'
                               '${row.baseUrl.isEmpty ? '' : ' · ${row.baseUrl}'}'
-                              ' · ${row.enabled ? 'enabled' : 'disabled'}',
+                              ' · ${row.enabled ? 'enabled' : 'disabled'}'
+                              '${row.updatedAt == null ? '' : ' · updated ${_providerUpdatedFormat.format(row.updatedAt!)}'}',
                             ),
                           ),
                           ButtonBar(
@@ -579,21 +713,30 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             ],
                           ),
                           OutlinedButton(
-                            onPressed: _busy || _modelsLoading ? null : () => _loadModels(row),
+                            onPressed: _busy || _modelsLoading
+                                ? null
+                                : () => _loadModels(row),
                             child: const Text('Models'),
                           ),
                           if (_modelsError != null)
-                            Text(_modelsError!, style: TextStyle(color: colorScheme.error)),
+                            Text(
+                              _modelsError!,
+                              style: TextStyle(color: colorScheme.error),
+                            ),
                           if (_modelsLoading && _modelsProviderId == row.id)
                             const Padding(
                               padding: EdgeInsets.all(8),
                               child: Center(child: CircularProgressIndicator()),
                             )
                           else
-                            for (final model in _modelsByProvider[row.id] ?? const <_ProviderModel>[])
+                            for (final model
+                                in _modelsByProvider[row.id] ??
+                                    const <_ProviderModel>[])
                               ListTile(
                                 title: Text(model.id),
-                                subtitle: model.ownedBy == null || model.ownedBy!.isEmpty
+                                subtitle:
+                                    model.ownedBy == null ||
+                                        model.ownedBy!.isEmpty
                                     ? null
                                     : Text(model.ownedBy!),
                               ),

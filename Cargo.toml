@@ -15,11 +15,9 @@ members = [
   "crates/anima-mmd",
   "crates/anima-acp",
   "crates/anima-channel",
-  "crates/anima-sync",
   "crates/anima-discord",
   "crates/anima-daemon",
   "crates/anima-a11y",
-  "crates/anima-supervisor",
 ]
 
 [workspace.dependencies]
@@ -98,8 +96,7 @@ cpal = "0.18.2"
 sha2 = { version = "0.11", features = [ "zeroize" ] }
 hmac = "0.13"
 
-# Desktop integration (P8 lane 1: tray)
-tray-item = { version = "0.10", features = [ "ksni" ] }
+# Desktop integration
 dbus = "0.9"
 
 # Testing
