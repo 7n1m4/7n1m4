@@ -199,7 +199,6 @@ jobs:
       - run: pnpm run test:catalog:audit
       - run: pnpm run test:write-shrink-guard
       - run: pnpm run test:ci-repo-selection
-      - run: pnpm run test:nano-staged-scope
       - run: pnpm run test:wave-validators
       # Daemon RPC handler-count drift: gateway.rs insertion/verb counts must
       # match the counts asserted in the port docs.

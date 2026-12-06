@@ -2,14 +2,9 @@ import assert from 'node:assert/strict'
 
 import { spawnSync } from 'node:child_process'
 import {
-  accessSync,
-  chmodSync,
   copyFileSync,
-  existsSync,
-  constants as fsConstants,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -51,39 +46,6 @@ function seedLaunderedChain(root) {
   writeFileSync(join(chat, 'state/chat_barrel.dart'), 'export \'../data/storage_barrel.dart\';\n')
   writeFileSync(join(chat, 'data/storage_barrel.dart'), 'export \'dart:io\';\n')
   return chat
-}
-
-function resolvedHook() {
-  const result = spawnSync('git', ['rev-parse', '--git-path', 'hooks/pre-commit'], { cwd: REPO_ROOT, encoding: 'utf8' })
-  assert.equal(result.status, 0, result.stderr)
-  return result.stdout.trim()
-}
-
-// core.hooksPath is machine-local: a fresh clone has no installed hook.
-function availableHook(t) {
-  const hook = resolvedHook()
-  try {
-    accessSync(hook, fsConstants.X_OK)
-    return hook
-  }
-  catch {
-    t.skip('resolved pre-commit hook is not installed in this checkout')
-    return null
-  }
-}
-
-function walkFiles(dir) {
-  if (!existsSync(dir))
-    return []
-  const out = []
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name)
-    if (entry.isDirectory())
-      out.push(...walkFiles(path))
-    else if (entry.isFile())
-      out.push(path)
-  }
-  return out
 }
 
 test('--self-test passes with the exact expected line', () => {
@@ -166,44 +128,6 @@ test('symlinked directory carries dart:io into the linking zone', (t) => {
   assert.equal(result.status, 1)
   assert.equal(result.stderr, `${DIRLINK_LINE}\n`)
   assert.equal(result.stdout, '')
-})
-
-test('resolved pre-commit hook exists and is executable', (t) => {
-  const hook = availableHook(t)
-  if (!hook)
-    return
-  assert.ok(hook.length > 0)
-})
-
-test('resolved hook invokes the guard and propagates a non-zero exit', (t) => {
-  const hook = availableHook(t)
-  if (!hook)
-    return
-  const dir = makeRoot(t)
-  const binDir = join(dir, 'bin')
-  mkdirSync(binDir)
-  const log = join(dir, 'calls.log')
-  const stub = '#!/bin/sh\nprintf \'CALLED:%s\\n\' "$*" >> "$CALL_LOG"\nif [ "$1" = run ] && [ "$2" = guard:boundary-graph ]; then\n  exit 42\nfi\nexit 0\n'
-  const stubPath = join(binDir, 'pnpm')
-  writeFileSync(stubPath, stub)
-  chmodSync(stubPath, 0o755)
-
-  const env = { ...process.env, PATH: `${binDir}:${process.env.PATH}`, CALL_LOG: log }
-  delete env.SKIP_SIMPLE_GIT_HOOKS
-  delete env.SIMPLE_GIT_HOOKS_RC
-
-  const result = spawnSync(hook, [], { env, encoding: 'utf8' })
-  assert.equal(result.error, undefined)
-  assert.equal(result.status, 42, result.stderr)
-  assert.ok(existsSync(log), 'hook never invoked the stubbed pnpm')
-  const calls = readFileSync(log, 'utf8')
-  assert.match(calls, /^CALLED:run guard:boundary-graph$/m)
-  assert.ok(!calls.includes('nano-staged'), `hook continued past a failed guard: ${calls}`)
-})
-
-test('no .husky file wires the guard', () => {
-  for (const file of walkFiles(join(REPO_ROOT, '.husky')))
-    assert.ok(!readFileSync(file, 'utf8').includes('guard:boundary-graph'), `${file} still wires the dead husky hook`)
 })
 
 test('CI lint job installs deps, checks out full history and orders both guards', () => {

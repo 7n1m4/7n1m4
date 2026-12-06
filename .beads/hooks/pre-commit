@@ -1,21 +1,10 @@
 #!/bin/sh
 
-if [ "$SKIP_SIMPLE_GIT_HOOKS" = "1" ]; then
-    echo "[INFO] SKIP_SIMPLE_GIT_HOOKS is set to 1, skipping hook."
-    exit 0
-fi
-
-if [ -f "$SIMPLE_GIT_HOOKS_RC" ]; then
-    . "$SIMPLE_GIT_HOOKS_RC"
-fi
-
 # >>> guard:boundary-graph >>>
 set -e
 pnpm run guard:boundary-graph
 set +e
 # <<< guard:boundary-graph <<<
-
-pnpm nano-staged
 
 # --- BEGIN BEADS INTEGRATION v1.3.4 ---
 # This section is managed by beads. Do not remove these markers.

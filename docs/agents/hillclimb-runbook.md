@@ -85,7 +85,6 @@ Curated gate commands across four toolchains. Run from the repo root; a Flutter 
 
 ```sh
 # Tier 1: Strict Scoped Gates — every applicable line must exit 0 before review
-pnpm test:nano-staged-scope
 pnpm exec eslint --no-warn-ignored scripts/tests/<touched>.mjs          # skip if no .mjs touched
 cargo fmt -p anima-core -p anima-daemon -p anima-channel --check
 (cd apps/flutter && flutter analyze lib/<touched>.dart)                 # skip if no lib/**.dart touched

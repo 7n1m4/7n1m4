@@ -122,7 +122,6 @@ catalog:
   loudness: ^0.4.2
   mhchemparser: ^4.2.1
   mkcert: ^3.2.0
-  nano-staged: ^0.9.0
   nanoid: 5.1.6
   ofetch: ^1.5.1
   pinia: ^3.0.4
@@ -190,7 +189,6 @@ onlyBuiltDependencies:
   - msw
   - protobufjs
   - sharp
-  - simple-git-hooks
   - spawn-sync
   - utf-8-validate
   - vue-demi

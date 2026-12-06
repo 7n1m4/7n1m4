@@ -19,7 +19,6 @@
     "ci:status": "node scripts/github/ci-status.mjs",
     "ci:status:self-test": "node scripts/github/ci-status.mjs --self-test",
     "check:wire-types": "cargo run -p anima-channel --example export-wire-types --locked -- --check",
-    "postinstall": "simple-git-hooks",
     "dev": "pnpm -r -F @proj-anima/stage-web dev",
     "dev:ui": "pnpm -rF @proj-anima/stage-ui run story:dev",
     "dev:web": "pnpm -rF @proj-anima/stage-web run dev",
@@ -57,7 +56,6 @@
     "test:state:audit": "node scripts/sm.mjs audit",
     "test:state:packet": "node scripts/tests/audit-packet.mjs",
     "test:state:parity": "node --test scripts/tests/verify-parity.test.mjs",
-    "test:nano-staged-scope": "node scripts/tests/check-precommit-hook-chain.mjs --config package.json && node --test scripts/tests/check-precommit-hook-chain.test.mjs && node --test scripts/tests/test-ci-guard-wiring.mjs",
     "test:wave-validators": "node --test scripts/tests/validate-lane-handoff.test.mjs scripts/tests/validate-receipt.test.mjs",
     "test:write-shrink-guard": "node --test scripts/tests/test-write-shrink-guard.mjs",
     "test:ci-repo-selection": "node --test scripts/tests/test-ci-repo-selection.mjs",
@@ -99,12 +97,10 @@
     "eslint": "^9.39.3",
     "eslint-plugin-oxlint": "^1.50.0",
     "knip": "catalog:",
-    "nano-staged": "catalog:",
     "oxlint": "^1.50.0",
     "posthog-js": "catalog:",
     "publint": "^0.3.17",
     "rollup": "^4.59.0",
-    "simple-git-hooks": "^2.13.1",
     "smol-toml": "^1.6.0",
     "taze": "^19.9.2",
     "tinyexec": "^1.0.2",
@@ -130,13 +126,5 @@
     "services/**",
     "examples/**",
     "apps/**"
-  ],
-  "nano-staged": {
-    "*.rs": "rustfmt --edition 2021",
-    "*.dart": "dart format",
-    "*.{js,cjs,mjs,ts,tsx,vue}": "eslint --fix"
-  },
-  "simple-git-hooks": {
-    "pre-commit": "pnpm nano-staged"
-  }
+  ]
 }

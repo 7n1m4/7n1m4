@@ -237,9 +237,6 @@ catalogs:
     mkcert:
       specifier: ^3.2.0
       version: 3.2.0
-    nano-staged:
-      specifier: ^0.9.0
-      version: 0.9.0
     nanoid:
       specifier: 5.1.6
       version: 5.1.6
@@ -451,9 +448,6 @@ importers:
       knip:
         specifier: 'catalog:'
         version: 5.85.0(@types/node@24.10.14)(typescript@5.9.3)
-      nano-staged:
-        specifier: 'catalog:'
-        version: 0.9.0
       oxlint:
         specifier: ^1.50.0
         version: 1.50.0
@@ -466,9 +460,6 @@ importers:
       rollup:
         specifier: ^4.59.0
         version: 4.59.0
-      simple-git-hooks:
-        specifier: ^2.13.1
-        version: 2.13.1
       smol-toml:
         specifier: ^1.6.0
         version: 1.6.0
@@ -10306,6 +10297,7 @@ packages:
   image-size@0.5.5:
     resolution: {integrity: sha512-6TDAlDPZxUFCv+fuOkIoXT/V/f3Qbq8e37p+YOiYrUv3v9cc3/6x78VdfPgFVaB9dZYeLUfKgHRebpkm/oP2VQ==}
     engines: {node: '>=0.10.0'}
+    deprecated: Please migrate to image-size@2.x
     hasBin: true
 
   immediate@3.0.6:
@@ -11587,11 +11579,6 @@ packages:
   nano-spawn@2.0.0:
     resolution: {integrity: sha512-tacvGzUY5o2D8CBh2rrwxyNojUsZNU2zjNTzKQrkgGJQTbGAfArVWXSKMBokBeeg6C7OLRGUEyoFlYbfeWQIqw==}
     engines: {node: '>=20.17'}
-
-  nano-staged@0.9.0:
-    resolution: {integrity: sha512-0JfyX4i0Vp5HhC9RDtJ1kp7psz8CFuS3Gya3Z6WZv//QCwA9dPzi1S803VdR0c0P6R7sSvweZ5mSJmYQ/N+loQ==}
-    engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
-    hasBin: true
 
   nanoid@3.3.11:
     resolution: {integrity: sha512-N8SpfPUnUp1bK+PMYW8qSWdl9U+wwNWI4QKxOYDy9JAro3WMX7p2OeVRF9v+347pnakNevPmiHhNmZ2HbFA76w==}
@@ -12895,10 +12882,6 @@ packages:
 
   simple-get@4.0.1:
     resolution: {integrity: sha512-brv7p5WgH0jmQJr1ZDDfKDOSeWWg+OVypG99A/5vYGPqJ6pxiaHLy8nxtFjBA7oMa01ebA9gfh1uMCFqOuXxvA==}
-
-  simple-git-hooks@2.13.1:
-    resolution: {integrity: sha512-WszCLXwT4h2k1ufIXAgsbiTOazqqevFCIncOuUBZJ91DdvWcC5+OFkluWRQPrcuSYd8fjq+o2y1QfWqYMoAToQ==}
-    hasBin: true
 
   simple-git@3.30.0:
     resolution: {integrity: sha512-q6lxyDsCmEal/MEGhP1aVyQ3oxnagGlBDOVSIB4XUVLl1iZh0Pah6ebC9V4xBap/RfgP2WlI8EKs0WS0rMEJHg==}
@@ -24567,10 +24550,6 @@ snapshots:
 
   nano-spawn@2.0.0: {}
 
-  nano-staged@0.9.0:
-    dependencies:
-      picocolors: 1.1.1
-
   nanoid@3.3.11: {}
 
   nanoid@5.1.11: {}
@@ -26162,8 +26141,6 @@ snapshots:
       decompress-response: 6.0.0
       once: 1.4.0
       simple-concat: 1.0.1
-
-  simple-git-hooks@2.13.1: {}
 
   simple-git@3.30.0:
     dependencies:
