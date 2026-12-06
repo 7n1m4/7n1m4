@@ -284,13 +284,13 @@ export type ChatMessage = {
 	/**  Message id. */
 	id: string,
 	/**  Session id. */
-	session_id: string,
+	sessionId: string,
 	/**  Role. */
 	role: string,
 	/**  Content. */
 	content: string,
 	/**  Created timestamp (ms). */
-	created_at: number,
+	createdAt: number,
 	/**  Metadata JSON. */
 	metadata: unknown,
 	/**  Optional stream cursor (daemon-authoritative). */

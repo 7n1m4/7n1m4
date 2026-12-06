@@ -690,6 +690,7 @@ pub struct ChatCancelReply {
 
 /// A stored chat message surfaced to thin clients.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     /// Message id.
     pub id: String,
