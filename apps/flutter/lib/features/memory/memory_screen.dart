@@ -34,6 +34,7 @@ class MemoryScreen extends StatefulWidget {
 class _MemoryScreenState extends State<MemoryScreen> {
   final TextEditingController _appendController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _retrievalSearchController = TextEditingController();
   String _kindFilter = 'all';
   Map<String, dynamic>? _stats;
   List<Map<String, dynamic>> _summaries = const <Map<String, dynamic>>[];
@@ -41,6 +42,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
       TextEditingController();
   final TextEditingController _summaryDayController = TextEditingController();
   List<Map<String, dynamic>> _entries = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _retrievalResults = const <Map<String, dynamic>>[];
   bool _retrievalAvailable = false;
   bool? _remoteSyncEnabled;
   String? _manifestStatus;
@@ -88,6 +90,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
     _loadOperation.dispose();
     _appendController.dispose();
     _searchController.dispose();
+    _retrievalSearchController.dispose();
     _summaryContentController.dispose();
     _summaryDayController.dispose();
     super.dispose();
@@ -335,6 +338,28 @@ class _MemoryScreenState extends State<MemoryScreen> {
     );
   }
 
+
+  Future<void> _retrievalSearch() async {
+    final query = _retrievalSearchController.text.trim();
+    _beginManualBusy();
+    _guardedSetState(() {
+      _error = null;
+      _status = null;
+    });
+    try {
+      final results = await widget.client.retrievalSearch(query);
+      if (!mounted) return;
+      _guardedSetState(() {
+        _retrievalResults = results;
+        _status = 'Retrieval search complete';
+      });
+    } on DaemonClientException catch (e) {
+      _guardedSetState(() => _error = e.message);
+    } finally {
+      _endManualBusy();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final mem = (_stats?['stats'] is Map<String, dynamic>)
@@ -448,6 +473,33 @@ class _MemoryScreenState extends State<MemoryScreen> {
               icon: const Icon(Icons.search),
               label: const Text('Search'),
             ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('memory-retrieval-search'),
+              controller: _retrievalSearchController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'Search retrieved memories',
+              ),
+              onSubmitted: (_) => _retrievalSearch(),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              key: const Key('memory-retrieval-search-button'),
+              onPressed: _busy ? null : _retrievalSearch,
+              icon: const Icon(Icons.search),
+              label: const Text('Search retrieval'),
+            ),
+            const ListTile(title: Text('Retrieved memories'), dense: true),
+            if (_retrievalResults.isEmpty)
+              const ListTile(title: Text('No retrieved memories'), dense: true)
+            else
+              for (final r in _retrievalResults)
+                ListTile(
+                  title: Text((r['content'] as String?) ?? ''),
+                  subtitle: Text((r['kind'] as String?) ?? ''),
+                  dense: true,
+                ),
             DropdownButton<String>(
               value: _kindFilter,
               items: const <DropdownMenuItem<String>>[

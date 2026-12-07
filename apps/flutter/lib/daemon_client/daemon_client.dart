@@ -1147,6 +1147,21 @@ class DaemonClient {
     return data is Map<String, dynamic> && data['available'] == true;
   }
 
+  /// Search retrieved memories (`retrieval.search`). Returns an empty list when
+  /// the daemon reports retrieval as unavailable.
+  Future<List<Map<String, dynamic>>> retrievalSearch(
+    String query, {
+    int limit = 20,
+  }) async {
+    final reply = await _callOk(
+      'retrieval.search',
+      payload: <String, dynamic>{'query': query, 'limit': limit},
+    );
+    final entries = _objects(reply, 'entries');
+    if (entries.isNotEmpty) return entries;
+    return _objects(reply, 'results');
+  }
+
   /// Typed `vault.status` payload (availability flag plus vault statistics), or
   /// `null` when the daemon replies without an object payload. Mirrors
   /// [`retrievalStatus`] as a thin wrapper over the raw verb.
@@ -1154,6 +1169,20 @@ class DaemonClient {
     final reply = await _callOk('vault.status');
     final data = reply.data;
     return data is Map<String, dynamic> ? data : null;
+  }
+
+  /// Read-only policy describing which config/storage keys are treated as
+  /// secrets (`vault.secret_key_policy`). Returns the daemon's raw policy map.
+  Future<Map<String, dynamic>> vaultSecretKeyPolicy() async {
+    final reply = await _callOk('vault.secret_key_policy');
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid vault.secret_key_policy reply.',
+      );
+    }
+    return data;
   }
 
   /// Content domains the gateway accepts for a vault archive. `providers`
@@ -1275,6 +1304,28 @@ class DaemonClient {
     );
   }
 
+  /// Resolve a localized string for [key] in [locale] (`i18n.translate`).
+  /// Unknown keys echo the key; a missing key is an error.
+  Future<String> i18nTranslate({
+    required String locale,
+    required String key,
+  }) async {
+    final reply = await _callOk(
+      'i18n.translate',
+      payload: <String, dynamic>{'locale': locale, 'key': key},
+    );
+    final data = reply.data;
+    if (data is Map<String, dynamic> && data['value'] is String) {
+      return data['value'] as String;
+    }
+    final value = _field(reply, 'value');
+    if (value is String) return value;
+    throw const DaemonClientException(
+      kind: DaemonFailureKind.protocol,
+      message: 'Invalid i18n.translate reply.',
+    );
+  }
+
   /// One page of character cards (`cards.list`). The daemon's keyset cursor
   /// `{updatedAt, rowId}` is forwarded verbatim; older daemons without a
   /// cursor still get a synthesized numeric offset.
@@ -1309,6 +1360,34 @@ class DaemonClient {
     if (data is! Map<String, dynamic>) return null;
     final card = data['card'];
     return card is Map<String, dynamic> ? card : null;
+  }
+
+  /// Export a character card (`cards.export`).
+  ///
+  /// Returns the card data as JSON text (or base64 PNG when the card carries
+  /// an image), ready to be saved to a file.
+  Future<String> cardsExport(String id) async {
+    final reply = await _callOk(
+      'cards.export',
+      payload: <String, dynamic>{'id': id},
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid cards.export reply.',
+      );
+    }
+    final json = data['json'];
+    if (json is String) return json;
+    final card = data['card'];
+    if (card is Map<String, dynamic>) return jsonEncode(card);
+    final png = data['pngBase64'];
+    if (png is String) return png;
+    throw const DaemonClientException(
+      kind: DaemonFailureKind.protocol,
+      message: 'Invalid cards.export reply.',
+    );
   }
 
   /// Create a character card (`cards.create`).
@@ -1803,6 +1882,62 @@ class DaemonClient {
       },
     );
     return _objects(reply, 'sessions');
+  }
+
+  /// Run an ACP agent end-to-end (`acp.run`): spawn [command], initialize,
+  /// open a fresh session, send [prompt], and return the daemon's result
+  /// (protocol version, agent name, session id, stop reason, final text,
+  /// updates).
+  Future<Map<String, dynamic>> acpRun({
+    required String command,
+    required String prompt,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? cwd,
+    String permissionPolicy = 'auto-all',
+  }) async {
+    final reply = await _callOk(
+      'acp.run',
+      payload: <String, dynamic>{
+        'command': command,
+        'prompt': prompt,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+        'permission_policy': permissionPolicy,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Prompt an ACP agent (`acp.prompt`): spawn [command], initialize, open a
+  /// fresh session, send [prompt], and return the daemon's result.
+  Future<Map<String, dynamic>> acpPrompt({
+    required String command,
+    required String prompt,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? cwd,
+    String permissionPolicy = 'auto-all',
+  }) async {
+    final reply = await _callOk(
+      'acp.prompt',
+      payload: <String, dynamic>{
+        'command': command,
+        'prompt': prompt,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+        'permission_policy': permissionPolicy,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
   }
 
   /// Explicit shutdown: no reconnect is scheduled.

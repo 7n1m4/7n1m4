@@ -26,6 +26,7 @@ class _DataScreenState extends State<DataScreen> {
 
   final List<Map<String, dynamic>> _sessions = <Map<String, dynamic>>[];
   Map<String, dynamic>? _vault;
+  Map<String, dynamic>? _secretKeyPolicy;
   bool _busy = false;
   String? _error;
   String? _status;
@@ -68,12 +69,14 @@ class _DataScreenState extends State<DataScreen> {
     try {
       final vault = await widget.client.vaultStatus();
       final sessions = await widget.client.sessionsList();
+      final policy = await widget.client.vaultSecretKeyPolicy();
       if (!mounted) return;
       setState(() {
         _vault = vault;
         _sessions
           ..clear()
           ..addAll(sessions);
+        _secretKeyPolicy = policy;
       });
       _loadVaultAvailability(vault);
     } on DaemonClientException catch (e) {
@@ -483,6 +486,12 @@ class _DataScreenState extends State<DataScreen> {
                     title: const Text('Available'),
                     trailing: Text(_vault?['available'] == true ? 'yes' : 'no'),
                   ),
+                  if (_secretKeyPolicy != null)
+                    ListTile(
+                      key: const Key('data-secret-key-policy'),
+                      title: const Text('Secret key policy'),
+                      subtitle: Text(_secretKeyPolicy!['rule']?.toString() ?? ''),
+                    ),
                   if (chats is Map<String, dynamic>) ...<Widget>[
                     ListTile(title: const Text('Chat sessions'), trailing: Text(chats['sessions']?.toString() ?? '—')),
                     ListTile(title: const Text('Chat messages'), trailing: Text(chats['messages']?.toString() ?? '—')),

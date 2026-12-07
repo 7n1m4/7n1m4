@@ -48,7 +48,10 @@ class _CardsScreenState extends State<CardsScreen> {
   Map<String, dynamic>? _detail;
   ({String id, bool liked, bool bookmarked})? _metadata;
   bool _metadataBusy = false;
+  bool _outfitsBusy = false;
   bool _busy = false;
+  List<Map<String, dynamic>> _outfits = const <Map<String, dynamic>>[];
+  String? _activeOutfitId;
   String? _error;
   String? _status;
 
@@ -142,6 +145,8 @@ class _CardsScreenState extends State<CardsScreen> {
         setState(() {
           _detail = card;
           _metadata = metadata;
+          _outfits = _extractOutfits(card);
+          _activeOutfitId = _initialActiveOutfit(_outfits);
           _nameController.text = card?['name'] is String
               ? card!['name'] as String
               : '';
@@ -176,6 +181,77 @@ class _CardsScreenState extends State<CardsScreen> {
       if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _metadataBusy = false);
+    }
+  }
+
+
+  List<Map<String, dynamic>> _extractOutfits(Map<String, dynamic>? card) {
+    if (card == null) return const <Map<String, dynamic>>[];
+    dynamic extensions;
+    final data = card['data'];
+    if (data is Map<String, dynamic>) {
+      extensions = data['extensions'];
+    } else {
+      extensions = card['extensions'];
+    }
+    if (extensions is Map<String, dynamic>) {
+      final airi = extensions['airi'];
+      if (airi is Map<String, dynamic>) {
+        final outfits = airi['outfits'];
+        if (outfits is List) {
+          return outfits
+              .whereType<Map<String, dynamic>>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    }
+    final direct = card['outfits'];
+    if (direct is List) {
+      return direct
+          .whereType<Map<String, dynamic>>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  String? _initialActiveOutfit(List<Map<String, dynamic>> outfits) {
+    for (final outfit in outfits) {
+      if (outfit['defaultEnabled'] == true) {
+        final id = outfit['id'];
+        if (id is String && id.isNotEmpty) return id;
+      }
+    }
+    if (outfits.isNotEmpty) {
+      final id = outfits.first['id'];
+      if (id is String && id.isNotEmpty) return id;
+    }
+    return null;
+  }
+
+  Future<void> _selectOutfit(String? id) async {
+    if (id == null || id.isEmpty) return;
+    final current = _detail;
+    if (current == null) return;
+    final cardId = current['id'];
+    if (cardId is! String || cardId.isEmpty) return;
+    setState(() {
+      _outfitsBusy = true;
+      _error = null;
+    });
+    try {
+      final applied = await widget.client.cardsOutfitsSet(cardId, _outfits);
+      if (!mounted) return;
+      setState(() {
+        _outfits = applied;
+        _activeOutfitId = id;
+        _status = 'Selected outfit "$id"';
+      });
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _outfitsBusy = false);
     }
   }
 
@@ -414,6 +490,8 @@ class _CardsScreenState extends State<CardsScreen> {
         if (deleted) {
           _detail = null;
           _metadata = null;
+          _outfits = const <Map<String, dynamic>>[];
+          _activeOutfitId = null;
         }
       });
       await _load();
@@ -424,7 +502,23 @@ class _CardsScreenState extends State<CardsScreen> {
     }
   }
 
-  /// One list row. The id and name are resolved once so the row's callbacks
+  Future<void> _export(String id) async {
+    _setBusy(true);
+    setState(() {
+      _error = null;
+      _status = null;
+    });
+    try {
+      final exported = await widget.client.cardsExport(id);
+      if (!mounted) return;
+      setState(() => _status = 'Exported card ($id): ${exported.length} bytes');
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   /// cannot disagree about which card they act on.
   Widget _cardRow(Map<String, dynamic> card) {
     final id = (card['id'] as String?) ?? '';
@@ -579,12 +673,22 @@ class _CardsScreenState extends State<CardsScreen> {
                             maxLines: 3,
                           ),
                           const SizedBox(height: 8),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: FilledButton(
-                              onPressed: _busy ? null : _saveDetail,
-                              child: const Text('Save'),
-                            ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: <Widget>[
+                              OutlinedButton(
+                                onPressed: _busy ? null : () {
+                                  final id = _detail?['id'];
+                                  if (id is String) _export(id);
+                                },
+                                child: const Text('Export'),
+                              ),
+                              const SizedBox(width: 8),
+                              FilledButton(
+                                onPressed: _busy ? null : _saveDetail,
+                                child: const Text('Save'),
+                              ),
+                            ],
                           ),
                           if (_metadata != null) ...<Widget>[
                             CheckboxListTile(
@@ -606,6 +710,40 @@ class _CardsScreenState extends State<CardsScreen> {
                               ),
                             ),
                           ],
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Outfits',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 4),
+                          if (_outfits.isEmpty)
+                            const ListTile(
+                              title: Text('No outfits available'),
+                              dense: true,
+                            )
+                          else
+                            for (final outfit in _outfits)
+                              ListTile(
+                                key: ValueKey<String>(
+                                  'outfit-${outfit['id'] ?? ''}',
+                                ),
+                                title: Text(
+                                  (outfit['name'] as String?) ??
+                                      (outfit['id'] as String?) ??
+                                      '',
+                                ),
+                                subtitle: Text(
+                                  (outfit['type'] as String?) ?? '',
+                                ),
+                                trailing: _activeOutfitId == outfit['id']
+                                    ? const Icon(Icons.check)
+                                    : null,
+                                onTap: _busy || _outfitsBusy
+                                    ? null
+                                    : () => _selectOutfit(
+                                          outfit['id'] as String?,
+                                        ),
+                              ),
                         ],
                       ),
                     ),

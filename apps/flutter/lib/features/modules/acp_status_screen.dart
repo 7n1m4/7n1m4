@@ -26,14 +26,18 @@ class AcpStatusScreen extends StatefulWidget {
 class _AcpStatusScreenState extends State<AcpStatusScreen> {
   final TextEditingController _command = TextEditingController();
   final TextEditingController _args = TextEditingController();
+  final TextEditingController _prompt = TextEditingController();
 
   List<Map<String, dynamic>> _agents = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
   bool _loading = true;
   bool _sessionsLoading = false;
+  bool _running = false;
   String? _error;
   String? _sessionsError;
   String? _status;
+  String? _runError;
+  String? _runResult;
 
   @override
   void initState() {
@@ -45,6 +49,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   void dispose() {
     _command.dispose();
     _args.dispose();
+    _prompt.dispose();
     super.dispose();
   }
 
@@ -114,6 +119,49 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             context: 'acp.list_sessions',
           );
           _sessionsLoading = false;
+        });
+      }
+    }
+  }
+  Future<void> _run() async {
+    final command = _command.text.trim();
+    if (command.isEmpty) {
+      setState(() => _runError = 'Enter the agent command first.');
+      return;
+    }
+    final prompt = _prompt.text.trim();
+    if (prompt.isEmpty) {
+      setState(() => _runError = 'Enter a prompt first.');
+      return;
+    }
+    final args = _args.text
+        .split(RegExp(r'\s+'))
+        .where((arg) => arg.isNotEmpty)
+        .toList(growable: false);
+    setState(() {
+      _running = true;
+      _runError = null;
+      _runResult = null;
+    });
+    try {
+      final result = await widget.client.acpRun(
+        command: command,
+        prompt: prompt,
+        args: args,
+      );
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        _runResult = (result['finalText'] ?? result['stopReason'] ?? '').toString();
+        if (_runResult!.isEmpty) {
+          _runResult = result.toString();
+        }
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _runError = userSafeConnectionError(error, context: 'acp.run');
+          _running = false;
         });
       }
     }
@@ -213,6 +261,46 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
                 ),
                 subtitle: Text((session['cwd'] ?? '').toString()),
               ),
+          const Divider(),
+          const Text(
+            'Run / prompt an agent',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _prompt,
+            minLines: 2,
+            maxLines: 4,
+            decoration: const InputDecoration(
+              labelText: 'Prompt',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton(
+              onPressed: _running ? null : _run,
+              child: const Text('Run'),
+            ),
+          ),
+          if (_runError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _runError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_running)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_runResult != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_runResult!),
+            ),
         ],
       ),
     );
