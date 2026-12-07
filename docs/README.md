@@ -29,7 +29,7 @@ graph TB
     st["anima-store"]
     llm["anima-llm / anima-local-llm"]
     speech["anima-speech / anima-stt (client-local audio seams)"]
-    mcp["anima-mcp / anima-sync / anima-acp"]
+    mcp["anima-mcp / anima-acp"]
     daemon["anima-daemon<br/>session awareness<br/>(D-Bus: logind, MPRIS,<br/>NetworkManager, UPower, AT-SPI)"]
   end
   flutter --> gw

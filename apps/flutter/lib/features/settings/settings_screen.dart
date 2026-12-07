@@ -15,6 +15,7 @@ import '../modules/modules_screen.dart';
 import '../providers/providers_screen.dart';
 import '../sessions/sessions_screen.dart';
 import '../stage/stage_control_strip_state.dart';
+import 'audio_llm_settings_screen.dart';
 import 'avatar_model_settings_editor.dart';
 import 'captions_values.dart';
 import 'chat_values.dart';
@@ -134,6 +135,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _captionsLoadGeneration = 0;
 
   String? _languageError;
+  String? _translatedSettingsTitle;
   StreamSubscription<DaemonStatus>? _statusSub;
   void Function()? _unsubscribeEvents;
   bool _wasConnected = false;
@@ -243,6 +245,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       try {
         final values = await widget.client.settingsGet(section.key);
         if (!mounted) return;
+        String? translatedTitle;
+        if (section == _SettingsSection.general) {
+          final language = values['language'];
+          final locale = language is String && language.isNotEmpty
+              ? language
+              : 'en';
+          try {
+            translatedTitle = await widget.client.i18nTranslate(
+              locale: locale,
+              key: 'settings.title',
+            );
+          } catch (_) {
+            translatedTitle = null;
+          }
+          if (!mounted) return;
+        }
         setState(() {
           final draft = _SectionDraft(values);
           _drafts[section] = draft;
@@ -250,6 +268,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             final language = values['language'];
             _language.text = language is String ? language : '';
             _languageError = null;
+            _translatedSettingsTitle = translatedTitle;
           } else if (section == _SettingsSection.controlStrip) {
             final tint = values['backgroundTint'];
             _tint.text = tint is String ? tint : '#171717';
@@ -495,6 +514,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _push(AvatarModelSettingsEditor(client: widget.client));
       case 'area-modules':
         _push(ModulesScreen(client: widget.client));
+      case 'mod-audio-llm':
+        _push(AudioLlmSettingsScreen(client: widget.client));
       case 'area-sessions':
         _push(SessionsScreen(client: widget.client));
       case 'area-data':
@@ -695,6 +716,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (_languageError != null) setState(() => _languageError = null);
           },
         ),
+        if (_translatedSettingsTitle != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text('Translated settings title: $_translatedSettingsTitle'),
+          ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           value: values['disableTransitions'] != false,

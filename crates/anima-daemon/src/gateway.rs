@@ -1950,6 +1950,21 @@ impl Gateway {
             );
         }
         {
+            m.insert(
+                "retrieval.search".to_string(),
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    // The daemon does not currently wire an embeddings backend,
+                    // so Rust retrieval cannot run here. Acknowledge the verb
+                    // with a clear "not available" reply instead of crashing.
+                    Ok(serde_json::json!({
+                        "available": false,
+                        "entries": [],
+                        "results": [],
+                    }))
+                }),
+            );
+        }
+        {
             let core = core.clone();
             m.insert(
                 "cards.list".to_string(),
@@ -2039,6 +2054,22 @@ impl Gateway {
                     let card = core.card_get(id)?;
                     let reply = anima_channel::wire::CardGetReply { card };
                     serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "cards.export".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let id = value
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "missing id".to_string())?;
+                    let json = core.card_export(id)?;
+                    let card: serde_json::Value =
+                        serde_json::from_str(&json).unwrap_or(serde_json::Value::Null);
+                    Ok(serde_json::json!({ "card": card, "json": json, "pngBase64": null }))
                 }),
             );
         }
@@ -2424,11 +2455,62 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "sessions.auto_title".to_string(),
-                handler(move |_method: &str, _value: &serde_json::Value| {
-                    Err("sessions.auto_title is not implemented by the daemon: auto-titling runs automatically after the first assistant reply".to_string())
-                }),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                    let session_id = value
+                        .get("session_id")
+                        .or_else(|| value.get("sessionId"))
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| "missing session_id".to_string())?;
+                    let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                    let sessions = anima_store::SessionRepo::new(db.clone());
+                    let messages = anima_store::MessageRepo::new(db);
+                    let session = sessions
+                        .get(session_id)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| format!("unknown session: {session_id}"))?;
+
+                    // Heuristic title: first ~40 characters of the first user
+                    // message (falling back to the first assistant reply).
+                    let mut title = String::new();
+                    if let Ok(history) = messages.list(session_id) {
+                        for role in ["user", "assistant"] {
+                            if !title.is_empty() {
+                                break;
+                            }
+                            if let Some(msg) = history.iter().find(|m| m.role == role) {
+                                title = msg
+                                    .content
+                                    .trim()
+                                    .chars()
+                                    .take(40)
+                                    .collect::<String>()
+                                    .trim_end()
+                                    .to_string();
+                            }
+                        }
+                    }
+                    if title.is_empty() {
+                        title = if session.title.trim().is_empty() {
+                            "New chat".to_string()
+                        } else {
+                            session.title.clone()
+                        };
+                    }
+
+                    let _ = sessions.update(session_id, Some(&title), None);
+                    Ok(serde_json::json!({
+                        "ok": true,
+                        "session_id": session_id,
+                        "title": title,
+                    }))
+                },
+            ),
             );
         }
         // --- MCP bridge (daemon-RPC; see docs/decision-bridge-scope.md) ---

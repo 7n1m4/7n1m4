@@ -165,9 +165,11 @@ void main() {
   test('only kinds with a registered platform backend are advertised', () {
     const linuxChannels = <String>{
       'org.moeru.airi/anima/model/vrm',
+      'org.moeru.airi/anima/model/spine',
+      'org.moeru.airi/anima/model/mmd',
     };
     final advertised = supportedModelKinds(TargetPlatform.linux);
-    expect(advertised, <ModelKind>[ModelKind.vrm]);
+    expect(advertised, containsAll(<ModelKind>[ModelKind.vrm, ModelKind.spine, ModelKind.mmd]));
 
     for (final kind in advertised) {
       expect(linuxChannels, contains(runtimeFor(kind).channelName));
@@ -175,8 +177,6 @@ void main() {
     }
     for (final kind in <ModelKind>[
       ModelKind.live2d,
-      ModelKind.mmd,
-      ModelKind.spine,
     ]) {
       expect(
         advertised,

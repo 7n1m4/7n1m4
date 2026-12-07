@@ -348,6 +348,22 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
     deprecated: true,
   ),
   CatalogNodeItem(
+    id: 'mod-audio-llm',
+    label: 'Audio & LLM',
+    shortLabel: 'AudioLLM',
+    titleKey: 'settings.pages.modules.audio_llm.title',
+    description: 'Daemon-owned audio device, local LLM, and consciousness (LLM provider) selection.',
+    glyph: '音',
+    clusterGroup: 'PERCEPTION & FACULTIES 感',
+    route: '/settings/modules/audio-llm',
+    icon: 'i-solar:microphone-bold-duotone',
+    keywords: <String>['audio', 'llm', 'consciousness', 'microphone'],
+    order: 6,
+    parentId: 'area-modules',
+    kind: CatalogNodeKind.page,
+  ),
+
+  CatalogNodeItem(
     id: 'sys-connection',
     label: 'Connection & Downloads',
     shortLabel: 'Network',

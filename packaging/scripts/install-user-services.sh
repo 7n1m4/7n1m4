@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Install the Rust daemon, supervisor, and their user-session units from a
+# Install the Rust daemon and its user-session units from a
 # Linux release checkout. The binaries are release assets staged under
 # dist-daemon/ by .github/workflows/release-linux-desktop.yml.
 set -euo pipefail
@@ -27,17 +27,14 @@ find_binary() {
 }
 
 daemon_src=$(find_binary anima-daemon)
-supervisor_src=$(find_binary anima-supervisor)
 
 mkdir -p "$bin_dir" "$systemd_dir" "$dbus_dir"
 install -m 755 "$daemon_src" "$bin_dir/anima-daemon"
-install -m 755 "$supervisor_src" "$bin_dir/anima-supervisor"
 install -m 644 "$root/packaging/systemd/airi-daemon.service" "$systemd_dir/anima-daemon.service"
-install -m 644 "$root/packaging/systemd/anima-supervisor.service" "$systemd_dir/anima-supervisor.service"
 install -m 644 "$root/packaging/dbus/org.moeru.airi.Daemon1.service" "$dbus_dir/org.moeru.airi.Daemon1.service"
 
-printf 'Installed daemon, supervisor, systemd units, and D-Bus activation into %s\n' "$HOME"
+printf 'Installed daemon, systemd unit, and D-Bus activation into %s\n' "$HOME"
 if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload
-  printf 'Run: systemctl --user enable --now anima-daemon.service anima-supervisor.service\n'
+  printf 'Run: systemctl --user enable --now anima-daemon.service\n'
 fi

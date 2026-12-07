@@ -257,7 +257,7 @@ class ChatScreenState extends State<ChatScreen> {
     // the owning ack binds; empty-id frames are never buffered. Dedup runs at
     // apply time (live or replay) so a pre-ack frame cannot advance the state
     // that would drop its own replay.
-    if (!_composer.isActiveTurn(mid)) {
+    if (_composer.isComposing && mid.isNotEmpty && !_composer.isActiveTurn(mid)) {
       if (mid.isNotEmpty) {
         _composer.bufferEarlyFrame(mid, data);
       }

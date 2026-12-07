@@ -41,8 +41,8 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 │   ├── anima-speech/           # TTS clients, viseme/RMS seams, local audio cache
 │   ├── anima-stt/              # Transcription workers
 │   ├── anima-render/           # VRM/MMD/Spine native backends (Live2D gated)
-│   ├── anima-mcp/ anima-acp/ anima-sync/ anima-discord/ anima-a11y/
-│   ├── anima-i18n/ anima-supervisor/ anima-mmd/
+│   ├── anima-mcp/ anima-acp/ anima-discord/ anima-a11y/
+│   ├── anima-i18n/ anima-mmd/
 │   └── anima-daemon/           # Session daemon: gateway host, D-Bus control, privileged integrations
 ├── apps/
 │   ├── flutter/                # GPL-3.0-or-later — sole active renderer (desktop + mobile)
@@ -52,7 +52,7 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 └── docs/                       # Canonical design, parity ledger, ADRs
 ```
 
-Reference-template mapping: `airi-protocol` → `anima-channel` + `wire.rs`; `airi-core` → `anima-core` / `AppCore`; `airi-modules` → daemon module lifecycle + `anima-supervisor`; `airi-llm` → `anima-llm`; `airi-audio` → `anima-speech` + `anima-stt` (client-local seams); `airi-server` → `anima-daemon` + `anima-channel`; `flutter-client` → `apps/flutter`.
+Reference-template mapping: `airi-protocol` → `anima-channel` + `wire.rs`; `airi-core` → `anima-core` / `AppCore`; `airi-modules` → daemon module lifecycle; `airi-llm` → `anima-llm`; `airi-audio` → `anima-speech` + `anima-stt` (client-local seams); `airi-server` → `anima-daemon` + `anima-channel`; `flutter-client` → `apps/flutter`.
 
 ## 3. Concurrency model: one state owner, message passing, strict priority
 

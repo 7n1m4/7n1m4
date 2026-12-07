@@ -1611,6 +1611,20 @@ impl CoreService {
         .transpose()
     }
 
+    /// Export a card's stored document as JSON text (`cards.export`).
+    ///
+    /// Returns the card document verbatim so an export → import round trip is
+    /// byte-stable; a missing card is an error.
+    pub fn card_export(&self, id: &str) -> Result<String, String> {
+        let id = normalized_card_id(id)?;
+        let repo = self.card_repo()?;
+        let card = repo
+            .get(id)
+            .map_err(|_| "store query failed".to_string())?
+            .ok_or_else(|| "card not found".to_string())?;
+        Ok(card.document)
+    }
+
     /// Create a card from a full-fidelity document.
     ///
     /// `req.name` is the authoritative listing name; the document is stored
