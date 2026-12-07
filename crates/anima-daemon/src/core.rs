@@ -428,6 +428,7 @@ settings_sections!(
     ("mcp", anima_core::settings::McpSettings),
     ("discord", anima_core::settings::DiscordSettings),
     ("onboarding", anima_core::settings::OnboardingSettings),
+    ("dating-sim", anima_core::settings::DatingSimSettings),
 );
 
 /// Resolve a settings-section name to its typed load/save operations.
@@ -545,6 +546,12 @@ struct CoreInner {
     /// Daemon-local Discord lifecycle flag. No client or network connection is
     /// owned here; start/stop only flip this bit.
     discord_running: bool,
+    /// Stored mic configuration (VAD threshold, detection mode, STT config).
+    mic_config: anima_stt::MicConfig,
+    /// Live mic pipeline, if started.
+    mic: Option<anima_stt::MicService>,
+    /// In-memory event log service (single writer).
+    event_log: anima_core::EventLogService,
 }
 
 /// Shared id normalization for card metadata reads and writes: both paths must
@@ -587,6 +594,9 @@ impl CoreService {
                         session_count: sessions,
                         message_count: messages,
                         discord_running: false,
+                        mic_config: anima_stt::MicConfig::default(),
+                        mic: None,
+                        event_log: anima_core::EventLogService::new(),
                     })),
                 }
             }
@@ -603,6 +613,9 @@ impl CoreService {
                 session_count: 0,
                 message_count: 0,
                 discord_running: false,
+                mic_config: anima_stt::MicConfig::default(),
+                mic: None,
+                event_log: anima_core::EventLogService::new(),
             })),
         }
     }
@@ -1011,6 +1024,45 @@ impl CoreService {
         Ok(())
     }
 
+    /// Transcribe audio (WAV or raw s16le PCM, or a file path) to text using
+    /// the local Whisper client.
+    pub fn stt_transcribe(&self, value: &serde_json::Value) -> Result<String, String> {
+        let bytes = if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
+            std::fs::read(path).map_err(|e| e.to_string())?
+        } else if let Some(b64) = value
+            .get("audio")
+            .or_else(|| value.get("data"))
+            .and_then(|v| v.as_str())
+        {
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                .map_err(|e| e.to_string())?
+        } else {
+            return Err("missing path or audio".to_string());
+        };
+        let default_sr = value
+            .get("sample_rate")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(16_000) as u32;
+        let (pcm, sr) = parse_audio_bytes(&bytes, default_sr);
+        if pcm.is_empty() {
+            return Err("no audio samples".to_string());
+        }
+        let client = anima_stt::WhisperLocalClient::new(None);
+        let req = anima_stt::SttRequest {
+            pcm_s16le: pcm,
+            sample_rate: sr,
+            language: value.get("language").and_then(|v| v.as_str()).map(String::from),
+            model: None,
+            prompt: None,
+        };
+        let text = chat_runtime().block_on(async {
+            anima_stt::SttClient::transcribe_pcm(&client, req)
+                .await
+                .map_err(|e| e.to_string())
+        })?;
+        Ok(text)
+    }
+
     /// Secret-free view of the daemon-owned MCP config for `mcp.config.get`.
     pub fn mcp_config_get(&self) -> Result<serde_json::Value, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
@@ -1324,6 +1376,12 @@ impl CoreService {
         let guard = self.inner.lock().ok()?;
         let core = guard.core.as_ref()?;
         Some(anima_core::memory::TextJournalService::new(core.db.clone()))
+    }
+
+    /// Daemon-owned event log service. Single writer (in-memory).
+    pub fn event_log_service(&self) -> Option<anima_core::EventLogService> {
+        let guard = self.inner.lock().ok()?;
+        Some(guard.event_log.clone())
     }
 
     /// Daemon-owned retrieval service bound to the supplied embedder.
@@ -1785,6 +1843,44 @@ fn chat_runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("daemon chat runtime")
     })
+}
+
+fn parse_audio_bytes(bytes: &[u8], default_sr: u32) -> (Vec<i16>, u32) {
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        let mut pos = 12usize;
+        let mut sample_rate = default_sr;
+        let mut data: Option<&[u8]> = None;
+        while pos + 8 <= bytes.len() {
+            let id = &bytes[pos..pos + 4];
+            let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap_or([0; 4]))
+                as usize;
+            let chunk_start = pos + 8;
+            let chunk_end = (chunk_start + size).min(bytes.len());
+            if id == b"fmt " && chunk_start + 8 <= chunk_end {
+                sample_rate =
+                    u32::from_le_bytes(bytes[chunk_start + 4..chunk_start + 8].try_into().unwrap_or([0; 4]));
+            } else if id == b"data" {
+                data = Some(&bytes[chunk_start..chunk_end]);
+                break;
+            }
+            pos = chunk_start + size;
+            if size % 2 == 1 {
+                pos += 1;
+            }
+        }
+        if let Some(d) = data {
+            let mut samples = Vec::with_capacity(d.len() / 2);
+            for i in (0..d.len().saturating_sub(1)).step_by(2) {
+                samples.push(i16::from_le_bytes([d[i], d[i + 1]]));
+            }
+            return (samples, sample_rate);
+        }
+    }
+    let mut samples = Vec::with_capacity(bytes.len() / 2);
+    for i in (0..bytes.len().saturating_sub(1)).step_by(2) {
+        samples.push(i16::from_le_bytes([bytes[i], bytes[i + 1]]));
+    }
+    (samples, default_sr)
 }
 
 #[cfg(test)]

@@ -162,6 +162,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "time",
  "tokio",
  "tracing",
 ]
@@ -177,7 +178,9 @@ dependencies = [
  "anima-i18n",
  "anima-llm",
  "anima-mcp",
+ "anima-speech",
  "anima-store",
+ "anima-stt",
  "async-trait",
  "base64 0.22.1",
  "dbus",

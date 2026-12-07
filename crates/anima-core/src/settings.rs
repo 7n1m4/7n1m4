@@ -2324,6 +2324,97 @@ impl SettingsSection for OnboardingSettings {
     const KEY: &'static str = "settings/onboarding";
 }
 
+// ============================================================================
+// Dating sim
+// ============================================================================
+
+fn default_dating_sim_context_depth() -> i64 {
+    6
+}
+
+fn default_dating_sim_game_mode() -> String {
+    "goal_driven".to_string()
+}
+
+fn default_dating_sim_max_score() -> i64 {
+    15
+}
+
+fn default_dating_sim_max_turns() -> i64 {
+    18
+}
+
+fn default_dating_sim_scenery_route() -> String {
+    "inherit".to_string()
+}
+
+/// Dating sim settings (`settings/dating-sim`).
+///
+/// Mirrors the persisted keys of the dating-sim store: intimacy gating,
+/// auto ticks, branching choices, lightning rounds, inline captions, context
+/// depth, game mode, choice-weight display, score/turn caps, and scenery
+/// routing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatingSimSettings {
+    /// Whether intimacy gating is enabled.
+    #[serde(default = "default_true")]
+    pub intimacy_gating: bool,
+    /// Whether auto ticks are enabled.
+    #[serde(default = "default_true")]
+    pub auto_ticks: bool,
+    /// Whether branching choices are enabled.
+    #[serde(default = "default_true")]
+    pub branching_choices: bool,
+    /// Whether lightning rounds are enabled.
+    #[serde(default)]
+    pub lightning_rounds: bool,
+    /// Whether inline captions are shown.
+    #[serde(default = "default_true")]
+    pub inline_caption: bool,
+    /// Number of context messages included.
+    #[serde(default = "default_dating_sim_context_depth")]
+    pub context_depth: i64,
+    /// Game mode: `open_ended` or `goal_driven`.
+    #[serde(default = "default_dating_sim_game_mode")]
+    pub game_mode: String,
+    /// Whether choice weights are shown.
+    #[serde(default)]
+    pub show_choice_weights: bool,
+    /// Maximum score.
+    #[serde(default = "default_dating_sim_max_score")]
+    pub max_score: i64,
+    /// Maximum turns.
+    #[serde(default = "default_dating_sim_max_turns")]
+    pub max_turns: i64,
+    /// Scenery routing: `background` | `widget` | `bg_widget` | `inherit`.
+    #[serde(default = "default_dating_sim_scenery_route")]
+    pub scenery_route: String,
+}
+
+impl Default for DatingSimSettings {
+    fn default() -> Self {
+        Self {
+            intimacy_gating: true,
+            auto_ticks: true,
+            branching_choices: true,
+            lightning_rounds: false,
+            inline_caption: true,
+            context_depth: 6,
+            game_mode: "goal_driven".to_string(),
+            show_choice_weights: false,
+            max_score: 15,
+            max_turns: 18,
+            scenery_route: "inherit".to_string(),
+        }
+    }
+}
+
+impl SettingsSection for DatingSimSettings {
+    const KEY: &'static str = "settings/dating-sim";
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

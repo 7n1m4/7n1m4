@@ -27,6 +27,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   final TextEditingController _command = TextEditingController();
   final TextEditingController _args = TextEditingController();
   final TextEditingController _prompt = TextEditingController();
+  final TextEditingController _sessionId = TextEditingController();
 
   List<Map<String, dynamic>> _agents = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
@@ -38,6 +39,10 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   String? _status;
   String? _runError;
   String? _runResult;
+  bool _creating = false;
+  bool _cancelling = false;
+  String? _createResult;
+  String? _cancelResult;
 
   @override
   void initState() {
@@ -50,6 +55,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
     _command.dispose();
     _args.dispose();
     _prompt.dispose();
+    _sessionId.dispose();
     super.dispose();
   }
 
@@ -162,6 +168,78 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
         setState(() {
           _runError = userSafeConnectionError(error, context: 'acp.run');
           _running = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _createSession() async {
+    final command = _command.text.trim();
+    if (command.isEmpty) {
+      setState(() => _runError = 'Enter the agent command first.');
+      return;
+    }
+    final args = _args.text
+        .split(RegExp(r'\s+'))
+        .where((arg) => arg.isNotEmpty)
+        .toList(growable: false);
+    setState(() {
+      _creating = true;
+      _createResult = null;
+      _runError = null;
+    });
+    try {
+      final result = await widget.client.acpCreateSession(
+        command: command,
+        args: args,
+      );
+      if (!mounted) return;
+      setState(() {
+        _creating = false;
+        _createResult = (result['sessionId'] ?? '').toString();
+        if (_createResult!.isEmpty) {
+          _createResult = result.toString();
+        }
+        if (_createResult!.isNotEmpty) {
+          _sessionId.text = _createResult!;
+        }
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _runError = userSafeConnectionError(error, context: 'acp.create_session');
+          _creating = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _cancel() async {
+    final sessionId = _sessionId.text.trim();
+    if (sessionId.isEmpty) {
+      setState(() => _cancelResult = 'Enter a session id first.');
+      return;
+    }
+    final command = _command.text.trim();
+    setState(() {
+      _cancelling = true;
+      _cancelResult = null;
+    });
+    try {
+      final ok = await widget.client.acpCancel(
+        sessionId: sessionId,
+        command: command.isEmpty ? null : command,
+      );
+      if (!mounted) return;
+      setState(() {
+        _cancelling = false;
+        _cancelResult = ok ? 'Cancelled $sessionId.' : 'Cancel not acknowledged.';
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _cancelResult = userSafeConnectionError(error, context: 'acp.cancel');
+          _cancelling = false;
         });
       }
     }
@@ -300,6 +378,48 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(_runResult!),
+            ),
+          const Divider(),
+          const Text(
+            'Create / cancel a session',
+            style: TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _sessionId,
+            decoration: const InputDecoration(
+              labelText: 'Session id',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              FilledButton(
+                onPressed: _creating ? null : _createSession,
+                child: const Text('Create session'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: _cancelling ? null : _cancel,
+                child: const Text('Cancel'),
+              ),
+            ],
+          ),
+          if (_creating || _cancelling)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          if (_createResult != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_createResult!),
+            ),
+          if (_cancelResult != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_cancelResult!),
             ),
         ],
       ),

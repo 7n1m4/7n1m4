@@ -1128,6 +1128,71 @@ class DaemonClient {
     return data['deleted'] as bool;
   }
 
+  /// Append a system event (`event_log.append`).
+  Future<Map<String, dynamic>> eventLogAppend({
+    required String category,
+    required String type,
+    required String source,
+    required String textSummary,
+    bool? autonomous,
+    Map<String, dynamic>? payload,
+    bool? inspectable,
+  }) async {
+    final reply = await _callOk(
+      'event_log.append',
+      payload: <String, dynamic>{
+        'category': category,
+        'type': type,
+        'source': source,
+        'textSummary': textSummary,
+        if (autonomous != null) 'autonomous': autonomous,
+        if (payload != null) 'payload': payload,
+        if (inspectable != null) 'inspectable': inspectable,
+      },
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid event_log.append reply.',
+      );
+    }
+    return data;
+  }
+
+  /// Recent system events (`event_log.recent`).
+  Future<List<Map<String, dynamic>>> eventLogRecent({int limit = 6}) async {
+    final reply = await _callOk(
+      'event_log.recent',
+      payload: <String, dynamic>{'limit': limit},
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid event_log.recent reply.',
+      );
+    }
+    final events = data['events'];
+    if (events is! List) return const <Map<String, dynamic>>[];
+    return events
+        .whereType<Map<String, dynamic>>()
+        .toList(growable: false);
+  }
+
+  /// Clear the event log (`event_log.clear`).
+  Future<bool> eventLogClear() async {
+    final reply = await _callOk('event_log.clear');
+    final data = reply.data;
+    if (data is! Map<String, dynamic> || data['ok'] is! bool) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid event_log.clear reply.',
+      );
+    }
+    return data['ok'] as bool;
+  }
+
   /// Search the long-term journal (`journal.search`).
   Future<List<Map<String, dynamic>>> journalSearch({
     String query = '',
@@ -1323,6 +1388,70 @@ class DaemonClient {
     throw const DaemonClientException(
       kind: DaemonFailureKind.protocol,
       message: 'Invalid i18n.translate reply.',
+    );
+  }
+
+  /// Synthesize speech through the daemon's `speech.synthesize` verb
+  /// (OpenAI-compatible family). Returns the daemon reply map, which contains
+  /// at least `audio` (base64-encoded bytes) and `bytes`.
+  Future<Map<String, dynamic>> speechSynthesize({
+    required String providerId,
+    required String text,
+    String? voice,
+    String? model,
+    String? apiKey,
+    String? baseUrl,
+    double? speed,
+    double? pitch,
+    String? responseFormat,
+    Map<String, dynamic>? extra,
+  }) async {
+    final payload = <String, dynamic>{
+      'provider_id': providerId,
+      'text': text,
+    };
+    if (voice != null) payload['voice'] = voice;
+    if (model != null) payload['model'] = model;
+    if (apiKey != null) payload['api_key'] = apiKey;
+    if (baseUrl != null) payload['base_url'] = baseUrl;
+    if (speed != null) payload['speed'] = speed;
+    if (pitch != null) payload['pitch'] = pitch;
+    if (responseFormat != null) payload['response_format'] = responseFormat;
+    if (extra != null) payload['extra'] = extra;
+    final reply = await _callOk('speech.synthesize', payload: payload);
+    final data = reply.data;
+    if (data is Map<String, dynamic>) return data;
+    throw const DaemonClientException(
+      kind: DaemonFailureKind.protocol,
+      message: 'Invalid speech.synthesize reply.',
+    );
+  }
+
+  /// Transcribe audio through the daemon's `stt.transcribe` verb. Accepts a
+  /// file [path] or base64 [audio]/[data] payload and returns the transcript
+  /// text.
+  Future<String> sttTranscribe({
+    String? path,
+    String? audio,
+    String? data,
+    int? sampleRate,
+    String? language,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (path != null) payload['path'] = path;
+    if (audio != null) payload['audio'] = audio;
+    if (data != null) payload['data'] = data;
+    if (sampleRate != null) payload['sample_rate'] = sampleRate;
+    if (language != null) payload['language'] = language;
+    final reply = await _callOk('stt.transcribe', payload: payload);
+    final d = reply.data;
+    if (d is Map<String, dynamic>) {
+      final text = d['text'];
+      if (text is String) return text;
+    }
+    throw const DaemonClientException(
+      kind: DaemonFailureKind.protocol,
+      message: 'Invalid stt.transcribe reply.',
     );
   }
 
@@ -1928,6 +2057,60 @@ class DaemonClient {
       payload: <String, dynamic>{
         'command': command,
         'prompt': prompt,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+        'permission_policy': permissionPolicy,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Cancel an in-flight ACP turn (`acp.cancel`). The daemon spawns [command]
+  /// (if provided) to reach the agent, then sends `session/cancel` for
+  /// [sessionId]. Returns whether the daemon acknowledged the cancel.
+  Future<bool> acpCancel({
+    required String sessionId,
+    String? command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? cwd,
+  }) async {
+    final reply = await _callOk(
+      'acp.cancel',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        if (command != null && command.isNotEmpty) 'command': command,
+        if (args.isNotEmpty) 'args': args,
+        if (env != null && env.isNotEmpty) 'env': env,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+      },
+    );
+    final data = reply.data;
+    if (data is Map<String, dynamic>) {
+      return data['ok'] == true;
+    }
+    return reply.ok;
+  }
+
+  /// Create an ACP session (`acp.create_session`): spawn [command], initialize,
+  /// open a fresh session, and return the daemon's result (protocol version,
+  /// agent name, session id). The daemon is ephemeral and closes the process
+  /// after; a persistent registry would be needed for a long-lived session.
+  Future<Map<String, dynamic>> acpCreateSession({
+    required String command,
+    List<String> args = const <String>[],
+    Map<String, String>? env,
+    String? cwd,
+    String permissionPolicy = 'auto-all',
+  }) async {
+    final reply = await _callOk(
+      'acp.create_session',
+      payload: <String, dynamic>{
+        'command': command,
         if (args.isNotEmpty) 'args': args,
         if (env != null && env.isNotEmpty) 'env': env,
         if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,

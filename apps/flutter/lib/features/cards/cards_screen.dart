@@ -40,6 +40,17 @@ class _CardsScreenState extends State<CardsScreen> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _documentController = TextEditingController();
 
+  final TextEditingController _descriptionController = TextEditingController();
+  final TextEditingController _systemPromptController = TextEditingController();
+  final TextEditingController _personalityController = TextEditingController();
+  final TextEditingController _scenarioController = TextEditingController();
+  final TextEditingController _greetingsController = TextEditingController();
+  final TextEditingController _maxTokensController = TextEditingController();
+  final TextEditingController _temperatureController = TextEditingController();
+  final TextEditingController _topPController = TextEditingController();
+  final TextEditingController _contextWidthController = TextEditingController();
+  final TextEditingController _compactionStrategyController =
+      TextEditingController();
   List<Map<String, dynamic>> _cards = const <Map<String, dynamic>>[];
   Object? _cardCursor;
   bool _cardsTruncated = false;
@@ -80,6 +91,16 @@ class _CardsScreenState extends State<CardsScreen> {
     _importController.dispose();
     _nameController.dispose();
     _documentController.dispose();
+    _descriptionController.dispose();
+    _systemPromptController.dispose();
+    _personalityController.dispose();
+    _scenarioController.dispose();
+    _greetingsController.dispose();
+    _maxTokensController.dispose();
+    _temperatureController.dispose();
+    _topPController.dispose();
+    _contextWidthController.dispose();
+    _compactionStrategyController.dispose();
     super.dispose();
   }
 
@@ -151,6 +172,7 @@ class _CardsScreenState extends State<CardsScreen> {
               ? card!['name'] as String
               : '';
           _documentController.text = card == null ? '' : jsonEncode(card);
+          _populateTypedFields(card);
         });
       }
     } on DaemonClientException catch (e) {
@@ -420,6 +442,123 @@ class _CardsScreenState extends State<CardsScreen> {
     }
   }
 
+  Map<String, dynamic> _identityTarget(Map<String, dynamic> doc) {
+    final data = doc['data'];
+    if (data is Map<String, dynamic>) return data;
+    return doc;
+  }
+
+  Map<String, dynamic>? _airiExtensions(Map<String, dynamic>? card) {
+    if (card == null) return null;
+    final targets = <Map<String, dynamic>>[];
+    final data = card['data'];
+    if (data is Map<String, dynamic>) targets.add(data);
+    targets.add(card);
+    for (final t in targets) {
+      final ext = t['extensions'];
+      if (ext is Map<String, dynamic>) {
+        final airi = ext['airi'];
+        if (airi is Map<String, dynamic>) return airi;
+      }
+    }
+    return null;
+  }
+
+  String _readString(Map<String, dynamic>? card, List<String> keys) {
+    if (card == null) return '';
+    final targets = <Map<String, dynamic>>[];
+    final data = card['data'];
+    if (data is Map<String, dynamic>) targets.add(data);
+    targets.add(card);
+    for (final t in targets) {
+      for (final key in keys) {
+        final v = t[key];
+        if (v is String) return v;
+      }
+    }
+    return '';
+  }
+
+  String _firstMessage(Map<String, dynamic>? card) {
+    if (card == null) return '';
+    final targets = <Map<String, dynamic>>[];
+    final data = card['data'];
+    if (data is Map<String, dynamic>) targets.add(data);
+    targets.add(card);
+    for (final t in targets) {
+      for (final key in const <String>[
+        'first_mes',
+        'firstMes',
+        'firstMessage',
+      ]) {
+        final v = t[key];
+        if (v is String) return v;
+      }
+      for (final key in const <String>['greetings']) {
+        final v = t[key];
+        if (v is List && v.isNotEmpty && v.first is String) {
+          return v.first as String;
+        }
+        if (v is String) return v;
+      }
+    }
+    return '';
+  }
+
+  void _populateTypedFields(Map<String, dynamic>? card) {
+    _descriptionController.text = _readString(card, const <String>[
+      'description',
+    ]);
+    _systemPromptController.text = _readString(card, const <String>[
+      'systemPrompt',
+      'system_prompt',
+    ]);
+    _personalityController.text = _readString(card, const <String>[
+      'personality',
+    ]);
+    _scenarioController.text = _readString(card, const <String>['scenario']);
+    _greetingsController.text = _firstMessage(card);
+    final airi = _airiExtensions(card);
+    final generation = airi == null ? null : airi['generation'];
+    final known = generation is Map<String, dynamic>
+        ? generation['known']
+        : null;
+    if (known is Map<String, dynamic>) {
+      _maxTokensController.text = known['maxTokens']?.toString() ?? '';
+      _temperatureController.text = known['temperature']?.toString() ?? '';
+      _topPController.text = known['topP']?.toString() ?? '';
+      _contextWidthController.text = known['contextWidth']?.toString() ?? '';
+    } else {
+      _maxTokensController.clear();
+      _temperatureController.clear();
+      _topPController.clear();
+      _contextWidthController.clear();
+    }
+    final compaction = generation is Map<String, dynamic>
+        ? generation['compaction']
+        : null;
+    if (compaction is Map<String, dynamic>) {
+      _compactionStrategyController.text =
+          compaction['strategy']?.toString() ?? '';
+    } else {
+      _compactionStrategyController.clear();
+    }
+  }
+
+  Map<String, dynamic> _ensureMap(Map<String, dynamic> parent, String key) {
+    final existing = parent[key];
+    if (existing is Map<String, dynamic>) return existing;
+    final created = <String, dynamic>{};
+    parent[key] = created;
+    return created;
+  }
+
+  Map<String, dynamic> _ensureAiriExtensions(Map<String, dynamic> doc) {
+    final target = _identityTarget(doc);
+    final extensions = _ensureMap(target, 'extensions');
+    return _ensureMap(extensions, 'airi');
+  }
+
   Future<void> _saveDetail() async {
     final current = _detail;
     if (current == null) return;
@@ -435,6 +574,144 @@ class _CardsScreenState extends State<CardsScreen> {
       setState(() => _error = 'A name is required.');
       return;
     }
+    // Validate generation number fields.
+    final maxTokensText = _maxTokensController.text.trim();
+    final temperatureText = _temperatureController.text.trim();
+    final topPText = _topPController.text.trim();
+    final contextWidthText = _contextWidthController.text.trim();
+    num? maxTokens;
+    num? temperature;
+    num? topP;
+    num? contextWidth;
+    if (maxTokensText.isNotEmpty) {
+      maxTokens = num.tryParse(maxTokensText);
+      if (maxTokens == null) {
+        setState(() => _error = 'maxTokens must be a number.');
+        return;
+      }
+    }
+    if (temperatureText.isNotEmpty) {
+      temperature = num.tryParse(temperatureText);
+      if (temperature == null) {
+        setState(() => _error = 'temperature must be a number.');
+        return;
+      }
+    }
+    if (topPText.isNotEmpty) {
+      topP = num.tryParse(topPText);
+      if (topP == null) {
+        setState(() => _error = 'topP must be a number.');
+        return;
+      }
+    }
+    if (contextWidthText.isNotEmpty) {
+      contextWidth = num.tryParse(contextWidthText);
+      if (contextWidth == null) {
+        setState(() => _error = 'contextWidth must be a number.');
+        return;
+      }
+    }
+    final compactionStrategy = _compactionStrategyController.text.trim();
+    if (compactionStrategy.isNotEmpty &&
+        !const <String>{
+          'none',
+          'prune',
+          'winnow',
+          'distill',
+        }.contains(compactionStrategy)) {
+      setState(() => _error = 'compactionStrategy is invalid.');
+      return;
+    }
+
+    // Apply typed identity fields into the document.
+    final target = _identityTarget(document);
+    target['name'] = name;
+    final description = _descriptionController.text.trim();
+    if (description.isNotEmpty || target.containsKey('description')) {
+      target['description'] = description;
+    }
+    final systemPrompt = _systemPromptController.text.trim();
+    if (systemPrompt.isNotEmpty ||
+        target.containsKey('systemPrompt') ||
+        target.containsKey('system_prompt')) {
+      if (target.containsKey('system_prompt')) {
+        target['system_prompt'] = systemPrompt;
+      } else {
+        target['systemPrompt'] = systemPrompt;
+      }
+    }
+    final personality = _personalityController.text.trim();
+    if (personality.isNotEmpty || target.containsKey('personality')) {
+      target['personality'] = personality;
+    }
+    final scenario = _scenarioController.text.trim();
+    if (scenario.isNotEmpty || target.containsKey('scenario')) {
+      target['scenario'] = scenario;
+    }
+    final greetings = _greetingsController.text.trim();
+    if (greetings.isNotEmpty ||
+        target.containsKey('first_mes') ||
+        target.containsKey('firstMes') ||
+        target.containsKey('greetings')) {
+      if (target.containsKey('greetings') && target['greetings'] is List) {
+        final list = List<Object?>.from(target['greetings'] as List);
+        if (list.isEmpty) {
+          list.add(greetings);
+        } else {
+          list[0] = greetings;
+        }
+        target['greetings'] = list;
+      }
+      if (target.containsKey('first_mes') ||
+          target.containsKey('firstMes') ||
+          !target.containsKey('greetings')) {
+        target['first_mes'] = greetings;
+      }
+    }
+
+    // Apply typed generation fields.
+    final existingAiri = _airiExtensions(document);
+    final hasGenerationInput = maxTokensText.isNotEmpty ||
+        temperatureText.isNotEmpty ||
+        topPText.isNotEmpty ||
+        contextWidthText.isNotEmpty ||
+        compactionStrategy.isNotEmpty;
+    Map<String, dynamic>? airi;
+    if (existingAiri != null || hasGenerationInput) {
+      airi = existingAiri ?? _ensureAiriExtensions(document);
+    }
+    if (airi != null) {
+      final generation = _ensureMap(airi, 'generation');
+      final known = _ensureMap(generation, 'known');
+      if (maxTokensText.isNotEmpty) {
+        known['maxTokens'] = maxTokens;
+      } else if (known.containsKey('maxTokens')) {
+        known.remove('maxTokens');
+      }
+      if (temperatureText.isNotEmpty) {
+        known['temperature'] = temperature;
+      } else if (known.containsKey('temperature')) {
+        known.remove('temperature');
+      }
+      if (topPText.isNotEmpty) {
+        known['topP'] = topP;
+      } else if (known.containsKey('topP')) {
+        known.remove('topP');
+      }
+      if (contextWidthText.isNotEmpty) {
+        known['contextWidth'] = contextWidth;
+      } else if (known.containsKey('contextWidth')) {
+        known.remove('contextWidth');
+      }
+      if (compactionStrategy.isNotEmpty) {
+        final compaction = _ensureMap(generation, 'compaction');
+        compaction['strategy'] = compactionStrategy;
+      } else if (generation.containsKey('compaction')) {
+        generation.remove('compaction');
+      }
+    }
+
+    _documentController.text = jsonEncode(document);
     _setBusy(true);
     setState(() {
       _error = null;
@@ -661,9 +938,75 @@ class _CardsScreenState extends State<CardsScreen> {
                           Text(jsonEncode(detail)),
                           TextField(
                             controller: _nameController,
+                            decoration: const InputDecoration(labelText: 'Name'),
+                          ),
+                          TextField(
+                            controller: _descriptionController,
                             decoration: const InputDecoration(
-                              labelText: 'Name',
+                              labelText: 'description',
                             ),
+                          ),
+                          TextField(
+                            controller: _systemPromptController,
+                            decoration: const InputDecoration(
+                              labelText: 'systemPrompt',
+                            ),
+                            maxLines: 3,
+                          ),
+                          TextField(
+                            controller: _personalityController,
+                            decoration: const InputDecoration(
+                              labelText: 'personality',
+                            ),
+                          ),
+                          TextField(
+                            controller: _scenarioController,
+                            decoration: const InputDecoration(
+                              labelText: 'scenario',
+                            ),
+                          ),
+                          TextField(
+                            controller: _greetingsController,
+                            decoration: const InputDecoration(
+                              labelText: 'greetings',
+                            ),
+                          ),
+                          TextField(
+                            controller: _maxTokensController,
+                            decoration: const InputDecoration(
+                              labelText: 'maxTokens',
+                            ),
+                            keyboardType: TextInputType.number,
+                          ),
+                          TextField(
+                            controller: _temperatureController,
+                            decoration: const InputDecoration(
+                              labelText: 'temperature',
+                            ),
+                            keyboardType: TextInputType.number,
+                          ),
+                          TextField(
+                            controller: _topPController,
+                            decoration: const InputDecoration(labelText: 'topP'),
+                            keyboardType: TextInputType.number,
+                          ),
+                          TextField(
+                            controller: _contextWidthController,
+                            decoration: const InputDecoration(
+                              labelText: 'contextWidth',
+                            ),
+                            keyboardType: TextInputType.number,
+                          ),
+                          TextField(
+                            controller: _compactionStrategyController,
+                            decoration: const InputDecoration(
+                              labelText: 'compactionStrategy',
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Advanced (raw JSON)',
+                            style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           TextField(
                             controller: _documentController,

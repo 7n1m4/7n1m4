@@ -364,6 +364,22 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
   ),
 
   CatalogNodeItem(
+    id: 'mod-dating-sim',
+    label: 'Dating Sim',
+    shortLabel: 'Dating',
+    titleKey: 'settings.pages.modules.dating_sim.title',
+    description: 'Configure dating-sim gameplay settings.',
+    glyph: '恋',
+    clusterGroup: 'PERCEPTION & FACULTIES 感',
+    route: '/settings/modules/dating-sim',
+    icon: 'i-solar:heart-bold-duotone',
+    keywords: <String>['dating', 'sim', 'romance', 'scenery'],
+    order: 7,
+    parentId: 'area-modules',
+    kind: CatalogNodeKind.page,
+  ),
+
+  CatalogNodeItem(
     id: 'sys-connection',
     label: 'Connection & Downloads',
     shortLabel: 'Network',

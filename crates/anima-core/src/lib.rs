@@ -46,6 +46,7 @@ pub mod cards;
 pub mod chat;
 pub mod compaction;
 pub mod crashlog;
+pub mod event_log;
 pub mod dating_sim;
 pub mod dating_sim_choices;
 pub mod grounding;
@@ -65,6 +66,7 @@ pub mod vault;
 
 pub use chat::{ChatService, ChatStatus};
 pub use settings::SettingsStore;
+pub use event_log::{AiriSystemEvent, EventCategory, EventLogService};
 
 use anima_llm::ChatRequest;
 use anima_store::{MessageRepo, SessionRepo, StoredMessage, StoredSession};

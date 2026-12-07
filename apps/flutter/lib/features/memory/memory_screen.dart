@@ -14,6 +14,7 @@ class _LoadedMemory {
     this.entries,
     this.retrieval,
     this.settings,
+    this.events,
   );
 
   final Map<String, dynamic> vault;
@@ -21,6 +22,7 @@ class _LoadedMemory {
   final List<Map<String, dynamic>> entries;
   final bool retrieval;
   final Map<String, dynamic> settings;
+  final List<Map<String, dynamic>> events;
 }
 
 class MemoryScreen extends StatefulWidget {
@@ -42,6 +44,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
       TextEditingController();
   final TextEditingController _summaryDayController = TextEditingController();
   List<Map<String, dynamic>> _entries = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _events = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _retrievalResults = const <Map<String, dynamic>>[];
   bool _retrievalAvailable = false;
   bool? _remoteSyncEnabled;
@@ -106,7 +109,8 @@ class _MemoryScreenState extends State<MemoryScreen> {
         final entries = await widget.client.journalSearch();
         final retrieval = await widget.client.retrievalStatus();
         final settings = await widget.client.settingsGet('general');
-        return _LoadedMemory(vault, summaries, entries, retrieval, settings);
+        final events = await widget.client.eventLogRecent();
+        return _LoadedMemory(vault, summaries, entries, retrieval, settings, events);
       },
       onStart: (gen) =>
           _loadOperation.guard(gen, () => setState(() => _error = null)),
@@ -126,6 +130,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
           _stats = loaded.vault;
           _summaries = loaded.summaries;
           _entries = loaded.entries;
+          _events = loaded.events;
           _retrievalAvailable = loaded.retrieval;
         });
       }),
@@ -457,6 +462,27 @@ class _MemoryScreenState extends State<MemoryScreen> {
               icon: const Icon(Icons.save),
               label: const Text('Save summary'),
             ),
+            const ListTile(title: Text('Event log'), dense: true),
+            if (_events.isEmpty)
+              const ListTile(title: Text('No events'), dense: true)
+            else
+              for (final e in _events)
+                ListTile(
+                  title: Text((e['textSummary'] as String?) ?? ''),
+                  subtitle: Text('${e['category'] ?? ''} · ${e['source'] ?? ''}'),
+                  dense: true,
+                ),
+            FilledButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      await widget.client.eventLogClear();
+                      await _load();
+                    },
+              icon: const Icon(Icons.clear_all),
+              label: const Text('Clear event log'),
+            ),
+            const SizedBox(height: 8),
             TextField(
               key: const Key('memory-search'),
               controller: _searchController,

@@ -25,6 +25,7 @@ async-trait = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anima-store = { path = "../anima-store" }
+time = { workspace = true, features = ["formatting"] }
 anima-llm = { path = "../anima-llm" }
 anima-channel = { path = "../anima-channel" }
 anima-mcp = { path = "../anima-mcp" }

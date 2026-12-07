@@ -1791,6 +1791,86 @@ impl Gateway {
         {
             let core = core.clone();
             m.insert(
+                "event_log.append".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let svc = core
+                            .event_log_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let category = value
+                            .get("category")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("chat");
+                        let cat: anima_core::EventCategory =
+                            serde_json::from_value(serde_json::json!(category))
+                                .unwrap_or(anima_core::EventCategory::Chat);
+                        let event = anima_core::AiriSystemEvent {
+                            id: value.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            timestamp: value.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0),
+                            iso_time: value
+                                .get("isoTime")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            category: cat,
+                            event_type: value
+                                .get("type")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            source: value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            text_summary: value
+                                .get("textSummary")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            autonomous: value.get("autonomous").and_then(|v| v.as_bool()),
+                            payload: value.get("payload").cloned(),
+                            inspectable: value.get("inspectable").and_then(|v| v.as_bool()),
+                        };
+                        let out = svc.append(event);
+                        serde_json::to_value(out).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "event_log.recent".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let svc = core
+                        .event_log_service()
+                        .ok_or_else(|| "core unavailable".to_string())?;
+                    let limit = value.get("limit").and_then(|v| v.as_u64()).unwrap_or(6) as usize;
+                    let events = svc.recent(limit);
+                    let text = svc.recent_text(limit);
+                    Ok(serde_json::json!({ "events": events, "text": text }))
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "event_log.clear".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, _value: &serde_json::Value| {
+                        let svc = core
+                            .event_log_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        svc.clear();
+                        Ok(serde_json::json!({ "ok": true }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
                 "journal.search".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
                     let query = value
@@ -3036,6 +3116,256 @@ impl Gateway {
                                 .collect();
                             Ok(serde_json::json!({ "sessions": sessions }))
                         })
+                    },
+                ),
+            );
+        }
+        {
+            m.insert(
+                "acp.cancel".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = value
+                                .get("session_id")
+                                .or_else(|| value.get("sessionId"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let command =
+                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                            if command.is_empty() {
+                                return Err("missing command".to_string());
+                            }
+                            let args: Vec<String> = value
+                                .get("args")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                            let env = parse_env(value);
+                            let client = anima_acp::AcpAgentClient::spawn(
+                                command,
+                                &args_refs,
+                                env.as_deref(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let mut client = client;
+                            client.set_timeout(bounded_client_timeout(
+                                value,
+                                &deadline,
+                                Duration::from_secs(10),
+                            ));
+                            deadline.check(client.initialize().map_err(|e| e.to_string()))?;
+                            client.set_timeout(bounded_client_timeout(
+                                value,
+                                &deadline,
+                                Duration::from_secs(10),
+                            ));
+                            deadline.check(client.cancel(&session_id).map_err(|e| e.to_string()))?;
+                            client.close();
+                            Ok(serde_json::json!({ "ok": true, "sessionId": session_id }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            m.insert(
+                "acp.create_session".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let command =
+                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                            if command.is_empty() {
+                                return Err("missing command".to_string());
+                            }
+                            let args: Vec<String> = value
+                                .get("args")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+                            let env = parse_env(value);
+                            let cwd_path = value
+                                .get("cwd")
+                                .and_then(|v| v.as_str())
+                                .map(std::path::PathBuf::from);
+                            let client = anima_acp::AcpAgentClient::spawn(
+                                command,
+                                &args_refs,
+                                env.as_deref(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            let mut client = client;
+                            client.set_timeout(bounded_client_timeout(
+                                value,
+                                &deadline,
+                                Duration::from_secs(10),
+                            ));
+                            let init =
+                                deadline.check(client.initialize().map_err(|e| e.to_string()))?;
+                            client.set_timeout(bounded_client_timeout(
+                                value,
+                                &deadline,
+                                Duration::from_secs(10),
+                            ));
+                            let session_id = deadline.check(
+                                client
+                                    .new_session(cwd_path.as_deref())
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            client.close();
+                            Ok(serde_json::json!({
+                                "protocolVersion": init.protocol_version,
+                                "agentName": init.agent_info.as_ref().map(|i| i.name.clone()),
+                                "sessionId": session_id,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            m.insert(
+                "speech.synthesize".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        const ALLOWED: &[&str] = &[
+                            "airi-audio-server",
+                            "openai-audio-speech",
+                            "openai-compatible-audio-speech",
+                            "xai-audio-speech",
+                            "index-tts-vllm",
+                            "comet-api-speech",
+                        ];
+                        let provider_id = value
+                            .get("provider_id")
+                            .or_else(|| value.get("providerId"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if provider_id.is_empty() {
+                            return Err("missing provider_id".to_string());
+                        }
+                        if !ALLOWED.contains(&provider_id.as_str()) {
+                            return Err(format!(
+                                "provider not in OpenAI-compatible family: {provider_id}"
+                            ));
+                        }
+                        let text = value
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if text.is_empty() {
+                            return Err("missing text".to_string());
+                        }
+                        let voice = value
+                            .get("voice")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let api_key = value
+                            .get("api_key")
+                            .or_else(|| value.get("apiKey"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let base_url = value
+                            .get("base_url")
+                            .or_else(|| value.get("baseUrl"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let model = value
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        let mut opts = anima_speech::SynthesizeOptions::default();
+                        if let Some(s) = value.get("speed").and_then(|v| v.as_f64()) {
+                            opts.speed = Some(s as f32);
+                        }
+                        if let Some(p) = value.get("pitch").and_then(|v| v.as_f64()) {
+                            opts.pitch = Some(p as f32);
+                        }
+                        if let Some(rf) = value.get("response_format").or_else(|| value.get("responseFormat")).and_then(|v| v.as_str()) {
+                            opts.response_format = anima_speech::AudioFormat::parse(rf);
+                        }
+                        if let Some(extra) = value.get("extra").and_then(|v| v.as_object()) {
+                            opts.extra = extra.clone();
+                        }
+                        if let Some(m) = model.clone() {
+                            opts.model = Some(m);
+                        }
+
+                        let cfg = anima_speech::TtsProviderConfig {
+                            id: provider_id.clone(),
+                            kind: None,
+                            api_key,
+                            base_url,
+                            model: model.clone(),
+                            voice: if voice.is_empty() { None } else { Some(voice.clone()) },
+                            extra: opts.extra.clone(),
+                        };
+                        let client = anima_speech::build_tts_client(cfg)
+                            .map_err(|e| e.to_string())?;
+                        let rt = chat_runtime();
+                        let audio_bytes = rt.block_on(async {
+                            use futures_util::StreamExt;
+                            let mut stream = client
+                                .synthesize(&text, &voice, &opts)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            let mut buf = Vec::new();
+                            while let Some(chunk) = stream.next().await {
+                                let b = chunk.map_err(|e| e.to_string())?;
+                                buf.extend_from_slice(&b);
+                            }
+                            Ok::<Vec<u8>, String>(buf)
+                        })?;
+
+                        use base64::Engine as _;
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&audio_bytes);
+                        Ok(serde_json::json!({
+                            "audio": b64,
+                            "bytes": audio_bytes.len(),
+                        }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stt.transcribe".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let text = core.stt_transcribe(value).map_err(|e| e.to_string())?;
+                        Ok(serde_json::json!({ "text": text }))
                     },
                 ),
             );
@@ -6302,6 +6632,8 @@ mod tests {
             "acp.run",
             "acp.prompt",
             "acp.list_sessions",
+            "acp.cancel",
+            "acp.create_session",
         ] {
             let h = handlers
                 .get(method)
