@@ -100,7 +100,12 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 
 ### Multi-expert reviews and audits
 
-- **User-approved 2026-11-25 policy:** delegate code reviews, whole-repo audits, and investigations in multi-expert mode. Fan the same read-only prompt to all available recommended native roles/models without inventing absent roles or substituting unapproved per-call models; the final message is the deliverable (complete requested report in prose with file:lines on findings), intermediate yields are not results; if a role's structured payload is empty/stale, salvage from its transcript before redispatch; parent dedups by file:line, synthesizes one ranked report, ranks workers by complete final report then evidence density then non-overlap, and prefers reliable roles next dispatch; workers stay read-only unless implementation is authorized; after every multi-worker delegation, run a short off-thread worker-performance retro (not a retro of the retro) that records deduped actionable environment improvements in the wave log and never blocks the main result.
+- **User-approved 2026-11-25 policy:** delegate code reviews, whole-repo audits, and investigations in multi-expert mode. Fan the same read-only prompt to all available recommended native roles/models without inventing absent roles or substituting unapproved per-call models; the final message is the deliverable (complete requested report in prose with file:lines on findings), intermediate yields are not results; if a role's structured payload is empty/stale, salvage from its transcript before redispatch; parent dedups by file:line, synthesizes one ranked report, ranks workers by complete final report then evidence density then non-overlap, and prefers reliable roles next dispatch; workers stay read-only unless implementation is authorized; after every multi-expert delegation, run a short off-thread worker-performance retro (not a retro of the retro) that records deduped actionable environment improvements in the wave log and never blocks the main result.
+
+### Known test-environment issues log
+
+- **Consult before re-debugging.** Maintain a known test-environment issues log (`docs/autonomous-parity/test-env-issues.md`, falling back to a wave-log section or `state/test-env-issues.md` when `bd`/docs are unavailable) listing viewport/scroll flakes and env-red commands with reproduction steps and disposition. Consult it before re-debugging a flake; append an entry when a new env issue is confirmed. (Evidence §1: pre-existing viewport scroll in cards_crud)
+- **One ledger.** Record each entry in exactly one ledger (Beads preferred, fallback per `docs/agents/hillclimb-runbook.md` State ledger rules); do not split the same issue across both. (Evidence §6)
 
 ## 9. General Decision-Making Principles
 
@@ -135,13 +140,47 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 
 Use native harness plans, todos, memory, and subagents for execution. Durable outcomes, acceptance criteria, high-level plans, and recovery checkpoints live in the wave log (`docs/autonomous-parity/parity-loop-log.md`) and the parity checklist, not in a separate task tracker. Small bounded work needs no new entry. One coordinator owns the record and closure unless ownership transfers explicitly. For assigned work, verify acceptance, record final evidence, and close the outcome within your authority before reporting it complete. Completed todos alone do not prove acceptance.
 
+## 11.6 Single-writer ownership and shared-file co-ownership
+
+- **Ownership matrix first.** At spawn, the coordinator publishes a pairwise-disjoint ownership matrix: exact file paths per lane, before the first dispatch. No lane edits a path outside its row; a path appearing in two rows is a spawn-time error, not a later merge problem. (Evidence §6, §5)
+- **Shared files go to one lane.** Tests, helpers, and generated bindings are owned by exactly one lane. Other lanes anchor to distinct symbols inside that file and never edit it; if two lanes need the same file, split by symbol, not by file. (Evidence §2)
+- **Test-file co-ownership.** Screen and its helpers change together in the owning lane. Helper-only simplification is forbidden without owning-lane approval recorded in that lane's handoff. (Evidence §1: cards_crud 22/2 → 11/13 → 23/1)
+- **Revert rule on widening red.** If a scoped test goes RED-wider after a change (more failures than before), revert with `git checkout -- <test>` (or restore the test file) and report; do not ship a wider red or widen assertions to match. (Evidence §1: /tmp/card-fail1.log, /tmp/card-fail2.log)
+- **Lane-type constraints.** Design/docs/scripts lanes are read-only or docs-only: no application-code edits, no `.wave0`/stray artifacts. Run `git status --short` before handoff and remove anything not in the matrix. (Evidence §3, §7, §8)
+- **Design-only lanes must be zero-diff.** A design/docs/scripts lane that produces a non-empty diff is a handoff failure, not a feature. (Evidence §7: stmm, scripts env-blocked, store no-op correctly zero-diff)
+- **Recorded writer count.** The matrix records the actual dispatched writer count (capped 4-5), not a template range. (Evidence §4: 10 audit + 9/10 swarm)
+
+## 11.7 Verify-by-read and commit batch
+
+- **Verify by read.** Before building on a worker claim, inspect the actual diff hunks and the cited gate output. Prose summaries and status fields alone are insufficient; a claim without a readable hunk or gate output is unverified. (Evidence §5: cards 22/2 → 23/1)
+- **Handoff JSON gate.** Every lane handoff ends with a trailing JSON object `{status, owned_files, dispatch, gate_check}`; the coordinator validates all four against the matrix before authorizing that lane's writers. Missing or invalid JSON blocks the lane. (hillclimb-cycle step 4)
+- **Expected file set up front.** The commit's expected file set is declared from the matrix row before staging. (Evidence §6: e3e2935d, 10 files)
+- **Pre-check.** Run `git status --short` and `git diff --stat` before staging; reconcile against the expected set. (Evidence §6)
+- **Explicit staging.** Stage with `git add -- <paths>` taken from the matrix row only; no wildcards. `git diff --cached --name-only` must equal the matrix row exactly. (Evidence §6)
+- **Scoped gates before commit.** Run the scoped gates for the touched paths; commit only when the gate exits 0 and the lane's Must count is 0. (Evidence §6)
+- **Never push from a batch.** Push is user-only; commit batches stop at a local commit and hand off. (CLAUDE.md §6)
+- **CI ownership scan.** Matrix row must explicitly exclude test paths unless the lane owns them; an ownership scan should fail the lane on out-of-row test edits. (Evidence §2)
+
+## 11.8 Roster hygiene
+
+- **Live roster.** The coordinator maintains a live roster of spawned agents; kill done or stuck sessions promptly instead of letting them accumulate. (Evidence §4: 10 audit + 9/10 swarm killed)
+- **Reconcile on losing track.** If the roster drifts, enumerate active agents/transcripts and reconcile against the matrix before dispatching more; cite transcript refs in the handoff. (Evidence §4)
+- **No idle waits.** Do not wait on an agent with nothing to wake it; consume results as they arrive. (§11)
+- **Coordinator owns kill.** No overlapping dispatch of kill authority; one owner prevents lifecycle churn. (Evidence §4)
+
+## 11.9 Evidence-pack convention
+
+- **Per-wave sources of truth.** Durable evidence for a wave lives under `/tmp/<wave>-*.md` (audit reports, evidence packs). The wave log cites these paths; they are never committed. (Evidence §3)
+- **Stray-file check.** Run `git status --short` before handoff and remove any artifact not in the matrix; a stray file in the tree is a handoff failure, not cleanup. Audit artifacts must land in `/tmp` or `docs/reports` only, never repo root. (Evidence §3: audit-stageui.md rm'd)
+- **Known test-env issues log.** The pre-existing viewport scroll flake (1 RED in cards_crud) belongs in the known test-env issues log, not re-debugged. (Evidence §1; §8 below)
+
 ## 12. Active supervisor mode by default
 
 Unless the user has explicitly delegated this agent as a worker for a named slice, act as the **active supervisor** for multi-agent work. Own the top-level approach, bounded decomposition, exact file ownership, live worker monitoring, integration, verification, and handoff. Do not outsource the whole plan or implement another worker's assigned slice. When work can be fanned out, batch independent slices in one parallel delegation call, send immediate ownership corrections when briefs overlap, consume worker results as they arrive, verify their diffs before integration, and record follow-ups only from the coordinator. Use the `active-supervisor-flow` skill for this mode.
 
-## 13. Google AI Mode Senior Architect Consults
+## 13. Orchestrator judgment; workers are thin implementers
 
-- **Endpoint & Browser Mechanics:** Use `https://www.google.com/search?udm=50` via the browse MCP in a **new thread** (never reuse or continue a prior thread). Because browse file roots are restricted to `/tmp`, copy target repo files to `/tmp` before attaching. Open the composer's Add-files menu first so the hidden `input[type=file][accept=""]` mounts, call `tools.browse.upload` with `files`, and verify attachment chips appear before submitting.
-- **Pre-Edit Gate for `AGENTS.md`:** Before editing `AGENTS.md` or harness docs (`docs/agents/**`), attach `AGENTS.md` and relevant context docs in a fresh thread, state the exact intended change, wait for the resolution, and save the verbatim output under `/tmp/opencode/advisor-<id>.md` (plus `[ARCH-CONSULT-NEW-THREAD]` in the wave log when mid-wave) before modifying the file.
-- **Code-Grounded Wave Consults:** During ordinary rounds, always attach the actual changed code and fixture files rather than prose summaries—prose-only consults have produced false findings (e.g., grep/fixture misses) that only code-grounded reviews caught.
-- **Advisory Boundary & Logging:** Record every consult verbatim to `/tmp/opencode/advisor-*.md`. Treat the advisor's output strictly as technical guidance, never as execution authorization; explicit owner approval is still required for material design, policy, or scope changes.
+- **All judgment lives with the orchestrator.** Design calls, scope calls, policy calls, and tradeoff calls belong to the orchestrator alone. Workers execute their briefs mechanically and report evidence; they do not make judgment calls or expand scope.
+- **Thin-implementer briefs.** A worker brief states exact files, constraints, and acceptance criteria. Anything underspecified comes back as a question, not a unilateral decision. A worker finding its brief ambiguous or conflicting stops and reports; it does not improvise.
+- **No advisory pipeline.** External advisor consults (formerly via browse MCP, discarded 2026-12-08 per user direction) are purged from the automation pipeline. No AGENTS.md or harness-doc edit requires an outside consult. The orchestrator may seek outside input ad hoc, but it is never a gate on worker execution.
+- **Evidence, not verdicts.** Worker handoffs report what changed, which gates ran, and verbatim outputs. Assessment and merge decisions stay with the orchestrator after verify-by-read.
