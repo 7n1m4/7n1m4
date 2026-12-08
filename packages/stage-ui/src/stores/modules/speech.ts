@@ -4,6 +4,8 @@ import type { BracketAction, VoiceInfo, VoiceProfile } from '../providers'
 
 import { useLocalStorageManualReset } from '@proj-anima/stage-shared/composables'
 import { refManualReset } from '@vueuse/core'
+import { bridgeDaemonSettings } from '../../composables/daemon-settings'
+import type { DaemonSettingsSection } from '../../composables/daemon-settings'
 import { generateSpeech } from '@xsai/generate-speech'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, onMounted, watch } from 'vue'
@@ -394,9 +396,17 @@ export function applyUSTTransformations(text: string, ust?: VoiceProfile['ust'],
   }
 
   // 6. Custom Replacement Rules
+  const MAX_CUSTOM_RULES = 32
+  const MAX_CUSTOM_PATTERN_LENGTH = 128
+  const MAX_CUSTOM_INPUT_LENGTH = 4096
   if (ust.customReplacements && Array.isArray(ust.customReplacements)) {
-    for (const rule of ust.customReplacements) {
-      if (!rule.pattern)
+    for (const rule of ust.customReplacements.slice(0, MAX_CUSTOM_RULES)) {
+      if (!rule?.pattern)
+        continue
+      if (rule.pattern.length > MAX_CUSTOM_PATTERN_LENGTH)
+        continue
+      const inputTooLong = transformed.length > MAX_CUSTOM_INPUT_LENGTH
+      if (inputTooLong && rule.type === 'regex')
         continue
       try {
         if (rule.type === 'regex') {
@@ -463,6 +473,60 @@ export const useSpeechStore = defineStore('speech', () => {
     PLAYGROUND_PRESETS[0]?.text || '*smiles* Your total is $19.99 😊\nLet\'s try a softer voice.',
   )
   const playgroundPreset = refManualReset<string>('everyday')
+  // Daemon-backed persisted speech settings: when a daemon is present it owns
+  // the section, with localStorage staying the cache/fallback. Stage-web
+  // (hasDaemon() === false) keeps its localStorage-only behavior.
+  interface DaemonSpeechSettings {
+    activeProvider?: string
+    activeModel?: string
+    voice?: string
+    outputVolume?: number
+    enabled?: boolean
+    pitch?: number
+    rate?: number
+    ssmlEnabled?: boolean
+    language?: string
+    voiceProfiles?: VoiceProfile[]
+  }
+  bridgeDaemonSettings<DaemonSpeechSettings>(
+    'speech' as unknown as DaemonSettingsSection,
+    () => ({
+      activeProvider: activeSpeechProvider.value,
+      activeModel: activeSpeechModel.value,
+      voice: activeSpeechVoiceId.value,
+      outputVolume: outputVolume.value,
+      enabled: speechEnabled.value,
+      pitch: pitch.value,
+      rate: rate.value,
+      ssmlEnabled: ssmlEnabled.value,
+      language: selectedLanguage.value,
+      voiceProfiles: savedVoiceProfiles.value,
+    }),
+    (settings) => {
+      if (typeof settings?.activeProvider === 'string')
+        activeSpeechProvider.value = settings.activeProvider
+      if (typeof settings?.activeModel === 'string')
+        activeSpeechModel.value = settings.activeModel
+      if (typeof settings?.voice === 'string')
+        activeSpeechVoiceId.value = settings.voice
+      if (typeof settings?.outputVolume === 'number')
+        outputVolume.value = settings.outputVolume
+      if (typeof settings?.enabled === 'boolean')
+        speechEnabled.value = settings.enabled
+      if (typeof settings?.pitch === 'number')
+        pitch.value = settings.pitch
+      if (typeof settings?.rate === 'number')
+        rate.value = settings.rate
+      if (typeof settings?.ssmlEnabled === 'boolean')
+        ssmlEnabled.value = settings.ssmlEnabled
+      if (typeof settings?.language === 'string')
+        selectedLanguage.value = settings.language
+      if (Array.isArray(settings?.voiceProfiles))
+        savedVoiceProfiles.value = settings.voiceProfiles
+    },
+    { deep: true },
+  )
+
 
   function previewTransformText(text: string, ust?: VoiceProfile['ust'], language?: string): string {
     return applyUSTTransformations(text, ust, ust?.formulaLanguage || language || selectedLanguage.value)

@@ -24,6 +24,7 @@ import { useBroadcastChannel } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, onMounted, onUnmounted, ref, toRaw, watch } from 'vue'
 
+import { daemonRequest, hasDaemon } from '../../composables/daemon-rpc'
 import { stripMarkers } from '../../composables/response-categoriser'
 import { useBackgroundStore } from '../background'
 import { useChatOrchestratorStore } from '../chat'
@@ -268,6 +269,40 @@ export const useDiscordStore = defineStore('discord', () => {
   const voiceCall = useLocalStorageManualReset<'classic' | 'gemini' | 'off'>('settings/discord/voiceCall', 'off')
   const visionEnabled = useLocalStorageManualReset<boolean>('settings/discord/visionEnabled', true)
   const dmsEnabled = useLocalStorageManualReset<boolean>('settings/discord/dmsEnabled', false)
+
+  // Prefer the daemon as the authority for persisted discord config when it is
+  // available; localStorage remains the fallback/cache for stage-web.
+  if (hasDaemon()) {
+    void (async () => {
+      try {
+        const reply = await daemonRequest<unknown>('settings.get', { section: 'discord' })
+        let data: unknown = reply
+        if (reply && typeof reply === 'object' && 'data' in reply) {
+          const replyRecord = reply as Record<string, unknown> // reason: boundary reply shape unknown
+          data = replyRecord['data']
+        }
+        if (data && typeof data === 'object') {
+          const d = data as Record<string, unknown>
+          if (typeof d.enabled === 'boolean') enabled.value = d.enabled
+          // Token is write-only in the daemon view (only `hasToken` is
+          // returned); never copy a (non-existent) token from a masked read.
+          // It is set only via an explicit user-typed PATCH.
+          if (d.executionMode === 'local' || d.executionMode === 'remote') executionMode.value = d.executionMode as 'local' | 'remote'
+          if (typeof d.ownerUsername === 'string') ownerUsername.value = d.ownerUsername
+          if (typeof d.ownerUserId === 'string') ownerUserId.value = d.ownerUserId
+          if (typeof d.lastRegisteredVersion === 'number') lastRegisteredVersion.value = d.lastRegisteredVersion
+          if (d.chatMode === 'followup' || d.chatMode === 'steer' || d.chatMode === 'collect') chatMode.value = d.chatMode as 'followup' | 'steer' | 'collect'
+          if (d.voiceMode === 'puppet' || d.voiceMode === 'voicenote' || d.voiceMode === 'none') voiceMode.value = d.voiceMode as 'puppet' | 'voicenote' | 'none'
+          if (d.voiceCall === 'classic' || d.voiceCall === 'gemini' || d.voiceCall === 'off') voiceCall.value = d.voiceCall as 'classic' | 'gemini' | 'off'
+          if (typeof d.visionEnabled === 'boolean') visionEnabled.value = d.visionEnabled
+          if (typeof d.dmsEnabled === 'boolean') dmsEnabled.value = d.dmsEnabled
+        }
+      }
+      catch (err) {
+        console.error('[DiscordStore] Daemon discord settings unavailable; using local cache', err)
+      }
+    })()
+  }
 
   const pendingCollectBatch = ref<{ formattedContent: string, attachments: any[], msg: DiscordInboundMessage }[]>([])
   let collectTimer: ReturnType<typeof setTimeout> | null = null

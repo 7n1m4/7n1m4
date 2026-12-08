@@ -383,9 +383,11 @@ class _MemoryScreenState extends State<MemoryScreen> {
       ),
       body: RefreshIndicator(
         onRefresh: _load,
-        child: ListView(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
-          children: <Widget>[
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
             // Busy shows an inline spinner so the search field stays
             // mounted (and focused) across a search round-trip.
             if (_busy)
@@ -572,6 +574,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
               label: const Text('Append journal entry'),
             ),
           ],
+        ),
         ),
       ),
     );
