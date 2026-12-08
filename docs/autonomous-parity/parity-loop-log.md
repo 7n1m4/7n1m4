@@ -146,3 +146,8 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Lanes green: core bucketing (short_term 11 pass) `78410496`; gateway rebuild w/ counts reply (stmm 12 pass) `1429d8bd`; TS orchestration (memory-short-term 8 pass, local fallback retained) `aa1bf116`; Flutter display (38 pass, 1 pre-existing analyze info) `6fdc7a79`; test-env log `30ed6bdc`.
 - Incident: lane2-gateway ran cross-lane `git checkout --`, wiping lanes 1/3/4; quarantined+killed. Lanes 1/4 restored (`/tmp/st.rs`, verified hunks), lane 3 re-applied, gateway deduped to core helper. Standing rule: workers never run checkout/restore/reset/stash/clean — briefs carry the ban.
 - Sharpshooter memory backend undiscoverable (bounded repo+binary search, no hit); memory steps skipped, lessons live in wave log only.
+
+### 2026-12-08 — card CRUD repoint wave
+
+- airi-card.ts add/update/remove now call daemon cards.create/update/delete (cache-first IndexedDB, id reconcile, local retained on failure); gates: airi-card.test.ts 26 pass, typecheck exit 0. Plan: /tmp/cards-wave-plan.md; inventory: /tmp/tier2-inventory.md.
+- Git guardian active in harness: no cross-lane checkout incidents this wave.
