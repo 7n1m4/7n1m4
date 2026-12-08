@@ -140,3 +140,9 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Commits: `ae6cf340` (wave 1: discord token-safe, speech bridge, memory eager), `48a8c17` (journal embeddings).
 - Gate results: cargo store 40 pass; memory_ui 20 pass; wire-types pass; boundary pass; cards 22/2 (2 pre-existing RED).
 - Checklist: discord/speech/memory rows updated with commit SHAs; Tier-3 lifetime unowned; card re-scope pending.
+
+### 2026-12-08 — STMM real summarization wave
+
+- Lanes green: core bucketing (short_term 11 pass) `78410496`; gateway rebuild w/ counts reply (stmm 12 pass) `1429d8bd`; TS orchestration (memory-short-term 8 pass, local fallback retained) `aa1bf116`; Flutter display (38 pass, 1 pre-existing analyze info) `6fdc7a79`; test-env log `30ed6bdc`.
+- Incident: lane2-gateway ran cross-lane `git checkout --`, wiping lanes 1/3/4; quarantined+killed. Lanes 1/4 restored (`/tmp/st.rs`, verified hunks), lane 3 re-applied, gateway deduped to core helper. Standing rule: workers never run checkout/restore/reset/stash/clean — briefs carry the ban.
+- Sharpshooter memory backend undiscoverable (bounded repo+binary search, no hit); memory steps skipped, lessons live in wave log only.
