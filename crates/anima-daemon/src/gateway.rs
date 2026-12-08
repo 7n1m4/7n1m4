@@ -1774,13 +1774,40 @@ impl Gateway {
                             return Err("empty content".to_string());
                         }
                         let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("note");
+                        // Optional precomputed embedding. Accept both camelCase
+                        // and snake_case keys; non-numeric entries are dropped
+                        // rather than failing the whole append.
+                        let embedding: Option<Vec<f32>> = value
+                            .get("embedding")
+                            .or_else(|| value.get("embeddingVector"))
+                            .and_then(|v| v.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_f64().map(|n| n as f32))
+                                    .collect()
+                            });
+                        let has_embedding = embedding.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
                         let svc = core
                             .journal_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
-                        let id = match kind {
-                            "milestone" => svc.append_milestone(&content),
-                            "dream" => svc.append_dream_gate_outcome(&content),
-                            _ => svc.append_note(&content),
+                        let kind_enum = match kind {
+                            "milestone" => anima_core::memory::JournalKind::Milestone,
+                            "dream" => anima_core::memory::JournalKind::Dream,
+                            "summary" => anima_core::memory::JournalKind::Summary,
+                            _ => anima_core::memory::JournalKind::Note,
+                        };
+                        let id = if has_embedding {
+                            svc.append_with_embedding(
+                                kind_enum,
+                                &content,
+                                embedding.unwrap_or_default(),
+                            )
+                        } else {
+                            match kind {
+                                "milestone" => svc.append_milestone(&content),
+                                "dream" => svc.append_dream_gate_outcome(&content),
+                                _ => svc.append_note(&content),
+                            }
                         }
                         .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "id": id }))
@@ -1879,19 +1906,24 @@ impl Gateway {
                         .unwrap_or("")
                         .to_string();
                     let limit = rpc_limit(value, 50);
+                    // Optional query embedding for semantic (cosine) ranking.
+                    // Accept camelCase and snake_case keys.
+                    let query_embedding: Option<Vec<f32>> = value
+                        .get("queryEmbedding")
+                        .or_else(|| value.get("query_embedding"))
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_f64().map(|n| n as f32))
+                                .collect()
+                        });
+                    let has_query_embedding = query_embedding
+                        .as_ref()
+                        .map(|v| !v.is_empty())
+                        .unwrap_or(false);
                     let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
-                    // Scan the whole journal, not just the newest 1000 rows —
-                    // otherwise old matches silently disappear. The store has
-                    // no query-pushdown method yet, so the scan is bounded
-                    // here: by row count and by the total `content` bytes
-                    // pulled into memory. `list_recent` would also deserialize
-                    // every `embedding` blob (potentially the largest column
-                    // by far) just to be dropped, so the content-only columns
-                    // are read directly through the same connection.
                     let scan_cap = i64::try_from(JOURNAL_SEARCH_SCAN_CAP).unwrap_or(i64::MAX);
-                    // One connection borrow for both statements: the count
-                    // and the page must see the same snapshot.
-                    let (entries, truncated) = db
+                    let (rows, truncated) = db
                         .with_connection(|conn| {
                             let total: i64 = conn.query_row(
                                 "select count(*) from journal_entries",
@@ -1900,58 +1932,121 @@ impl Gateway {
                             )?;
                             let truncated =
                                 total > i64::try_from(JOURNAL_SEARCH_SCAN_CAP).unwrap_or(i64::MAX);
-                            let mut stmt = conn.prepare(
+                            // When a query embedding is supplied we also need
+                            // the stored embedding column for cosine ranking;
+                            // otherwise stay content-only (cheap + bounded).
+                            let sql = if has_query_embedding {
+                                "select id, kind, content, embedding, created_at, updated_at \
+                                 from journal_entries \
+                                 order by created_at desc, rowid desc \
+                                 limit ?1"
+                            } else {
                                 "select id, kind, content, created_at, updated_at \
                                  from journal_entries \
                                  order by created_at desc, rowid desc \
-                                 limit ?1",
-                            )?;
-                            let rows = stmt.query_map([scan_cap], |row| {
-                                Ok((
-                                    row.get::<_, String>(0)?,
-                                    row.get::<_, String>(1)?,
-                                    row.get::<_, String>(2)?,
-                                    row.get::<_, i64>(3)?,
-                                    row.get::<_, i64>(4)?,
-                                ))
-                            })?;
+                                 limit ?1"
+                            };
+                            let mut stmt = conn.prepare(sql)?;
                             let mut out = Vec::new();
                             let mut scanned_bytes = 0u64;
-                            for row in rows {
-                                let (id, kind, content, created_at, updated_at) = row?;
-                                scanned_bytes = scanned_bytes.saturating_add(
-                                    u64::try_from(content.len()).unwrap_or(u64::MAX),
-                                );
-                                if scanned_bytes > JOURNAL_SEARCH_MAX_SCAN_BYTES {
-                                    // Byte cap reached: stop pulling rows and
-                                    // report the result as truncated.
-                                    return Ok((out, true));
+                            if has_query_embedding {
+                                let rows = stmt.query_map([scan_cap], |row| {
+                                    Ok((
+                                        row.get::<_, String>(0)?,
+                                        row.get::<_, String>(1)?,
+                                        row.get::<_, String>(2)?,
+                                        row.get::<_, Option<String>>(3)?,
+                                        row.get::<_, i64>(4)?,
+                                        row.get::<_, i64>(5)?,
+                                    ))
+                                })?;
+                                for row in rows {
+                                    let (id, kind, content, embedding_raw, created_at, updated_at) =
+                                        row?;
+                                    scanned_bytes = scanned_bytes.saturating_add(
+                                        u64::try_from(content.len()).unwrap_or(u64::MAX),
+                                    );
+                                    if scanned_bytes > JOURNAL_SEARCH_MAX_SCAN_BYTES {
+                                        return Ok((out, true));
+                                    }
+                                    let score = embedding_raw
+                                        .as_deref()
+                                        .and_then(|raw| {
+                                            serde_json::from_str::<Vec<f32>>(raw).ok()
+                                        })
+                                        .map(|v| {
+                                            anima_core::memory::retrieval::cosine(
+                                                query_embedding.as_deref().unwrap_or(&[]),
+                                                &v,
+                                            )
+                                        })
+                                        .unwrap_or(0.0);
+                                    out.push((
+                                        serde_json::json!({
+                                            "id": id,
+                                            "kind": kind,
+                                            "content": content,
+                                            "created_at": created_at,
+                                            "updated_at": updated_at,
+                                        }),
+                                        score,
+                                        created_at,
+                                    ));
                                 }
-                                // Field names match the previous
-                                // `StoredJournalEntry` serialization so
-                                // existing clients keep reading timestamps;
-                                // only `embedding` is gone, by design.
-                                out.push(serde_json::json!({
-                                    "id": id,
-                                    "kind": kind,
-                                    "content": content,
-                                    "created_at": created_at,
-                                    "updated_at": updated_at,
-                                }));
+                            } else {
+                                let rows = stmt.query_map([scan_cap], |row| {
+                                    Ok((
+                                        row.get::<_, String>(0)?,
+                                        row.get::<_, String>(1)?,
+                                        row.get::<_, String>(2)?,
+                                        row.get::<_, i64>(3)?,
+                                        row.get::<_, i64>(4)?,
+                                    ))
+                                })?;
+                                for row in rows {
+                                    let (id, kind, content, created_at, updated_at) = row?;
+                                    scanned_bytes = scanned_bytes.saturating_add(
+                                        u64::try_from(content.len()).unwrap_or(u64::MAX),
+                                    );
+                                    if scanned_bytes > JOURNAL_SEARCH_MAX_SCAN_BYTES {
+                                        return Ok((out, true));
+                                    }
+                                    out.push((
+                                        serde_json::json!({
+                                            "id": id,
+                                            "kind": kind,
+                                            "content": content,
+                                            "created_at": created_at,
+                                            "updated_at": updated_at,
+                                        }),
+                                        0.0f32,
+                                        created_at,
+                                    ));
+                                }
+                            }
+                            // Sort: cosine score desc when query embedding present,
+                            // otherwise preserve scan order (created_at desc).
+                            if has_query_embedding {
+                                out.sort_by(|a, b| {
+                                    b.1.partial_cmp(&a.1)
+                                        .unwrap_or(std::cmp::Ordering::Equal)
+                                        .then_with(|| b.2.cmp(&a.2))
+                                });
                             }
                             Ok((out, truncated))
                         })
                         .map_err(|e| e.to_string())?;
                     let q = query.to_lowercase();
-                    let filtered: Vec<_> = entries
+                    let filtered: Vec<_> = rows
                         .into_iter()
-                        .filter(|e| {
+                        .filter(|(v, _, _)| {
                             q.is_empty()
-                                || e.get("content")
-                                    .and_then(|v| v.as_str())
+                                || v.get("content")
+                                    .and_then(|c| c.as_str())
                                     .map(|c| c.to_lowercase().contains(&q))
                                     .unwrap_or(false)
                         })
+                        .map(|(v, _, _)| v)
                         .take(limit)
                         .collect();
                     Ok(serde_json::json!({

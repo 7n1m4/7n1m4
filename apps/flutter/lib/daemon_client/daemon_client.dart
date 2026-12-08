@@ -1102,10 +1102,18 @@ class DaemonClient {
   }
 
   /// Append a long-term journal entry (`journal.append`).
-  Future<String> journalAppend(String content, {String kind = 'note'}) async {
+  Future<String> journalAppend(
+    String content, {
+    String kind = 'note',
+    List<double>? embedding,
+  }) async {
+    final payload = <String, dynamic>{'content': content, 'kind': kind};
+    if (embedding != null && embedding.isNotEmpty) {
+      payload['embedding'] = embedding;
+    }
     final reply = await _callOk(
       'journal.append',
-      payload: <String, dynamic>{'content': content, 'kind': kind},
+      payload: payload,
     );
     final data = reply.data;
     return (data is Map<String, dynamic> ? data['id'] : null)?.toString() ?? '';
@@ -1197,10 +1205,17 @@ class DaemonClient {
   Future<List<Map<String, dynamic>>> journalSearch({
     String query = '',
     int limit = 50,
+    List<double>? queryEmbedding,
+    List<double>? embedding,
   }) async {
+    final payload = <String, dynamic>{'query': query, 'limit': limit};
+    final resolved = queryEmbedding ?? embedding;
+    if (resolved != null && resolved.isNotEmpty) {
+      payload['queryEmbedding'] = resolved;
+    }
     final reply = await _callOk(
       'journal.search',
-      payload: <String, dynamic>{'query': query, 'limit': limit},
+      payload: payload,
     );
     return _objects(reply, 'entries');
   }

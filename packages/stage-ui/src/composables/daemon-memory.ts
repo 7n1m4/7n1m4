@@ -202,19 +202,55 @@ export async function upsertDaemonSummaries(blocks: ShortTermMemoryBlock[]): Pro
 }
 
 /** Append one journal entry and return its new id (empty when the daemon omits it). */
-export async function appendDaemonJournalEntry(content: string, kind: string = 'note'): Promise<string> {
-  const reply = asRecord(await daemonRequest<JournalAppendReply>('journal.append', {
+export async function appendDaemonJournalEntry(
+  content: string,
+  kindOrOptions: string | { kind?: string, embedding?: number[], queryEmbedding?: number[] } = 'note',
+  embedding?: number[],
+): Promise<string> {
+  let kind = 'note'
+  let resolvedEmbedding: number[] | undefined
+  if (typeof kindOrOptions === 'string') {
+    kind = kindOrOptions
+    resolvedEmbedding = embedding
+  }
+  else if (kindOrOptions && typeof kindOrOptions === 'object') {
+    kind = typeof kindOrOptions.kind === 'string' ? kindOrOptions.kind : 'note'
+    resolvedEmbedding = kindOrOptions.embedding ?? kindOrOptions.queryEmbedding
+  }
+
+  const payload: Record<string, unknown> = {
     content,
     kind: DAEMON_JOURNAL_KINDS[kind] ? kind : 'note',
-  }))
+  }
+  if (Array.isArray(resolvedEmbedding) && resolvedEmbedding.length > 0)
+    payload.embedding = resolvedEmbedding
+
+  const reply = asRecord(await daemonRequest<JournalAppendReply>('journal.append', payload))
   return typeof reply.id === 'string' ? reply.id : ''
 }
 
 /** Full-text-ish substring search over the daemon's journal, newest first. */
-export async function searchDaemonJournal(query: string, limit?: number): Promise<DaemonJournalEntry[]> {
+export async function searchDaemonJournal(
+  query: string,
+  limitOrOptions?: number | { limit?: number, queryEmbedding?: number[], embedding?: number[], query_embedding?: number[] },
+  queryEmbedding?: number[],
+): Promise<DaemonJournalEntry[]> {
+  let limit: number | undefined
+  let resolvedEmbedding: number[] | undefined
+  if (typeof limitOrOptions === 'number') {
+    limit = limitOrOptions
+    resolvedEmbedding = queryEmbedding
+  }
+  else if (limitOrOptions && typeof limitOrOptions === 'object') {
+    limit = limitOrOptions.limit
+    resolvedEmbedding = limitOrOptions.queryEmbedding ?? limitOrOptions.embedding ?? limitOrOptions.query_embedding ?? queryEmbedding
+  }
+
   const payload: Record<string, unknown> = { query }
   if (limit !== undefined)
     payload.limit = limit
+  if (Array.isArray(resolvedEmbedding) && resolvedEmbedding.length > 0)
+    payload.queryEmbedding = resolvedEmbedding
 
   const reply = asRecord(await daemonRequest<JournalSearchReply>('journal.search', payload))
   const entries = reply.entries

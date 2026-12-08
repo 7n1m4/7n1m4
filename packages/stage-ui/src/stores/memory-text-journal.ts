@@ -1119,6 +1119,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
     characterId?: string
     universeId?: string
     sessionId?: string
+    embedding?: number[]
   }) {
     try {
       await load()
@@ -1158,6 +1159,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
       source: input.source ?? 'tool',
       universeId: resolvedUniverseId,
       sessionId: resolvedSessionId,
+      embedding: input.embedding,
 
       // FSRS
       stability: 0,
@@ -1188,7 +1190,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
     if (hasDaemonMemory()) {
       // The daemon owns id/kind/content/timestamps; title, character, universe/session and derived data stay local.
       const kind = nextEntry.source === 'dream' ? 'dream' : nextEntry.source === 'seed' ? 'milestone' : 'note'
-      const id = await appendDaemonJournalEntry(nextEntry.content, kind)
+      const id = await appendDaemonJournalEntry(nextEntry.content, kind, nextEntry.embedding)
       if (!id)
         throw new Error('daemon returned no journal entry id')
       nextEntry.id = id
