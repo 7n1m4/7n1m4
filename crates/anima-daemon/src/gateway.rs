@@ -57,8 +57,8 @@ type RpcHandler =
     Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
 
 use anima_channel::{
-    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4, ChannelConfig, ChannelServer,
-    GatewayControlApply, GatewayControlStatus, ServerHandle,
+    ChannelConfig, ChannelServer, GatewayControlApply, GatewayControlStatus, ServerHandle,
+    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4,
 };
 
 /// How often the daemon re-tries a failed bind (e.g. while the desktop app
@@ -1883,6 +1883,16 @@ impl Gateway {
                             return Err("empty content".to_string());
                         }
                         let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("note");
+                        let scope = anima_store::JournalScope {
+                            character_id: value
+                                .get("character_id")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
+                            universe_id: value
+                                .get("universe_id")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
+                        };
                         // Optional precomputed embedding. Accept both camelCase
                         // and snake_case keys; non-numeric entries are dropped
                         // rather than failing the whole append.
@@ -1908,20 +1918,25 @@ impl Gateway {
                             _ => anima_core::memory::JournalKind::Note,
                         };
                         let id = if has_embedding {
-                            svc.append_with_embedding(
+                            svc.append_with_embedding_scoped(
                                 kind_enum,
                                 &content,
                                 embedding.unwrap_or_default(),
+                                &scope,
                             )
                         } else {
                             match kind {
-                                "milestone" => svc.append_milestone(&content),
-                                "dream" => svc.append_dream_gate_outcome(&content),
-                                _ => svc.append_note(&content),
+                                "milestone" => svc.append_milestone_scoped(&content, &scope),
+                                "dream" => svc.append_dream_gate_outcome_scoped(&content, &scope),
+                                _ => svc.append_note_scoped(&content, &scope),
                             }
                         }
                         .map_err(|e| e.to_string())?;
-                        Ok(serde_json::json!({ "id": id }))
+                        Ok(serde_json::json!({
+                            "id": id,
+                            "character_id": scope.character_id,
+                            "universe_id": scope.universe_id,
+                        }))
                     },
                 ),
             );
@@ -2025,6 +2040,8 @@ impl Gateway {
                         .unwrap_or("")
                         .to_string();
                     let limit = rpc_limit(value, 50);
+                    let scope_char: Option<String> = value.get("character_id").and_then(|v| v.as_str()).map(str::to_string);
+                    let scope_univ: Option<String> = value.get("universe_id").and_then(|v| v.as_str()).map(str::to_string);
                     // Optional query embedding for semantic (cosine) ranking.
                     // Accept camelCase and snake_case keys.
                     let query_embedding: Option<Vec<f32>> = value
@@ -2046,8 +2063,8 @@ impl Gateway {
                     let (rows, truncated) = db
                         .with_connection(|conn| {
                             let total: i64 = conn.query_row(
-                                "select count(*) from journal_entries",
-                                [],
+                                "select count(*) from journal_entries where (?1 is null or character_id = ?1) and (?2 is null or universe_id = ?2)",
+                                anima_store::params![scope_char, scope_univ],
                                 |row| row.get(0),
                             )?;
                             let truncated =
@@ -2056,13 +2073,17 @@ impl Gateway {
                             // the stored embedding column for cosine ranking;
                             // otherwise stay content-only (cheap + bounded).
                             let sql = if has_query_embedding {
-                                "select id, kind, content, embedding, created_at, updated_at \
+                                "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id \
                                  from journal_entries \
+                                 where (?2 is null or character_id = ?2) \
+                                   and (?3 is null or universe_id = ?3) \
                                  order by created_at desc, rowid desc \
                                  limit ?1"
                             } else {
-                                "select id, kind, content, created_at, updated_at \
+                                "select id, kind, content, created_at, updated_at, character_id, universe_id \
                                  from journal_entries \
+                                 where (?2 is null or character_id = ?2) \
+                                   and (?3 is null or universe_id = ?3) \
                                  order by created_at desc, rowid desc \
                                  limit ?1"
                             };
@@ -2070,7 +2091,7 @@ impl Gateway {
                             let mut out = Vec::new();
                             let mut scanned_bytes = 0u64;
                             if has_query_embedding {
-                                let rows = stmt.query_map([scan_cap], |row| {
+                                let rows = stmt.query_map(anima_store::params![scan_cap, scope_char, scope_univ], |row| {
                                     Ok((
                                         row.get::<_, String>(0)?,
                                         row.get::<_, String>(1)?,
@@ -2078,10 +2099,12 @@ impl Gateway {
                                         row.get::<_, Option<String>>(3)?,
                                         row.get::<_, i64>(4)?,
                                         row.get::<_, i64>(5)?,
+                                        row.get::<_, Option<String>>(6)?,
+                                        row.get::<_, Option<String>>(7)?,
                                     ))
                                 })?;
                                 for row in rows {
-                                    let (id, kind, content, embedding_raw, created_at, updated_at) =
+                                    let (id, kind, content, embedding_raw, created_at, updated_at, char_id, univ_id) =
                                         row?;
                                     scanned_bytes = scanned_bytes.saturating_add(
                                         u64::try_from(content.len()).unwrap_or(u64::MAX),
@@ -2106,23 +2129,27 @@ impl Gateway {
                                             "content": content,
                                             "created_at": created_at,
                                             "updated_at": updated_at,
+                                            "character_id": char_id,
+                                            "universe_id": univ_id,
                                         }),
                                         score,
                                         created_at,
                                     ));
                                 }
                             } else {
-                                let rows = stmt.query_map([scan_cap], |row| {
+                                let rows = stmt.query_map(anima_store::params![scan_cap, scope_char, scope_univ], |row| {
                                     Ok((
                                         row.get::<_, String>(0)?,
                                         row.get::<_, String>(1)?,
                                         row.get::<_, String>(2)?,
                                         row.get::<_, i64>(3)?,
                                         row.get::<_, i64>(4)?,
+                                        row.get::<_, Option<String>>(5)?,
+                                        row.get::<_, Option<String>>(6)?,
                                     ))
                                 })?;
                                 for row in rows {
-                                    let (id, kind, content, created_at, updated_at) = row?;
+                                    let (id, kind, content, created_at, updated_at, char_id, univ_id) = row?;
                                     scanned_bytes = scanned_bytes.saturating_add(
                                         u64::try_from(content.len()).unwrap_or(u64::MAX),
                                     );
@@ -2136,6 +2163,8 @@ impl Gateway {
                                             "content": content,
                                             "created_at": created_at,
                                             "updated_at": updated_at,
+                                            "character_id": char_id,
+                                            "universe_id": univ_id,
                                         }),
                                         0.0f32,
                                         created_at,
@@ -3895,11 +3924,7 @@ fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
                 out.push((k.clone(), s.to_string()));
             }
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        if out.is_empty() { None } else { Some(out) }
     } else if let Some(arr) = value.get("env").and_then(|v| v.as_array()) {
         let mut out = Vec::new();
         for item in arr {
@@ -3917,11 +3942,7 @@ fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
                 }
             }
         }
-        if out.is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        if out.is_empty() { None } else { Some(out) }
     } else {
         None
     }
@@ -4782,8 +4803,8 @@ mod tests {
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         /// First `CHAT_MAX_CONCURRENT_TURNS` streams park on `gate`; the
         /// arrivals channel records when `stream()` is actually entered.
@@ -4877,8 +4898,8 @@ mod tests {
 
     #[test]
     fn chat_send_pumps_only_forward_their_own_session() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
 
         struct GatedMock {
@@ -5285,7 +5306,7 @@ mod tests {
 
     #[test]
     fn chat_send_gen_ui_capability_routes_to_a2ui_only_when_requested() {
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
 
         struct RecordingMock {
             systems: mpsc::Sender<Option<String>>,
@@ -6382,7 +6403,7 @@ mod tests {
 
     #[test]
     fn chat_send_uses_stored_provider_and_model() {
-        use std::sync::{mpsc, Arc};
+        use std::sync::{Arc, mpsc};
 
         struct SelectionCapture {
             seen: mpsc::Sender<(String, String)>,
@@ -6615,16 +6636,20 @@ mod tests {
                 "example check for {key}"
             );
         }
-        assert!(reply["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true));
-        assert!(reply["examples"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true));
+        assert!(
+            reply["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true)
+        );
+        assert!(
+            reply["examples"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true)
+        );
     }
 
     #[test]

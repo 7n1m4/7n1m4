@@ -18,12 +18,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::core::CoreService;
 use crate::events::EventPublisher;
-use crate::gateway::Gateway;
 use crate::gateway::ACTIONS_DISABLED_PREFIX;
+use crate::gateway::Gateway;
 
 fn keys(value: &Value) -> BTreeSet<&str> {
     value
@@ -90,9 +90,17 @@ async fn journal_retrieval_golden_replays_through_real_handlers() {
     let golden_entry = &golden_search["entries"][0];
     assert_eq!(
         keys(golden_entry),
-        ["content", "created_at", "id", "kind", "updated_at"]
-            .into_iter()
-            .collect::<BTreeSet<_>>()
+        [
+            "character_id",
+            "content",
+            "created_at",
+            "id",
+            "kind",
+            "universe_id",
+            "updated_at"
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>()
     );
     assert!(golden_entry.get("embedding").is_none());
     assert_eq!(golden_search["truncated"], false);

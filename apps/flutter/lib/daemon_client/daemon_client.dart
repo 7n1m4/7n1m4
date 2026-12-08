@@ -612,8 +612,9 @@ class DaemonClient {
   void _failAuth(Object error) {
     final pendingAuth = _authCompleter;
     _authCompleter = null;
-    if (pendingAuth != null && !pendingAuth.isCompleted)
+    if (pendingAuth != null && !pendingAuth.isCompleted) {
       pendingAuth.completeError(error);
+    }
   }
 
   void _deliver(RpcReply reply) {
@@ -1145,10 +1146,18 @@ class DaemonClient {
     String content, {
     String kind = 'note',
     List<double>? embedding,
+    String? characterId,
+    String? universeId,
   }) async {
     final payload = <String, dynamic>{'content': content, 'kind': kind};
     if (embedding != null && embedding.isNotEmpty) {
       payload['embedding'] = embedding;
+    }
+    if (characterId != null && characterId.isNotEmpty) {
+      payload['character_id'] = characterId;
+    }
+    if (universeId != null && universeId.isNotEmpty) {
+      payload['universe_id'] = universeId;
     }
     final reply = await _callOk(
       'journal.append',
@@ -1251,6 +1260,8 @@ class DaemonClient {
     List<double>? queryEmbedding,
     @Deprecated('Use queryEmbedding instead. Alias for queryEmbedding.')
         List<double>? embedding,
+    String? characterId,
+    String? universeId,
   }) async {
     final payload = <String, dynamic>{'query': query, 'limit': limit};
     final resolved = queryEmbedding ?? embedding;
@@ -1264,6 +1275,12 @@ class DaemonClient {
         }
       }
       payload['queryEmbedding'] = resolved;
+    }
+    if (characterId != null && characterId.isNotEmpty) {
+      payload['character_id'] = characterId;
+    }
+    if (universeId != null && universeId.isNotEmpty) {
+      payload['universe_id'] = universeId;
     }
     final reply = await _callOk(
       'journal.search',

@@ -44,6 +44,11 @@ export interface DaemonJournalEntry {
   content: string
   createdAt: number
   updatedAt: number
+  /** Scope columns (daemon may send snake_case or camelCase). */
+  characterId?: string
+  character_id?: string
+  universeId?: string
+  universe_id?: string
 }
 
 /** `data` payload of a `stmm.list` reply. */
@@ -116,6 +121,8 @@ function normalizeSummary(value: unknown): DaemonSummary {
 function normalizeJournalEntry(value: unknown): DaemonJournalEntry {
   const row = asRecord(value)
   const createdAt = asTimestamp(row.created_at ?? row.createdAt, Date.now())
+  const characterId = typeof (row.character_id ?? row.characterId) === 'string' ? (row.character_id ?? row.characterId) as string : undefined
+  const universeId = typeof (row.universe_id ?? row.universeId) === 'string' ? (row.universe_id ?? row.universeId) as string : undefined
   return {
     id: typeof row.id === 'string' ? row.id : '',
     kind: (typeof row.kind === 'string' ? row.kind : 'note') || 'note',
@@ -124,6 +131,10 @@ function normalizeJournalEntry(value: unknown): DaemonJournalEntry {
     // Append-only rows are never mutated; `updated_at` is stored equal to
     // `created_at`, so a missing column means "never updated".
     updatedAt: asTimestamp(row.updated_at ?? row.updatedAt, createdAt),
+    characterId,
+    character_id: characterId,
+    universeId,
+    universe_id: universeId,
   }
 }
 
@@ -222,8 +233,10 @@ export async function upsertDaemonSummaries(blocks: ShortTermMemoryBlock[]): Pro
 /** Append one journal entry and return its new id (empty when the daemon omits it). */
 export async function appendDaemonJournalEntry(
   content: string,
-  kindOrOptions: string | { kind?: string, embedding?: number[], queryEmbedding?: number[] } = 'note',
+  kindOrOptions: string | { kind?: string, embedding?: number[], queryEmbedding?: number[], characterId?: string, character_id?: string, universeId?: string, universe_id?: string } = 'note',
   embedding?: number[],
+  characterIdOrOptions?: string | { characterId?: string, character_id?: string, universeId?: string, universe_id?: string },
+  universeId?: string,
 ): Promise<string> {
   let kind = 'note'
   let resolvedEmbedding: number[] | undefined
@@ -236,12 +249,32 @@ export async function appendDaemonJournalEntry(
     resolvedEmbedding = kindOrOptions.embedding ?? kindOrOptions.queryEmbedding
   }
 
+  // Resolve scope: allow positional (characterId, universeId) or option bags.
+  let resolvedCharacterId: string | undefined
+  let resolvedUniverseId: string | undefined
+  if (typeof characterIdOrOptions === 'string') {
+    resolvedCharacterId = characterIdOrOptions
+    resolvedUniverseId = universeId
+  }
+  else if (characterIdOrOptions && typeof characterIdOrOptions === 'object') {
+    resolvedCharacterId = characterIdOrOptions.characterId ?? characterIdOrOptions.character_id
+    resolvedUniverseId = characterIdOrOptions.universeId ?? characterIdOrOptions.universe_id
+  }
+  if (kindOrOptions && typeof kindOrOptions === 'object') {
+    resolvedCharacterId = resolvedCharacterId ?? kindOrOptions.characterId ?? kindOrOptions.character_id
+    resolvedUniverseId = resolvedUniverseId ?? kindOrOptions.universeId ?? kindOrOptions.universe_id
+  }
+
   const payload: Record<string, unknown> = {
     content,
     kind: DAEMON_JOURNAL_KINDS[kind] ? kind : 'note',
   }
   if (Array.isArray(resolvedEmbedding) && resolvedEmbedding.length > 0)
     payload.embedding = resolvedEmbedding
+  if (resolvedCharacterId)
+    payload.character_id = resolvedCharacterId
+  if (resolvedUniverseId)
+    payload.universe_id = resolvedUniverseId
 
   const reply = asRecord(await daemonRequest<JournalAppendReply>('journal.append', payload))
   return typeof reply.id === 'string' ? reply.id : ''
@@ -250,8 +283,10 @@ export async function appendDaemonJournalEntry(
 /** Full-text-ish substring search over the daemon's journal, newest first. */
 export async function searchDaemonJournal(
   query: string,
-  limitOrOptions?: number | { limit?: number, queryEmbedding?: number[], embedding?: number[], query_embedding?: number[] },
+  limitOrOptions?: number | { limit?: number, queryEmbedding?: number[], embedding?: number[], query_embedding?: number[], characterId?: string, character_id?: string, universeId?: string, universe_id?: string },
   queryEmbedding?: number[],
+  characterId?: string,
+  universeId?: string,
 ): Promise<DaemonJournalEntry[]> {
   let limit: number | undefined
   let resolvedEmbedding: number[] | undefined
@@ -262,6 +297,8 @@ export async function searchDaemonJournal(
   else if (limitOrOptions && typeof limitOrOptions === 'object') {
     limit = limitOrOptions.limit
     resolvedEmbedding = limitOrOptions.queryEmbedding ?? limitOrOptions.embedding ?? limitOrOptions.query_embedding ?? queryEmbedding
+    characterId = characterId ?? limitOrOptions.characterId ?? limitOrOptions.character_id
+    universeId = universeId ?? limitOrOptions.universeId ?? limitOrOptions.universe_id
   }
 
   const payload: Record<string, unknown> = { query }
@@ -269,6 +306,12 @@ export async function searchDaemonJournal(
     payload.limit = limit
   if (Array.isArray(resolvedEmbedding) && resolvedEmbedding.length > 0)
     payload.queryEmbedding = resolvedEmbedding
+  const resolvedCharacterId = characterId
+  const resolvedUniverseId = universeId
+  if (resolvedCharacterId)
+    payload.character_id = resolvedCharacterId
+  if (resolvedUniverseId)
+    payload.universe_id = resolvedUniverseId
 
   const reply = asRecord(await daemonRequest<JournalSearchReply>('journal.search', payload))
   const entries = reply.entries
@@ -350,10 +393,12 @@ export function toTextJournalEntry(
   overrides: Partial<TextJournalEntry> = {},
 ): TextJournalEntry {
   const type: TextJournalEntryType = entry.kind === 'summary' ? 'episode' : 'message'
+  const rowCharacterId = entry.characterId ?? entry.character_id ?? ''
+  const rowUniverseId = entry.universeId ?? entry.universe_id
   const normalized = {
     id: entry.id,
     userId: LOCAL_USER_ID,
-    characterId: '',
+    characterId: rowCharacterId,
     characterName: '',
     title: entry.content.trim().slice(0, 40) || 'Journal Entry',
     content: entry.content,
@@ -365,6 +410,7 @@ export function toTextJournalEntry(
     elapsed_days: 0,
     scheduled_days: 0,
     last_review: entry.createdAt,
+    universeId: rowUniverseId,
     ...overrides,
   } as TextJournalEntry // `overrides` is partial: `last_review` below fills what it omits
 

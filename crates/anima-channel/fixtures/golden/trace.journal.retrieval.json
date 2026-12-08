@@ -59,7 +59,9 @@
             "kind": "note",
             "content": "round v31 journal retrieval golden seed",
             "created_at": 1764000000000,
-            "updated_at": 1764000000000
+            "updated_at": 1764000000000,
+            "character_id": null,
+            "universe_id": null
           }
         ],
         "truncated": false

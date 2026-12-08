@@ -26,7 +26,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v5: drop day-keyed summary embeddings (collided across summaries per day).
 /// v6: local card metadata (liked/bookmarked flags owned by the daemon).
 /// v7: character card documents (`cards`).
-const SCHEMA_VERSION: i32 = 7;
+/// v8: journal entries gain nullable `character_id`/`universe_id` scoping columns.
+const SCHEMA_VERSION: i32 = 8;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -137,7 +138,9 @@ impl Database {
                     content text not null,
                     embedding text,
                     created_at integer not null,
-                    updated_at integer not null
+                    updated_at integer not null,
+                    character_id text,
+                    universe_id text
                 );
                 create index if not exists idx_journal_created on journal_entries(created_at);
                 "#,
@@ -293,6 +296,30 @@ impl Database {
                 create index if not exists idx_cards_updated_at on cards(updated_at);
                 "#,
             )?;
+        }
+        if current < 8 {
+            // Add nullable character/universe scoping columns to journal_entries.
+            // Existing rows keep NULLs (no backfill, no data loss). Guard against
+            // a missing table or pre-existing columns so a re-run is safe.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'journal_entries')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = tx.prepare("pragma table_info(journal_entries)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+                if !cols.iter().any(|c| c == "character_id") {
+                    tx.execute_batch("alter table journal_entries add column character_id text;")?;
+                }
+                if !cols.iter().any(|c| c == "universe_id") {
+                    tx.execute_batch("alter table journal_entries add column universe_id text;")?;
+                }
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1315,6 +1342,10 @@ pub struct StoredJournalEntry {
     /// Updated timestamp (ms since epoch). Never exceeds `created_at`;
     /// append-only rows are never mutated after insert.
     pub updated_at: i64,
+    /// Optional character scope (NULL for legacy/global rows).
+    pub character_id: Option<String>,
+    /// Optional universe scope (NULL for legacy/global rows).
+    pub universe_id: Option<String>,
 }
 
 /// Append-only text journal repository.
@@ -1332,6 +1363,28 @@ pub struct JournalRepo {
 /// Whitelisted values for the `kind` column.
 const JOURNAL_KINDS: [&str; 4] = ["note", "dream", "milestone", "summary"];
 
+/// Scope filter for journal entries.
+///
+/// `None` on either field means "no filter" (all rows match). `all()`
+/// constructs the fully-unfiltered scope.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JournalScope {
+    /// Optional character scope filter.
+    pub character_id: Option<String>,
+    /// Optional universe scope filter.
+    pub universe_id: Option<String>,
+}
+
+impl JournalScope {
+    /// Both fields `None`: matches every row.
+    pub fn all() -> Self {
+        Self {
+            character_id: None,
+            universe_id: None,
+        }
+    }
+}
+
 impl JournalRepo {
     /// Create journal repository.
     pub fn new(db: Database) -> Self {
@@ -1343,8 +1396,24 @@ impl JournalRepo {
     /// `kind` must be one of `note` | `dream` | `milestone` | `summary`.
     /// Empty or whitespace-only content is rejected; the content is stored
     /// verbatim otherwise. `created_at` and `updated_at` are set to the
-    /// current time.
+    /// current time. Scope fields default to `None` (unscoped/global).
     pub fn append(&self, kind: &str, content: &str, embedding: Option<&[f32]>) -> Result<String> {
+        self.append_scoped(kind, content, embedding, &JournalScope::all())
+    }
+
+    /// Append an entry with an explicit scope; returns the new entry id.
+    ///
+    /// `kind` must be one of `note` | `dream` | `milestone` | `summary`.
+    /// Empty or whitespace-only content is rejected; the content is stored
+    /// verbatim otherwise. `created_at` and `updated_at` are set to the
+    /// current time. Scope fields are taken from `scope`.
+    pub fn append_scoped(
+        &self,
+        kind: &str,
+        content: &str,
+        embedding: Option<&[f32]>,
+        scope: &JournalScope,
+    ) -> Result<String> {
         if !JOURNAL_KINDS.contains(&kind) {
             return Err(anyhow::anyhow!(
                 "invalid journal entry kind {kind:?} (expected one of: note, dream, milestone, summary)"
@@ -1361,9 +1430,9 @@ impl JournalRepo {
             .context("failed to serialize journal embedding")?;
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into journal_entries (id, kind, content, embedding, created_at, updated_at)
-             values (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, kind, content, embedding_json, ts, ts],
+            "insert into journal_entries (id, kind, content, embedding, created_at, updated_at, character_id, universe_id)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, kind, content, embedding_json, ts, ts, scope.character_id, scope.universe_id],
         )?;
         Ok(id)
     }
@@ -1388,7 +1457,7 @@ impl JournalRepo {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, kind, content, embedding, created_at, updated_at
+            "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id
              from journal_entries
              where created_at >= ?1 and created_at <= ?2
              order by created_at asc, rowid asc limit ?3",
@@ -1401,6 +1470,8 @@ impl JournalRepo {
                 embedding: row.get(3)?,
                 created_at: row.get(4)?,
                 updated_at: row.get(5)?,
+                character_id: row.get(6)?,
+                universe_id: row.get(7)?,
             })
         })?;
         rows.map(|r| r.map_err(Into::into).and_then(row_to_journal_entry))
@@ -1412,7 +1483,7 @@ impl JournalRepo {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, kind, content, embedding, created_at, updated_at
+            "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id
              from journal_entries order by created_at desc, rowid desc limit ?1",
         )?;
         let rows = stmt.query_map(params![limit], |row| {
@@ -1423,8 +1494,49 @@ impl JournalRepo {
                 embedding: row.get(3)?,
                 created_at: row.get(4)?,
                 updated_at: row.get(5)?,
+                character_id: row.get(6)?,
+                universe_id: row.get(7)?,
             })
         })?;
+        rows.map(|r| r.map_err(Into::into).and_then(row_to_journal_entry))
+            .collect()
+    }
+
+    /// Search entries matching the given scope, newest first.
+    ///
+    /// A `Some` field on `scope` filters by exact match on that column; a
+    /// `None` field is ignored (all rows match). Legacy rows with NULL
+    /// scope columns are therefore returned by an all-`None` scope and
+    /// excluded by any `Some` filter.
+    pub fn search_scoped(
+        &self,
+        scope: &JournalScope,
+        limit: usize,
+    ) -> Result<Vec<StoredJournalEntry>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id
+             from journal_entries
+             where (?1 is null or character_id = ?1)
+               and (?2 is null or universe_id = ?2)
+             order by created_at desc, rowid desc limit ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![scope.character_id, scope.universe_id, limit],
+            |row| {
+                Ok(JournalRow {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    content: row.get(2)?,
+                    embedding: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                    character_id: row.get(6)?,
+                    universe_id: row.get(7)?,
+                })
+            },
+        )?;
         rows.map(|r| r.map_err(Into::into).and_then(row_to_journal_entry))
             .collect()
     }
@@ -1459,6 +1571,8 @@ struct JournalRow {
     embedding: Option<String>,
     created_at: i64,
     updated_at: i64,
+    character_id: Option<String>,
+    universe_id: Option<String>,
 }
 
 fn row_to_journal_entry(row: JournalRow) -> Result<StoredJournalEntry> {
@@ -1475,6 +1589,8 @@ fn row_to_journal_entry(row: JournalRow) -> Result<StoredJournalEntry> {
         embedding,
         created_at: row.created_at,
         updated_at: row.updated_at,
+        character_id: row.character_id,
+        universe_id: row.universe_id,
     })
 }
 
@@ -2065,7 +2181,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
 
         let summaries = SummaryRepo::new(db.clone());
         summaries
@@ -2113,7 +2229,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
 
         // v1 data survived the upgrade.
         let session = SessionRepo::new(db.clone());
@@ -2143,7 +2259,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         let entries = JournalRepo::new(db).list_recent(10).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, "persisted");
@@ -2360,7 +2476,7 @@ mod tests {
             let version: i32 = db
                 .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
                 .expect("read user_version");
-            assert_eq!(version, 7);
+            assert_eq!(version, 8);
             let table_count: i64 = db
                 .with_connection(|c| {
                     Ok(c.query_row(
@@ -2843,7 +2959,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         let exists: i64 = db
             .with_connection(|c| {
                 Ok(c.query_row(
@@ -2874,7 +2990,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(CardRepo::new(db).get("c1").unwrap().unwrap().name, "Card");
     }
 }

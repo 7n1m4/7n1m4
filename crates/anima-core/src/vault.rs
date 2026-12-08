@@ -39,7 +39,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -616,6 +616,8 @@ pub fn collect_archive(
                         embedding: embedding.and_then(|e| serde_json::from_str(&e).ok()),
                         created_at: r.get(4)?,
                         updated_at: r.get(5)?,
+                        character_id: None,
+                        universe_id: None,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

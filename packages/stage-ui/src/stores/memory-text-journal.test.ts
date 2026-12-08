@@ -7,10 +7,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useTextJournalStore } from './memory-text-journal'
 
-const mockHasDaemonMemory = vi.fn()
-const mockSearchDaemonJournal = vi.fn()
-const mockAppendDaemonJournalEntry = vi.fn()
-const mockDaemonRequest = vi.fn()
+const { mockHasDaemonMemory, mockSearchDaemonJournal, mockAppendDaemonJournalEntry, mockDaemonRequest } = vi.hoisted(() => ({
+  mockHasDaemonMemory: vi.fn(),
+  mockSearchDaemonJournal: vi.fn(),
+  mockAppendDaemonJournalEntry: vi.fn(),
+  mockDaemonRequest: vi.fn(),
+}))
 
 vi.mock('../composables/daemon-rpc', () => ({
   hasDaemon: () => mockHasDaemonMemory(),
@@ -135,7 +137,7 @@ describe('useTextJournalStore', () => {
       mockAppendDaemonJournalEntry.mockResolvedValueOnce('daemon-id')
       const store = useTextJournalStore()
       const entry = await store.createEntry({ title: 'Local title', content: 'Daemon body', characterId: 'card-1', universeId: 'universe-1', sessionId: 'session-1' })
-      expect(mockAppendDaemonJournalEntry).toHaveBeenCalledWith('Daemon body', 'note')
+      expect(mockAppendDaemonJournalEntry).toHaveBeenCalledWith('Daemon body', { kind: 'note', embedding: undefined, characterId: 'card-1', universeId: 'universe-1' })
       expect(entry).toMatchObject({ id: 'daemon-id', title: 'Local title', universeId: 'universe-1', sessionId: 'session-1' })
       expect(textJournalRepo.saveAll).toHaveBeenCalledWith('local', [entry])
     })
@@ -149,7 +151,7 @@ describe('useTextJournalStore', () => {
         { id: 'd1', kind: 'note', content: 'needle', createdAt: 10, updatedAt: 10 },
       ])
       const results = await store.searchEntries({ query: 'needle', characterId: '' })
-      expect(mockSearchDaemonJournal).toHaveBeenCalledWith('needle', 10)
+      expect(mockSearchDaemonJournal).toHaveBeenCalledWith('needle', { limit: 10, universeId: 'global' })
       expect(results).toEqual([expect.objectContaining({ id: 'd1', content: 'needle', kind: 'ltmm', score: 1 })])
     })
 

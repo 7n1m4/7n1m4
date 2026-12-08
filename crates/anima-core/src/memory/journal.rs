@@ -14,7 +14,7 @@
 //! retrieval) is lane ②'s (`airi-core::memory` retrieval side); this module
 //! does not embed or search.
 
-use anima_store::{Database, JournalRepo, StoredJournalEntry};
+use anima_store::{Database, JournalRepo, JournalScope, StoredJournalEntry};
 use anyhow::Result;
 
 /// Kind of text journal entry.
@@ -64,24 +64,56 @@ impl TextJournalService {
 
     /// Append a `note` entry; returns the entry id.
     pub fn append_note(&self, content: &str) -> Result<String> {
-        self.repo.append(JournalKind::Note.as_str(), content, None)
+        self.append_note_scoped(content, &JournalScope::all())
+    }
+
+    /// Append a `note` entry with an explicit scope; returns the entry id.
+    pub fn append_note_scoped(&self, content: &str, scope: &JournalScope) -> Result<String> {
+        self.repo
+            .append_scoped(JournalKind::Note.as_str(), content, None, scope)
     }
 
     /// Append a `milestone` entry; returns the entry id.
     pub fn append_milestone(&self, content: &str) -> Result<String> {
+        self.append_milestone_scoped(content, &JournalScope::all())
+    }
+
+    /// Append a `milestone` entry with an explicit scope; returns the entry id.
+    pub fn append_milestone_scoped(&self, content: &str, scope: &JournalScope) -> Result<String> {
         self.repo
-            .append(JournalKind::Milestone.as_str(), content, None)
+            .append_scoped(JournalKind::Milestone.as_str(), content, None, scope)
     }
 
     /// Append a `dream` entry recording a dream-gate outcome; returns the
     /// entry id.
     pub fn append_dream_gate_outcome(&self, content: &str) -> Result<String> {
-        self.repo.append(JournalKind::Dream.as_str(), content, None)
+        self.append_dream_gate_outcome_scoped(content, &JournalScope::all())
+    }
+
+    /// Append a `dream` entry with an explicit scope; returns the entry id.
+    pub fn append_dream_gate_outcome_scoped(
+        &self,
+        content: &str,
+        scope: &JournalScope,
+    ) -> Result<String> {
+        self.repo
+            .append_scoped(JournalKind::Dream.as_str(), content, None, scope)
     }
 
     /// Append an entry of the given kind, without an embedding.
     pub fn append(&self, kind: JournalKind, content: &str) -> Result<String> {
-        self.repo.append(kind.as_str(), content, None)
+        self.append_scoped(kind, content, &JournalScope::all())
+    }
+
+    /// Append an entry of the given kind with an explicit scope, without an
+    /// embedding.
+    pub fn append_scoped(
+        &self,
+        kind: JournalKind,
+        content: &str,
+        scope: &JournalScope,
+    ) -> Result<String> {
+        self.repo.append_scoped(kind.as_str(), content, None, scope)
     }
 
     /// Append an entry with a precomputed embedding vector; returns the
@@ -96,7 +128,19 @@ impl TextJournalService {
         content: &str,
         embedding: Vec<f32>,
     ) -> Result<String> {
-        self.repo.append(kind.as_str(), content, Some(&embedding))
+        self.append_with_embedding_scoped(kind, content, embedding, &JournalScope::all())
+    }
+
+    /// Append an entry with a precomputed embedding vector and explicit scope.
+    pub fn append_with_embedding_scoped(
+        &self,
+        kind: JournalKind,
+        content: &str,
+        embedding: Vec<f32>,
+        scope: &JournalScope,
+    ) -> Result<String> {
+        self.repo
+            .append_scoped(kind.as_str(), content, Some(&embedding), scope)
     }
 
     /// List the most recent entries, newest first.
@@ -157,9 +201,11 @@ mod tests {
         assert!(service.append_milestone("").is_err());
         assert!(service.append_dream_gate_outcome("\n\t").is_err());
         assert!(service.append(JournalKind::Note, "   ").is_err());
-        assert!(service
-            .append_with_embedding(JournalKind::Note, "", vec![1.0])
-            .is_err());
+        assert!(
+            service
+                .append_with_embedding(JournalKind::Note, "", vec![1.0])
+                .is_err()
+        );
         assert_eq!(service.count().unwrap(), 0);
     }
 

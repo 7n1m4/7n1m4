@@ -36,6 +36,8 @@ class MemoryScreen extends StatefulWidget {
 class _MemoryScreenState extends State<MemoryScreen> {
   final TextEditingController _appendController = TextEditingController();
   final TextEditingController _searchController = TextEditingController();
+  final TextEditingController _characterScopeController = TextEditingController();
+  final TextEditingController _universeScopeController = TextEditingController();
   final TextEditingController _retrievalSearchController = TextEditingController();
   String _kindFilter = 'all';
   Map<String, dynamic>? _stats;
@@ -93,6 +95,8 @@ class _MemoryScreenState extends State<MemoryScreen> {
     _loadOperation.dispose();
     _appendController.dispose();
     _searchController.dispose();
+    _characterScopeController.dispose();
+    _universeScopeController.dispose();
     _retrievalSearchController.dispose();
     _summaryContentController.dispose();
     _summaryDayController.dispose();
@@ -106,7 +110,14 @@ class _MemoryScreenState extends State<MemoryScreen> {
         if (vault == null) return null;
         // Each read is a real daemon verb; no data is fabricated client-side.
         final summaries = await widget.client.stmmList();
-        final entries = await widget.client.journalSearch();
+        final entries = await widget.client.journalSearch(
+          characterId: _characterScopeController.text.trim().isEmpty
+              ? null
+              : _characterScopeController.text.trim(),
+          universeId: _universeScopeController.text.trim().isEmpty
+              ? null
+              : _universeScopeController.text.trim(),
+        );
         final retrieval = await widget.client.retrievalStatus();
         final settings = await widget.client.settingsGet('general');
         final events = await widget.client.eventLogRecent();
@@ -282,7 +293,15 @@ class _MemoryScreenState extends State<MemoryScreen> {
       _status = null;
     });
     try {
-      final id = await widget.client.journalAppend(content);
+      final id = await widget.client.journalAppend(
+        content,
+        characterId: _characterScopeController.text.trim().isEmpty
+            ? null
+            : _characterScopeController.text.trim(),
+        universeId: _universeScopeController.text.trim().isEmpty
+            ? null
+            : _universeScopeController.text.trim(),
+      );
       _guardedSetState(() => _status = 'Journal entry $id added');
       _appendController.clear();
       await _load();
@@ -326,7 +345,15 @@ class _MemoryScreenState extends State<MemoryScreen> {
     return _searchOperation.request(
       // Read the field at execution time: a replay must use the newest query,
       // not the text captured when the request was first queued.
-      () => widget.client.journalSearch(query: _searchController.text.trim()),
+      () => widget.client.journalSearch(
+        query: _searchController.text.trim(),
+        characterId: _characterScopeController.text.trim().isEmpty
+            ? null
+            : _characterScopeController.text.trim(),
+        universeId: _universeScopeController.text.trim().isEmpty
+            ? null
+            : _universeScopeController.text.trim(),
+      ),
       onStart: (gen) => _searchOperation.guard(
         gen,
         () => setState(() {
@@ -507,6 +534,24 @@ class _MemoryScreenState extends State<MemoryScreen> {
               onPressed: _busy ? null : _search,
               icon: const Icon(Icons.search),
               label: const Text('Search'),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('memory-character-scope'),
+              controller: _characterScopeController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'Character id (scope)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              key: const Key('memory-universe-scope'),
+              controller: _universeScopeController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'Universe id (scope)',
+              ),
             ),
             const SizedBox(height: 8),
             TextField(

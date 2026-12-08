@@ -220,20 +220,23 @@ export const useTextJournalStore = defineStore('text-journal', () => {
     for (const row of rows) {
       const cached = derivedEntryMetadata.value.get(row.id)
       const existing = byId.get(row.id)
-      // The daemon journal has no character/universe columns; keep the local
-      // metadata so a daemon row cannot leak across cards or storylines.
+      // Daemon rows now carry character_id/universe_id scope columns; prefer
+      // them so scope is authored by the daemon, falling back to local metadata
+      // only when the daemon omits them (legacy rows / cache).
+      const daemonCharacterId = row.characterId ?? row.character_id
+      const daemonUniverseId = row.universeId ?? row.universe_id
       const overrides: Partial<TextJournalEntry> = existing
         ? {
             ...cached,
-            characterId: existing.characterId,
+            characterId: daemonCharacterId || existing.characterId,
             characterName: existing.characterName,
-            universeId: existing.universeId,
+            universeId: daemonUniverseId ?? existing.universeId,
             sessionId: existing.sessionId,
             source: existing.source,
             type: existing.type,
             title: existing.title,
           }
-        : (cached ?? {})
+        : { ...cached, characterId: daemonCharacterId || cached?.characterId, universeId: daemonUniverseId ?? cached?.universeId }
       const entry = normalizeEntry(toTextJournalEntry(row, overrides))
       cacheDerivedEntryMetadata(entry)
       byId.set(entry.id, entry)
@@ -1190,7 +1193,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
     if (hasDaemonMemory()) {
       // The daemon owns id/kind/content/timestamps; title, character, universe/session and derived data stay local.
       const kind = nextEntry.source === 'dream' ? 'dream' : nextEntry.source === 'seed' ? 'milestone' : 'note'
-      const id = await appendDaemonJournalEntry(nextEntry.content, kind, nextEntry.embedding)
+      const id = await appendDaemonJournalEntry(nextEntry.content, { kind, embedding: nextEntry.embedding, characterId: nextEntry.characterId, universeId: nextEntry.universeId })
       if (!id)
         throw new Error('daemon returned no journal entry id')
       nextEntry.id = id
@@ -1313,7 +1316,13 @@ export const useTextJournalStore = defineStore('text-journal', () => {
           // The daemon applies query filtering and the limit server-side;
           // scanning the whole local cache afterwards would only reintroduce
           // rows the daemon deliberately left out.
-          const rows = await searchDaemonJournal(query, limit)
+          const chatSessionStore = useChatSessionStore()
+        const activeSessionId = targetCharacterId
+          ? (chatSessionStore.getCharacterIndex(targetCharacterId)?.activeSessionId || chatSessionStore.activeSessionId)
+          : chatSessionStore.activeSessionId
+        const activeSessionMeta = chatSessionStore.getSessionMeta(activeSessionId)
+        const currentUniverseId = activeSessionMeta?.universeId || 'global'
+        const rows = await searchDaemonJournal(query, { limit, characterId: targetCharacterId || undefined, universeId: currentUniverseId })
           const byIdForDaemonSearch = new Map(entries.value.map(entry => [entry.id, entry]))
           entries.value = mergeDaemonEntries(rows, entries.value)
           const merged = rows
