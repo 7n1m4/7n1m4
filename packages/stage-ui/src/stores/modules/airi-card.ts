@@ -12,8 +12,10 @@ import { until, useBroadcastChannel } from '@vueuse/core'
 import { nanoid } from 'nanoid'
 import { defineStore, getActivePinia, storeToRefs } from 'pinia'
 import { safeParse } from 'valibot'
+import { toast } from 'vue-sonner'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { createDaemonCard, deleteDaemonCard, hasDaemonCardMetadata, updateDaemonCard } from '../../composables/daemon-card-metadata'
 
 import { chatStickers } from '../../assets/stickers'
 import {
@@ -410,6 +412,7 @@ export const useAiriCardStore = defineStore('airi-card', () => {
   // can sync it as a first-class key without the localStorage dump/restore bridge.
   const cards = ref<Map<string, AiriCard>>(new Map())
   const cardsLoading = ref(true)
+  const error = ref<string | null>(null)
   const activeCardId = useLocalStorageManualReset<string>('airi-card-active-id', DEFAULT_STARTER_CARD_ID)
 
   // Store-driven modal intents to eliminate route-query race conditions
@@ -623,8 +626,9 @@ export const useAiriCardStore = defineStore('airi-card', () => {
       }
     }
 
+    const compacted = compactCard(card)
     const nextCards = new Map(cards.value)
-    nextCards.set(newCardId, compactCard(card))
+    nextCards.set(newCardId, compacted)
     await persistCards(nextCards)
 
     // Ensure locally added or forged cards are immediately registered as synced if selective sync is enabled
@@ -639,7 +643,27 @@ export const useAiriCardStore = defineStore('airi-card', () => {
       debug('[AiriCard] Failed to register newly added card to selective sync:', err)
     }
 
-    return newCardId
+    let resolvedId = newCardId
+    if (hasDaemonCardMetadata()) {
+      try {
+        const reply = await createDaemonCard(String(compacted.name ?? ''), JSON.parse(JSON.stringify(compacted)))
+        if (reply.id !== newCardId) {
+          const reconciledCards = new Map(cards.value)
+          reconciledCards.delete(newCardId)
+          reconciledCards.set(reply.id, compacted)
+          await persistCards(reconciledCards)
+          resolvedId = reply.id
+        }
+      }
+      catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        error.value = message
+        console.error('[AiriCard] Failed to write card to daemon; local copy retained', err)
+        toast.error(message)
+      }
+    }
+
+    return resolvedId
   }
 
   const removeCard = async (id: string) => {
@@ -650,6 +674,18 @@ export const useAiriCardStore = defineStore('airi-card', () => {
     nextCards.delete(id)
     void persistCards(nextCards)
     ensureValidActiveCardId()
+
+    if (hasDaemonCardMetadata()) {
+      try {
+        await deleteDaemonCard(resolvedId)
+      }
+      catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        error.value = message
+        console.error('[AiriCard] Failed to delete card on daemon', err)
+        toast.error(message)
+      }
+    }
   }
 
   const updateCard = async (id: string, updates: Partial<AiriCard> | Partial<Card> | Partial<ccv3.CharacterCardV3>) => {
@@ -695,12 +731,27 @@ export const useAiriCardStore = defineStore('airi-card', () => {
       }
     }
 
+    const compactedUpdated = compactCard(updatedCard)
     const nextCards = new Map(cards.value)
-    nextCards.set(resolvedId, compactCard(updatedCard))
-    void persistCards(nextCards)
+    nextCards.set(resolvedId, compactedUpdated)
+    await persistCards(nextCards)
+
+    if (hasDaemonCardMetadata()) {
+      try {
+        const reply = await updateDaemonCard(resolvedId, JSON.parse(JSON.stringify(compactedUpdated)), compactedUpdated.name)
+        if (reply.updated !== true)
+          throw new Error('card update failed')
+      }
+      catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        error.value = message
+        console.error('[AiriCard] Failed to update card on daemon', err)
+        toast.error(message)
+      }
+    }
+
     return true
   }
-
   const toggleGrounding = async (id: string) => {
     await until(cardsLoading).toBe(false)
     const resolvedId = resolveMutationId(id)
