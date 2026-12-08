@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 /// Re-exported for callers that write rows inside a shared transaction.
 pub use rusqlite::params;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// Current database schema version (user_version).
 /// v2: lane ① (p7-memory-journal) — summaries/journal tables.
@@ -27,7 +27,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v6: local card metadata (liked/bookmarked flags owned by the daemon).
 /// v7: character card documents (`cards`).
 /// v8: journal entries gain nullable `character_id`/`universe_id` scoping columns.
-const SCHEMA_VERSION: i32 = 8;
+const SCHEMA_VERSION: i32 = 9;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -321,6 +321,58 @@ impl Database {
                 }
             }
         }
+        if current < 9 {
+            // Additive instance columns on `providers`.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'providers')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = tx.prepare("pragma table_info(providers)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+                if !cols.iter().any(|c| c == "instance_id") {
+                    tx.execute_batch(
+                        "alter table providers add column instance_id text not null default '';",
+                    )?;
+                }
+                if !cols.iter().any(|c| c == "label") {
+                    tx.execute_batch(
+                        "alter table providers add column label text not null default '';",
+                    )?;
+                }
+                if !cols.iter().any(|c| c == "is_primary") {
+                    tx.execute_batch(
+                        "alter table providers add column is_primary integer not null default 0;",
+                    )?;
+                }
+            }
+            // Dating sim state (key/value, JSON-opaque values).
+            tx.execute_batch(
+                r#"
+                create table if not exists dating_sim_state (
+                    key text primary key,
+                    value text not null
+                );
+                "#,
+            )?;
+            // Echo chips.
+            tx.execute_batch(
+                r#"
+                create table if not exists echo_chips (
+                    id text primary key,
+                    character_id text not null default '',
+                    chip_json text not null,
+                    created_at integer not null default 0
+                );
+                create index if not exists idx_echo_chips_character on echo_chips(character_id);
+                "#,
+            )?;
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -534,6 +586,15 @@ pub struct StoredProvider {
     pub enabled: bool,
     /// Last update timestamp (ms).
     pub updated_at: i64,
+    /// Instance id within a provider (`""` = default instance).
+    #[serde(default)]
+    pub instance_id: String,
+    /// Human-readable label for this instance.
+    #[serde(default)]
+    pub label: String,
+    /// Whether this instance is the primary one for its provider id.
+    #[serde(default)]
+    pub is_primary: bool,
 }
 
 /// Provider repository.
@@ -552,7 +613,7 @@ impl ProviderRepo {
     pub fn list(&self) -> Result<Vec<StoredProvider>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, kind, config, enabled, updated_at from providers order by updated_at desc",
+            "select id, kind, config, enabled, updated_at, instance_id, label, is_primary from providers order by updated_at desc",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(ProviderRow {
@@ -561,6 +622,9 @@ impl ProviderRepo {
                 config: row.get(2)?,
                 enabled: row.get::<_, i64>(3)?,
                 updated_at: row.get(4)?,
+                instance_id: row.get(5)?,
+                label: row.get(6)?,
+                is_primary: row.get::<_, i64>(7)?,
             })
         })?;
         rows.map(|r| r.map_err(Into::into).and_then(row_to_provider))
@@ -572,7 +636,7 @@ impl ProviderRepo {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let row = conn
             .query_row(
-                "select id, kind, config, enabled, updated_at from providers where id = ?1",
+                "select id, kind, config, enabled, updated_at, instance_id, label, is_primary from providers where id = ?1",
                 params![id],
                 |row| {
                     Ok(ProviderRow {
@@ -581,6 +645,9 @@ impl ProviderRepo {
                         config: row.get(2)?,
                         enabled: row.get::<_, i64>(3)?,
                         updated_at: row.get(4)?,
+                        instance_id: row.get(5)?,
+                        label: row.get(6)?,
+                        is_primary: row.get::<_, i64>(7)?,
                     })
                 },
             )
@@ -601,10 +668,54 @@ impl ProviderRepo {
         };
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into providers (id, kind, config, enabled, updated_at) values (?1, ?2, ?3, ?4, ?5)
+            "insert into providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              on conflict(id) do update set kind = excluded.kind, config = excluded.config,
-             enabled = excluded.enabled, updated_at = excluded.updated_at",
-            params![provider.id, kind_plain, config, provider.enabled as i64, ts],
+             enabled = excluded.enabled, updated_at = excluded.updated_at,
+             instance_id = excluded.instance_id, label = excluded.label, is_primary = excluded.is_primary",
+            params![provider.id, kind_plain, config, provider.enabled as i64, ts, provider.instance_id, provider.label, provider.is_primary as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Upsert a provider instance (instance-aware variant of [`Self::upsert`]).
+    pub fn upsert_instance(&self, provider: &StoredProvider) -> Result<()> {
+        self.upsert(provider)
+    }
+
+    /// Get a specific provider instance by id + instance_id.
+    pub fn get_instance(&self, id: &str, instance_id: &str) -> Result<Option<StoredProvider>> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let row = conn
+            .query_row(
+                "select id, kind, config, enabled, updated_at, instance_id, label, is_primary from providers where id = ?1 and instance_id = ?2",
+                params![id, instance_id],
+                |row| {
+                    Ok(ProviderRow {
+                        id: row.get(0)?,
+                        kind: row.get(1)?,
+                        config: row.get(2)?,
+                        enabled: row.get::<_, i64>(3)?,
+                        updated_at: row.get(4)?,
+                        instance_id: row.get(5)?,
+                        label: row.get(6)?,
+                        is_primary: row.get::<_, i64>(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        row.map(row_to_provider).transpose()
+    }
+
+    /// Mark the given instance as primary for its provider id.
+    pub fn set_primary(&self, id: &str, instance_id: &str) -> Result<()> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "update providers set is_primary = 0 where id = ?1",
+            params![id],
+        )?;
+        conn.execute(
+            "update providers set is_primary = 1 where id = ?1 and instance_id = ?2",
+            params![id, instance_id],
         )?;
         Ok(())
     }
@@ -623,6 +734,9 @@ struct ProviderRow {
     config: String,
     enabled: i64,
     updated_at: i64,
+    instance_id: String,
+    label: String,
+    is_primary: i64,
 }
 
 fn row_to_provider(row: ProviderRow) -> Result<StoredProvider> {
@@ -638,8 +752,159 @@ fn row_to_provider(row: ProviderRow) -> Result<StoredProvider> {
         config,
         enabled: row.enabled != 0,
         updated_at: row.updated_at,
+        instance_id: row.instance_id,
+        label: row.label,
+        is_primary: row.is_primary != 0,
     })
 }
+
+// ============================================================================
+// Dating sim state (JSON-opaque key/value)
+// ============================================================================
+
+/// Repository for `dating_sim_state`.
+#[derive(Clone)]
+pub struct DatingSimStateRepo {
+    db: Database,
+}
+
+impl DatingSimStateRepo {
+    /// Create repository.
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// Get a value by key.
+    pub fn get(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let v: Option<String> = conn
+            .query_row(
+                "select value from dating_sim_state where key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(v)
+    }
+
+    /// Set a value by key.
+    pub fn set(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "insert into dating_sim_state (key, value) values (?1, ?2)
+             on conflict(key) do update set value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+}
+
+/// Alias for [`DatingSimStateRepo`].
+pub type DatingSimRepo = DatingSimStateRepo;
+/// Alias for [`DatingSimStateRepo`].
+pub type DatingStateRepo = DatingSimStateRepo;
+/// Alias for [`DatingSimStateRepo`].
+pub type DatingRepo = DatingSimStateRepo;
+
+// ============================================================================
+// Echo chips
+// ============================================================================
+
+/// Stored echo chip row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEchoChip {
+    /// Chip id.
+    pub id: String,
+    /// Character id.
+    pub character_id: String,
+    /// Chip JSON payload.
+    pub chip_json: String,
+    /// Created timestamp (ms).
+    pub created_at: i64,
+}
+
+/// Repository for `echo_chips`.
+#[derive(Clone)]
+pub struct EchoChipRepo {
+    db: Database,
+}
+
+impl EchoChipRepo {
+    /// Create repository.
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// Insert an echo chip.
+    pub fn insert(&self, id: &str, character_id: &str, chip_json: &str) -> Result<()> {
+        let ts = now_ms();
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "insert into echo_chips (id, character_id, chip_json, created_at) values (?1, ?2, ?3, ?4)
+             on conflict(id) do update set character_id = excluded.character_id, chip_json = excluded.chip_json, created_at = excluded.created_at",
+            params![id, character_id, chip_json, ts],
+        )?;
+        Ok(())
+    }
+
+    /// Insert an echo chip from a stored struct.
+    pub fn insert_chip(&self, chip: &StoredEchoChip) -> Result<()> {
+        let ts = if chip.created_at > 0 {
+            chip.created_at
+        } else {
+            now_ms()
+        };
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "insert into echo_chips (id, character_id, chip_json, created_at) values (?1, ?2, ?3, ?4)
+             on conflict(id) do update set character_id = excluded.character_id, chip_json = excluded.chip_json, created_at = excluded.created_at",
+            params![chip.id, chip.character_id, chip.chip_json, ts],
+        )?;
+        Ok(())
+    }
+
+    /// List echo chips for a character.
+    pub fn list_by_character(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "select id, character_id, chip_json, created_at from echo_chips where character_id = ?1 order by created_at desc",
+        )?;
+        let rows = stmt.query_map(params![character_id], |row| {
+            Ok(StoredEchoChip {
+                id: row.get(0)?,
+                character_id: row.get(1)?,
+                chip_json: row.get(2)?,
+                created_at: row.get(3)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Alias for [`Self::list_by_character`].
+    pub fn list(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
+        self.list_by_character(character_id)
+    }
+
+    /// Alias for [`Self::list_by_character`].
+    pub fn list_for_character(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
+        self.list_by_character(character_id)
+    }
+
+    /// Delete an echo chip.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let n = conn.execute("delete from echo_chips where id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+}
+
+/// Alias for [`EchoChipRepo`].
+pub type EchoChipsRepo = EchoChipRepo;
+/// Alias for [`EchoChipRepo`].
+pub type EchoChipsRepository = EchoChipRepo;
+/// Store-side echo chip type alias.
+pub type EchoChip = StoredEchoChip;
 
 // ============================================================================
 // Sessions
@@ -2065,6 +2330,9 @@ mod tests {
             config: serde_json::json!({"base_url":"https://openrouter.ai/api/v1","api_key":"sk-test"}),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         };
         repo.upsert(&p).unwrap();
         let loaded = repo.get("openrouter").unwrap().unwrap();
@@ -2181,7 +2449,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
 
         let summaries = SummaryRepo::new(db.clone());
         summaries
@@ -2229,7 +2497,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
 
         // v1 data survived the upgrade.
         let session = SessionRepo::new(db.clone());
@@ -2259,7 +2527,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let entries = JournalRepo::new(db).list_recent(10).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, "persisted");
@@ -2406,10 +2674,11 @@ mod tests {
         assert!(all.iter().all(|e| e.updated_at == e.created_at));
 
         // Far-future window excludes everything.
-        assert!(repo
-            .list_between(i64::MAX - 1, i64::MAX, 10)
-            .unwrap()
-            .is_empty());
+        assert!(
+            repo.list_between(i64::MAX - 1, i64::MAX, 10)
+                .unwrap()
+                .is_empty()
+        );
         // Limited windows respect the limit.
         assert_eq!(repo.list_between(0, i64::MAX, 2).unwrap().len(), 2);
     }
@@ -2476,7 +2745,7 @@ mod tests {
             let version: i32 = db
                 .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
                 .expect("read user_version");
-            assert_eq!(version, 8);
+            assert_eq!(version, 9);
             let table_count: i64 = db
                 .with_connection(|c| {
                     Ok(c.query_row(
@@ -2580,10 +2849,11 @@ mod tests {
             })
             .expect("upsert");
         }
-        assert!(repo
-            .list_missing_sources()
-            .expect("missing again")
-            .is_empty());
+        assert!(
+            repo.list_missing_sources()
+                .expect("missing again")
+                .is_empty()
+        );
     }
 
     // Contract: `SummaryRepo::upsert` replaces a same-id block in place, so a
@@ -2959,7 +3229,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         let exists: i64 = db
             .with_connection(|c| {
                 Ok(c.query_row(
@@ -2970,10 +3240,12 @@ mod tests {
             })
             .expect("inspect");
         assert_eq!(exists, 1);
-        assert!(CardRepo::new(db.clone())
-            .list_recent(10)
-            .unwrap()
-            .is_empty());
+        assert!(
+            CardRepo::new(db.clone())
+                .list_recent(10)
+                .unwrap()
+                .is_empty()
+        );
         assert!(CardMetadataRepo::new(db).get("c1").unwrap().liked);
     }
 
@@ -2990,7 +3262,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
         assert_eq!(CardRepo::new(db).get("c1").unwrap().unwrap().name, "Card");
     }
 }

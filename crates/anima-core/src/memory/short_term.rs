@@ -30,9 +30,9 @@ use std::sync::{Arc, Mutex};
 
 use anima_llm::{ChatMessage, ChatProvider, ChatRequest, ProviderConfig, ProviderRegistry, Role};
 use anima_store::{
-    Database, MessageRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
+    Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
 };
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::chat::collect_completion;
 use crate::{new_id, now_ms};
@@ -265,6 +265,7 @@ extern "C" {
 /// summary repository.
 #[derive(Clone)]
 pub struct ShortTermMemoryService {
+    sessions: SessionRepo,
     summaries: SummaryRepo,
     messages: MessageRepo,
     /// LLM clients by provider id (shared with the chat pipeline when built
@@ -274,6 +275,20 @@ pub struct ShortTermMemoryService {
     registry: ProviderRegistry,
     config: ShortTermMemoryConfig,
 }
+/// Counts returned by [`ShortTermMemoryService::rebuild_today`], mirroring the
+/// daemon `stmm.rebuild` reply shape (today-only subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RebuildResult {
+    /// Number of day blocks created.
+    pub created: u32,
+    /// Number of existing day blocks replaced.
+    pub updated: u32,
+    /// Number of day buckets skipped (no content or provider failure).
+    pub skipped: u32,
+    /// Number of stale blocks pruned.
+    pub pruned: u32,
+}
+
 impl ShortTermMemoryService {
     /// Create a service with its own (empty) provider table; providers are
     /// then resolved through the static `anima_llm` registry.
@@ -289,6 +304,7 @@ impl ShortTermMemoryService {
         config: ShortTermMemoryConfig,
     ) -> Self {
         Self {
+            sessions: SessionRepo::new(db.clone()),
             summaries: SummaryRepo::new(db.clone()),
             messages: MessageRepo::new(db),
             providers,
@@ -444,6 +460,104 @@ impl ShortTermMemoryService {
         ];
         parts.extend(blocks);
         Ok(parts.join("\n\n"))
+    }
+
+    /// Rebuild only today's daily summary block.
+    ///
+    /// Lists all sessions, buckets them by local day, and summarizes only the
+    /// bucket whose day matches today. Returns counts in the same shape as the
+    /// daemon `stmm.rebuild` reply (`created`/`updated`/`skipped`/`pruned`).
+    pub async fn rebuild_today(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+    ) -> Result<RebuildResult> {
+        let sessions = self.sessions.list().unwrap_or_default();
+        let messages_repo = &self.messages;
+        let buckets = crate::memory::bucket_sessions_by_day(&sessions, &|id| {
+            messages_repo.list(id).unwrap_or_default()
+        });
+
+        let today = format_local_day_key(now_ms());
+
+        let mut created: u32 = 0;
+        let mut updated: u32 = 0;
+        let mut skipped: u32 = 0;
+
+        if provider_id.trim().is_empty() {
+            skipped = buckets.iter().filter(|(day, _)| day == &today).count() as u32;
+        } else {
+            for (day, bucket) in &buckets {
+                if day != &today {
+                    continue;
+                }
+                let had_existing = self
+                    .summaries
+                    .list_by_day(day)
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false);
+                let day_sessions: Vec<StoredSession> =
+                    bucket.iter().map(|b| b.session.clone()).collect();
+                let result = self
+                    .summarize_day(day, &day_sessions, provider_id, config.clone(), model)
+                    .await;
+                match result {
+                    Ok(_) => {
+                        if had_existing {
+                            updated += 1;
+                        } else {
+                            created += 1;
+                        }
+                    }
+                    Err(_) => skipped += 1,
+                }
+            }
+        }
+
+        let pruned = self.prune().unwrap_or(0) as u32;
+        Ok(RebuildResult {
+            created,
+            updated,
+            skipped,
+            pruned,
+        })
+    }
+
+    /// Ensure yesterday's daily summary block exists, generating it when a
+    /// bucket and provider are available. Returns `true` when a block was
+    /// created.
+    pub async fn ensure_yesterday(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+    ) -> bool {
+        let yesterday = format_local_day_key(now_ms() - 24 * 60 * 60 * 1000);
+        let existing = self
+            .summaries
+            .list_by_day(&yesterday)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+        if existing {
+            return false;
+        }
+        if provider_id.trim().is_empty() {
+            return false;
+        }
+        let sessions = self.sessions.list().unwrap_or_default();
+        let messages_repo = &self.messages;
+        let buckets = crate::memory::bucket_sessions_by_day(&sessions, &|id| {
+            messages_repo.list(id).unwrap_or_default()
+        });
+        let bucket = buckets.iter().find(|(day, _)| day == &yesterday);
+        let Some((_, bucket)) = bucket else {
+            return false;
+        };
+        let day_sessions: Vec<StoredSession> = bucket.iter().map(|b| b.session.clone()).collect();
+        self.summarize_day(&yesterday, &day_sessions, provider_id, config, model)
+            .await
+            .is_ok()
     }
 
     /// Prune summaries older than [`ShortTermMemoryConfig::max_days`]
@@ -649,8 +763,8 @@ mod tests {
         let (_dir, db) = test_db();
         let session = seed_session(&db, "s", "t", &[("user", "hi")]);
         let svc = ShortTermMemoryService::new(db.clone());
-        assert!(svc
-            .summarize_day(
+        assert!(
+            svc.summarize_day(
                 "11-10",
                 std::slice::from_ref(&session),
                 "mock",
@@ -658,7 +772,8 @@ mod tests {
                 "m"
             )
             .await
-            .is_err());
+            .is_err()
+        );
 
         let session2 = seed_session(&db, "s2", "t", &[("user", "hi")]);
         let err = svc

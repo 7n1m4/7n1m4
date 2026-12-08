@@ -479,6 +479,9 @@ mod tests {
             config,
             enabled,
             updated_at: 0,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         }
     }
 

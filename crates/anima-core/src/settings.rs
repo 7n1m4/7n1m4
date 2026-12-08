@@ -20,7 +20,7 @@
 
 use anima_store::{Database, SettingsRepo};
 use anyhow::Result;
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -2414,7 +2414,6 @@ impl SettingsSection for DatingSimSettings {
     const KEY: &'static str = "settings/dating-sim";
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3195,9 +3194,11 @@ mod tests {
         assert!(!vision.witness_enabled);
         assert!(vision.respect_schedule);
         assert!(vision.prompt_shim.contains("vision-capable stand-in"));
-        assert!(vision
-            .prompt_shim_forward
-            .contains("objective image analysis model"));
+        assert!(
+            vision
+                .prompt_shim_forward
+                .contains("objective image analysis model")
+        );
         assert!(vision.witness_prompt.contains("Carefully observe"));
 
         // Wire keys stay camelCase; enum literals match the Vue store values.
@@ -3548,14 +3549,16 @@ mod tests {
         assert!(serde_json::from_value::<VisionSettings>(bad_window).is_err());
 
         // Unknown enum literals are likewise not silently normalized.
-        assert!(serde_json::from_value::<HearingSettings>(
-            serde_json::json!({ "detectionMode": "auto" })
-        )
-        .is_err());
-        assert!(serde_json::from_value::<VisionSettings>(
-            serde_json::json!({ "strategy": "sideways" })
-        )
-        .is_err());
+        assert!(
+            serde_json::from_value::<HearingSettings>(
+                serde_json::json!({ "detectionMode": "auto" })
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VisionSettings>(serde_json::json!({ "strategy": "sideways" }))
+                .is_err()
+        );
 
         // Ephemeral/runtime keys have no field and are ignored at the typed
         // boundary; they are never written back by a section save.
@@ -3563,10 +3566,12 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "lastHeartbeat": 1234 })).unwrap();
         assert_eq!(vision.strategy, VisionSettings::default().strategy);
         assert!(vision.active_provider.is_empty());
-        assert!(serde_json::to_value(&vision)
-            .unwrap()
-            .get("lastHeartbeat")
-            .is_none());
+        assert!(
+            serde_json::to_value(&vision)
+                .unwrap()
+                .get("lastHeartbeat")
+                .is_none()
+        );
         let hearing: HearingSettings =
             serde_json::from_value(serde_json::json!({ "micOwner": "composer" })).unwrap();
         assert_eq!(
@@ -3574,10 +3579,12 @@ mod tests {
             HearingSettings::default().detection_mode
         );
         assert!(hearing.active_provider.is_empty());
-        assert!(serde_json::to_value(&hearing)
-            .unwrap()
-            .get("micOwner")
-            .is_none());
+        assert!(
+            serde_json::to_value(&hearing)
+                .unwrap()
+                .get("micOwner")
+                .is_none()
+        );
         let saved = serde_json::to_value(&vision).unwrap();
         assert!(saved.get("lastHeartbeat").is_none());
     }

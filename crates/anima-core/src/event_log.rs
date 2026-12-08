@@ -98,16 +98,14 @@ impl EventLogService {
         if event.iso_time.is_empty() {
             event.iso_time = iso_time(event.timestamp);
         }
-        let autonomous = event
-            .autonomous
-            .unwrap_or_else(|| {
-                event
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get("autonomous"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            });
+        let autonomous = event.autonomous.unwrap_or_else(|| {
+            event
+                .payload
+                .as_ref()
+                .and_then(|p| p.get("autonomous"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        });
         event.autonomous = Some(autonomous);
         let inspectable = event.inspectable.unwrap_or_else(|| {
             event

@@ -21,6 +21,9 @@ class _ProviderRow {
     required this.baseUrl,
     required this.enabled,
     required this.updatedAt,
+    this.instanceId = '',
+    this.label = '',
+    this.isPrimary = false,
   });
 
   factory _ProviderRow.fromJson(Map<String, dynamic> json) => _ProviderRow(
@@ -30,6 +33,9 @@ class _ProviderRow {
     baseUrl: (json['baseUrl'] ?? json['base_url'] ?? '').toString(),
     enabled: json['enabled'] == true,
     updatedAt: _providerUpdated(json['updatedAt'] ?? json['updated_at']),
+    instanceId: (json['instanceId'] ?? json['instance_id'] ?? '').toString(),
+    label: (json['label'] ?? '').toString(),
+    isPrimary: json['isPrimary'] == true || json['is_primary'] == true,
   );
 
   final String id;
@@ -41,6 +47,9 @@ class _ProviderRow {
   /// The daemon's `ProviderInfo.updatedAt` (ms epoch); null when the reply
   /// carries no usable timestamp.
   final DateTime? updatedAt;
+  final String instanceId;
+  final String label;
+  final bool isPrimary;
 }
 
 DateTime? _providerUpdated(Object? value) {
@@ -308,6 +317,93 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       }),
       (_) {
         _status = '${enabled ? 'Enabled' : 'Disabled'} provider ${row.id}';
+      },
+    );
+  }
+
+  Future<void> _setPrimary(_ProviderRow row) async {
+    await _mutate(
+      'providers.save:',
+      () => widget.client.providersSave(<String, dynamic>{
+        'id': row.id,
+        'instanceId': row.instanceId,
+        'setPrimary': true,
+      }),
+      (_) {
+        _status = 'Set primary instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
+      },
+    );
+  }
+
+  Future<void> _deleteInstance(_ProviderRow row) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete instance?'),
+        content: Text(
+          'Delete instance ${row.label.isEmpty ? row.instanceId : row.label}? '
+          'This cannot be undone.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _mutate(
+      'providers.delete:',
+      () => widget.client.providersDelete(
+        row.id,
+        instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+      ),
+      (_) {
+        _status = 'Deleted instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
+      },
+    );
+  }
+
+  Future<void> _addInstance(_ProviderRow row) async {
+    final controller = TextEditingController();
+    final label = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Add instance'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(labelText: 'Label'),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    if (label == null || label.isEmpty || !mounted) return;
+    final instanceId = '${row.id}:${DateTime.now().microsecondsSinceEpoch}';
+    await _mutate(
+      'providers.save:',
+      () => widget.client.providersSave(<String, dynamic>{
+        'id': row.id,
+        'kind': row.kind,
+        'instanceId': instanceId,
+        'label': label,
+        'enabled': true,
+      }),
+      (_) {
+        _status = 'Added instance $label';
       },
     );
   }
@@ -698,6 +794,15 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               '${row.updatedAt == null ? '' : ' · updated ${_providerUpdatedFormat.format(row.updatedAt!)}'}',
                             ),
                           ),
+                          if (row.instanceId.isNotEmpty || row.label.isNotEmpty || row.isPrimary)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              child: Text(
+                                'instance: ${row.instanceId.isEmpty ? row.id : row.instanceId}'
+                                '${row.label.isEmpty ? '' : ' · ${row.label}'}'
+                                '${row.isPrimary ? ' · primary' : ''}',
+                              ),
+                            ),
                           ButtonBar(
                             children: <Widget>[
                               TextButton(
@@ -709,6 +814,22 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                     ? null
                                     : () => _setEnabled(row, !row.enabled),
                                 child: Text(row.enabled ? 'Disable' : 'Enable'),
+                              ),
+                              if (!row.isPrimary)
+                                TextButton(
+                                  key: Key('set-primary-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
+                                  onPressed: _busy ? null : () => _setPrimary(row),
+                                  child: const Text('Set primary'),
+                                ),
+                              TextButton(
+                                key: Key('delete-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
+                                onPressed: _busy ? null : () => _deleteInstance(row),
+                                child: const Text('Delete instance'),
+                              ),
+                              TextButton(
+                                key: Key('add-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
+                                onPressed: _busy ? null : () => _addInstance(row),
+                                child: const Text('Add instance'),
                               ),
                             ],
                           ),

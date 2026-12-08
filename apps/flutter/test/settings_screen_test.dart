@@ -336,6 +336,10 @@ void main() {
         'stage',
         'gemini-tts',
         'caption',
+        'chat',
+        'actor',
+        'mic',
+        'atmosphere',
       ], reason: 'the stored entries keep their position and fields');
       final unknown = buttons.firstWhere((b) => b['id'] == 'gemini-tts');
       expect(

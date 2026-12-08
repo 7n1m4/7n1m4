@@ -80,7 +80,7 @@ void main() {
   });
 
   test('the catalog only contains controls the stage can actually perform', () {
-    expect(kStageStripCatalog, <String>['stage', 'caption']);
+    expect(kStageStripCatalog, <String>['stage', 'caption', 'chat', 'actor', 'mic', 'atmosphere']);
     expect(kDefaultStageStripButtons, <String>{'stage', 'caption'});
   });
 

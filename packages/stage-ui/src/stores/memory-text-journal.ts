@@ -1723,7 +1723,22 @@ ${input.instructions ? `\nAdditional Instructions: ${input.instructions}\n` : ''
     }
 
     const nextEntries = entries.value.filter(e => e.id !== entryId)
-    await persist(nextEntries)
+    if (hasDaemonMemory()) {
+      // Mirror-only cache write: the daemon is authoritative; the local repo is a
+      // read-through cache of daemon-confirmed rows, so overwrite it (no mergeById
+      // resurrection logic) and tombstone the removed id so BYOS cannot resurrect it.
+      const currentUserId = getCurrentUserId()
+      const removedIds = new Set([entryId])
+      await markSyncTombstone(`local:memory/text-journal/${currentUserId}`, [...removedIds])
+      const snapshot = normalizeEntries(JSON.parse(JSON.stringify(nextEntries)) as TextJournalEntry[])
+      await textJournalRepo.saveAll(currentUserId, snapshot)
+      entries.value = snapshot
+      initializedForUserId.value = currentUserId
+      broadcastStreamEvent({ type: 'journal-refreshed', userId: currentUserId })
+    }
+    else {
+      await persist(nextEntries)
+    }
 
     // Re-index search layer without the deleted entry
     if (isMainWindow()) {

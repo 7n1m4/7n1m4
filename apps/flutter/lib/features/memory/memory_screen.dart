@@ -378,6 +378,51 @@ class _MemoryScreenState extends State<MemoryScreen> {
   }
 
 
+  Future<void> _rebuildToday() async {
+    _beginManualBusy();
+    _guardedSetState(() {
+      _error = null;
+      _status = null;
+    });
+    try {
+      final rebuilt = await widget.client.stmmRebuildToday();
+      await _load();
+      _guardedSetState(
+        () => _status =
+            'Short-term memory rebuilt today: '
+            '${rebuilt.created} created, '
+            '${rebuilt.updated} updated, '
+            '${rebuilt.skipped} skipped, '
+            '${rebuilt.pruned} pruned',
+      );
+    } on DaemonClientException catch (e) {
+      _guardedSetState(() => _error = e.message);
+    } finally {
+      _endManualBusy();
+    }
+  }
+
+  Future<void> _ensureYesterday() async {
+    _beginManualBusy();
+    _guardedSetState(() {
+      _error = null;
+      _status = null;
+    });
+    try {
+      final created = await widget.client.stmmEnsureYesterday();
+      await _load();
+      _guardedSetState(
+        () => _status = created
+            ? 'Created yesterday summary'
+            : 'Yesterday summary already exists',
+      );
+    } on DaemonClientException catch (e) {
+      _guardedSetState(() => _error = e.message);
+    } finally {
+      _endManualBusy();
+    }
+  }
+
   Future<void> _retrievalSearch() async {
     final query = _retrievalSearchController.text.trim();
     _beginManualBusy();
@@ -435,6 +480,21 @@ class _MemoryScreenState extends State<MemoryScreen> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             if (_status != null) Text(_status!),
+            Wrap(
+              spacing: 8,
+              children: <Widget>[
+                OutlinedButton(
+                  key: const Key('stmm-rebuild-today'),
+                  onPressed: _busy ? null : _rebuildToday,
+                  child: const Text('Rebuild today'),
+                ),
+                OutlinedButton(
+                  key: const Key('stmm-ensure-yesterday'),
+                  onPressed: _busy ? null : _ensureYesterday,
+                  child: const Text('Ensure yesterday'),
+                ),
+              ],
+            ),
             _row('Retrieval available', _retrievalAvailable),
             ListTile(
               key: const Key('memory-auth-status'),

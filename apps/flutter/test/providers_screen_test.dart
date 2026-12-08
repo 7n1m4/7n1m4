@@ -559,4 +559,38 @@ void main() {
     await reveal(tester, tile);
     expect(tile, findsOneWidget);
   });
+
+  testWidgets('set primary calls providers.save with setPrimary', (tester) async {
+    final client = await _pump(
+      tester,
+      providers: <Map<String, dynamic>>[
+        <String, dynamic>{..._seededProvider(), 'instanceId': 'inst-1', 'isPrimary': false},
+      ],
+    );
+    final btn = find.byKey(const Key('set-primary-inst-1'));
+    await reveal(tester, btn);
+    tester.widget<TextButton>(btn).onPressed!();
+    await tester.pumpAndSettle();
+    final saveCall = client.calls.firstWhere((c) => c.action == 'providers.save');
+    expect(saveCall.payload!['setPrimary'], isTrue);
+    expect(saveCall.payload!['instanceId'], 'inst-1');
+  });
+
+  testWidgets('delete instance calls providers.delete with instanceId', (tester) async {
+    final client = await _pump(
+      tester,
+      providers: <Map<String, dynamic>>[
+        <String, dynamic>{..._seededProvider(), 'instanceId': 'inst-2', 'label': 'Second'},
+      ],
+    );
+    final btn = find.byKey(const Key('delete-instance-inst-2'));
+    await reveal(tester, btn);
+    tester.widget<TextButton>(btn).onPressed!();
+    await tester.pumpAndSettle();
+    // confirm dialog
+    await tester.tap(find.text('Delete').last);
+    await tester.pumpAndSettle();
+    final deleteCall = client.calls.firstWhere((c) => c.action == 'providers.delete');
+    expect(deleteCall.payload, <String, dynamic>{'id': 'p-openai', 'instanceId': 'inst-2'});
+  });
 }

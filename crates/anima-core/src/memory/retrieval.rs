@@ -714,9 +714,11 @@ mod tests {
             .await
             .unwrap();
         assert!(only_summaries.iter().all(|m| m.kind == "summary"));
-        assert!(only_summaries
-            .iter()
-            .any(|m| m.source_id == "summary:sum-1"));
+        assert!(
+            only_summaries
+                .iter()
+                .any(|m| m.source_id == "summary:sum-1")
+        );
     }
 
     #[tokio::test]
@@ -822,7 +824,9 @@ mod tests {
                     content text not null,
                     embedding text,
                     created_at integer not null,
-                    updated_at integer not null
+                    updated_at integer not null,
+                    character_id text,
+                    universe_id text
                 );
                 create table if not exists summaries (
                     id text primary key,
@@ -832,7 +836,7 @@ mod tests {
                     token_estimate integer not null default 0,
                     created_at integer not null
                 );
-                insert into journal_entries values ('j1', 'note', 'The user''s cat is named Miso', null, 1, 1);
+                insert into journal_entries values ('j1', 'note', 'The user''s cat is named Miso', null, 1, 1, null, null);
                 insert into summaries values ('s1', '2026-11-09', 'Discussed the cat Miso at length', '[]', 10, 2);
                 "#,
             )?;

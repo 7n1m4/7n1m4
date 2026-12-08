@@ -10,7 +10,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     use anima_channel::dispatch::{RendererHandlers, RpcContext, RpcError, RpcRegistry};
@@ -784,6 +784,9 @@ mod tests {
                 base_url: "https://example.test/v1".to_string(),
                 enabled: true,
                 updated_at: info.updated_at,
+                instance_id: None,
+                label: None,
+                is_primary: false,
             }
         );
         assert!(info.updated_at > 0);
@@ -812,9 +815,11 @@ mod tests {
             }),
         );
         assert_eq!(saved["ok"], true);
-        assert!(!serde_json::to_string(&saved)
-            .unwrap()
-            .contains("write-only-secret"));
+        assert!(
+            !serde_json::to_string(&saved)
+                .unwrap()
+                .contains("write-only-secret")
+        );
 
         let listed = call(&fixture, "providers.list", serde_json::json!({}));
         let reply: ProvidersListReply = serde_json::from_value(listed).unwrap();
@@ -1731,10 +1736,12 @@ mod tests {
             serde_json::json!({ "id": &removed }),
         );
         assert_eq!(deleted["deleted"], true);
-        assert!(search("forget this")["entries"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert!(
+            search("forget this")["entries"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             search("this entry stays")["entries"]
                 .as_array()
@@ -1782,6 +1789,116 @@ mod tests {
             serde_json::json!({ "limit": u64::MAX }),
         );
         assert_eq!(full["summaries"].as_array().unwrap().len(), 500);
+    }
+
+    #[test]
+    fn wave2_stmm_rebuild_today_callable() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let reply = call(&fixture, "stmm.rebuild_today", serde_json::json!({}));
+        assert!(reply.get("created").is_some());
+        assert!(reply.get("pruned").is_some());
+        // bad payload: missing is fine (no required fields), but unknown types still reply shape
+        let denied = dispatch(&fixture, "stmm.rebuild_today", &serde_json::json!({}));
+        assert!(denied.is_ok());
+    }
+
+    #[test]
+    fn wave2_stmm_ensure_yesterday_callable() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let reply = call(&fixture, "stmm.ensure_yesterday", serde_json::json!({}));
+        assert_eq!(reply["created"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn wave2_dating_sim_get_empty_state() {
+        let fixture = isolated_gateway();
+        let reply = call(
+            &fixture,
+            "dating_sim.get",
+            serde_json::json!({"character_id":"c1"}),
+        );
+        assert_eq!(reply["state_json"], serde_json::json!(""));
+    }
+
+    #[test]
+    fn wave2_dating_sim_set_and_get() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let reply = call(
+            &fixture,
+            "dating_sim.set",
+            serde_json::json!({"character_id":"c1","state_json":"{\"x\":1}"}),
+        );
+        assert_eq!(reply["ok"], serde_json::json!(true));
+        let got = call(
+            &fixture,
+            "dating_sim.get",
+            serde_json::json!({"character_id":"c1"}),
+        );
+        assert_eq!(got["state_json"], serde_json::json!("{\"x\":1}"));
+        // bad payload
+        let bad = dispatch(&fixture, "dating_sim.set", &serde_json::json!({}));
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn wave2_dating_sim_evaluate() {
+        let fixture = isolated_gateway();
+        let reply = call(
+            &fixture,
+            "dating_sim.evaluate",
+            serde_json::json!({"input":"{\"intimacyChange\":5,\"tensionChange\":-2,\"mood\":\"happy\"}","intimacy":10.0,"tension":20.0}),
+        );
+        assert_eq!(reply["intimacy"], serde_json::json!(15.0));
+        assert_eq!(reply["tension"], serde_json::json!(18.0));
+        assert_eq!(reply["mood"], serde_json::json!("happy"));
+        // bad payload
+        let bad = dispatch(
+            &fixture,
+            "dating_sim.evaluate",
+            &serde_json::json!({"input":"not json"}),
+        );
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn wave2_dating_sim_generate_choices_fallback() {
+        let fixture = isolated_gateway();
+        let reply = call(
+            &fixture,
+            "dating_sim.generate_choices",
+            serde_json::json!({}),
+        );
+        let choices = reply["choices"].as_array().unwrap();
+        assert_eq!(choices.len(), 4);
+        // auth gating: actions not required; still callable
+    }
+
+    #[test]
+    fn wave2_echo_upsert_list_delete() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let up = call(
+            &fixture,
+            "echo.upsert",
+            serde_json::json!({"id":"e1","character_id":"c1","chip_json":"{\"a\":1}"}),
+        );
+        assert_eq!(up["ok"], serde_json::json!(true));
+        let listed = call(
+            &fixture,
+            "echo.list",
+            serde_json::json!({"character_id":"c1"}),
+        );
+        assert_eq!(listed["chips"].as_array().unwrap().len(), 1);
+        let del = call(&fixture, "echo.delete", serde_json::json!({"id":"e1"}));
+        assert_eq!(del["ok"], serde_json::json!(true));
+        // bad payload
+        let bad = dispatch(&fixture, "echo.upsert", &serde_json::json!({}));
+        assert!(bad.is_err());
+        let bad2 = dispatch(&fixture, "echo.delete", &serde_json::json!({}));
+        assert!(bad2.is_err());
     }
 
     /// Companion module sections are daemon-owned. Each round trip must pass

@@ -2,6 +2,7 @@ import { debug, estimateTokens } from '@proj-anima/stage-shared'
 import { defineStore, storeToRefs } from 'pinia'
 import { toast } from 'vue-sonner'
 
+import { hasDaemonMemory, rebuildDaemonShortTermMemory } from '../../composables/daemon-memory'
 import { useShortTermMemoryStore } from '../memory-short-term'
 import { useAiriCardStore } from '../modules/airi-card'
 import { useConsciousnessStore } from '../modules/consciousness'
@@ -277,7 +278,25 @@ export const useCompactionStore = defineStore('chat-compaction', () => {
           return
         }
 
-        if (provider && modelId) {
+        if (modelId) {
+         let daemonHandled = false
+         if (hasDaemonMemory() && providerId && modelId) {
+           try {
+             await rebuildDaemonShortTermMemory({ providerId: providerId!, model: modelId! })
+             if (isStale()) {
+               debug('[Compaction] Aborting orphaned compaction after HMR reload (post-daemon-rebuild).')
+               toast.dismiss(toastId)
+               return
+             }
+             daemonHandled = true
+           }
+           catch (daemonErr) {
+             console.warn('[Compaction] Daemon short-term rebuild failed, falling back to local distill:', daemonErr)
+             daemonHandled = false
+           }
+         }
+
+         if (!daemonHandled && provider && modelId) {
           // Window-bounded gap filling:
           // Generate day buckets only for completed days present in toCompact
           const buckets = new Map<string, { date: string, lines: string[], messageCount: number, sessionIds: Set<string> }>()
@@ -358,6 +377,7 @@ export const useCompactionStore = defineStore('chat-compaction', () => {
             await shortTermMemory.persist(existingBlocks)
           }
         }
+      }
       }
 
       if (isStale()) {

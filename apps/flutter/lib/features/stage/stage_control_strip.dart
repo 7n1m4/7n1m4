@@ -39,6 +39,10 @@ class StageControlStrip extends StatelessWidget {
   static IconData _defaultIcon(String id) => switch (id) {
     'stage' => Icons.theater_comedy_outlined,
     'caption' => Icons.closed_caption_outlined,
+    'chat' => Icons.chat_bubble_outline,
+    'actor' => Icons.person_outline,
+    'mic' => Icons.mic_none,
+    'atmosphere' => Icons.palette_outlined,
     _ => Icons.circle_outlined,
   };
 

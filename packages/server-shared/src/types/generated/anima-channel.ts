@@ -381,6 +381,12 @@ export type CueKind =
 /**  Visual effect cue — not a facial morph. */
 "vfx";
 
+/**  Opaque dating-sim state reply (state stays JSON-opaque). */
+export type DatingSimStateReply = {
+	/**  JSON-encoded state blob. */
+	state_json: string,
+};
+
 /**
  *  `data` payload of a `discord.status` reply.
  *
@@ -403,6 +409,16 @@ export type DomainStatsData = {
 	messages: number,
 	/**  Total bytes. */
 	bytes: number,
+};
+
+/**  A stored echo chip surfaced to thin clients. */
+export type EchoChip = {
+	/**  Chip id. */
+	id: string,
+	/**  Character id. */
+	character_id: string,
+	/**  Chip JSON payload. */
+	chip_json: string,
 };
 
 /**  Payload of an `emotion.tag` event: a discrete emotion for an actor. */
@@ -789,6 +805,12 @@ export type ProviderInfo = {
 	enabled: boolean,
 	/**  Unix milliseconds of last update. */
 	updatedAt: number,
+	/**  Instance id, if any (legacy rows project `None`). */
+	instanceId?: string | null,
+	/**  Human-readable label, if any (legacy rows project `None`). */
+	label?: string | null,
+	/**  Whether this instance is the primary one. */
+	isPrimary?: boolean,
 };
 
 /**  Model metadata returned by a provider's model listing. */

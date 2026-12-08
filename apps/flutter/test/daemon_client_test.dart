@@ -1789,4 +1789,59 @@ void main() {
     });
     expect(await setting, outfits);
   });
+
+  test('wave-2 daemon verbs send and decode', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    {
+      final pending = client.stmmRebuildToday();
+      final request = lastRequest(fake);
+      expect(request['action'], 'stmm.rebuild_today');
+      expect(request['payload'], <String, dynamic>{});
+      reply(fake, request, <String, dynamic>{
+        'created': 1,
+        'updated': 2,
+        'skipped': 3,
+        'pruned': 4,
+      });
+      final r = await pending;
+      expect(r.created, 1);
+      expect(r.updated, 2);
+      expect(r.skipped, 3);
+      expect(r.pruned, 4);
+    }
+    {
+      final pending = client.stmmEnsureYesterday();
+      final request = lastRequest(fake);
+      expect(request['action'], 'stmm.ensure_yesterday');
+      expect(request['payload'], <String, dynamic>{});
+      reply(fake, request, <String, dynamic>{'created': true});
+      expect(await pending, true);
+    }
+    {
+      final pending = client.datingSimGet();
+      final request = lastRequest(fake);
+      expect(request['action'], 'dating_sim.get');
+      reply(fake, request, <String, dynamic>{'state_json': '{\"x\":1}'});
+      expect(await pending, '{\"x\":1}');
+    }
+    {
+      final pending = client.datingSimSet('{\"x\":1}');
+      final request = lastRequest(fake);
+      expect(request['action'], 'dating_sim.set');
+      expect(request['payload'], <String, dynamic>{'state_json': '{\"x\":1}'});
+      reply(fake, request, <String, dynamic>{'ok': true});
+      expect(await pending, true);
+    }
+    {
+      final pending = client.datingSimGenerateChoices();
+      final request = lastRequest(fake);
+      expect(request['action'], 'dating_sim.generate_choices');
+      reply(fake, request, <String, dynamic>{
+        'choices': <dynamic>['a', 'b'],
+      });
+      expect(await pending, <dynamic>['a', 'b']);
+    }
+  });
 }

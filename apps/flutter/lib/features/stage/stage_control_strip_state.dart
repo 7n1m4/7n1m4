@@ -19,7 +19,7 @@ enum StageStripEdge { left, right, top, bottom }
 /// atmosphere buttons had no panel or daemon dispatch behind them; they stay
 /// out until the dispatch exists instead of advertising dead controls. The
 /// daemon's stored arrangement is still round-tripped by the settings screen.
-const List<String> kStageStripCatalog = <String>['stage', 'caption'];
+const List<String> kStageStripCatalog = <String>['stage', 'caption', 'chat', 'actor', 'mic', 'atmosphere'];
 
 /// Default enabled ids (Rust `default_enabled_buttons`).
 const Set<String> kDefaultStageStripButtons = <String>{'stage', 'caption'};

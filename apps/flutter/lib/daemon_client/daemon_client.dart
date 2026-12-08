@@ -1000,10 +1000,12 @@ class DaemonClient {
   /// Delete a provider (`providers.delete`). Returns whether a row was removed;
   /// a missing id is `false`, not an error, so a stale row is an idempotent
   /// delete.
-  Future<bool> providersDelete(String id) async {
+  Future<bool> providersDelete(String id, {String? instanceId}) async {
+    final payload = <String, dynamic>{'id': id};
+    if (instanceId != null) payload['instanceId'] = instanceId;
     final reply = await _callOk(
       'providers.delete',
-      payload: <String, dynamic>{'id': id},
+      payload: payload,
     );
     final data = reply.data;
     if (data is! Map<String, dynamic> || data['deleted'] is! bool) {
@@ -1013,6 +1015,51 @@ class DaemonClient {
       );
     }
     return data['deleted'] as bool;
+  }
+
+  /// Read dating-sim state (`dating_sim.get`).
+  Future<String> datingSimGet() async {
+    final reply = await _callOk('dating_sim.get');
+    return _requiredString(reply, 'state_json');
+  }
+
+  /// Write dating-sim state (`dating_sim.set`).
+  Future<bool> datingSimSet(String stateJson) async {
+    final reply = await _callOk(
+      'dating_sim.set',
+      payload: <String, dynamic>{'state_json': stateJson},
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic> || data['ok'] is! bool) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid dating_sim.set reply.',
+      );
+    }
+    return data['ok'] as bool;
+  }
+
+  /// Evaluate dating-sim input (`dating_sim.evaluate`).
+  Future<Map<String, dynamic>> datingSimEvaluate(dynamic input) async {
+    final payload = input is Map<String, dynamic>
+        ? input
+        : <String, dynamic>{'input': input};
+    final reply = await _callOk('dating_sim.evaluate', payload: payload);
+    final data = reply.data;
+    return data is Map<String, dynamic> ? data : const <String, dynamic>{};
+  }
+
+  /// Generate dating-sim choices (`dating_sim.generate_choices`).
+  Future<List<dynamic>> datingSimGenerateChoices() async {
+    final reply = await _callOk('dating_sim.generate_choices');
+    final raw = _field(reply, 'choices');
+    if (raw is! List) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid choices in dating_sim.generate_choices reply.',
+      );
+    }
+    return raw.toList();
   }
 
   /// Recent short-term-memory summaries (`stmm.list`).
@@ -1068,6 +1115,40 @@ class DaemonClient {
       skipped: count('skipped'),
       pruned: count('pruned'),
     );
+  }
+
+  /// Rebuild today's short-term summary (`stmm.rebuild_today`).
+  Future<StmmRebuildResult> stmmRebuildToday() async {
+    final reply = await _callOk('stmm.rebuild_today', payload: const <String, dynamic>{});
+    int count(String key) {
+      final value = _field(reply, key);
+      if (value is int) return value;
+      if (value is num && value.isFinite) return value.toInt();
+      return 0;
+    }
+
+    return StmmRebuildResult(
+      created: count('created'),
+      updated: count('updated'),
+      skipped: count('skipped'),
+      pruned: count('pruned'),
+    );
+  }
+
+  /// Ensure yesterday's short-term summary exists (`stmm.ensure_yesterday`).
+  Future<bool> stmmEnsureYesterday() async {
+    final reply = await _callOk(
+      'stmm.ensure_yesterday',
+      payload: const <String, dynamic>{},
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic> || data['created'] is! bool) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid stmm.ensure_yesterday reply.',
+      );
+    }
+    return data['created'] as bool;
   }
 
   /// Maximum blocks accepted by one daemon `stmm.upsert` call.

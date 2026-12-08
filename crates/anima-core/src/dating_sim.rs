@@ -367,3 +367,44 @@ mod tests {
         assert!(sim.enabled, "reset leaves the enabled flag untouched");
     }
 }
+
+use anima_store::{Database, DatingSimStateRepo};
+use anyhow::Result;
+
+/// Daemon-side dating-sim state service, persisting `state_json` through the
+/// `dating_sim_state` table and evaluating LLM payloads via
+/// [`crate::dating_sim_choices`].
+#[derive(Clone)]
+pub struct DatingSimService {
+    repo: DatingSimStateRepo,
+}
+
+impl DatingSimService {
+    /// Create a service over the given database.
+    pub fn new(db: Database) -> Self {
+        Self {
+            repo: DatingSimStateRepo::new(db),
+        }
+    }
+
+    /// Read the persisted state JSON for `character_id`, if any.
+    pub fn get_state(&self, character_id: &str) -> Result<Option<String>> {
+        self.repo.get(character_id)
+    }
+
+    /// Persist (upsert) the state JSON for `character_id`.
+    pub fn set_state(&self, character_id: &str, state_json: &str) -> Result<()> {
+        self.repo.set(character_id, state_json)
+    }
+
+    /// Evaluate an `evaluateParameters` payload against the current metrics.
+    pub fn evaluate(
+        &self,
+        raw: &str,
+        intimacy: f64,
+        tension: f64,
+    ) -> Result<crate::dating_sim_choices::ParameterOutcome> {
+        crate::dating_sim_choices::evaluate_parameters(raw, intimacy, tension)
+            .map_err(|e| anyhow::anyhow!(e))
+    }
+}

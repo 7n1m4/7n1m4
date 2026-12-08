@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use anima_channel::asset::{
-    AssetCatalogEntry, AssetCatalogManifest, AssetDownloadMetadata, ASSET_METADATA_MAX_DATA_BYTES,
+    ASSET_METADATA_MAX_DATA_BYTES, AssetCatalogEntry, AssetCatalogManifest, AssetDownloadMetadata,
 };
 use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
 use anima_channel::wire::{
@@ -241,6 +241,9 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                     base_url: "https://api.openai.com/v1".into(),
                     enabled: true,
                     updated_at: 1_700_000_000_000,
+                    instance_id: None,
+                    label: None,
+                    is_primary: false,
                 }],
             })?,
         ),

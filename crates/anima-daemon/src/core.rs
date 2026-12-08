@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use anima_core::settings::SettingsSection;
 use anima_core::AppCore;
+use anima_core::settings::SettingsSection;
 use anima_store::{Database, StoredProvider};
 
 type SettingsLoadFn = fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>;
@@ -514,6 +514,17 @@ fn provider_info(p: &StoredProvider) -> anima_channel::wire::ProviderInfo {
             .to_string(),
         enabled: p.enabled,
         updated_at: p.updated_at,
+        instance_id: if p.instance_id.is_empty() {
+            None
+        } else {
+            Some(p.instance_id.clone())
+        },
+        label: if p.label.is_empty() {
+            None
+        } else {
+            Some(p.label.clone())
+        },
+        is_primary: p.is_primary,
     }
 }
 
@@ -586,6 +597,13 @@ impl CoreService {
                 // status numbers without a full-table scan at startup.
                 let (sessions, messages) = Self::quick_counts(&db).unwrap_or((0, 0));
                 let core = AppCore::new(db);
+                let discord_running = core
+                    .settings()
+                    .load_opt::<serde_json::Value>("settings/discord")
+                    .ok()
+                    .flatten()
+                    .and_then(|value| value.get("discordRunning").and_then(|v| v.as_bool()))
+                    .unwrap_or(false);
                 Self {
                     inner: Arc::new(Mutex::new(CoreInner {
                         core: Some(core),
@@ -593,7 +611,7 @@ impl CoreService {
                         reason: None,
                         session_count: sessions,
                         message_count: messages,
-                        discord_running: false,
+                        discord_running,
                         mic_config: anima_stt::MicConfig::default(),
                         mic: None,
                         event_log: anima_core::EventLogService::new(),
@@ -859,27 +877,65 @@ impl CoreService {
         } else {
             anima_core::providers::merge_config_preserving_secrets(&stored_config, &incoming)
         };
-        repo.upsert(&StoredProvider {
+        let instance_id = payload
+            .get("instanceId")
+            .or_else(|| payload.get("instance_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let label = payload
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let set_primary = payload
+            .get("setPrimary")
+            .or_else(|| payload.get("set_primary"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        repo.upsert_instance(&StoredProvider {
             id: id.to_string(),
             kind,
             config: merged,
             enabled,
             updated_at: 0, // upsert stamps the current time
+            instance_id: instance_id.clone(),
+            label,
+            is_primary: set_primary,
         })
         .map_err(|_| "provider save failed".to_string())?;
+        if set_primary {
+            let _ = repo.set_primary(id, &instance_id);
+        }
         Ok(id.to_string())
     }
 
     /// Delete a provider by id. Returns whether a row was actually removed.
-    pub fn providers_delete(&self, id: &str) -> Result<bool, String> {
+    pub fn providers_delete(&self, id: &str, instance_id: Option<&str>) -> Result<bool, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = guard
             .core
             .as_ref()
             .ok_or_else(|| "store unavailable".to_string())?;
-        core.provider_repo()
-            .delete(id)
-            .map_err(|_| "provider delete failed".to_string())
+        let repo = core.provider_repo();
+        if let Some(inst) = instance_id {
+            let db = core.db.clone();
+            let deleted = db
+                .with_connection(|conn| {
+                    let n = conn.execute(
+                        "delete from providers where id = ?1 and instance_id = ?2",
+                        (id, inst),
+                    )?;
+                    Ok(n > 0)
+                })
+                .map_err(|_| "provider delete failed".to_string())?;
+            Ok(deleted)
+        } else {
+            repo.delete(id)
+                .map_err(|_| "provider delete failed".to_string())
+        }
     }
 
     /// Subscribe to the core's internal event bus (used to bridge settings
@@ -1021,6 +1077,18 @@ impl CoreService {
     pub fn discord_set_running(&self, running: bool) -> Result<(), String> {
         let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         guard.discord_running = running;
+        if let Some(core) = guard.core.as_ref() {
+            let store = core.settings();
+            let mut blob = store
+                .load_opt::<serde_json::Value>("settings/discord")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = blob.as_object_mut() {
+                obj.insert("discordRunning".to_string(), serde_json::json!(running));
+            }
+            let _ = store.save("settings/discord", &blob);
+        }
         Ok(())
     }
 
@@ -1043,12 +1111,8 @@ impl CoreService {
             } else {
                 media_dir.join(candidate)
             };
-            let canonical_media = media_dir
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
-            let canonical_file = resolved
-                .canonicalize()
-                .map_err(|e| e.to_string())?;
+            let canonical_media = media_dir.canonicalize().map_err(|e| e.to_string())?;
+            let canonical_file = resolved.canonicalize().map_err(|e| e.to_string())?;
             if !canonical_file.starts_with(&canonical_media) {
                 return Err("path outside media dir".to_string());
             }
@@ -1079,7 +1143,10 @@ impl CoreService {
         let req = anima_stt::SttRequest {
             pcm_s16le: pcm,
             sample_rate: sr,
-            language: value.get("language").and_then(|v| v.as_str()).map(String::from),
+            language: value
+                .get("language")
+                .and_then(|v| v.as_str())
+                .map(String::from),
             model: None,
             prompt: None,
         };
@@ -1764,7 +1831,7 @@ impl CoreService {
                 (value, name)
             }
             (Some(_), Some(_)) => {
-                return Err("specify either card or pngBase64, not both".to_string())
+                return Err("specify either card or pngBase64, not both".to_string());
             }
             (None, None) => return Err("missing card or pngBase64".to_string()),
         };
@@ -1880,13 +1947,16 @@ fn parse_audio_bytes(bytes: &[u8], default_sr: u32) -> (Vec<i16>, u32) {
         let mut data: Option<&[u8]> = None;
         while pos + 8 <= bytes.len() {
             let id = &bytes[pos..pos + 4];
-            let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap_or([0; 4]))
-                as usize;
+            let size =
+                u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap_or([0; 4])) as usize;
             let chunk_start = pos + 8;
             let chunk_end = (chunk_start + size).min(bytes.len());
             if id == b"fmt " && chunk_start + 8 <= chunk_end {
-                sample_rate =
-                    u32::from_le_bytes(bytes[chunk_start + 4..chunk_start + 8].try_into().unwrap_or([0; 4]));
+                sample_rate = u32::from_le_bytes(
+                    bytes[chunk_start + 4..chunk_start + 8]
+                        .try_into()
+                        .unwrap_or([0; 4]),
+                );
             } else if id == b"data" {
                 data = Some(&bytes[chunk_start..chunk_end]);
                 break;
@@ -2322,9 +2392,11 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].content, "first");
         assert_eq!(turns[1].content, "second");
-        assert!(turns
-            .iter()
-            .all(|m| m.role == "user" && m.session_id == "atomic"));
+        assert!(
+            turns
+                .iter()
+                .all(|m| m.role == "user" && m.session_id == "atomic")
+        );
 
         // Reopen recomputes counts from disk: exactly one session, two turns.
         let snap = CoreService::open(Some(dir.path().to_path_buf()))
@@ -2449,6 +2521,9 @@ mod tests {
             }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
 
@@ -2510,6 +2585,9 @@ mod tests {
             config: serde_json::json!({ "apiKey": "DISCOVERY-SECRET" }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
 
@@ -2535,6 +2613,9 @@ mod tests {
             config: serde_json::json!({ "model": "old-model" }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
 
@@ -2578,6 +2659,9 @@ mod tests {
             }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
 
@@ -2616,6 +2700,9 @@ mod tests {
             }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
 
@@ -2648,6 +2735,9 @@ mod tests {
             config: serde_json::json!({ "api_key": "MANAGED-KEY" }),
             enabled: true,
             updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .unwrap();
         for flag in [

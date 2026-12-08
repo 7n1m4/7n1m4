@@ -111,6 +111,9 @@ async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
             config: json!({ "model": "act-model" }),
             enabled: true,
             updated_at: 0,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
         })
         .expect("provider row");
 

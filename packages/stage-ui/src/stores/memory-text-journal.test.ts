@@ -206,6 +206,40 @@ describe('useTextJournalStore', () => {
       expect(store.entries.map(e => e.id)).toEqual(['daemon-2'])
       expect(textJournalRepo.saveAll).not.toHaveBeenCalled()
     })
+
+    it('daemon-available create calls append with scope and mirrors cache to the daemon row', async () => {
+      mockHasDaemonMemory.mockReturnValue(true)
+      mockAppendDaemonJournalEntry.mockResolvedValueOnce('daemon-scoped')
+      ;(textJournalRepo.getAll as ReturnType<typeof vi.fn>).mockResolvedValue([])
+      const store = useTextJournalStore()
+      const entry = await store.createEntry({ title: 'Scoped', content: 'body', characterId: 'card-1', universeId: 'u-9', sessionId: 's-9' })
+      expect(mockAppendDaemonJournalEntry).toHaveBeenCalledWith('body', { kind: 'note', embedding: undefined, characterId: 'card-1', universeId: 'u-9' })
+      expect(entry.id).toBe('daemon-scoped')
+      expect(textJournalRepo.saveAll).toHaveBeenCalledWith('local', [expect.objectContaining({ id: 'daemon-scoped' })])
+    })
+
+    it('mid-flight daemon failure leaves entries and cache untouched', async () => {
+      mockHasDaemonMemory.mockReturnValue(true)
+      mockAppendDaemonJournalEntry.mockRejectedValueOnce(new Error('daemon down'))
+      ;(textJournalRepo.getAll as ReturnType<typeof vi.fn>).mockResolvedValue([])
+      const store = useTextJournalStore()
+      await store.load()
+      expect(store.entries).toHaveLength(0)
+      const beforeSaveCalls = (textJournalRepo.saveAll as ReturnType<typeof vi.fn>).mock.calls.length
+      await expect(store.createEntry({ title: 'X', content: 'Y' })).rejects.toThrow('daemon down')
+      expect(store.entries).toHaveLength(0)
+      expect((textJournalRepo.saveAll as ReturnType<typeof vi.fn>).mock.calls.length).toBe(beforeSaveCalls)
+    })
+
+    it('daemon-unavailable create uses full local behavior with no daemon calls', async () => {
+      mockHasDaemonMemory.mockReturnValue(false)
+      ;(textJournalRepo.getAll as ReturnType<typeof vi.fn>).mockResolvedValue([])
+      const store = useTextJournalStore()
+      const entry = await store.createEntry({ title: 'Local', content: 'only local' })
+      expect(mockAppendDaemonJournalEntry).not.toHaveBeenCalled()
+      expect(entry.title).toBe('Local')
+      expect(textJournalRepo.saveAll).toHaveBeenCalled()
+    })
   })
 
   // ————————————————— load ————————————————————————————————————————————————————————————

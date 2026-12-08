@@ -28,13 +28,15 @@
 //! Not in scope (P9): lifetime artifacts, echo chips, event-log/ledger, and
 //! LLM-powered 5W analysis (the 5W hook is an extractive placeholder).
 
+pub mod echo;
 pub mod embedding;
 pub mod journal;
 pub mod retrieval;
 pub mod short_term;
 
+pub use echo::{EchoChip, EchoService};
 pub use journal::{JournalKind, TextJournalService};
 pub use short_term::{
-    bucket_sessions_by_day, format_local_day_key, local_day_key, DayKey, SessionBucket,
+    DayKey, SessionBucket, bucket_sessions_by_day, format_local_day_key, local_day_key,
 };
-pub use short_term::{ShortTermMemoryConfig, ShortTermMemoryService};
+pub use short_term::{RebuildResult, ShortTermMemoryConfig, ShortTermMemoryService};

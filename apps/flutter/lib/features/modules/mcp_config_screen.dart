@@ -286,13 +286,23 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
                 child: Text('${entry.key}: ${_renderValue(entry.value)}'),
               ),
             const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton.tonalIcon(
-                onPressed: _registryLoading ? null : () => _showTools(server),
-                icon: const Icon(Icons.list_alt_outlined),
-                label: const Text('Tools'),
-              ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                FilledButton.tonalIcon(
+                  onPressed: _loading
+                      ? null
+                      : () => _editServer(server),
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Edit'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: _registryLoading ? null : () => _showTools(server),
+                  icon: const Icon(Icons.list_alt_outlined),
+                  label: const Text('Tools'),
+                ),
+              ],
             ),
           ],
         ),
@@ -315,6 +325,16 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
       builder: (context) =>
           _McpToolsDialog(client: widget.client, server: server),
     );
+  }
+
+  Future<void> _editServer(_ServerConfig server) async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (context) => _McpEditDialog(client: widget.client, server: server),
+    );
+    if (saved == true && mounted) {
+      await _load();
+    }
   }
 }
 
@@ -553,6 +573,172 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Close'),
+        ),
+      ],
+    );
+  }
+}
+
+
+/// Edits one MCP server's masked config and writes it back through
+/// `mcp.config.set`. Secret fields are write-only: they start blank and are
+/// only included in the patch when the user types a non-empty value, so a
+/// blank field can never wipe or rotate a stored credential.
+class _McpEditDialog extends StatefulWidget {
+  const _McpEditDialog({required this.client, required this.server});
+
+  final DaemonClient client;
+  final _ServerConfig server;
+
+  @override
+  State<_McpEditDialog> createState() => _McpEditDialogState();
+}
+
+class _McpEditDialogState extends State<_McpEditDialog> {
+  late final Map<String, TextEditingController> _controllers;
+  late final Map<String, String> _initial;
+  bool _saving = false;
+  String? _status;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = <String, TextEditingController>{};
+    _initial = <String, String>{};
+    for (final entry in widget.server.config.entries) {
+      final key = entry.key;
+      if (key == 'token') {
+        _controllers[key] = TextEditingController();
+        _initial[key] = '';
+        continue;
+      }
+      final text = entry.value is String
+          ? entry.value as String
+          : (entry.value == null ? '' : jsonEncode(entry.value));
+      _controllers[key] = TextEditingController(text: text);
+      _initial[key] = text;
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() {
+      _saving = true;
+      _status = null;
+      _error = null;
+    });
+    final patch = <String, dynamic>{};
+    for (final entry in _controllers.entries) {
+      final key = entry.key;
+      final text = entry.value.text;
+      if (key == 'token') {
+        if (text.trim().isNotEmpty) {
+          patch[key] = text.trim();
+        }
+        continue;
+      }
+      if (text == _initial[key]) continue;
+      Object value = text;
+      try {
+        value = jsonDecode(text);
+      } on FormatException {
+        value = text;
+      }
+      patch[key] = value;
+    }
+    try {
+      final ok = await widget.client.mcpConfigSet(
+        <String, dynamic>{widget.server.name: patch},
+      );
+      if (!mounted) return;
+      if (ok) {
+        setState(() {
+          _status = 'Saved';
+          _saving = false;
+        });
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _error = 'Save failed.';
+          _saving = false;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = userSafeConnectionError(error, context: 'mcp.config.set');
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final keys = _controllers.keys.toList()..sort();
+    return AlertDialog(
+      title: Text('Edit ${widget.server.name}'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              for (final key in keys)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: TextField(
+                    controller: _controllers[key],
+                    obscureText: key == 'token',
+                    decoration: InputDecoration(
+                      labelText: key,
+                      hintText: key == 'token'
+                          ? 'write-only (leave blank to keep)'
+                          : null,
+                    ),
+                    maxLines: key == 'token' ? 1 : 3,
+                  ),
+                ),
+              if (_status != null)
+                Text(
+                  _status!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              if (_error != null)
+                Text(
+                  _error!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Save'),
         ),
       ],
     );

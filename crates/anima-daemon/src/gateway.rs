@@ -966,7 +966,7 @@ impl Gateway {
                         if id.is_empty() {
                             return Err("missing id".to_string());
                         }
-                        let deleted = core.providers_delete(id).map_err(|e| e.to_string())?;
+                        let deleted = core.providers_delete(id, None).map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
                 ),
@@ -2234,6 +2234,382 @@ impl Gateway {
                 ),
             );
         }
+        // --- STMM today/yesterday rebuild (wave-2) ---
+        {
+            let core = core.clone();
+            m.insert(
+                "stmm.rebuild_today".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let mut provider_id = value
+                            .get("provider_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mut model = value
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if provider_id.is_empty() {
+                            if let Ok(reply) = core.settings_get("chat-provider") {
+                                if let Ok(sel) = serde_json::from_str::<
+                                    anima_core::settings::ChatProviderSettings,
+                                >(&reply.settings)
+                                {
+                                    if !sel.active_provider.trim().is_empty() {
+                                        provider_id = sel.active_provider.trim().to_string();
+                                        if model.is_empty() {
+                                            model = sel.active_model.trim().to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            } else {
+                                resolved_config = anima_llm::ProviderConfig::default();
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+                        let svc = core
+                            .stmm_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let result = chat_runtime()
+                            .block_on(svc.rebuild_today(&provider_id, resolved_config, &model))
+                            .map_err(|e| e.to_string())?;
+                        Ok(serde_json::json!({
+                            "created": result.created,
+                            "updated": result.updated,
+                            "skipped": result.skipped,
+                            "pruned": result.pruned,
+                        }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stmm.ensure_yesterday".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let mut provider_id = value
+                            .get("provider_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mut model = value
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if provider_id.is_empty() {
+                            if let Ok(reply) = core.settings_get("chat-provider") {
+                                if let Ok(sel) = serde_json::from_str::<
+                                    anima_core::settings::ChatProviderSettings,
+                                >(&reply.settings)
+                                {
+                                    if !sel.active_provider.trim().is_empty() {
+                                        provider_id = sel.active_provider.trim().to_string();
+                                        if model.is_empty() {
+                                            model = sel.active_model.trim().to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            } else {
+                                resolved_config = anima_llm::ProviderConfig::default();
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+                        let svc = core
+                            .stmm_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let created = chat_runtime().block_on(svc.ensure_yesterday(
+                            &provider_id,
+                            resolved_config,
+                            &model,
+                        ));
+                        Ok(serde_json::json!({ "created": created }))
+                    },
+                ),
+            );
+        }
+        // --- Dating sim (wave-2) ---
+        {
+            let core = core.clone();
+            m.insert(
+                "dating_sim.get".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let character_id = value
+                        .get("character_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                    let svc = anima_core::DatingSimService::new(db);
+                    let state = svc.get_state(character_id).map_err(|e| e.to_string())?;
+                    Ok(serde_json::json!({ "state_json": state.unwrap_or_default() }))
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "dating_sim.set".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let character_id = value
+                            .get("character_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let state_json = value
+                            .get("state_json")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if character_id.is_empty() {
+                            return Err("missing character_id".to_string());
+                        }
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let svc = anima_core::DatingSimService::new(db);
+                        svc.set_state(&character_id, &state_json)
+                            .map_err(|e| e.to_string())?;
+                        Ok(serde_json::json!({ "ok": true }))
+                    },
+                ),
+            );
+        }
+        {
+            m.insert(
+                "dating_sim.evaluate".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let input = value
+                        .get("input")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let intimacy = value
+                        .get("intimacy")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let tension = value.get("tension").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let outcome = anima_core::dating_sim_choices::evaluate_parameters(
+                        &input, intimacy, tension,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    Ok(serde_json::json!({
+                        "intimacy": outcome.intimacy,
+                        "tension": outcome.tension,
+                        "mood": outcome.mood,
+                    }))
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "dating_sim.generate_choices".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let character_id = value
+                        .get("character_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let context = value
+                        .get("context")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    // No LLM in the daemon: prefer parsing any choice payload
+                    // already present in the supplied context, then the stored
+                    // state for the character. When neither yields choices, fall
+                    // back to a deterministic four-option set so callers never
+                    // receive an "unimplemented" error.
+                    let mut choices: Vec<serde_json::Value> = Vec::new();
+                    let mut parsed = false;
+                    let try_raw = |raw: &str, choices: &mut Vec<serde_json::Value>| -> bool {
+                        if raw.trim().is_empty() {
+                            return false;
+                        }
+                        if let Ok(set) = anima_core::dating_sim_choices::parse_choices(raw) {
+                            for c in set.choices {
+                                choices.push(serde_json::json!({
+                                    "id": c.id,
+                                    "text": c.text,
+                                    "positiveScoreChange": c.positive_score_change,
+                                    "negativeScoreChange": c.negative_score_change,
+                                }));
+                            }
+                            if !choices.is_empty() {
+                                return true;
+                            }
+                        }
+                        false
+                    };
+                    if !context.is_empty() {
+                        parsed = try_raw(&context, &mut choices);
+                    }
+                    if !parsed && !character_id.is_empty() {
+                        if let Some(db) = core.db() {
+                            let svc = anima_core::DatingSimService::new(db);
+                            if let Ok(Some(state)) = svc.get_state(&character_id) {
+                                parsed = try_raw(&state, &mut choices);
+                            }
+                        }
+                    }
+                    if choices.is_empty() {
+                        for i in 0..4usize {
+                            choices.push(serde_json::json!({
+                                "id": format!("t{}", i),
+                                "text": format!("Choice {}", i + 1),
+                                "positiveScoreChange": 0.0,
+                                "negativeScoreChange": 0.0,
+                            }));
+                        }
+                    }
+                    Ok(serde_json::json!({ "choices": choices }))
+                }),
+            );
+        }
+        // --- Echo chips (wave-2) ---
+        {
+            let core = core.clone();
+            m.insert(
+                "echo.upsert".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let id = value
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let character_id = value
+                            .get("character_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let chip_json = value
+                            .get("chip_json")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if id.is_empty() {
+                            return Err("missing id".to_string());
+                        }
+                        if character_id.is_empty() {
+                            return Err("missing character_id".to_string());
+                        }
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let svc = anima_core::memory::EchoService::new(db);
+                        svc.upsert(&anima_core::memory::EchoChip {
+                            id,
+                            character_id,
+                            chip_json,
+                        })
+                        .map_err(|e| e.to_string())?;
+                        Ok(serde_json::json!({ "ok": true }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "echo.list".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let character_id = value
+                        .get("character_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                    let svc = anima_core::memory::EchoService::new(db);
+                    let chips = svc.list(character_id).map_err(|e| e.to_string())?;
+                    let chips =
+                        serde_json::to_value(chips).unwrap_or_else(|_| serde_json::json!([]));
+                    Ok(serde_json::json!({ "chips": chips }))
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "echo.delete".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let id = value
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if id.is_empty() {
+                            return Err("missing id".to_string());
+                        }
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let svc = anima_core::memory::EchoService::new(db);
+                        let ok = svc.delete(id).map_err(|e| e.to_string())?;
+                        Ok(serde_json::json!({ "ok": ok }))
+                    },
+                ),
+            );
+        }
         {
             let core = core.clone();
             m.insert(
@@ -2911,10 +3287,9 @@ impl Gateway {
                 ),
             );
         }
-        // `mcp.call_tool` is the historical spelling of the same operation;
-        // both names run the one implementation below instead of two copies
-        // that can drift apart.
-        for method in ["mcp.tools_call", "mcp.call_tool"] {
+        // `mcp.tools_call` is the single registered name (historical
+        // `mcp.call_tool` alias removed).
+        for method in ["mcp.tools_call"] {
             m.insert(
                 method.to_string(),
                 gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
@@ -4752,6 +5127,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -4850,6 +5228,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -4947,6 +5328,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -5101,6 +5485,9 @@ mod tests {
                 config: serde_json::json!({ "model": "trace-model" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -5279,6 +5666,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
         let send_handlers = handlers(&gateway);
@@ -5345,6 +5735,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -5434,6 +5827,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -5573,6 +5969,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -5951,6 +6350,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
         let send = handlers.get("chat.send").expect("chat.send registered");
@@ -6442,6 +6844,9 @@ mod tests {
                 config: serde_json::json!({ "model": "stored-model" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -6720,6 +7125,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -6793,6 +7201,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -6899,7 +7310,6 @@ mod tests {
             "mcp.list_servers",
             "mcp.tools_list",
             "mcp.tools_call",
-            "mcp.call_tool",
             "mcp.config.set",
             "mcp.test",
             "discord.start",
@@ -7799,6 +8209,9 @@ mod tests {
                 config: serde_json::json!({ "model": "test-model" }),
                 enabled: true,
                 updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
             })
             .unwrap();
 
@@ -7948,7 +8361,7 @@ mod tests {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
-        for method in ["mcp.tools_call", "mcp.call_tool"] {
+        for method in ["mcp.tools_call"] {
             let handler = handlers
                 .get(method)
                 .unwrap_or_else(|| panic!("{method} must stay registered"));

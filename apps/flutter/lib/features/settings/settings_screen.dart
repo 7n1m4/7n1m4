@@ -1268,6 +1268,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   )
                 : null,
           ),
+        const SizedBox(height: 8),
+        const Text('Customizer catalog',
+            style: TextStyle(fontWeight: FontWeight.bold)),
+        for (final group in _customizerGroups) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(group.name,
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          for (final item in group.items)
+            if (kStageStripCatalog.contains(item.id))
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                value: enabledButtons.contains(item.id),
+                title: Text(item.label),
+                onChanged: enabled
+                    ? (value) => _edit(
+                        _SettingsSection.controlStrip,
+                        'buttons',
+                        _toggleStripButton(
+                          values['buttons'],
+                          enabledButtons,
+                          item.id,
+                          value ?? false,
+                        ),
+                      )
+                    : null,
+              )
+            else
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                enabled: false,
+                title: Text(item.label),
+              ),
+        ],
       ],
     );
   }
@@ -1598,6 +1635,74 @@ String _stripButtonLabel(String id) => switch (id) {
   'caption' => 'Captions',
   _ => id,
 };
+
+class _CustomizerItem {
+  const _CustomizerItem({required this.id, required this.label});
+  final String id;
+  final String label;
+}
+
+class _CustomizerGroup {
+  const _CustomizerGroup({required this.id, required this.name, required this.items});
+  final String id;
+  final String name;
+  final List<_CustomizerItem> items;
+}
+
+const List<_CustomizerGroup> _customizerGroups = <_CustomizerGroup>[
+  _CustomizerGroup(id: 'stage-view', name: 'Stage View', items: <_CustomizerItem>[
+    _CustomizerItem(id: 'stage-atmosphere', label: 'Stage Theme'),
+    _CustomizerItem(id: 'stage', label: 'Actor Stage'),
+    _CustomizerItem(id: 'always-on-top', label: 'Always-on-Top'),
+    _CustomizerItem(id: 'viewport-tactile', label: 'Tactile Mode'),
+    _CustomizerItem(id: 'viewport-drag', label: 'Drag Mode'),
+    _CustomizerItem(id: 'viewport-positioning', label: 'Positioning Mode'),
+    _CustomizerItem(id: 'viewport-orbit', label: 'Orbit Mode'),
+    _CustomizerItem(id: 'viewport-cycle-modes', label: 'Cycle Viewport Modes'),
+    _CustomizerItem(id: 'viewport-reset-coordinates', label: 'Reset Coordinates'),
+    _CustomizerItem(id: 'viewport-auto-hide', label: 'Auto Hide / Always Show'),
+  ]),
+  _CustomizerGroup(id: 'system-window', name: 'System & Window', items: <_CustomizerItem>[
+    _CustomizerItem(id: 'chat', label: 'Chat Toggle'),
+    _CustomizerItem(id: 'mic', label: 'Microphone Toggle'),
+    _CustomizerItem(id: 'settings', label: 'Settings'),
+    _CustomizerItem(id: 'theme-mode', label: 'Theme Mode'),
+    _CustomizerItem(id: 'exit-app', label: 'Exit Application'),
+    _CustomizerItem(id: 'layout', label: 'Customizer'),
+    _CustomizerItem(id: 'workspace', label: 'Workspace'),
+  ]),
+  _CustomizerGroup(id: 'captions-layout', name: 'Captions', items: <_CustomizerItem>[
+    _CustomizerItem(id: 'caption', label: 'Captions Toggle'),
+    _CustomizerItem(id: 'head-tethered-caption', label: 'Head-Tethered Caption'),
+    _CustomizerItem(id: 'caption-docking', label: 'Caption Docking'),
+    _CustomizerItem(id: 'caption-sync-position', label: 'Caption Sync Position'),
+    _CustomizerItem(id: 'caption-sync-visibility', label: 'Caption Sync Visibility'),
+    _CustomizerItem(id: 'caption-theme-mode', label: 'Caption Theme'),
+    _CustomizerItem(id: 'caption-opacity', label: 'Caption Opacity'),
+    _CustomizerItem(id: 'caption-layout-mode', label: 'Caption Layout Mode'),
+  ]),
+  _CustomizerGroup(id: 'actor-wardrobe', name: 'Actor & Wardrobe', items: <_CustomizerItem>[
+    _CustomizerItem(id: 'actor-characters', label: 'Characters'),
+    _CustomizerItem(id: 'actor-avatars', label: 'Avatars'),
+    _CustomizerItem(id: 'actor-wardrobe', label: 'Wardrobe (Outfits)'),
+    _CustomizerItem(id: 'actor-motions', label: 'Motions'),
+    _CustomizerItem(id: 'actor-motion-playground', label: 'Motion Playground'),
+    _CustomizerItem(id: 'actor-all-emotions', label: 'All Emotions'),
+    _CustomizerItem(id: 'actor-vfx', label: 'VFX & Auras'),
+    _CustomizerItem(id: 'actor-selfies', label: 'Selfies'),
+    _CustomizerItem(id: 'actor-gunslinger', label: 'Gunslinger Stance'),
+  ]),
+  _CustomizerGroup(id: 'ai-gemini', name: 'AI & Gemini', items: <_CustomizerItem>[
+    _CustomizerItem(id: 'gemini-session', label: 'Active Session'),
+    _CustomizerItem(id: 'gemini-witness', label: 'Witness Mode (Vision)'),
+    _CustomizerItem(id: 'gemini-manual-capture', label: 'Manual Capture'),
+    _CustomizerItem(id: 'gemini-frequency', label: 'Witness Pulse Rate'),
+    _CustomizerItem(id: 'gemini-tts', label: 'TTS Output Mode'),
+    _CustomizerItem(id: 'gemini-voice', label: 'Voice Switch'),
+    _CustomizerItem(id: 'gemini-schedule', label: 'Respect Schedule'),
+    _CustomizerItem(id: 'gemini-grounding', label: 'Grounding'),
+  ]),
+];
 
 String _formatNumber(double value) => value == value.roundToDouble()
     ? value.toStringAsFixed(0)

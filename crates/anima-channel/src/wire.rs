@@ -229,6 +229,15 @@ pub struct ProviderInfo {
     /// Unix milliseconds of last update.
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+    /// Instance id, if any (legacy rows project `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    /// Human-readable label, if any (legacy rows project `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether this instance is the primary one.
+    #[serde(default)]
+    pub is_primary: bool,
 }
 
 /// Model metadata returned by a provider's model listing.
@@ -754,6 +763,24 @@ pub struct JournalEntry {
     /// Updated timestamp.
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+}
+
+/// Opaque dating-sim state reply (state stays JSON-opaque).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct DatingSimStateReply {
+    /// JSON-encoded state blob.
+    pub state_json: String,
+}
+
+/// A stored echo chip surfaced to thin clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct EchoChip {
+    /// Chip id.
+    pub id: String,
+    /// Character id.
+    pub character_id: String,
+    /// Chip JSON payload.
+    pub chip_json: String,
 }
 
 /// A stored chat session surfaced to thin clients.
@@ -1591,6 +1618,8 @@ pub fn type_collection() -> specta::Types {
         .register::<ChatMessage>()
         .register::<StmmSummary>()
         .register::<JournalEntry>()
+        .register::<DatingSimStateReply>()
+        .register::<EchoChip>()
         .register::<SessionInfo>()
         .register::<CardInfo>()
         .register::<CardListReply>()
@@ -2100,6 +2129,9 @@ mod tests {
                 base_url: "https://api.openai.com/v1".to_string(),
                 enabled: true,
                 updated_at: 1234567890,
+                instance_id: None,
+                label: None,
+                is_primary: false,
             }],
         };
         let value = serde_json::to_value(&reply).unwrap();
@@ -2133,6 +2165,9 @@ mod tests {
             base_url: String::new(),
             enabled: true,
             updated_at: ms,
+            instance_id: None,
+            label: None,
+            is_primary: false,
         };
         let value = serde_json::to_value(&provider).unwrap();
         assert_eq!(value["updatedAt"], serde_json::json!(ms));
@@ -2238,10 +2273,12 @@ mod tests {
         .unwrap();
         assert!(decoded.attachments.is_empty());
         // Both omission and explicit null serialize without the key.
-        assert!(serde_json::to_value(&decoded)
-            .unwrap()
-            .get("attachments")
-            .is_none());
+        assert!(
+            serde_json::to_value(&decoded)
+                .unwrap()
+                .get("attachments")
+                .is_none()
+        );
     }
 
     #[test]

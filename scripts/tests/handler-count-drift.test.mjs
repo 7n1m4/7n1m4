@@ -26,14 +26,14 @@ const dynamicVerbs = dynamicLoop
   : []
 const totalVerbs = staticVerbCount + dynamicVerbs.length
 
-test('gateway.rs registers exactly 57 m.insert handler sites', () => {
-  assert.equal(insertSites, 57, `expected 57 m.insert sites, found ${insertSites}`)
+test('gateway.rs registers exactly 75 m.insert handler sites', () => {
+  assert.equal(insertSites, 75, `expected 75 m.insert sites, found ${insertSites}`)
 })
 
-test('gateway.rs has 56 distinct static verbs + 2 dynamic mcp verbs = 58', () => {
-  assert.equal(staticVerbCount, 56, `expected 56 static verb literals, found ${staticVerbCount}`)
-  assert.deepEqual([...dynamicVerbs].sort(), ['mcp.call_tool', 'mcp.tools_call'])
-  assert.equal(totalVerbs, 58, `expected 58 registered verb names, found ${totalVerbs}`)
+test('gateway.rs has 74 distinct static verbs + 1 dynamic mcp verb = 75', () => {
+  assert.equal(staticVerbCount, 74, `expected 74 static verb literals, found ${staticVerbCount}`)
+  assert.deepEqual([...dynamicVerbs].sort(), ['mcp.tools_call'])
+  assert.equal(totalVerbs, 75, `expected 75 registered verb names, found ${totalVerbs}`)
 })
 
 // Each doc must state the current counts derived above, and must not retain a
@@ -43,8 +43,8 @@ const docChecks = [
   {
     file: 'docs/rosetta-stone.md',
     include: [
-      'registers **57** `renderer.*` RPC handler insertions',
-      '58 distinct registered action names = 56 literals plus the dynamic `mcp.tools_call`/`mcp.call_tool` loop',
+      'registers **75** `renderer.*` RPC handler insertions',
+      '75 distinct registered action names = 74 literals plus the dynamic `mcp.tools_call` loop',
       'separately registers **6** built-ins',
     ],
     exclude: ['registers **53**'],
@@ -52,10 +52,10 @@ const docChecks = [
   {
     file: 'docs/design-daemon-gateway.md',
     include: [
-      'registers **57** RPC handler insertions',
-      'The feature set is 58 distinct action names:',
-      '8 `mcp.*` names and 4 `acp.*` names.',
-      'are separate from the 57 insertions.',
+      'registers **75** RPC handler insertions',
+      'The feature set is 75 distinct action names:',
+      '7 `mcp.*` names and 4 `acp.*` names.',
+      'are separate from the 75 insertions.',
     ],
     exclude: [
       'registers **47** RPC handler insertions',
@@ -67,7 +67,7 @@ const docChecks = [
   {
     file: 'docs/feature-parity-checklist.md',
     include: [
-      'HEAD current: 57 insertions / 58 literal names.',
+      'HEAD current: 75 insertions / 75 literal names.',
       'handler inventory corrected to 42 `m.insert` insertions (40 distinct verbs)',
       'round 3 re-count: 47 `m.insert` insertions / 45 distinct action names',
     ],
@@ -75,12 +75,12 @@ const docChecks = [
   },
   {
     file: 'docs/README.md',
-    include: ['via **57** `renderer.*` RPC handler insertions (58 registered verb names)'],
+    include: ['via **75** `renderer.*` RPC handler insertions (75 registered verb names)'],
     exclude: ['**36** `renderer.*` RPC handlers'],
   },
   {
     file: 'docs/plan-flutter-native-model-rendering.md',
-    include: ['the registry is now 57 `m.insert` insertions (58 distinct verbs)'],
+    include: ['the registry is now 75 `m.insert` insertions (75 distinct verbs)'],
     exclude: ['the registry is now 42 `m.insert` insertions (40 distinct verbs)'],
   },
 ]
