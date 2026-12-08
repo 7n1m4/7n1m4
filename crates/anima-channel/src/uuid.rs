@@ -20,9 +20,11 @@ use std::io::Read;
 pub fn uuid_v4() -> String {
     let mut bytes = [0u8; 16];
     if !fill_from_urandom(&mut bytes) {
+        // NOTICE: weak entropy fallback in use (no /dev/urandom). Not
+        // cryptographically secure; token callers should supply their own.
+        eprintln!("anima-channel: /dev/urandom unavailable; using weak UUID entropy fallback");
         fill_fallback(&mut bytes);
     }
-
     // Version 4 (random), variant 1 (RFC 4122).
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;

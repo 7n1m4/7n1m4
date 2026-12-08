@@ -1028,7 +1028,35 @@ impl CoreService {
     /// the local Whisper client.
     pub fn stt_transcribe(&self, value: &serde_json::Value) -> Result<String, String> {
         let bytes = if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
-            std::fs::read(path).map_err(|e| e.to_string())?
+            // Sandbox: only read files inside the daemon's configured media
+            // directory (the SQLite parent). Reject traversal and oversized files.
+            let db = self.db().ok_or_else(|| "core unavailable".to_string())?;
+            let media_dir = db
+                .with_connection(|conn| Ok(conn.path().map(PathBuf::from)))
+                .ok()
+                .flatten()
+                .and_then(|p| p.parent().map(PathBuf::from))
+                .ok_or_else(|| "media dir unavailable".to_string())?;
+            let candidate = std::path::Path::new(path);
+            let resolved = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                media_dir.join(candidate)
+            };
+            let canonical_media = media_dir
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            let canonical_file = resolved
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            if !canonical_file.starts_with(&canonical_media) {
+                return Err("path outside media dir".to_string());
+            }
+            let meta = std::fs::metadata(&canonical_file).map_err(|e| e.to_string())?;
+            if meta.len() > 50 * 1024 * 1024 {
+                return Err("file too large".to_string());
+            }
+            std::fs::read(&canonical_file).map_err(|e| e.to_string())?
         } else if let Some(b64) = value
             .get("audio")
             .or_else(|| value.get("data"))
@@ -1915,6 +1943,7 @@ mod tests {
             "mcp",
             "discord",
             "onboarding",
+            "dating-sim",
         ];
         assert_eq!(SETTINGS_SECTIONS.len(), expected_keys.len());
         for ((key, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {

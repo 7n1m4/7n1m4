@@ -473,6 +473,15 @@ String _expandReplacement({
   return buffer.toString();
 }
 
+bool _hasNestedQuantifier(String pattern) {
+  // Heuristic: a quantified group/char class that itself contains a
+  // quantifier is a likely ReDoS shape. Conservative; false positives
+  // only skip a user rule, never alter safe ones' correctness.
+  return RegExp(
+    r'(\([^)]*[\*\+\?][^)]*\)|\[[^\]]*[\*\+\?][^\]]*\])[\*\+\?{]',
+  ).hasMatch(pattern);
+}
+
 /// Apply each rule exactly once, in order. Mirrors the TS per-rule try/catch:
 /// a malformed pattern cannot abort the rules that follow it.
 String _applyCustomReplacements(String text, List<UstReplacementRule> rules) {
@@ -481,6 +490,12 @@ String _applyCustomReplacements(String text, List<UstReplacementRule> rules) {
   final inputTooLong = text.length > _maxCustomInputLength;
   var transformed = text;
   for (final rule in rules.take(_maxCustomRules)) {
+    // Guard against catastrophic backtracking: skip patterns whose structure
+    // nests a quantifier inside a group that is itself quantified.
+    if (rule.type == UstReplacementRuleType.regex &&
+        _hasNestedQuantifier(rule.pattern)) {
+      continue;
+    }
     if (rule.pattern.isEmpty ||
         rule.pattern.length > _maxCustomPatternLength ||
         (inputTooLong && rule.type == UstReplacementRuleType.regex)) {

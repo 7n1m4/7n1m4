@@ -411,7 +411,11 @@ class _CardsScreenState extends State<CardsScreen> {
   Future<void> _create() async {
     final name = _nameController.text.trim();
     final raw = _documentController.text.trim();
-    if (name.isEmpty || raw.isEmpty) {
+    if (name.isEmpty) {
+      setState(() => _error = 'A name is required.');
+      return;
+    }
+    if (raw.isEmpty) {
       setState(() => _error = 'A name and a JSON document are required.');
       return;
     }
@@ -624,48 +628,44 @@ class _CardsScreenState extends State<CardsScreen> {
     }
 
     // Apply typed identity fields into the document.
-    final target = _identityTarget(document);
-    target['name'] = name;
+    document['name'] = name;
     final description = _descriptionController.text.trim();
-    if (description.isNotEmpty || target.containsKey('description')) {
-      target['description'] = description;
+    if (description.isNotEmpty) {
+      _identityTarget(document)['description'] = description;
     }
     final systemPrompt = _systemPromptController.text.trim();
-    if (systemPrompt.isNotEmpty ||
-        target.containsKey('systemPrompt') ||
-        target.containsKey('system_prompt')) {
-      if (target.containsKey('system_prompt')) {
-        target['system_prompt'] = systemPrompt;
+    if (systemPrompt.isNotEmpty) {
+      final t = _identityTarget(document);
+      if (t.containsKey('system_prompt')) {
+        t['system_prompt'] = systemPrompt;
       } else {
-        target['systemPrompt'] = systemPrompt;
+        t['systemPrompt'] = systemPrompt;
       }
     }
     final personality = _personalityController.text.trim();
-    if (personality.isNotEmpty || target.containsKey('personality')) {
-      target['personality'] = personality;
+    if (personality.isNotEmpty) {
+      _identityTarget(document)['personality'] = personality;
     }
     final scenario = _scenarioController.text.trim();
-    if (scenario.isNotEmpty || target.containsKey('scenario')) {
-      target['scenario'] = scenario;
+    if (scenario.isNotEmpty) {
+      _identityTarget(document)['scenario'] = scenario;
     }
     final greetings = _greetingsController.text.trim();
-    if (greetings.isNotEmpty ||
-        target.containsKey('first_mes') ||
-        target.containsKey('firstMes') ||
-        target.containsKey('greetings')) {
-      if (target.containsKey('greetings') && target['greetings'] is List) {
-        final list = List<Object?>.from(target['greetings'] as List);
+    if (greetings.isNotEmpty) {
+      final t = _identityTarget(document);
+      if (t.containsKey('greetings') && t['greetings'] is List) {
+        final list = List<Object?>.from(t['greetings'] as List);
         if (list.isEmpty) {
           list.add(greetings);
         } else {
           list[0] = greetings;
         }
-        target['greetings'] = list;
+        t['greetings'] = list;
       }
-      if (target.containsKey('first_mes') ||
-          target.containsKey('firstMes') ||
-          !target.containsKey('greetings')) {
-        target['first_mes'] = greetings;
+      if (t.containsKey('first_mes') ||
+          t.containsKey('firstMes') ||
+          !t.containsKey('greetings')) {
+        t['first_mes'] = greetings;
       }
     }
 

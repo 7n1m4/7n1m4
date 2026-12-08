@@ -398,7 +398,9 @@ export function applyUSTTransformations(text: string, ust?: VoiceProfile['ust'],
   // 6. Custom Replacement Rules
   const MAX_CUSTOM_RULES = 32
   const MAX_CUSTOM_PATTERN_LENGTH = 128
+  // Guard against catastrophic backtracking (ReDoS) in user-supplied regex patterns.
   const MAX_CUSTOM_INPUT_LENGTH = 4096
+  const UNSAFE_REGEX_PATTERN = /\([^)]*[+*][^)]*\)\s*[+*?{]/
   if (ust.customReplacements && Array.isArray(ust.customReplacements)) {
     for (const rule of ust.customReplacements.slice(0, MAX_CUSTOM_RULES)) {
       if (!rule?.pattern)
@@ -416,6 +418,10 @@ export function applyUSTTransformations(text: string, ust?: VoiceProfile['ust'],
             const lastSlash = pattern.lastIndexOf('/')
             flags = pattern.slice(lastSlash + 1)
             pattern = pattern.slice(1, lastSlash)
+          }
+          if (UNSAFE_REGEX_PATTERN.test(pattern)) {
+            console.warn('Skipping potentially unsafe regex pattern (nested quantifier):', rule.pattern)
+            continue
           }
           const regex = new RegExp(pattern, flags)
           transformed = transformed.replace(regex, rule.replacement)

@@ -72,6 +72,11 @@ const RPC_MAX_LIMIT: usize = 500;
 /// Hard ceiling on rows the in-daemon journal search is willing to scan.
 /// `JournalRepo` has no query pushdown yet; see the store-side follow-up.
 const JOURNAL_SEARCH_SCAN_CAP: usize = 100_000;
+/// Hard cap on the dimensionality of a client-supplied embedding vector
+/// (journal.append embedding / journal.search queryEmbedding). Anything
+/// beyond this is truncated; non-numeric entries are dropped. Prevents an
+/// unbounded allocation from a hostile or buggy client.
+const JOURNAL_EMBEDDING_MAX_DIM: usize = 4096;
 /// Hard ceiling on the total `content` bytes one in-daemon journal search
 /// pulls into memory. The scan is row-bounded by
 /// [`JOURNAL_SEARCH_SCAN_CAP`] and byte-bounded here, so a handful of huge
@@ -1784,6 +1789,7 @@ impl Gateway {
                             .map(|arr| {
                                 arr.iter()
                                     .filter_map(|x| x.as_f64().map(|n| n as f32))
+                                    .take(JOURNAL_EMBEDDING_MAX_DIM)
                                     .collect()
                             });
                         let has_embedding = embedding.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
@@ -1871,7 +1877,7 @@ impl Gateway {
                     let svc = core
                         .event_log_service()
                         .ok_or_else(|| "core unavailable".to_string())?;
-                    let limit = value.get("limit").and_then(|v| v.as_u64()).unwrap_or(6) as usize;
+                    let limit = rpc_limit(value, 6);
                     let events = svc.recent(limit);
                     let text = svc.recent_text(limit);
                     Ok(serde_json::json!({ "events": events, "text": text }))
@@ -1915,6 +1921,7 @@ impl Gateway {
                         .map(|arr| {
                             arr.iter()
                                 .filter_map(|x| x.as_f64().map(|n| n as f32))
+                                .take(JOURNAL_EMBEDDING_MAX_DIM)
                                 .collect()
                         });
                     let has_query_embedding = query_embedding
@@ -3379,6 +3386,9 @@ impl Gateway {
                         if text.is_empty() {
                             return Err("missing text".to_string());
                         }
+                        if text.len() > 100_000 {
+                            return Err("text too large".to_string());
+                        }
                         let voice = value
                             .get("voice")
                             .and_then(|v| v.as_str())
@@ -3394,6 +3404,34 @@ impl Gateway {
                             .or_else(|| value.get("baseUrl"))
                             .and_then(|v| v.as_str())
                             .map(str::to_string);
+                        // Fail-closed SSRF guard: a client-supplied base_url may
+                        // only target loopback. Remote providers use their own
+                        // default endpoints; allowing arbitrary hosts here would
+                        // let a caller make the daemon issue requests to
+                        // attacker-controlled URLs.
+                        if let Some(url) = &base_url {
+                            let trimmed = url.trim();
+                            let without_scheme = trimmed.split("://").nth(1).unwrap_or(trimmed);
+                            let authority = without_scheme.split('/').next().unwrap_or("");
+                            let host_part = authority.rsplit('@').next().unwrap_or(authority);
+                            let host = if host_part.starts_with('[') {
+                                host_part
+                                    .split(']')
+                                    .next()
+                                    .unwrap_or("")
+                                    .trim_start_matches('[')
+                            } else {
+                                host_part.split(':').next().unwrap_or("")
+                            };
+                            let host_lower = host.to_lowercase();
+                            let loopback = matches!(
+                                host_lower.as_str(),
+                                "localhost" | "127.0.0.1" | "::1"
+                            );
+                            if !loopback {
+                                return Err("base_url must target loopback".to_string());
+                            }
+                        }
                         let model = value
                             .get("model")
                             .and_then(|v| v.as_str())

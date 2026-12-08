@@ -135,3 +135,8 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - **TS owners still holding behaviour:** packages/stage-ui/src/composables/daemon-{rpc,memory,settings,card-metadata}.ts wrap the daemon verbs; stores/{chat,memory-short-term,memory-text-journal,characters,providers,settings,display-models,mcp}.ts own the rest. apps/stage-tamagotchi/src/renderer/stores/tools/builtin/{acp,mcp,text-journal}.ts own tool surfaces (acp still Electron eventa, not daemon RPC).
 - **Highest-leverage gateway additions to unblock drains:** (1) sessions.fork/activate/universe.set Flutter callers (verbs exist, T2) — unblocks chat-session lifecycle store; (2) discord.* lifecycle Flutter consumer (verbs exist, T2); (3) acp.run/prompt Flutter consumer + acp.list_agents registry verb (T3→T2) — unblocks acp.ts builtin; (4) cards.outfits.set Flutter consumer (T2) — unblocks modular-outfits; (5) i18n.translate Flutter consumer or retire (T2/T4).
 - Pre-existing red (not caused by this audit): handler-count-drift test pins 56/55 vs 57 inserts/56 literals; audit-test-catalog 11 stale paths.
+## 2026-12-08 — wave: discord token-safe, speech bridge, memory eager + journal embeddings
+
+- Commits: `ae6cf340` (wave 1: discord token-safe, speech bridge, memory eager), `48a8c17` (journal embeddings).
+- Gate results: cargo store 40 pass; memory_ui 20 pass; wire-types pass; boundary pass; cards 22/2 (2 pre-existing RED).
+- Checklist: discord/speech/memory rows updated with commit SHAs; Tier-3 lifetime unowned; card re-scope pending.

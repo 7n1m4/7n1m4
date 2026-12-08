@@ -39,6 +39,16 @@ String userSafeConnectionError(Object error, {String? context}) {
   } else {
     text = _generic;
   }
-  developer.log('${context ?? 'connection'} $error', name: 'anima.connection');
+  final String sanitized =
+      _redactCredentials('$error');
+  developer.log('${context ?? 'connection'} $sanitized', name: 'anima.connection');
   return text;
 }
+
+final RegExp _credentialPattern = RegExp(
+  r'(api[_-]?key|token|bearer|password|secret)\s*[:=]\s*\S+',
+  caseSensitive: false,
+);
+
+String _redactCredentials(String input) =>
+    input.replaceAll(_credentialPattern, r'$1=[REDACTED]');

@@ -226,6 +226,7 @@ class DaemonStatus {
 /// reconnects with bounded backoff. Transports are injected so every behaviour
 /// can be tested with an in-memory fake — no live daemon required.
 class DaemonClient {
+  static bool _journalSearchEmbeddingAliasWarned = false;
   DaemonClient({
     DaemonTransportFactory? transportFactory,
     this.caAwareTransportFactory,
@@ -1202,15 +1203,28 @@ class DaemonClient {
   }
 
   /// Search the long-term journal (`journal.search`).
+  ///
+  /// [queryEmbedding] is the canonical field name; [embedding] is a deprecated
+  /// alias kept for backwards compatibility and resolves to the same payload
+  /// key `queryEmbedding`. Prefer [queryEmbedding] in new code.
   Future<List<Map<String, dynamic>>> journalSearch({
     String query = '',
     int limit = 50,
     List<double>? queryEmbedding,
-    List<double>? embedding,
+    @Deprecated('Use queryEmbedding instead. Alias for queryEmbedding.')
+        List<double>? embedding,
   }) async {
     final payload = <String, dynamic>{'query': query, 'limit': limit};
     final resolved = queryEmbedding ?? embedding;
     if (resolved != null && resolved.isNotEmpty) {
+      if (embedding != null && queryEmbedding == null) {
+        if (!_journalSearchEmbeddingAliasWarned) {
+          _journalSearchEmbeddingAliasWarned = true;
+          // ignore: avoid_print
+          print('daemon_client: journalSearch `embedding` alias is deprecated; '
+              'use `queryEmbedding`.');
+        }
+      }
       payload['queryEmbedding'] = resolved;
     }
     final reply = await _callOk(
@@ -1421,6 +1435,8 @@ class DaemonClient {
     String? responseFormat,
     Map<String, dynamic>? extra,
   }) async {
+    // Pinned to gateway `speech.synthesize` payload keys (snake_case):
+    // provider_id, api_key, base_url, response_format. Do not rename.
     final payload = <String, dynamic>{
       'provider_id': providerId,
       'text': text,
@@ -1983,6 +1999,7 @@ class DaemonClient {
     final reply = await _callOk('discord.status');
     return DiscordStatus(
       running: _requiredBool(reply, 'running'),
+    // Pinned to gateway `discord.status` reply field `has_token` (snake_case).
       hasToken: _requiredBool(reply, 'has_token'),
     );
   }
