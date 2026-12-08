@@ -122,7 +122,12 @@ void main() {
             return RpcReply(
               action: action,
               ok: true,
-              data: <String, dynamic>{},
+              data: <String, dynamic>{
+                'created': 0,
+                'updated': 0,
+                'skipped': 0,
+                'pruned': 0,
+              },
             );
           case 'vault.status':
             return RpcReply(

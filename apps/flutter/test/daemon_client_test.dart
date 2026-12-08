@@ -1012,13 +1012,37 @@ void main() {
       <String, dynamic>{'id': 'c1'},
     );
 
-    for (final (action, invoke) in <(String, Future<void> Function())>[
-      ('stmm.rebuild', client.stmmRebuild),
-    ]) {
-      final pending = invoke();
+    {
+      final pending = client.stmmRebuild();
       final request = lastRequest(fake);
-      expect(request['action'], action);
-      reply(fake, request, <String, dynamic>{'ok': true});
+      expect(request['action'], 'stmm.rebuild');
+      expect(request['payload'], <String, dynamic>{});
+      reply(fake, request, <String, dynamic>{
+        'created': 1,
+        'updated': 2,
+        'skipped': 3,
+        'pruned': 4,
+      });
+      final rebuilt = await pending;
+      expect(rebuilt.created, 1);
+      expect(rebuilt.updated, 2);
+      expect(rebuilt.skipped, 3);
+      expect(rebuilt.pruned, 4);
+    }
+    {
+      final pending = client.stmmRebuild(providerId: 'p', model: 'm');
+      final request = lastRequest(fake);
+      expect(request['action'], 'stmm.rebuild');
+      expect(request['payload'], <String, dynamic>{
+        'provider_id': 'p',
+        'model': 'm',
+      });
+      reply(fake, request, <String, dynamic>{
+        'created': 0,
+        'updated': 0,
+        'skipped': 0,
+        'pruned': 0,
+      });
       await pending;
     }
 

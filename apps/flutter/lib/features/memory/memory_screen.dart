@@ -217,9 +217,16 @@ class _MemoryScreenState extends State<MemoryScreen> {
       _status = null;
     });
     try {
-      await widget.client.stmmRebuild();
+      final rebuilt = await widget.client.stmmRebuild();
       await _load();
-      _guardedSetState(() => _status = 'Short-term memory rebuilt');
+      _guardedSetState(
+        () => _status =
+            'Short-term memory rebuilt: '
+            '${rebuilt.created} created, '
+            '${rebuilt.updated} updated, '
+            '${rebuilt.skipped} skipped, '
+            '${rebuilt.pruned} pruned',
+      );
     } on DaemonClientException catch (e) {
       _guardedSetState(() => _error = e.message);
     } finally {

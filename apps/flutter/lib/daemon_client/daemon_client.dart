@@ -146,6 +146,20 @@ class SessionMediaScrubResult {
   final String? backupPath;
 }
 
+/// Counts returned by `stmm.rebuild`.
+class StmmRebuildResult {
+  const StmmRebuildResult({
+    required this.created,
+    required this.updated,
+    required this.skipped,
+    required this.pruned,
+  });
+  final int created;
+  final int updated;
+  final int skipped;
+  final int pruned;
+}
+
 /// Result of one `mcp.tools_call`: the daemon's flattened tool output plus the
 /// typed content array, structured payload, and error flag.
 class McpToolCallResult {
@@ -1027,8 +1041,32 @@ class DaemonClient {
   }
 
   /// Prune/rebuild short-term memory (`stmm.rebuild`).
-  Future<void> stmmRebuild() async {
-    await _callOk('stmm.rebuild');
+  /// Optional [providerId]/[model] override the daemon's active selection;
+  /// when omitted the daemon resolves them itself. Returns the counts of days
+  /// created, updated, skipped and pruned by the rebuild.
+  Future<StmmRebuildResult> stmmRebuild({
+    String? providerId,
+    String? model,
+  }) async {
+    final pid = (providerId ?? '').trim();
+    final mdl = (model ?? '').trim();
+    final payload = <String, dynamic>{};
+    if (pid.isNotEmpty) payload['provider_id'] = pid;
+    if (mdl.isNotEmpty) payload['model'] = mdl;
+    final reply = await _callOk('stmm.rebuild', payload: payload);
+    int count(String key) {
+      final value = _field(reply, key);
+      if (value is int) return value;
+      if (value is num && value.isFinite) return value.toInt();
+      return 0;
+    }
+
+    return StmmRebuildResult(
+      created: count('created'),
+      updated: count('updated'),
+      skipped: count('skipped'),
+      pruned: count('pruned'),
+    );
   }
 
   /// Maximum blocks accepted by one daemon `stmm.upsert` call.
