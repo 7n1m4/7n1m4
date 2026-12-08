@@ -1749,15 +1749,119 @@ impl Gateway {
                 gated(
                     config_path,
                     hostname,
-                    move |_method: &str, _value: &serde_json::Value| {
-                        // `summarize_day` needs a day key, session bucket, and a
-                        // provider/model, none of which this verb carries, so
-                        // 'rebuild' is scoped to pruning stale blocks here.
-                        let pruned = core
+                    move |_method: &str, value: &serde_json::Value| {
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let sessions = anima_store::SessionRepo::new(db.clone())
+                            .list()
+                            .map_err(|e| e.to_string())?;
+                        let messages_repo = anima_store::MessageRepo::new(db.clone());
+                        // Bucket sessions by local day via the core helper.
+                        let buckets =
+                            anima_core::memory::bucket_sessions_by_day(&sessions, &|id| {
+                                messages_repo.list(id).unwrap_or_default()
+                            });
+
+                        // Resolve provider/model. Optional RPC params take
+                        // precedence; fall back to the daemon's active selection,
+                        // then to the first enabled stored provider. If nothing
+                        // resolves, every day is skipped (never fabricated).
+                        let mut provider_id = value
+                            .get("provider_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mut model = value
+                            .get("model")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if provider_id.is_empty() {
+                            if let Ok(reply) = core.settings_get("chat-provider") {
+                                if let Ok(sel) = serde_json::from_str::<
+                                    anima_core::settings::ChatProviderSettings,
+                                >(&reply.settings)
+                                {
+                                    if !sel.active_provider.trim().is_empty() {
+                                        provider_id = sel.active_provider.trim().to_string();
+                                        if model.is_empty() {
+                                            model = sel.active_model.trim().to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            } else {
+                                resolved_config = anima_llm::ProviderConfig::default();
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+
+                        let svc = core
                             .stmm_service()
-                            .and_then(|svc| svc.prune().ok())
-                            .unwrap_or(0);
-                        Ok(serde_json::json!({ "ok": true, "pruned": pruned }))
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let summary_repo = anima_store::SummaryRepo::new(db.clone());
+
+                        let mut created: u32 = 0;
+                        let mut updated: u32 = 0;
+                        let mut skipped: u32 = 0;
+
+                        if provider_id.is_empty() {
+                            skipped = buckets.len() as u32;
+                        } else {
+                            for (day, bucket) in &buckets {
+                                let had_existing = summary_repo
+                                    .list_by_day(day)
+                                    .map(|v| !v.is_empty())
+                                    .unwrap_or(false);
+                                let day_sessions: Vec<anima_store::StoredSession> =
+                                    bucket.iter().map(|b| b.session.clone()).collect();
+                                let result = chat_runtime().block_on(svc.summarize_day(
+                                    day,
+                                    &day_sessions,
+                                    &provider_id,
+                                    resolved_config.clone(),
+                                    &model,
+                                ));
+                                match result {
+                                    Ok(_) => {
+                                        if had_existing {
+                                            updated += 1;
+                                        } else {
+                                            created += 1;
+                                        }
+                                    }
+                                    Err(_) => skipped += 1,
+                                }
+                            }
+                        }
+
+                        let pruned = svc.prune().unwrap_or(0) as u32;
+                        Ok(serde_json::json!({
+                            "created": created,
+                            "updated": updated,
+                            "skipped": skipped,
+                            "pruned": pruned,
+                        }))
                     },
                 ),
             );
@@ -1792,7 +1896,8 @@ impl Gateway {
                                     .take(JOURNAL_EMBEDDING_MAX_DIM)
                                     .collect()
                             });
-                        let has_embedding = embedding.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
+                        let has_embedding =
+                            embedding.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
                         let svc = core
                             .journal_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
@@ -1840,7 +1945,11 @@ impl Gateway {
                             serde_json::from_value(serde_json::json!(category))
                                 .unwrap_or(anima_core::EventCategory::Chat);
                         let event = anima_core::AiriSystemEvent {
-                            id: value.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            id: value
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                             timestamp: value.get("timestamp").and_then(|v| v.as_i64()).unwrap_or(0),
                             iso_time: value
                                 .get("isoTime")
@@ -1853,7 +1962,11 @@ impl Gateway {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string(),
-                            source: value.get("source").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                            source: value
+                                .get("source")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
                             text_summary: value
                                 .get("textSummary")
                                 .and_then(|v| v.as_str())
@@ -1978,9 +2091,7 @@ impl Gateway {
                                     }
                                     let score = embedding_raw
                                         .as_deref()
-                                        .and_then(|raw| {
-                                            serde_json::from_str::<Vec<f32>>(raw).ok()
-                                        })
+                                        .and_then(|raw| serde_json::from_str::<Vec<f32>>(raw).ok())
                                         .map(|v| {
                                             anima_core::memory::retrieval::cosine(
                                                 query_embedding.as_deref().unwrap_or(&[]),
@@ -2644,55 +2755,55 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                    let session_id = value
-                        .get("session_id")
-                        .or_else(|| value.get("sessionId"))
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| "missing session_id".to_string())?;
-                    let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
-                    let sessions = anima_store::SessionRepo::new(db.clone());
-                    let messages = anima_store::MessageRepo::new(db);
-                    let session = sessions
-                        .get(session_id)
-                        .map_err(|e| e.to_string())?
-                        .ok_or_else(|| format!("unknown session: {session_id}"))?;
+                        let session_id = value
+                            .get("session_id")
+                            .or_else(|| value.get("sessionId"))
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "missing session_id".to_string())?;
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let sessions = anima_store::SessionRepo::new(db.clone());
+                        let messages = anima_store::MessageRepo::new(db);
+                        let session = sessions
+                            .get(session_id)
+                            .map_err(|e| e.to_string())?
+                            .ok_or_else(|| format!("unknown session: {session_id}"))?;
 
-                    // Heuristic title: first ~40 characters of the first user
-                    // message (falling back to the first assistant reply).
-                    let mut title = String::new();
-                    if let Ok(history) = messages.list(session_id) {
-                        for role in ["user", "assistant"] {
-                            if !title.is_empty() {
-                                break;
-                            }
-                            if let Some(msg) = history.iter().find(|m| m.role == role) {
-                                title = msg
-                                    .content
-                                    .trim()
-                                    .chars()
-                                    .take(40)
-                                    .collect::<String>()
-                                    .trim_end()
-                                    .to_string();
+                        // Heuristic title: first ~40 characters of the first user
+                        // message (falling back to the first assistant reply).
+                        let mut title = String::new();
+                        if let Ok(history) = messages.list(session_id) {
+                            for role in ["user", "assistant"] {
+                                if !title.is_empty() {
+                                    break;
+                                }
+                                if let Some(msg) = history.iter().find(|m| m.role == role) {
+                                    title = msg
+                                        .content
+                                        .trim()
+                                        .chars()
+                                        .take(40)
+                                        .collect::<String>()
+                                        .trim_end()
+                                        .to_string();
+                                }
                             }
                         }
-                    }
-                    if title.is_empty() {
-                        title = if session.title.trim().is_empty() {
-                            "New chat".to_string()
-                        } else {
-                            session.title.clone()
-                        };
-                    }
+                        if title.is_empty() {
+                            title = if session.title.trim().is_empty() {
+                                "New chat".to_string()
+                            } else {
+                                session.title.clone()
+                            };
+                        }
 
-                    let _ = sessions.update(session_id, Some(&title), None);
-                    Ok(serde_json::json!({
-                        "ok": true,
-                        "session_id": session_id,
-                        "title": title,
-                    }))
-                },
-            ),
+                        let _ = sessions.update(session_id, Some(&title), None);
+                        Ok(serde_json::json!({
+                            "ok": true,
+                            "session_id": session_id,
+                            "title": title,
+                        }))
+                    },
+                ),
             );
         }
         // --- MCP bridge (daemon-RPC; see docs/decision-bridge-scope.md) ---
@@ -3275,7 +3386,8 @@ impl Gateway {
                                 &deadline,
                                 Duration::from_secs(10),
                             ));
-                            deadline.check(client.cancel(&session_id).map_err(|e| e.to_string()))?;
+                            deadline
+                                .check(client.cancel(&session_id).map_err(|e| e.to_string()))?;
                             client.close();
                             Ok(serde_json::json!({ "ok": true, "sessionId": session_id }))
                         })
@@ -3424,10 +3536,8 @@ impl Gateway {
                                 host_part.split(':').next().unwrap_or("")
                             };
                             let host_lower = host.to_lowercase();
-                            let loopback = matches!(
-                                host_lower.as_str(),
-                                "localhost" | "127.0.0.1" | "::1"
-                            );
+                            let loopback =
+                                matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1");
                             if !loopback {
                                 return Err("base_url must target loopback".to_string());
                             }
@@ -3443,7 +3553,11 @@ impl Gateway {
                         if let Some(p) = value.get("pitch").and_then(|v| v.as_f64()) {
                             opts.pitch = Some(p as f32);
                         }
-                        if let Some(rf) = value.get("response_format").or_else(|| value.get("responseFormat")).and_then(|v| v.as_str()) {
+                        if let Some(rf) = value
+                            .get("response_format")
+                            .or_else(|| value.get("responseFormat"))
+                            .and_then(|v| v.as_str())
+                        {
                             opts.response_format = anima_speech::AudioFormat::parse(rf);
                         }
                         if let Some(extra) = value.get("extra").and_then(|v| v.as_object()) {
@@ -3459,11 +3573,15 @@ impl Gateway {
                             api_key,
                             base_url,
                             model: model.clone(),
-                            voice: if voice.is_empty() { None } else { Some(voice.clone()) },
+                            voice: if voice.is_empty() {
+                                None
+                            } else {
+                                Some(voice.clone())
+                            },
                             extra: opts.extra.clone(),
                         };
-                        let client = anima_speech::build_tts_client(cfg)
-                            .map_err(|e| e.to_string())?;
+                        let client =
+                            anima_speech::build_tts_client(cfg).map_err(|e| e.to_string())?;
                         let rt = chat_runtime();
                         let audio_bytes = rt.block_on(async {
                             use futures_util::StreamExt;
@@ -3846,7 +3964,6 @@ fn stmm_clamp_i64(value: Option<&serde_json::Value>) -> i64 {
         None => 0,
     }
 }
-
 /// Opaque settings objects that Vue keeps as `{}` rather than `null`.
 /// Kept here so `settings.rs` stays owned by the provider-selection lane.
 const SETTINGS_OBJECT_FIELDS: &[&str] = &[

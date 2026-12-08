@@ -15,11 +15,42 @@ mod tests {
 
     use crate::core::CoreService;
     use crate::gateway::Gateway;
-
+    use std::sync::Arc;
     const STMM_UPSERT_MAX_BLOCKS: usize = 100;
     const STMM_UPSERT_MAX_CONTENT_BYTES: usize = 64 * 1024;
     const STMM_UPSERT_MAX_ID_BYTES: usize = 256;
     const STMM_UPSERT_MAX_SOURCE_SESSION_IDS: usize = 32;
+    struct MockRebuildProvider {
+        deltas: Vec<String>,
+    }
+    impl MockRebuildProvider {
+        fn scripted(deltas: &[&str]) -> Self {
+            Self {
+                deltas: deltas.iter().map(|d| d.to_string()).collect(),
+            }
+        }
+    }
+    #[async_trait::async_trait]
+    impl anima_llm::ChatProvider for MockRebuildProvider {
+        fn id(&self) -> &str {
+            "mock"
+        }
+        async fn models(&self) -> Result<Vec<anima_llm::ModelInfo>, anima_llm::LlmError> {
+            Ok(vec![])
+        }
+        async fn stream(
+            &self,
+            _req: anima_llm::ChatRequest,
+        ) -> Result<anima_llm::ChatStream, anima_llm::LlmError> {
+            let mut events: Vec<Result<anima_llm::ChatChunk, anima_llm::LlmError>> = self
+                .deltas
+                .iter()
+                .map(|d| Ok(anima_llm::ChatChunk::text(d.clone())))
+                .collect();
+            events.push(Ok(anima_llm::ChatChunk::finish("stop")));
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
 
     struct Fixture {
         gateway: Gateway,
@@ -570,5 +601,54 @@ mod tests {
             "cards.delete reply must match golden exactly"
         );
         assert_eq!(deleted["deleted"], true);
+    }
+    #[test]
+    fn stmm_rebuild_reports_reply_shape_and_counts() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let handlers = verbs(&fixture);
+        let db = fixture.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db.clone());
+        let messages = anima_store::MessageRepo::new(db.clone());
+        sessions.create("s1", "one").unwrap();
+        sessions.create("s2", "two").unwrap();
+        messages
+            .insert(&anima_store::StoredMessage {
+                id: "m1".into(),
+                session_id: "s1".into(),
+                role: "user".into(),
+                content: "hi".into(),
+                created_at: 1_700_000_000_000,
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
+        messages
+            .insert(&anima_store::StoredMessage {
+                id: "m2".into(),
+                session_id: "s2".into(),
+                role: "user".into(),
+                content: "hello".into(),
+                created_at: 1_700_086_400_000,
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
+
+        let svc = fixture.core.stmm_service().unwrap();
+        svc.register_client(
+            "mock",
+            Arc::new(MockRebuildProvider::scripted(&["summary"])),
+        );
+
+        let rebuild = handlers.get("stmm.rebuild").unwrap();
+        let reply = rebuild(
+            "stmm.rebuild",
+            &serde_json::json!({ "provider_id": "mock", "model": "mock-model" }),
+        )
+        .unwrap();
+        assert!(reply.get("created").is_some());
+        assert!(reply.get("updated").is_some());
+        assert!(reply.get("skipped").is_some());
+        assert!(reply.get("pruned").is_some());
+        assert!(reply["created"].as_u64().unwrap() >= 1);
     }
 }
