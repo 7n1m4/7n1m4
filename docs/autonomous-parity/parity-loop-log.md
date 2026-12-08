@@ -177,3 +177,11 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - size-lifetime: wipe-unsafe — blockers: lifetime artifacts provisioning state local; daemon resume not implemented.
 - size-discord: wipe-unsafe — blockers: discord bot token/config still client-owned; daemon has partial verbs only.
 - size-mcp-2: wipe-unsafe — blockers: mcp server registry still loaded from client mcp.json; daemon only proxies tools.
+
+### 2026-12-08 — wave-2 daemon verbs + Flutter callers
+
+- Commit: `7c63525b6de130cc76dca503fbaa88d7ab479e81` (feat(parity): wave-2 daemon verbs + Flutter callers for stmm/dating/echo/providers).
+- Per-lane summary: J6 prior + wave-1 9 implement + 11 reports + wave-2 3. 9 new gateway verbs: stmm.rebuild_today/ensure_yesterday, dating_sim.get/set/evaluate/generate_choices (generate_choices deterministic no-LLM fallback, documented), echo.upsert/list/delete. Providers instance model end to end (store columns, wire types, core fns, Flutter instance UI, regenerated TS types). TS authority flips: journal delete mirror-only cache, compaction daemon-first rebuild (fallbacks intact). Flutter: MCP config-set editor (write-only secrets), strip catalog, customizer browser, STMM actions. mcp.call_tool alias removed; drift/docs reconciled.
+- Review verdicts: J6 APPROVE; Strip APPROVE; Customizer APPROVE-WITH-FIX (fixed); Compaction APPROVE; MCP APPROVE; Store APPROVE; F-client REJECT-then-APPROVE; R-core APPROVE; W2-flutter APPROVE-WITH-FIX (fixed); W2-gateway REJECT-then-APPROVE.
+- Gates (all green): cargo test -p anima-daemon --locked --bin anima-daemon (251 pass); cargo test -p anima-core --locked (293 pass); cargo test -p anima-store --locked (4 pass); cargo test -p anima-channel --locked (1 pass); rustfmt --edition 2024 --check on touched .rs (exit 0); node scripts/tests/handler-count-drift.test.mjs (9/9); node scripts/tests/audit-doc-citations.mjs (78/0 broken); pnpm check:wire-types (up to date); pnpm -F @proj-anima/stage-ui typecheck (exit 0); vitest memory-text-journal.test.ts + compaction.test.ts (33 pass); flutter test touched (All tests passed); flutter analyze touched lib (info only, no errors).
+- Deferred: TS thin-client migrations per rep plans; generate_choices real LLM wiring; echo Flutter UI.
