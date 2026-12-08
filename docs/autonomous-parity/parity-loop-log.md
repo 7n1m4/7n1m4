@@ -150,4 +150,12 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 ### 2026-12-08 — card CRUD repoint wave
 
 - airi-card.ts add/update/remove now call daemon cards.create/update/delete (cache-first IndexedDB, id reconcile, local retained on failure); gates: airi-card.test.ts 26 pass, typecheck exit 0. Plan: /tmp/cards-wave-plan.md; inventory: /tmp/tier2-inventory.md.
+ - Git guardian active in harness: no cross-lane checkout incidents this wave.
+
+## 2026-12-08 — UST-alignment + sessions gap-closer wave
+
+- Commit: <SHA> (UST nested-quantifier ReDoS guard converged TS↔Flutter; sessions autoTitle + universe.set client methods, screen actions, tests).
+- 8-lane audit verdicts: cards PARITY/no-wipe; stmm PARITY/no-wipe; discord PARITY-renderer/no-wipe; sessions GAP→closed-Flutter-side; journal GAP; providers PARITY/no-wipe; speech GAP→closed; misc 5 PARITY/6 GAP.
+- Overall wipe verdict: NOTHING wipe-safe.
+- Per-lane gates: stage-ui speech.test.ts 20 pass; flutter speech_tts_runtime 7 pass + daemon_client 61 pass + sessions_ui pass; stage-ui typecheck exit 0; flutter analyze 3 pre-existing infos (curly_braces, deprecated_member_use), no new errors/warnings.
 - Git guardian active in harness: no cross-lane checkout incidents this wave.
