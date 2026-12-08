@@ -1678,6 +1678,21 @@ void main() {
     });
     expect(await retagging, 'uni-7');
   });
+  test('sessions auto-title decodes the applied title', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    final titling = client.autoTitle('s1');
+    final titleRequest = lastRequest(fake);
+    expect(titleRequest['action'], 'sessions.auto_title');
+    expect(titleRequest['payload'], <String, dynamic>{'session_id': 's1'});
+    reply(fake, titleRequest, <String, dynamic>{
+      'ok': true,
+      'session_id': 's1',
+      'title': 'hello world',
+    });
+    expect(await titling, 'hello world');
+  });
 
   test('mcp test and tool-call verbs send transports and decode replies', () async {
     final (client, fake) = await connectedClient();

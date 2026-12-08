@@ -400,7 +400,12 @@ export function applyUSTTransformations(text: string, ust?: VoiceProfile['ust'],
   const MAX_CUSTOM_PATTERN_LENGTH = 128
   // Guard against catastrophic backtracking (ReDoS) in user-supplied regex patterns.
   const MAX_CUSTOM_INPUT_LENGTH = 4096
-  const UNSAFE_REGEX_PATTERN = /\([^)]*[+*][^)]*\)\s*[+*?{]/
+  // Shared heuristic with apps/flutter/lib/speech/ust_transform.dart ::_hasNestedQuantifier:
+  // quantified group OR quantified char class containing a quantifier. Shape:
+  //   ( group with inner *+? ) followed by outer *+?{  (optional whitespace)
+  //   [ class with inner *+? ] followed by outer *+?{  (optional whitespace)
+  // Conservative: false positives only skip a user rule.
+  const UNSAFE_REGEX_PATTERN = /\([^)]*[+*?][^)]*\)\s*[+*?{]|\[[^\]]*[+*?][^\]]*\]\s*[+*?{]/
   if (ust.customReplacements && Array.isArray(ust.customReplacements)) {
     for (const rule of ust.customReplacements.slice(0, MAX_CUSTOM_RULES)) {
       if (!rule?.pattern)

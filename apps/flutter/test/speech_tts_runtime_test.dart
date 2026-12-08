@@ -387,6 +387,64 @@ void main() {
       }
     }, skip: enabled ? false : 'set PIPER_MODEL (and optionally PIPER_PATH)');
   });
+
+  group('UST regex guard', () {
+    test('skips parenthesized nested quantifier', () {
+      const options = UstOptions(
+        enabled: true,
+        customReplacements: <UstReplacementRule>[
+          UstReplacementRule(
+            type: UstReplacementRuleType.regex,
+            pattern: '(a+)+',
+            replacement: 'X',
+          ),
+        ],
+      );
+      expect(applyUstTransform('aaaa', options), 'aaaa');
+    });
+
+    test('skips bracket-class nested quantifier', () {
+      const options = UstOptions(
+        enabled: true,
+        customReplacements: <UstReplacementRule>[
+          UstReplacementRule(
+            type: UstReplacementRuleType.regex,
+            pattern: '[a+]+',
+            replacement: 'X',
+          ),
+        ],
+      );
+      expect(applyUstTransform('aaaa', options), 'aaaa');
+    });
+
+    test('does not skip simple quantifier', () {
+      const options = UstOptions(
+        enabled: true,
+        customReplacements: <UstReplacementRule>[
+          UstReplacementRule(
+            type: UstReplacementRuleType.regex,
+            pattern: 'a+',
+            replacement: 'X',
+          ),
+        ],
+      );
+      expect(applyUstTransform('aaaa', options), 'X');
+    });
+
+    test('does not skip bounded quantifier', () {
+      const options = UstOptions(
+        enabled: true,
+        customReplacements: <UstReplacementRule>[
+          UstReplacementRule(
+            type: UstReplacementRuleType.regex,
+            pattern: 'a{1,3}',
+            replacement: 'X',
+          ),
+        ],
+      );
+      expect(applyUstTransform('aaa', options), 'X');
+    });
+  });
 }
 
 /// Deterministic adapter for the *public* sherpa boundary. Its samples are a

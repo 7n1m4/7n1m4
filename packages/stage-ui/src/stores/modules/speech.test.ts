@@ -220,4 +220,26 @@ describe('speech store helpers', () => {
         .toBe('看 [[Home Assistant 配置|配置说明]] 这页。')
     })
   })
+
+  describe('custom replacement regex guard', () => {
+    it('skips parenthesized nested quantifier', () => {
+      const ust: any = { enabled: true, customReplacements: [{ type: 'regex', pattern: '(a+)+', replacement: 'X' }] }
+      expect(applyUSTTransformations('aaaa', ust)).toBe('aaaa')
+    })
+
+    it('skips bracket-class nested quantifier', () => {
+      const ust: any = { enabled: true, customReplacements: [{ type: 'regex', pattern: '[a+]+', replacement: 'X' }] }
+      expect(applyUSTTransformations('aaaa', ust)).toBe('aaaa')
+    })
+
+    it('does not skip simple quantifier', () => {
+      const ust: any = { enabled: true, customReplacements: [{ type: 'regex', pattern: 'a+', replacement: 'X' }] }
+      expect(applyUSTTransformations('aaaa', ust)).toBe('X')
+    })
+
+    it('does not skip bounded quantifier', () => {
+      const ust: any = { enabled: true, customReplacements: [{ type: 'regex', pattern: 'a{1,3}', replacement: 'X' }] }
+      expect(applyUSTTransformations('aaa', ust)).toBe('X')
+    })
+  })
 })

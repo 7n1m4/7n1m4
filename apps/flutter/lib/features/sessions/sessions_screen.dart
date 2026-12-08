@@ -260,6 +260,68 @@ class _SessionsScreenState extends State<SessionsScreen> {
     }
   }
 
+  Future<void> _autoTitle(String id) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final title = await widget.client.autoTitle(id);
+      if (!mounted) return;
+      setState(() => _status = 'Auto-titled session $id: $title');
+      await _load();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setUniverse(String id) async {
+    final controller = TextEditingController();
+    final universeId = await showDialog<String>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Set universe'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(labelText: 'Universe id'),
+          autofocus: true,
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Set'),
+          ),
+        ],
+      ),
+    );
+    if (universeId == null) {
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final applied = await widget.client.sessionsUniverseSet(id, universeId.trim());
+      if (!mounted) return;
+      setState(() => _status = 'Set universe for $id: $applied');
+      await _load();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _import() async {
     final jsonl = _importController.text;
     if (jsonl.trim().isEmpty) return;
@@ -427,6 +489,18 @@ class _SessionsScreenState extends State<SessionsScreen> {
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
+                            IconButton(
+                              icon: const Icon(Icons.auto_fix_high),
+                              tooltip: 'Auto-title session',
+                              onPressed: () =>
+                                  _autoTitle((s['id'] as String?) ?? ''),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.public),
+                              tooltip: 'Set universe',
+                              onPressed: () =>
+                                  _setUniverse((s['id'] as String?) ?? ''),
+                            ),
                             IconButton(
                               icon: const Icon(Icons.call_split),
                               tooltip: 'Fork session',

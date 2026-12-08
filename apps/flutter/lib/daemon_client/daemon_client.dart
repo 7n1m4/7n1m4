@@ -1874,6 +1874,21 @@ class DaemonClient {
     );
     return _requiredString(reply, 'universe_id');
   }
+  /// Heuristic auto-title for a session (`sessions.auto_title`).
+  ///
+  /// Derives a title from the first user/assistant message and persists it.
+  /// Returns the applied title.
+  Future<String> sessionsAutoTitle(String sessionId) async {
+    final reply = await _callOk(
+      'sessions.auto_title',
+      payload: <String, dynamic>{'session_id': sessionId},
+    );
+    return _requiredString(reply, 'title');
+  }
+
+  /// Alias mirroring the short call site name used by some screens.
+  Future<String> autoTitle(String sessionId) => sessionsAutoTitle(sessionId);
+
 
   // --- MCP bridge -----------------------------------------------------------
   // `mcp.config.get` / `mcp.status` are secret-free daemon projections;

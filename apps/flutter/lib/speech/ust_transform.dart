@@ -474,11 +474,14 @@ String _expandReplacement({
 }
 
 bool _hasNestedQuantifier(String pattern) {
-  // Heuristic: a quantified group/char class that itself contains a
-  // quantifier is a likely ReDoS shape. Conservative; false positives
-  // only skip a user rule, never alter safe ones' correctness.
+  // Shared heuristic with packages/stage-ui/src/stores/modules/speech.ts
+  // (UNSAFE_REGEX_PATTERN): quantified group OR quantified char class
+  // containing a quantifier. Shape:
+  //   ( group with inner *+? ) followed by outer *+?{  (optional whitespace)
+  //   [ class with inner *+? ] followed by outer *+?{  (optional whitespace)
+  // Conservative: false positives only skip a user rule.
   return RegExp(
-    r'(\([^)]*[\*\+\?][^)]*\)|\[[^\]]*[\*\+\?][^\]]*\])[\*\+\?{]',
+    r'(\([^)]*[*+?][^)]*\)|\[[^\]]*[*+?][^\]]*\])\s*[*+?{]',
   ).hasMatch(pattern);
 }
 

@@ -34,6 +34,7 @@ class _SessionsUiClient extends FakeChatClient {
         return await deferred.future;
       }
     }
+    actions.add(action);
     if (action == 'sessions.list') {
       listPayloads.add(payload);
       listCalls++;
@@ -63,10 +64,31 @@ class _SessionsUiClient extends FakeChatClient {
         },
       );
     }
+    if (action == 'sessions.auto_title') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'ok': true,
+          'session_id': payload?['session_id'],
+          'title': 'Auto title',
+        },
+      );
+    }
+    if (action == 'sessions.universe.set') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'ok': true,
+          'session_id': payload?['session_id'],
+          'universe_id': payload?['universe_id'],
+        },
+      );
+    }
     return RpcReply(action: action, ok: true, data: <String, dynamic>{});
   }
 }
-
 Future<_SessionsUiClient> _pump(tester) async {
   final client = _SessionsUiClient();
   addTearDown(client.dispose);
@@ -256,5 +278,28 @@ void main() {
     expect(find.text('untimed'), findsOneWidget);
     expect(find.text('nonfinite'), findsOneWidget);
     expect(find.text('dated'), findsNothing);
+  });
+
+  testWidgets('auto-title action calls sessions.auto_title and refreshes', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    await tester.tap(find.byTooltip('Auto-title session').first);
+    await tester.pumpAndSettle();
+    expect(client.actions, contains('sessions.auto_title'));
+    expect(find.textContaining('Auto-titled session'), findsOneWidget);
+  });
+
+  testWidgets('set universe action submits the entered universe id', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    await tester.tap(find.byTooltip('Set universe').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'uni-7');
+    await tester.tap(find.widgetWithText(FilledButton, 'Set'));
+    await tester.pumpAndSettle();
+    expect(client.actions, contains('sessions.universe.set'));
+    expect(find.textContaining('Set universe for'), findsOneWidget);
   });
 }
