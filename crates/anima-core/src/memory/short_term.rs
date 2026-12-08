@@ -29,7 +29,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anima_llm::{ChatMessage, ChatProvider, ChatRequest, ProviderConfig, ProviderRegistry, Role};
-use anima_store::{Database, MessageRepo, StoredSession, StoredSummary, SummaryRepo};
+use anima_store::{
+    Database, MessageRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
+};
 use anyhow::{bail, Context, Result};
 
 use crate::chat::collect_completion;
@@ -141,6 +143,121 @@ fn build_summarizer_messages(day: &str, transcript: &str, target_tokens: u64) ->
     ]
 }
 
+/// Local-calendar day key (`YYYY-MM-DD`), matching the TypeScript
+/// `formatLocalDayKey` semantics (local time, not UTC).
+pub type DayKey = String;
+
+/// One session's contribution to a single local-calendar day bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBucket {
+    /// The session whose messages fall on this day.
+    pub session: StoredSession,
+    /// The messages of that session falling on this day (user/assistant only,
+    /// non-empty), in source order.
+    pub messages: Vec<StoredMessage>,
+}
+
+/// Format a millisecond timestamp as a local-calendar `YYYY-MM-DD` day key,
+/// matching the TypeScript `formatLocalDayKey`.
+pub fn format_local_day_key(timestamp_ms: i64) -> DayKey {
+    // SAFETY: `localtime_r` is reentrant and writes into our stack buffer;
+    // `tzset` refreshes the process timezone cache so a runtime change of
+    // `TZ` (as done by tests) is honoured.
+    unsafe {
+        tzset();
+    }
+    let secs = timestamp_ms.div_euclid(1000);
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: i64,
+        tm_zone: *const i8,
+    }
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let res = unsafe { localtime_r(&secs, &mut tm) };
+    if res.is_null() {
+        if let Ok(odt) = time::OffsetDateTime::from_unix_timestamp(secs) {
+            return format!(
+                "{:04}-{:02}-{:02}",
+                odt.year(),
+                u8::from(odt.month()),
+                odt.day()
+            );
+        }
+        return "1970-01-01".to_string();
+    }
+    format!(
+        "{:04}-{:02}-{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday
+    )
+}
+
+/// Alias matching the TypeScript helper name casing in snake_case.
+pub fn local_day_key(timestamp_ms: i64) -> DayKey {
+    format_local_day_key(timestamp_ms)
+}
+
+/// Bucket sessions' messages by local-calendar day.
+pub fn bucket_sessions_by_day(
+    sessions: &[StoredSession],
+    messages: &dyn Fn(&str) -> Vec<StoredMessage>,
+) -> Vec<(DayKey, Vec<SessionBucket>)> {
+    let mut day_map: HashMap<DayKey, Vec<SessionBucket>> = HashMap::new();
+    for session in sessions {
+        let history = messages(&session.id);
+        for message in history {
+            if message.role != "user" && message.role != "assistant" {
+                continue;
+            }
+            if message.content.trim().is_empty() {
+                continue;
+            }
+            let day = format_local_day_key(message.created_at);
+            let buckets = day_map.entry(day).or_default();
+            if let Some(bucket) = buckets.iter_mut().find(|b| b.session.id == session.id) {
+                bucket.messages.push(message.clone());
+            } else {
+                buckets.push(SessionBucket {
+                    session: session.clone(),
+                    messages: vec![message.clone()],
+                });
+            }
+        }
+    }
+    let mut result: Vec<(DayKey, Vec<SessionBucket>)> = day_map.into_iter().collect();
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    result
+}
+
+extern "C" {
+    fn tzset();
+}
+
 /// Short-term memory service: daily summary generation, persistence, and
 /// prompt-context assembly.
 ///
@@ -157,7 +274,6 @@ pub struct ShortTermMemoryService {
     registry: ProviderRegistry,
     config: ShortTermMemoryConfig,
 }
-
 impl ShortTermMemoryService {
     /// Create a service with its own (empty) provider table; providers are
     /// then resolved through the static `anima_llm` registry.
@@ -642,5 +758,81 @@ mod tests {
         let deleted = svc.prune().unwrap();
         assert_eq!(deleted, 3);
         assert_eq!(repo.count().unwrap(), 2);
+    }
+
+    static TZ_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn format_local_day_key_parity_and_timezone_edge() {
+        let _g = TZ_LOCK.lock().unwrap();
+        // Alias parity.
+        assert_eq!(
+            local_day_key(1700010000000),
+            format_local_day_key(1700010000000)
+        );
+
+        // In UTC this timestamp is 2023-11-15.
+        std::env::set_var("TZ", "UTC");
+        assert_eq!(format_local_day_key(1700010000000), "2023-11-15");
+
+        // In America/New_York the same instant is still 2023-11-14 (timezone edge).
+        std::env::set_var("TZ", "America/New_York");
+        assert_eq!(format_local_day_key(1700010000000), "2023-11-14");
+
+        std::env::remove_var("TZ");
+    }
+
+    #[test]
+    fn bucket_sessions_by_day_groups_and_empty() {
+        let _g = TZ_LOCK.lock().unwrap();
+        std::env::set_var("TZ", "UTC");
+
+        let (_dir, db) = test_db();
+        let sessions = SessionRepo::new(db.clone());
+        let s1 = sessions.create("s1", "t1").expect("s1");
+        let s2 = sessions.create("s2", "t2").expect("s2");
+        let msgs = MessageRepo::new(db.clone());
+        msgs.insert(&anima_store::StoredMessage {
+            id: "s1-m0".into(),
+            session_id: "s1".into(),
+            role: "user".into(),
+            content: "hi".into(),
+            created_at: 1700000000000,
+            metadata: serde_json::json!({}),
+        })
+        .expect("insert");
+        msgs.insert(&anima_store::StoredMessage {
+            id: "s1-m1".into(),
+            session_id: "s2".into(),
+            role: "assistant".into(),
+            content: "yo".into(),
+            created_at: 1700010000000,
+            metadata: serde_json::json!({}),
+        })
+        .expect("insert");
+        msgs.insert(&anima_store::StoredMessage {
+            id: "s2-m0".into(),
+            session_id: "s2".into(),
+            role: "user".into(),
+            content: "hey".into(),
+            created_at: 1700000000000,
+            metadata: serde_json::json!({}),
+        })
+        .expect("insert");
+
+        let buckets = bucket_sessions_by_day(&[s1, s2], &|id| {
+            MessageRepo::new(db.clone()).list(id).unwrap_or_default()
+        });
+        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets[0].0, "2023-11-14");
+        assert_eq!(buckets[0].1.len(), 2);
+        assert_eq!(buckets[1].0, "2023-11-15");
+        assert_eq!(buckets[1].1.len(), 1);
+        assert_eq!(buckets[1].1[0].messages.len(), 1);
+
+        // Empty input yields empty.
+        assert!(bucket_sessions_by_day(&[], &|_| Vec::new()).is_empty());
+
+        std::env::remove_var("TZ");
     }
 }

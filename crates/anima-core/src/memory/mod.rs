@@ -34,4 +34,7 @@ pub mod retrieval;
 pub mod short_term;
 
 pub use journal::{JournalKind, TextJournalService};
+pub use short_term::{
+    bucket_sessions_by_day, format_local_day_key, local_day_key, DayKey, SessionBucket,
+};
 pub use short_term::{ShortTermMemoryConfig, ShortTermMemoryService};
