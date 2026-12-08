@@ -53,8 +53,11 @@ interface StmmListReply {
 
 /** `data` payload of a `stmm.rebuild` reply. */
 interface StmmRebuildReply {
-  ok?: unknown
+  created?: unknown
+  updated?: unknown
+  skipped?: unknown
   pruned?: unknown
+  ok?: unknown
 }
 
 /** `data` payload of a `journal.append` reply. */
@@ -147,11 +150,26 @@ export async function listDaemonSummaries(limit?: number): Promise<DaemonSummary
 }
 
 /** Prune stale summary blocks; the daemon owns the rebuild policy. */
-export async function rebuildDaemonShortTermMemory(): Promise<{ ok: boolean, pruned: number }> {
-  const reply = asRecord(await daemonRequest<StmmRebuildReply>('stmm.rebuild'))
+export async function rebuildDaemonShortTermMemory(
+  options?: string | { providerId?: string, provider_id?: string, model?: string },
+  modelArg?: string,
+): Promise<{ ok: boolean, created: number, updated: number, skipped: number, pruned: number }> {
+  const opts = typeof options === 'string' ? { providerId: options } : (options ?? {})
+  const providerId = (opts.providerId ?? opts.provider_id ?? '').trim()
+  const model = (modelArg ?? opts.model ?? '').trim()
+  const payload: Record<string, unknown> = {}
+  if (providerId)
+    payload.provider_id = providerId
+  if (model)
+    payload.model = model
+  const reply = asRecord(await daemonRequest<StmmRebuildReply>('stmm.rebuild', payload))
+  const asCount = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
   return {
-    ok: reply.ok === true,
-    pruned: typeof reply.pruned === 'number' && Number.isFinite(reply.pruned) ? reply.pruned : 0,
+    ok: reply.ok === true || (reply.created !== undefined || reply.updated !== undefined || reply.skipped !== undefined || reply.pruned !== undefined),
+    created: asCount(reply.created),
+    updated: asCount(reply.updated),
+    skipped: asCount(reply.skipped),
+    pruned: asCount(reply.pruned),
   }
 }
 

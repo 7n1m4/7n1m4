@@ -11,7 +11,7 @@ import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 
-import { hasDaemonMemory, listDaemonSummaries, toShortTermMemoryBlock, upsertDaemonSummaries, type DaemonSummary } from '../composables/daemon-memory'
+import { hasDaemonMemory, listDaemonSummaries, rebuildDaemonShortTermMemory, toShortTermMemoryBlock, upsertDaemonSummaries, type DaemonSummary } from '../composables/daemon-memory'
 import { daemonRequest } from '../composables/daemon-rpc'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { shortTermMemoryRepo } from '../database/repos/short-term-memory.repo'
@@ -29,6 +29,7 @@ interface RebuildResult {
   created: number
   updated: number
   skipped: number
+  pruned: number
 }
 
 interface DayBucket {
@@ -471,6 +472,24 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
     const modelId = card.extensions?.airi?.modules?.consciousness?.model || activeModel.value
     if (!providerId || !modelId)
       throw new Error('No chat provider/model is available for short-term rebuild.')
+    if (hasDaemonMemory()) {
+      rebuilding.value = true
+      error.value = null
+      rebuildProgress.value = 'Rebuilding short-term memory...'
+      try {
+        const result = await rebuildDaemonShortTermMemory({ providerId: providerId, model: modelId })
+        await load(true)
+        return { created: result.created, updated: result.updated, skipped: result.skipped, pruned: result.pruned } satisfies RebuildResult
+      }
+      catch (rebuildError) {
+        error.value = rebuildError instanceof Error ? rebuildError.message : String(rebuildError)
+        throw rebuildError
+      }
+      finally {
+        rebuilding.value = false
+        rebuildProgress.value = ''
+      }
+    }
 
     const provider = await providersStore.getProviderInstance<ChatProvider>(providerId)
     if (!provider)
@@ -490,7 +509,7 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       const days = await collectCharacterDayBuckets(characterId, currentUniverseId)
 
       if (days.length === 0)
-        return { created: 0, updated: 0, skipped: 0 } satisfies RebuildResult
+        return { created: 0, updated: 0, skipped: 0, pruned: 0 } satisfies RebuildResult
 
       const nextBlocks = [...blocks.value]
       let created = 0
@@ -523,7 +542,7 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
         // progress if a later day or IndexedDB write fails.
         await persist(nextBlocks)
       }
-      return { created, updated, skipped } satisfies RebuildResult
+      return { created, updated, skipped, pruned: 0 } satisfies RebuildResult
     }
     catch (rebuildError) {
       error.value = rebuildError instanceof Error ? rebuildError.message : String(rebuildError)
@@ -546,6 +565,26 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
     const modelId = card.extensions?.airi?.modules?.consciousness?.model || activeModel.value
     if (!providerId || !modelId)
       throw new Error('No chat provider/model is available for rebuild today.')
+    // (provider/model already validated above)
+
+    if (hasDaemonMemory()) {
+      rebuilding.value = true
+      error.value = null
+      rebuildProgress.value = 'Rebuilding short-term memory...'
+      try {
+        await rebuildDaemonShortTermMemory({ providerId: providerId, model: modelId })
+        await load(true)
+        return true
+      }
+      catch (rebuildError) {
+        error.value = rebuildError instanceof Error ? rebuildError.message : String(rebuildError)
+        throw rebuildError
+      }
+      finally {
+        rebuilding.value = false
+        rebuildProgress.value = ''
+      }
+    }
 
     const provider = await providersStore.getProviderInstance<ChatProvider>(providerId)
     if (!provider)

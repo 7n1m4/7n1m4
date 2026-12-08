@@ -70,7 +70,7 @@ vi.mock('../composables/daemon-rpc', () => ({
     }
     if (action === 'stmm.rebuild') {
       h.rebuildCalls += 1
-      return { ok: true, pruned: 0 }
+      return { created: 1, updated: 0, skipped: 0, pruned: 0 }
     }
     throw new Error(`unexpected daemon action: ${action}`)
   }),
