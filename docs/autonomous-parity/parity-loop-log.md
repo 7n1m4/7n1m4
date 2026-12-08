@@ -159,3 +159,21 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Overall wipe verdict: NOTHING wipe-safe.
 - Per-lane gates: stage-ui speech.test.ts 20 pass; flutter speech_tts_runtime 7 pass + daemon_client 61 pass + sessions_ui pass; stage-ui typecheck exit 0; flutter analyze 3 pre-existing infos (curly_braces, deprecated_member_use), no new errors/warnings.
 - Git guardian active in harness: no cross-lane checkout incidents this wave.
+
+## 2026-12-08 — journal scoping wave
+
+- Commit: `bddcf4cda5` (feat(journal): scope entries by character/universe end to end). Store columns + migration, core `*_scoped` variants, gateway verb scoping, TS passthrough, Flutter UI + client, docs contract.
+- Gates (all green): cargo test -p anima-store (40 + 4 scoping); cargo test -p anima-core --lib memory::journal (4); cargo test -p anima-daemon --locked --bin anima-daemon journal (4); vitest memory-text-journal.test.ts (23); flutter test journal_scope_test.dart (3); stage-ui typecheck exit 0; flutter analyze (0 issues after brace fix); rustfmt --check on 4 owned .rs (exit 0).
+- Frozen contract: `journal.append`/`journal.search` accept optional `character_id`/`universe_id`; null scopes are legacy/unfiltered; scoped search filters by both when non-null. TS local-cache removal waits for a same-commit green triple (store+core+daemon) — do not remove local cache until all three green in one commit.
+- Wipe-safety: NOT wipe-safe; TS local cache retained (removal gated on green triple above).
+
+### 2026-12-08 — sizing audit (8 verdicts, all wipe-unsafe)
+
+- size-stmm: wipe-unsafe — blockers: daemon STMM rebuild path still local-fallback dependent; wipe would drop uncommitted daily summaries.
+- size-strip: wipe-unsafe — blockers: Control Strip state persisted in client; daemon has no equivalent surface.
+- size-echo: wipe-unsafe — blockers: Echo Chips anchors stored client-side; no daemon round-trip.
+- size-providers: wipe-unsafe — blockers: provider accounts live in providersRepo/local; daemon has no provider CRUD parity.
+- size-dating: wipe-unsafe — blockers: dating-sim mood/intimacy state is client-local; no daemon authority.
+- size-lifetime: wipe-unsafe — blockers: lifetime artifacts provisioning state local; daemon resume not implemented.
+- size-discord: wipe-unsafe — blockers: discord bot token/config still client-owned; daemon has partial verbs only.
+- size-mcp-2: wipe-unsafe — blockers: mcp server registry still loaded from client mcp.json; daemon only proxies tools.
