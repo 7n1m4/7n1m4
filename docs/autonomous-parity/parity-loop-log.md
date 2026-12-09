@@ -198,3 +198,10 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Review verdicts: G APPROVE; H APPROVE; A APPROVE-WITH-FIX → fixed.
 - Gates (all green): pnpm -F @proj-anima/stage-ui typecheck (exit 0); vitest memory-text-journal.test.ts (27 pass); vitest memory-short-term.daemon.test.ts (8 pass); node scripts/tests/audit-doc-citations.mjs (78 citations, 0 broken).
 - Deferred follow-ups: retag lanes (summaries+embeddings columns, echo universe); generate_choices LLM wiring on first consumer; Waves 2-4 (MCP/Discord/echo/sessions/dating/providers).
+
+### 2026-12-09 — MAGA deletion batch 1
+
+- Commit: `965e4ce30141657854a1d8b8d6309f9979892104` (feat(parity): MAGA first wholesale TS deletions).
+- Files (5): D packages/stage-ui/src/stores/chat/state.ts; D packages/stage-ui/src/stores/providers/registry/metadata.test.ts; D packages/stage-ui/src/stores/providers/registry/metadata.ts; M packages/stage-ui/src/stores/settings/daemon-bridged.test.ts; D packages/stage-ui/src/stores/settings/mmd.ts.
+- Gates (all green): pnpm -F @proj-anima/stage-ui typecheck (exit 0); npx vitest run packages/stage-ui/src/stores/settings/daemon-bridged.test.ts (13/13 pass).
+- Pointer: /tmp/deletion-map.md (DELETE-READY stores).
