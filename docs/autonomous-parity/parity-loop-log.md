@@ -185,3 +185,16 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Review verdicts: J6 APPROVE; Strip APPROVE; Customizer APPROVE-WITH-FIX (fixed); Compaction APPROVE; MCP APPROVE; Store APPROVE; F-client REJECT-then-APPROVE; R-core APPROVE; W2-flutter APPROVE-WITH-FIX (fixed); W2-gateway REJECT-then-APPROVE.
 - Gates (all green): cargo test -p anima-daemon --locked --bin anima-daemon (251 pass); cargo test -p anima-core --locked (293 pass); cargo test -p anima-store --locked (4 pass); cargo test -p anima-channel --locked (1 pass); rustfmt --edition 2024 --check on touched .rs (exit 0); node scripts/tests/handler-count-drift.test.mjs (9/9); node scripts/tests/audit-doc-citations.mjs (78/0 broken); pnpm check:wire-types (up to date); pnpm -F @proj-anima/stage-ui typecheck (exit 0); vitest memory-text-journal.test.ts + compaction.test.ts (33 pass); flutter test touched (All tests passed); flutter analyze touched lib (info only, no errors).
 - Deferred: TS thin-client migrations per rep plans; generate_choices real LLM wiring; echo Flutter UI.
+
+### 2026-12-09 — MAGA wave 0+1: journal daemon-first cache removal, STMM callsites, docs recon
+
+- Commit: `e0e5153f` (feat(parity): MAGA wave 0+1 — journal daemon-first cache removal, STMM callsites, docs recon).
+- Per-lane summary:
+  - Lane H (memory-text-journal): daemon-present local-cache writes dropped — create/delete via daemon, mirror from reads, no-resurrection filter; offline persist unchanged. memory-text-journal.test.ts 27 pass.
+  - Lane G (memory-short-term): calls stmm.rebuild_today/ensure_yesterday daemon-first; rebuildFromHistory untouched. memory-short-term.daemon.test.ts 8 pass.
+  - Lanes A + Afix: parity checklist/catalog reconciled (mcp.tools_call name, config.set caller, discord lifecycle, STMM/journal landed states). audit-doc-citations 78/0 broken.
+  - Design Lane J: retag scoping (summaries+embeddings columns lane, echo universe lane).
+  - Design Lane K: keep-deterministic generate_choices.
+- Review verdicts: G APPROVE; H APPROVE; A APPROVE-WITH-FIX → fixed.
+- Gates (all green): pnpm -F @proj-anima/stage-ui typecheck (exit 0); vitest memory-text-journal.test.ts (27 pass); vitest memory-short-term.daemon.test.ts (8 pass); node scripts/tests/audit-doc-citations.mjs (78 citations, 0 broken).
+- Deferred follow-ups: retag lanes (summaries+embeddings columns, echo universe); generate_choices LLM wiring on first consumer; Waves 2-4 (MCP/Discord/echo/sessions/dating/providers).
