@@ -214,46 +214,34 @@ class DisplayModel {
 Future<DisplayModel> resolveDisplayModel(DaemonClient client, DisplayModel model) async {
   final id = model.displayModelId;
   if (id == null || id.trim().isEmpty) return model;
-  final reply = await client.call('display-model.resolve', payload: {'id': id});
-  if (!reply.ok) {
+  // F-03 / R-019: the daemon owns the curated settings catalog and this is
+  // its only read seam. The client keeps local blobs (IndexedDB/presets/
+  // remote cache) client-side and never merges them here, so there is no
+  // client-side precedence to apply: an id resolves from the daemon catalog
+  // or fails loudly. Binaries stay client-side.
+  final DisplayModelDescriptor descriptor;
+  try {
+    descriptor = await client.displayModelResolve(id);
+  } on DaemonClientException catch (e) {
     throw ModelStageError(
-      reply.error?.code ?? 'display-model-unresolved',
-      reply.error?.message ?? 'display model could not be resolved',
+      e.code ?? 'display-model-unresolved',
+      e.message,
     );
   }
-  final data = reply.data;
-  if (data is! Map) {
-    throw const ModelStageError(
-      'display-model-unresolved',
-      'missing data',
-    );
-  }
-  final resolvedId = data['id'];
-  final name = data['name'];
-  final format = data['format'];
-  final source = data['source'];
-  if (resolvedId is! String || name is! String || format is! String || source is! String) {
-    throw const ModelStageError(
-      'display-model-unresolved',
-      'incomplete data',
-    );
-  }
-  final kind = ModelKind.fromWireName(format);
+  final kind = ModelKind.fromWireName(descriptor.format);
   if (kind == ModelKind.none) {
-    throw ModelStageError(
+    throw const ModelStageError(
       'display-model-unresolved',
       'unknown model kind',
     );
   }
-  final file = data['file'];
-  final url = data['url'];
-  final value = file is String && file.isNotEmpty
-      ? file
-      : url is String && url.isNotEmpty
-          ? url
+  final value = descriptor.file.isNotEmpty
+      ? descriptor.file
+      : descriptor.url.isNotEmpty
+          ? descriptor.url
           : null;
   if (value == null) {
-    throw ModelStageError(
+    throw const ModelStageError(
       'display-model-unresolved',
       'missing asset value',
     );
@@ -262,10 +250,10 @@ Future<DisplayModel> resolveDisplayModel(DaemonClient client, DisplayModel model
     kind: kind,
     asset: ModelAssetRef(
       kind: kind,
-      source: source,
+      source: descriptor.source,
       value: value,
     ),
-    displayModelId: resolvedId,
+    displayModelId: descriptor.id,
   );
 }
 

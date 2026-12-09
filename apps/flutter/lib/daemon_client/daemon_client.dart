@@ -174,6 +174,26 @@ class McpToolCallResult {
   final Object? structuredContent;
   final bool isError;
 }
+/// Descriptor returned by `display-model.resolve`: the daemon-owned curated
+/// catalog entry for one display-model id (R-019). Local blobs stay
+/// client-side; only this curated metadata crosses the wire. No credentials.
+class DisplayModelDescriptor {
+  const DisplayModelDescriptor({
+    required this.id,
+    required this.name,
+    required this.format,
+    required this.source,
+    required this.file,
+    required this.url,
+  });
+  final String id;
+  final String name;
+  final String format;
+  final String source;
+  final String file;
+  final String url;
+}
+
 
 /// Token-free projection of the daemon-local Discord lifecycle
 /// (`discord.status`).
@@ -1015,6 +1035,25 @@ class DaemonClient {
       );
     }
     return data['deleted'] as bool;
+  }
+
+  /// Resolve a display-model descriptor by id (`display-model.resolve`).
+  /// The daemon owns the curated settings catalog (R-019); this wrapper only
+  /// returns its descriptor. A failed reply is promoted to an exception by
+  /// _callOk, so an unknown id never yields a fabricated descriptor.
+  Future<DisplayModelDescriptor> displayModelResolve(String id) async {
+    final reply = await _callOk(
+      'display-model.resolve',
+      payload: <String, dynamic>{'id': id},
+    );
+    return DisplayModelDescriptor(
+      id: _requiredString(reply, 'id'),
+      name: _requiredString(reply, 'name'),
+      format: _requiredString(reply, 'format'),
+      source: _requiredString(reply, 'source'),
+      file: _requiredString(reply, 'file'),
+      url: _requiredString(reply, 'url'),
+    );
   }
 
   /// Read dating-sim state (`dating_sim.get`).
@@ -2170,9 +2209,8 @@ class DaemonClient {
 
   /// Registered ACP agents (`acp.list_agents`).
   ///
-  /// The daemon has no persistent agent registry yet and answers this verb
-  /// with `rpc_not_implemented`; the DaemonClientException carries that
-  /// message so a status surface can show it verbatim.
+  /// The daemon reads its persistent agent registry (acp.json) and answers
+  /// {agents: [...]}; a missing registry reads as an empty list.
   Future<List<Map<String, dynamic>>> acpListAgents() async {
     final reply = await _callOk('acp.list_agents');
     return _objects(reply, 'agents');

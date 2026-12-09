@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -154,30 +152,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       for (final item in providers) {
         rows.add(_ProviderRow.fromJson(item));
       }
-      final activeReply = await widget.client.call(
-        'settings.get',
-        payload: <String, dynamic>{'section': _activeSection},
-      );
-      if (!activeReply.ok) {
-        throw DaemonClientException(
-          kind: DaemonFailureKind.rpc,
-          message: activeReply.error?.message ?? 'settings.get failed.',
-          code: activeReply.error?.code,
-        );
-      }
-      final replyData = activeReply.data;
-      final rawActive = replyData is Map ? replyData['settings'] : null;
-      Map<String, dynamic> active = const <String, dynamic>{};
-      if (rawActive is String) {
-        try {
-          final decoded = jsonDecode(rawActive);
-          if (decoded is Map<String, dynamic>) active = decoded;
-        } on FormatException {
-          active = const <String, dynamic>{};
-        }
-      } else if (rawActive is Map<String, dynamic>) {
-        active = rawActive;
-      }
+      // F-14 host leg: read the daemon-owned chat-provider selection through
+      // the typed wrapper only. No raw `client.call`, no local decoding.
+      final active = await widget.client.settingsGet(_activeSection);
       if (mounted) {
         setState(() {
           _providers = rows;
