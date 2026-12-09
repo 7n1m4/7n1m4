@@ -255,7 +255,10 @@ export const useTextJournalStore = defineStore('text-journal', () => {
         .map(entry => normalizeEntry({ ...entry, ...derivedEntryMetadata.value.get(entry.id) }))
       if (hasDaemonMemory()) {
         try {
-          entries.value = mergeDaemonEntries(await searchDaemonJournal('', DAEMON_JOURNAL_LIST_LIMIT), cached)
+          const daemonRows = await searchDaemonJournal('', DAEMON_JOURNAL_LIST_LIMIT)
+          const daemonIds = new Set(daemonRows.map(row => row.id))
+          const filteredCached = cached.filter(entry => daemonIds.has(entry.id))
+          entries.value = mergeDaemonEntries(daemonRows, filteredCached)
         }
         catch (err) {
           console.warn('text_journal: daemon load failed, using local cache:', err)
@@ -1215,7 +1218,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
     }
 
     if (hasDaemonMemory()) {
-      await textJournalRepo.saveAll(currentUserId, entries.value)
+      // Daemon is the writer; local cache is a read-only mirror fed by daemon reads.
       initializedForUserId.value = currentUserId
       broadcastStreamEvent({ type: 'journal-refreshed', userId: currentUserId })
 
@@ -1730,9 +1733,8 @@ ${input.instructions ? `\nAdditional Instructions: ${input.instructions}\n` : ''
       const currentUserId = getCurrentUserId()
       const removedIds = new Set([entryId])
       await markSyncTombstone(`local:memory/text-journal/${currentUserId}`, [...removedIds])
-      const snapshot = normalizeEntries(JSON.parse(JSON.stringify(nextEntries)) as TextJournalEntry[])
-      await textJournalRepo.saveAll(currentUserId, snapshot)
-      entries.value = snapshot
+      // Daemon is the writer; local cache is a read-only mirror fed by daemon reads.
+      entries.value = normalizeEntries(JSON.parse(JSON.stringify(nextEntries)) as TextJournalEntry[])
       initializedForUserId.value = currentUserId
       broadcastStreamEvent({ type: 'journal-refreshed', userId: currentUserId })
     }

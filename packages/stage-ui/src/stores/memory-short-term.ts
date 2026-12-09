@@ -572,7 +572,7 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       error.value = null
       rebuildProgress.value = 'Rebuilding short-term memory...'
       try {
-        await rebuildDaemonShortTermMemory({ providerId: providerId, model: modelId })
+        await daemonRequest<{ created?: unknown, updated?: unknown, skipped?: unknown, pruned?: unknown }>('stmm.rebuild_today', { provider_id: providerId, model: modelId })
         await load(true)
         return true
       }
@@ -667,6 +667,18 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       const provider = await providersStore.getProviderInstance<ChatProvider>(providerId)
       if (!provider)
         return false
+
+      if (hasDaemonMemory()) {
+        try {
+          const reply = await daemonRequest<{ created?: unknown }>('stmm.ensure_yesterday', { provider_id: providerId, model: modelId })
+          await load(true)
+          return reply?.created === true
+        }
+        catch (ensureError) {
+          error.value = ensureError instanceof Error ? ensureError.message : String(ensureError)
+          throw ensureError
+        }
+      }
 
       const dayBucket = (await collectCharacterDayBuckets(characterId, currentUniverseId)).find(bucket => bucket.date === targetDate)
       if (!dayBucket)

@@ -117,6 +117,8 @@ describe('useTextJournalStore', () => {
     vi.clearAllMocks()
     mockHasDaemonMemory.mockReturnValue(false)
     mockSearchDaemonJournal.mockResolvedValue([])
+    mockSearchDaemonJournal.mockReset()
+    mockSearchDaemonJournal.mockResolvedValue([])
     mockAppendDaemonJournalEntry.mockResolvedValue('daemon-entry')
     mockDaemonRequest.mockReset()
     mockDaemonRequest.mockResolvedValue({ deleted: true })
@@ -139,12 +141,15 @@ describe('useTextJournalStore', () => {
       const entry = await store.createEntry({ title: 'Local title', content: 'Daemon body', characterId: 'card-1', universeId: 'universe-1', sessionId: 'session-1' })
       expect(mockAppendDaemonJournalEntry).toHaveBeenCalledWith('Daemon body', { kind: 'note', embedding: undefined, characterId: 'card-1', universeId: 'universe-1' })
       expect(entry).toMatchObject({ id: 'daemon-id', title: 'Local title', universeId: 'universe-1', sessionId: 'session-1' })
-      expect(textJournalRepo.saveAll).toHaveBeenCalledWith('local', [entry])
+      expect(textJournalRepo.saveAll).not.toHaveBeenCalled()
     })
 
     it('searches daemon rows through the daemon seam', async () => {
       mockHasDaemonMemory.mockReturnValue(true)
       ;(textJournalRepo.getAll as ReturnType<typeof vi.fn>).mockResolvedValue([makeLocalEntry('d1')])
+      mockSearchDaemonJournal.mockResolvedValueOnce([
+        { id: 'd1', kind: 'note', content: 'needle', createdAt: 10, updatedAt: 10 },
+      ])
       const store = useTextJournalStore()
       await store.load()
       mockSearchDaemonJournal.mockResolvedValueOnce([
@@ -215,7 +220,23 @@ describe('useTextJournalStore', () => {
       const entry = await store.createEntry({ title: 'Scoped', content: 'body', characterId: 'card-1', universeId: 'u-9', sessionId: 's-9' })
       expect(mockAppendDaemonJournalEntry).toHaveBeenCalledWith('body', { kind: 'note', embedding: undefined, characterId: 'card-1', universeId: 'u-9' })
       expect(entry.id).toBe('daemon-scoped')
-      expect(textJournalRepo.saveAll).toHaveBeenCalledWith('local', [expect.objectContaining({ id: 'daemon-scoped' })])
+      expect(textJournalRepo.saveAll).not.toHaveBeenCalled()
+    })
+
+    it('daemon create survives a fresh load without stale local resurrection', async () => {
+      mockHasDaemonMemory.mockReturnValue(true)
+      mockAppendDaemonJournalEntry.mockResolvedValueOnce('daemon-rt')
+      mockSearchDaemonJournal
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: 'daemon-rt', kind: 'note', content: 'body', createdAt: 10, updatedAt: 10 }])
+      ;(textJournalRepo.getAll as ReturnType<typeof vi.fn>).mockResolvedValue([])
+      const store = useTextJournalStore()
+      await store.load()
+      const entry = await store.createEntry({ title: 'RT', content: 'body', characterId: 'card-1' })
+      expect(entry.id).toBe('daemon-rt')
+      const fresh = useTextJournalStore()
+      await fresh.load()
+      expect(fresh.entries.map(e => e.id)).toEqual(['daemon-rt'])
     })
 
     it('mid-flight daemon failure leaves entries and cache untouched', async () => {
