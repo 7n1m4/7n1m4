@@ -790,7 +790,10 @@ export type PresenceChangedData = {
 /**
  *  Provider metadata (no secrets).
  *
- *  This type NEVER contains `apiKey`, `secret`, `token`, or `config` fields.
+ *  Never carries credential values. `config` is the secret-redacted stored
+ *  config (`strip_secret_config_keys`): secret-shaped keys are dropped,
+ *  matching `providers.get_instance` policy — see the W4 options-bag ruling.
+ *  The doc comment "never contains `config`" is retired by that ruling.
  */
 export type ProviderInfo = {
 	/**  Provider identifier (e.g. `openai`, `llama-cpp-local`). */
@@ -811,6 +814,8 @@ export type ProviderInfo = {
 	label?: string | null,
 	/**  Whether this instance is the primary one. */
 	isPrimary?: boolean,
+	/**  Secret-redacted stored config. Credential-shaped keys are absent. */
+	config?: unknown,
 };
 
 /**  Model metadata returned by a provider's model listing. */
@@ -819,6 +824,14 @@ export type ProviderModelInfo = {
 	id: string,
 	/**  Owning organization, if reported by the provider. */
 	ownedBy?: string | null,
+	/**  Human-readable name (TS `ModelInfo.name`), when the upstream reports one. */
+	name?: string | null,
+	/**  Description, when reported. */
+	description?: string | null,
+	/**  Capability tags (e.g. `vision`, `tools`), when known. */
+	capabilities?: string[],
+	/**  Context window length in tokens, when reported. */
+	contextLength?: number,
 };
 
 /**  Provider domain statistics. */
@@ -881,6 +894,17 @@ export type ProvidersModelsReply = {
 export type ProvidersModelsRequest = {
 	/**  Optional provider id filter; omitted or unknown ids fail closed with `provider not found`. */
 	providerId?: string | null,
+	/**
+	 *  Optional registry definition id (`openai`, ...) for unsaved-config
+	 *  discovery. Takes precedence over the stored-row lookup when both are
+	 *  present; unknown definitions fail with a remedy naming the field.
+	 */
+	definitionId?: string | null,
+	/**
+	 *  Optional unsaved config (may carry `apiKey`/`baseUrl`/`model`).
+	 *  Secrets are used for discovery only and never echoed in the reply.
+	 */
+	config?: unknown,
 };
 
 /**  The `error` object carried by `error` frames and failing `rpc` replies. */

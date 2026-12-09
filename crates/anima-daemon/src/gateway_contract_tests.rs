@@ -787,6 +787,7 @@ mod tests {
                 instance_id: None,
                 label: None,
                 is_primary: false,
+                config: info.config.clone(),
             }
         );
         assert!(info.updated_at > 0);

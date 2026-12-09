@@ -244,6 +244,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                     instance_id: None,
                     label: None,
                     is_primary: false,
+                    config: serde_json::json!({ "base_url": "https://api.openai.com/v1", "model": "gpt-4o" }),
                 }],
             })?,
         ),
@@ -254,6 +255,10 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 models: vec![ProviderModelInfo {
                     id: "gpt-4o".into(),
                     owned_by: Some("openai".to_string()),
+                    name: None,
+                    description: None,
+                    capabilities: Vec::new(),
+                    context_length: None,
                 }],
             })?,
         ),

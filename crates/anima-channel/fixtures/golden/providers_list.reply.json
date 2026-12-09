@@ -2,12 +2,16 @@
   "providers": [
     {
       "baseUrl": "https://api.openai.com/v1",
+      "config": {
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o"
+      },
       "enabled": true,
       "id": "openai",
+      "isPrimary": false,
       "kind": "open-ai-compatible",
       "model": "gpt-4o",
-      "updatedAt": 1700000000000,
-      "isPrimary": false
+      "updatedAt": 1700000000000
     }
   ]
 }

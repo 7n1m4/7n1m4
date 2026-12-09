@@ -897,6 +897,19 @@ impl Gateway {
             })
         }
 
+        // Shared decode + dispatch for `providers.models` (saved read and
+        // gated unsaved probe produce identical replies).
+        fn providers_models_dispatch(
+            core: &crate::core::CoreService,
+            value: &serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            let req: anima_channel::wire::ProvidersModelsRequest =
+                serde_json::from_value(value.clone())
+                    .map_err(|_| "invalid request".to_string())?;
+            let reply = core.providers_models(&req)?;
+            serde_json::to_value(reply).map_err(|e| e.to_string())
+        }
+
         // NOTICE: mutating and process-spawning verbs are gated on the strict
         // `allowActions: true` opt-in in `config.json` (fail-closed per call),
         // plus `allowRemoteActions: true` when bound beyond loopback.
@@ -970,6 +983,191 @@ impl Gateway {
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
                 ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.get_instance".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let provider_id = value
+                        .get("providerId")
+                        .or_else(|| value.get("provider_id"))
+                        .or_else(|| value.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let instance_id = value
+                        .get("instanceId")
+                        .or_else(|| value.get("instance_id"))
+                        .and_then(|v| v.as_str());
+                    let reply = core.providers_get_instance(provider_id, instance_id)?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.validate".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let reply = core.providers_validate(value)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.voices".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let provider_id = value
+                        .get("providerId")
+                        .or_else(|| value.get("provider_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let reply = core.providers_voices(provider_id)?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.capabilities".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let provider_id = value
+                        .get("providerId")
+                        .or_else(|| value.get("provider_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let reply = core.providers_capabilities(provider_id)?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.load_model".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let provider_id = value
+                            .get("providerId")
+                            .or_else(|| value.get("provider_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let reply = core.providers_load_model(provider_id)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.dispose_instance".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let provider_id = value
+                            .get("providerId")
+                            .or_else(|| value.get("provider_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let reply = core.providers_dispose_instance(provider_id)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.voice_designs.list".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let provider_id = value
+                        .get("providerId")
+                        .or_else(|| value.get("provider_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let designs = core.voice_designs_list(provider_id)?;
+                    Ok(serde_json::json!({ "designs": designs }))
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.voice_designs.save".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let provider_id = value
+                            .get("providerId")
+                            .or_else(|| value.get("provider_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let design = value
+                            .get("design")
+                            .cloned()
+                            .ok_or_else(|| {
+                                "providers.voice_designs.save: missing design; send {providerId, design:{id,name,designPrompt}} and retry".to_string()
+                            })?;
+                        let saved = core.voice_designs_save(provider_id, design)?;
+                        Ok(serde_json::json!({ "ok": true, "design": saved }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.voice_designs.delete".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let provider_id = value
+                            .get("providerId")
+                            .or_else(|| value.get("provider_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let id = value
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let deleted = core.voice_designs_delete(provider_id, id)?;
+                        Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.catalog".to_string(),
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    let reply = core.providers_catalog()?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "providers.registry".to_string(),
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    let reply = core.providers_registry()?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
             );
         }
         {
@@ -2887,14 +3085,19 @@ impl Gateway {
         }
         {
             let core = core.clone();
+            // Unsaved-config probes (`config` present) are outbound calls
+            // with a caller key: gated like `chat.send`. Saved rows stay a
+            // plain read. The gate decision mirrors `gated()` exactly:
+            // `require_actions` on the captured config path + hostname.
+            let gate_path = config_path.to_path_buf();
+            let gate_host = hostname.to_string();
             m.insert(
                 "providers.models".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
-                    let req: anima_channel::wire::ProvidersModelsRequest =
-                        serde_json::from_value(value.clone())
-                            .map_err(|_| "invalid request".to_string())?;
-                    let reply = core.providers_models(&req)?;
-                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                    if value.get("config").is_some() {
+                        require_actions(&gate_path, &gate_host)?;
+                    }
+                    providers_models_dispatch(&core, value)
                 }),
             );
         }
@@ -3872,27 +4075,28 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        const ALLOWED: &[&str] = &[
-                            "airi-audio-server",
-                            "openai-audio-speech",
-                            "openai-compatible-audio-speech",
-                            "xai-audio-speech",
-                            "index-tts-vllm",
-                            "comet-api-speech",
-                        ];
-                        let provider_id = value
+                        // V-05: admission table lives in core
+                        // (`SPEECH_SYNTHESIZE_ALLOWED`) so validate /
+                        // capabilities / synthesize cannot drift. TS aliases
+                        // (`kokoro`, `elevenlabs-native`, `moss`, `pocket`,
+                        // `ming3`) normalize to Rust catalog ids first; the
+                        // local-engine trio then fails honestly in
+                        // `build_tts_client` as UnsupportedProvider.
+                        let requested_id = value
                             .get("provider_id")
                             .or_else(|| value.get("providerId"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .trim()
                             .to_string();
-                        if provider_id.is_empty() {
+                        if requested_id.is_empty() {
                             return Err("missing provider_id".to_string());
                         }
-                        if !ALLOWED.contains(&provider_id.as_str()) {
+                        let provider_id =
+                            crate::core::normalize_speech_provider_id(&requested_id);
+                        if !crate::core::SPEECH_SYNTHESIZE_ALLOWED.contains(&provider_id.as_str()) {
                             return Err(format!(
-                                "provider not in OpenAI-compatible family: {provider_id}"
+                                "speech.synthesize: provider `{requested_id}` is not admitted; admitted ids are listed in providers.capabilities (speechSynthesize) — check providers.registry and retry"
                             ));
                         }
                         let text = value
@@ -3921,32 +4125,56 @@ impl Gateway {
                             .or_else(|| value.get("baseUrl"))
                             .and_then(|v| v.as_str())
                             .map(str::to_string);
-                        // Fail-closed SSRF guard: a client-supplied base_url may
-                        // only target loopback. Remote providers use their own
-                        // default endpoints; allowing arbitrary hosts here would
-                        // let a caller make the daemon issue requests to
-                        // attacker-controlled URLs.
-                        if let Some(url) = &base_url {
-                            let trimmed = url.trim();
-                            let without_scheme = trimmed.split("://").nth(1).unwrap_or(trimmed);
-                            let authority = without_scheme.split('/').next().unwrap_or("");
-                            let host_part = authority.rsplit('@').next().unwrap_or(authority);
-                            let host = if host_part.starts_with('[') {
-                                host_part
-                                    .split(']')
-                                    .next()
-                                    .unwrap_or("")
-                                    .trim_start_matches('[')
-                            } else {
-                                host_part.split(':').next().unwrap_or("")
-                            };
-                            let host_lower = host.to_lowercase();
-                            let loopback =
-                                matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1");
-                            if !loopback {
-                                return Err("base_url must target loopback".to_string());
+                        // Fail-closed SSRF guard, scoped by family (V-05):
+                        // loopback-family providers may keep a client
+                        // base_url only on loopback; remote-family providers
+                        // ignore a client base_url entirely (their catalog
+                        // default wins) so extending ALLOWED cannot turn this
+                        // verb into an SSRF oracle against attacker hosts.
+                        let is_loopback_family = anima_speech::find_tts_provider(&provider_id)
+                            .is_some_and(|d| {
+                                matches!(
+                                    d.kind,
+                                    anima_speech::TtsProviderKind::OpenAiCompatible
+                                        | anima_speech::TtsProviderKind::VoicevoxFamily
+                                        | anima_speech::TtsProviderKind::Player2
+                                ) && (d.default_base_url.contains("localhost")
+                                    || d.default_base_url.contains("127.0.0.1")
+                                    || d.default_base_url.contains("[::1]"))
+                            });
+                        let effective_base_url = if is_loopback_family {
+                            if let Some(url) = &base_url {
+                                let trimmed = url.trim();
+                                let without_scheme =
+                                    trimmed.split("://").nth(1).unwrap_or(trimmed);
+                                let authority = without_scheme.split('/').next().unwrap_or("");
+                                let host_part = authority.rsplit('@').next().unwrap_or(authority);
+                                let host = if host_part.starts_with('[') {
+                                    host_part
+                                        .split(']')
+                                        .next()
+                                        .unwrap_or("")
+                                        .trim_start_matches('[')
+                                } else {
+                                    host_part.split(':').next().unwrap_or("")
+                                };
+                                let host_lower = host.to_lowercase();
+                                let loopback = matches!(
+                                    host_lower.as_str(),
+                                    "localhost" | "127.0.0.1" | "::1"
+                                );
+                                if !loopback {
+                                    return Err(
+                                        "speech.synthesize: base_url must target loopback for this provider; omit base_url to use the provider default and retry"
+                                            .to_string(),
+                                    );
+                                }
                             }
-                        }
+                            base_url.clone()
+                        } else {
+                            // Remote family: drop the client base_url.
+                            None
+                        };
                         let model = value
                             .get("model")
                             .and_then(|v| v.as_str())
@@ -3976,7 +4204,7 @@ impl Gateway {
                             id: provider_id.clone(),
                             kind: None,
                             api_key,
-                            base_url,
+                            base_url: effective_base_url,
                             model: model.clone(),
                             voice: if voice.is_empty() {
                                 None

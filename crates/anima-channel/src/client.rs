@@ -270,6 +270,142 @@ impl GatewayClient {
         })
     }
 
+    /// Call `providers.get_instance` (V-01) and decode the typed reply.
+    pub fn providers_get_instance(
+        &mut self,
+        provider_id: &str,
+        instance_id: Option<&str>,
+    ) -> Result<crate::wire::ProviderInstanceInfo, GatewayClientError> {
+        let mut payload = serde_json::json!({ "providerId": provider_id });
+        if let Some(instance_id) = instance_id {
+            payload["instanceId"] = serde_json::Value::String(instance_id.to_string());
+        }
+        let value = self.rpc("providers.get_instance", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!(
+                "invalid providers.get_instance reply: {err}"
+            ))
+        })
+    }
+
+    /// Call `providers.validate` (V-02) and decode the typed reply.
+    pub fn providers_validate(
+        &mut self,
+        payload: serde_json::Value,
+    ) -> Result<crate::wire::ProvidersValidateReply, GatewayClientError> {
+        let value = self.rpc("providers.validate", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!("invalid providers.validate reply: {err}"))
+        })
+    }
+
+    /// Call `providers.voices` (V-03) and decode the typed reply.
+    pub fn providers_voices(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<crate::wire::ProvidersVoicesReply, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id });
+        let value = self.rpc("providers.voices", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!("invalid providers.voices reply: {err}"))
+        })
+    }
+
+    /// Call `providers.capabilities` (V-03) and decode the typed reply.
+    pub fn providers_capabilities(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<crate::wire::ProvidersCapabilitiesReply, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id });
+        let value = self.rpc("providers.capabilities", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!(
+                "invalid providers.capabilities reply: {err}"
+            ))
+        })
+    }
+
+    /// Call `providers.load_model` (V-04) and decode the typed reply.
+    pub fn providers_load_model(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<crate::wire::ProvidersLoadModelReply, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id });
+        let value = self.rpc("providers.load_model", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!(
+                "invalid providers.load_model reply: {err}"
+            ))
+        })
+    }
+
+    /// Call `providers.dispose_instance` (V-04) and decode the typed reply.
+    pub fn providers_dispose_instance(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<crate::wire::ProvidersLoadModelReply, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id });
+        let value = self.rpc("providers.dispose_instance", Some(payload))?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!(
+                "invalid providers.dispose_instance reply: {err}"
+            ))
+        })
+    }
+
+    /// Call `providers.voice_designs.list` (V-03). Returns the raw designs array.
+    pub fn providers_voice_designs_list(
+        &mut self,
+        provider_id: &str,
+    ) -> Result<serde_json::Value, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id });
+        self.rpc("providers.voice_designs.list", Some(payload))
+    }
+
+    /// Call `providers.voice_designs.save` (V-03).
+    pub fn providers_voice_designs_save(
+        &mut self,
+        provider_id: &str,
+        design: serde_json::Value,
+    ) -> Result<serde_json::Value, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id, "design": design });
+        self.rpc("providers.voice_designs.save", Some(payload))
+    }
+
+    /// Call `providers.voice_designs.delete` (V-03).
+    pub fn providers_voice_designs_delete(
+        &mut self,
+        provider_id: &str,
+        id: &str,
+    ) -> Result<serde_json::Value, GatewayClientError> {
+        let payload = serde_json::json!({ "providerId": provider_id, "id": id });
+        self.rpc("providers.voice_designs.delete", Some(payload))
+    }
+
+    /// Call `providers.catalog` (V-08) and decode the typed reply.
+    pub fn providers_catalog(
+        &mut self,
+        provider_id: Option<&str>,
+    ) -> Result<crate::wire::ProvidersCatalogReply, GatewayClientError> {
+        let payload = provider_id.map(|p| serde_json::json!({ "providerId": p }));
+        let value = self.rpc("providers.catalog", payload)?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!("invalid providers.catalog reply: {err}"))
+        })
+    }
+
+    /// Call `providers.registry` (V-03/V-08) and decode the typed reply.
+    pub fn providers_registry(
+        &mut self,
+    ) -> Result<crate::wire::ProvidersRegistryReply, GatewayClientError> {
+        let value = self.rpc("providers.registry", None)?;
+        serde_json::from_value(value).map_err(|err| {
+            GatewayClientError::UnexpectedFrame(format!(
+                "invalid providers.registry reply: {err}"
+            ))
+        })
+    }
+
     /// Call `settings.get` and decode the typed reply.
     pub fn settings_get(
         &mut self,

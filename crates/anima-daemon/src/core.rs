@@ -408,7 +408,27 @@ fn deep_merge(
     }
 }
 
+/// Voice-design records persisted by the `voices` settings section (V-03).
+///
+/// TS ming3 design records are plain JSON `{id,name,createdAt,designPrompt}`
+/// kept in localforage; the daemon section mirrors them so `settings.set`
+/// accepts them (unknown sections are rejected per `settings_set`). The
+/// record shape stays an opaque map per provider key: fields are validated by
+/// the `providers.voices`/`providers.voice_designs.*` handlers, not here.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDesignsSettings {
+    /// Per-provider design lists, keyed by speech provider id.
+    #[serde(default)]
+    designs: std::collections::HashMap<String, Vec<serde_json::Value>>,
+}
+
+impl anima_core::settings::SettingsSection for VoiceDesignsSettings {
+    const KEY: &'static str = "settings/voices";
+}
+
 settings_sections!(
+
     ("general", anima_core::settings::GeneralSettings),
     ("chat", anima_core::settings::ChatSettings),
     ("theme", anima_core::settings::ThemeSettings),
@@ -434,6 +454,7 @@ settings_sections!(
     ("discord", anima_core::settings::DiscordSettings),
     ("onboarding", anima_core::settings::OnboardingSettings),
     ("dating-sim", anima_core::settings::DatingSimSettings),
+    ("voices", VoiceDesignsSettings),
 );
 
 /// Resolve a settings-section name to its typed load/save operations.
@@ -530,8 +551,323 @@ fn provider_info(p: &StoredProvider) -> anima_channel::wire::ProviderInfo {
             Some(p.label.clone())
         },
         is_primary: p.is_primary,
+        config: redacted_config(&p.config),
     }
 }
+
+/// Secret-redacted projection of a stored config (V-01/V-02/W4 options-bag).
+///
+/// One funnel for every config echo: `strip_secret_config_keys` drops
+/// secret-shaped keys recursively. Used by `providers.get_instance`,
+/// `providers.validate` (via `providers_list` projection) and the
+/// `ProviderInfo.config` field so the three paths cannot drift.
+fn redacted_config(config: &serde_json::Value) -> serde_json::Value {
+    anima_core::providers::strip_secret_config_keys(config)
+}
+
+/// Exact instance lookup (V-01).
+///
+/// `ProviderRepo::get` keys on `id` alone (the table PK), so a composite
+/// `providerId:instanceId` request must filter the row's `instance_id`
+/// after the primary lookup; `get_instance(id, instance)` alone misses the
+/// legacy `""` row that `clean_instance_infix`-style callers address as `*`.
+fn lookup_instance(
+    repo: &anima_store::ProviderRepo,
+    provider_id: &str,
+    instance_id: Option<&str>,
+) -> Result<Option<StoredProvider>, String> {
+    let row = repo
+        .get(provider_id)
+        .map_err(|_| "provider query failed".to_string())?;
+    let Some(row) = row else { return Ok(None) };
+    match instance_id {
+        None => Ok(Some(row)),
+        Some(want) => Ok(proj_instance(&row, want)),
+    }
+}
+
+fn proj_instance(row: &StoredProvider, want: &str) -> Option<StoredProvider> {
+    if row.instance_id == want || (want == "*" && row.instance_id.is_empty()) {
+        Some(row.clone())
+    } else {
+        None
+    }
+}
+
+/// Split a composite `providerId[:instanceId]` key (V-01/V-04).
+///
+/// An explicit `instance_id` wins over a composite suffix. Repeated provider
+/// prefixes are peeled once each (`openai:openai:prod` → `openai` + `prod`),
+/// mirroring TS `cleanProviderKey` so double-prefixed aliases resolve.
+fn split_instance_key(
+    provider_id: &str,
+    instance_id: Option<&str>,
+) -> (String, Option<String>) {
+    let pid = provider_id.trim();
+    let explicit = instance_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(colon) = pid.find(':') {
+        let head = &pid[..colon];
+        let mut rest = &pid[colon + 1..];
+        if head.is_empty() {
+            return (String::new(), explicit);
+        }
+        while let Some(stripped) = rest.strip_prefix(head).and_then(|r| r.strip_prefix(':')) {
+            rest = stripped;
+        }
+        let inst = explicit.or_else(|| {
+            let r = rest.trim();
+            if r.is_empty() {
+                None
+            } else {
+                Some(r.to_string())
+            }
+        });
+        (head.to_string(), inst)
+    } else {
+        (pid.to_string(), explicit)
+    }
+}
+
+/// Whether a config carries any usable credential (presence only, V-02).
+///
+/// Mirrors TS `redactSecrets` key pattern (`validation.ts:10`):
+/// `key|secret|token|password|credential|authorization` on the normalized
+/// key. Values are never returned — only the boolean.
+fn has_credential(config: &serde_json::Map<String, serde_json::Value>) -> bool {
+    fn secret_shaped(key: &str) -> bool {
+        let n: String = key
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        ["key", "secret", "token", "password", "credential", "authorization"]
+            .iter()
+            .any(|p| n.contains(p))
+    }
+    config
+        .iter()
+        .any(|(k, v)| secret_shaped(k) && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
+/// Scrub a provider error string before it reaches a wire `reason`.
+///
+/// Upstream errors can embed the request URL (Gemini puts `?key=` in the
+/// query). Replace credential-ish query values and `Bearer …` runs with
+/// `***`, collapse whitespace, and cap length. Field names survive so the
+/// remedy stays actionable.
+fn sanitize_provider_error(err: &str) -> String {
+    let cleaned: String = err.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let lower = cleaned.to_ascii_lowercase();
+    let mut scrubbed = cleaned.clone();
+    for marker in ["key=", "apikey=", "api_key=", "token=", "access_token="] {
+        let mut from = 0;
+        while let Some(pos) = lower[from..].find(marker) {
+            let start = from + pos + marker.len();
+            let mut end = start;
+            for (i, ch) in scrubbed[start..].char_indices() {
+                if ch == '&' || ch == ' ' || ch == '"' || ch == '\'' {
+                    end = start + i;
+                    break;
+                }
+                end = start + i + ch.len_utf8();
+            }
+            if end > start {
+                scrubbed.replace_range(start..end, "***");
+            }
+            from = start + 3;
+            if from >= scrubbed.len() {
+                break;
+            }
+        }
+    }
+    if let Some(bearer) = scrubbed.to_ascii_lowercase().find("bearer ") {
+        let start = bearer + "bearer ".len();
+        let end = scrubbed[start..]
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .map(|i| start + i)
+            .unwrap_or(scrubbed.len());
+        if end > start {
+            scrubbed.replace_range(start..end, "***");
+        }
+    }
+    let collapsed: String = scrubbed
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    collapsed.chars().take(300).collect()
+}
+
+/// `speech.synthesize` admission table (V-05). Single source of truth shared
+/// by the gateway handler, `providers.validate` and `providers.capabilities`
+/// so the three cannot drift. Ids are Rust speech-catalog ids
+/// (`anima_speech::TTS_PROVIDER_DEFS`); TS aliases (`kokoro`, `moss`,
+/// `pocket`, `ming3`, `elevenlabs-native`) are normalized by the handler.
+pub const SPEECH_SYNTHESIZE_ALLOWED: &[&str] = &[
+    "airi-audio-server",
+    "openai-audio-speech",
+    "openai-compatible-audio-speech",
+    "xai-audio-speech",
+    "index-tts-vllm",
+    "comet-api-speech",
+    "kokoro-local",
+    "elevenlabs",
+    "voicevox",
+    "aivis-speech",
+    "player2-speech",
+    "minimax-speech",
+    "mimo-audio-speech",
+    "google-gemini-audio-speech",
+    "openrouter-audio-speech",
+    "aws-polly-tts",
+    "microsoft-speech",
+    "deepgram-tts",
+    "alibaba-cloud-model-studio",
+    "volcengine",
+    "chatterbox",
+    "speech-noop",
+    "moss-nano-local",
+    "pocket-tts-local",
+    "ming3-local",
+];
+
+fn speech_synthesize_admits(provider_id: &str) -> bool {
+    SPEECH_SYNTHESIZE_ALLOWED.contains(&normalize_speech_provider_id(provider_id).as_str())
+}
+
+/// Normalize TS speech aliases to Rust catalog ids (V-05).
+///
+/// TS registry ids that differ from the Rust catalog: `kokoro` →
+/// `kokoro-local`, `elevenlabs-native` → `elevenlabs`, `moss`/`pocket`/
+/// `ming3` are client-side WASM adapters with no Rust synthesizer — they
+/// normalize to their `-local` catalog ids so `build_tts_client` returns the
+/// honest `UnsupportedProvider` error instead of "unknown id".
+pub fn normalize_speech_provider_id(provider_id: &str) -> String {
+    match provider_id.trim() {
+        "kokoro" => "kokoro-local".to_string(),
+        "elevenlabs-native" => "elevenlabs".to_string(),
+        "moss" => "moss-nano-local".to_string(),
+        "pocket" => "pocket-tts-local".to_string(),
+        "ming3" => "ming3-local".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Definitions whose validation must not probe the network (V-02):
+/// loopback/local servers (a down local server is not a misconfig verdict)
+/// and native in-process engines.
+fn definitions_without_probe(definition_id: &str) -> bool {
+    if matches!(
+        definition_id,
+        "llama-cpp-local" | "laya-local" | "openjev-local"
+    ) {
+        return true;
+    }
+    let registry = anima_llm::ProviderRegistry::new();
+    registry.get(definition_id).is_some_and(|d| {
+        d.base_url.is_some_and(|u| {
+            let lower = u.to_ascii_lowercase();
+            lower.contains("localhost")
+                || lower.contains("127.0.0.1")
+                || lower.contains("[::1]")
+        })
+    })
+}
+
+/// On-device adapters that stay client-side (V-04): the daemon owns
+/// lifecycle bookkeeping only and never fakes a load.
+const CLIENT_SIDE_ENGINES: &[&str] = &[
+    "web-rwkv",
+    "web-llm",
+    "apple-core-ai",
+    "whisper-local",
+    "moondream-local",
+    "blip-local",
+    "moss-nano-local",
+    "pocket-tts-local",
+    "ming3-local",
+];
+
+/// Kokoro stock voices `(id, name, gender, code, title)`.
+/// Mirrors `workers/kokoro/constants.ts` `KOKORO_VOICES` + language map.
+const KOKORO_VOICES: &[(&str, &str, &str, &str, &str)] = &[
+    ("af_heart", "Heart", "Female", "en-US", "English (US)"),
+    ("af_alloy", "Alloy", "Female", "en-US", "English (US)"),
+    ("af_aoede", "Aoede", "Female", "en-US", "English (US)"),
+    ("af_bella", "Bella", "Female", "en-US", "English (US)"),
+    ("af_jessica", "Jessica", "Female", "en-US", "English (US)"),
+    ("af_kore", "Kore", "Female", "en-US", "English (US)"),
+    ("af_nicole", "Nicole", "Female", "en-US", "English (US)"),
+    ("af_nova", "Nova", "Female", "en-US", "English (US)"),
+    ("af_river", "River", "Female", "en-US", "English (US)"),
+    ("af_sarah", "Sarah", "Female", "en-US", "English (US)"),
+    ("af_sky", "Sky", "Female", "en-US", "English (US)"),
+    ("am_adam", "Adam", "Male", "en-US", "English (US)"),
+    ("am_echo", "Echo", "Male", "en-US", "English (US)"),
+    ("am_eric", "Eric", "Male", "en-US", "English (US)"),
+    ("am_fenrir", "Fenrir", "Male", "en-US", "English (US)"),
+    ("am_liam", "Liam", "Male", "en-US", "English (US)"),
+    ("am_michael", "Michael", "Male", "en-US", "English (US)"),
+    ("am_onyx", "Onyx", "Male", "en-US", "English (US)"),
+    ("am_puck", "Puck", "Male", "en-US", "English (US)"),
+    ("am_santa", "Santa", "Male", "en-US", "English (US)"),
+    ("bf_emma", "Emma", "Female", "en-GB", "English (UK)"),
+    ("bf_isabella", "Isabella", "Female", "en-GB", "English (UK)"),
+    ("bm_george", "George", "Male", "en-GB", "English (UK)"),
+    ("bm_lewis", "Lewis", "Male", "en-GB", "English (UK)"),
+    ("bf_alice", "Alice", "Female", "en-GB", "English (UK)"),
+    ("bf_lily", "Lily", "Female", "en-GB", "English (UK)"),
+    ("bm_daniel", "Daniel", "Male", "en-GB", "English (UK)"),
+    ("bm_fable", "Fable", "Male", "en-GB", "English (UK)"),
+];
+
+/// Ming3 built-in voices `(id, name, gender, code, title)`.
+/// Mirrors `providers/ming3-catalog.ts` `MING3_BUILTIN_VOICES`.
+const MING3_BUILTIN_VOICES: &[(&str, &str, &str, &str, &str)] = &[
+    ("US_Emma", "US Emma", "female", "en-US", "English (US)"),
+    ("US_James", "US James", "male", "en-US", "English (US)"),
+    ("US_Stella", "US Stella", "female", "en-US", "English (US)"),
+    ("UK_George", "UK George", "male", "en-GB", "English (UK)"),
+    ("UK_Charlotte", "UK Charlotte", "female", "en-GB", "English (UK)"),
+];
+
+/// Transcription registry rows mirrored from TS `registry/transcription.ts`
+/// `(id, label, baseUrl)`. Metadata only, no createProvider.
+const TRANSCRIPTION_REGISTRY: &[(&str, &str, Option<&str>)] = &[
+    ("whisper-local", "Whisper (Local)", None),
+    ("openai-audio-transcription", "OpenAI", Some("https://api.openai.com/v1")),
+    ("openai-compatible-audio-transcription", "OpenAI Compatible", None),
+    (
+        "openrouter-audio-transcription",
+        "OpenRouter",
+        Some("https://openrouter.ai/api/v1"),
+    ),
+    ("aliyun-nls-transcription", "Alibaba Cloud NLS", None),
+    ("browser-web-speech-api", "Browser Web Speech API", None),
+    (
+        "deepgram-transcription",
+        "Deepgram",
+        Some("https://api.deepgram.com/v1"),
+    ),
+    ("xai-audio-transcription", "xAI", Some("https://api.x.ai/v1")),
+    (
+        "comet-api-transcription",
+        "CometAPI",
+        Some("https://api.cometapi.com/v1"),
+    ),
+    (
+        "mimo-audio-transcription",
+        "Xiaomi MiMo",
+        Some("https://api.xiaomimimo.com/v1"),
+    ),
+];
+
+/// Bundled free-AI catalog (V-08). Copied verbatim from the TS baseline so
+/// the daemon ships the same curated rows; clients keep their own copy as
+/// fallback per the R-019 merge.
+const FREE_AI_CATALOG_JSON: &str = include_str!("../assets/free-ai-catalog-baseline.json");
 
 /// Coarse, secret-free snapshot of core/store availability.
 #[derive(Debug, Clone)]
@@ -734,10 +1070,18 @@ impl CoreService {
     /// released before any network model discovery so long-running requests
     /// cannot stall other daemon operations; only non-secret model metadata is
     /// projected onto the wire.
+    ///
+    /// Unsaved-config form (V-02): when `definitionId` and/or `config` is
+    /// present, discovery runs against the live registry definition plus the
+    /// inline config (merged over any stored row) without requiring a saved
+    /// enabled row — the settings test-connection-before-save flow.
     pub fn providers_models(
         &self,
         request: &anima_channel::wire::ProvidersModelsRequest,
     ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
+        if request.definition_id.is_some() || request.config.is_some() {
+            return self.providers_models_unsaved(request);
+        }
         let (chat, providers, settings) = {
             let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
             let core = guard
@@ -782,6 +1126,100 @@ impl CoreService {
                 .map(|m| anima_channel::wire::ProviderModelInfo {
                     id: m.id,
                     owned_by: m.owned_by,
+                    name: None,
+                    description: None,
+                    capabilities: Vec::new(),
+                    context_length: None,
+                })
+                .collect(),
+        })
+    }
+
+    /// Unsaved-config model discovery: build a one-shot client from the live
+    /// registry definition plus the caller's inline config and list models.
+    /// No row is created; no secret is echoed.
+    fn providers_models_unsaved(
+        &self,
+        request: &anima_channel::wire::ProvidersModelsRequest,
+    ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
+        let definition_id = request
+            .definition_id
+            .as_deref()
+            .or(request.provider_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "providers.models: missing definitionId or providerId; set definitionId to a registry id (see providers.registry) and retry".to_string()
+            })?
+            .to_string();
+        let registry = anima_llm::ProviderRegistry::new();
+        if registry.get(&definition_id).is_none() {
+            return Err(format!(
+                "providers.models: unknown definitionId `{definition_id}`; see providers.registry for valid ids and retry"
+            ));
+        }
+        let mut merged: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+        {
+            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+            if let Some(core) = guard.core.as_ref() {
+                if let Ok(Some(row)) = core.provider_repo().get(&definition_id) {
+                    if let Some(obj) = row.config.as_object() {
+                        merged.extend(obj.clone());
+                    }
+                }
+            }
+        }
+        if let Some(cfg) = request.config.as_ref().and_then(|v| v.as_object()) {
+            for (k, v) in cfg {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        let cfg: anima_llm::ProviderConfig =
+            serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default();
+        let settings = {
+            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+            let core = guard
+                .core
+                .as_ref()
+                .ok_or_else(|| "store unavailable".to_string())?;
+            anima_store::SettingsRepo::new(core.db.clone())
+        };
+        let chat_providers = std::sync::Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        ));
+        let models = chat_runtime().block_on(async {
+            let resolved = anima_core::chat::resolve_provider(
+                &chat_providers,
+                &registry,
+                &definition_id,
+                cfg,
+                Some(&settings),
+            )
+            .await
+            .map_err(|e| {
+                format!(
+                    "providers.models: {} (definitionId `{definition_id}`); check baseUrl/apiKey in config and retry",
+                    sanitize_provider_error(&e.to_string())
+                )
+            })?;
+            resolved.models().await.map_err(|e| {
+                format!(
+                    "providers.models: model discovery failed for definitionId `{definition_id}`: {}; check baseUrl/apiKey and retry",
+                    sanitize_provider_error(&e.to_string())
+                )
+            })
+        })?;
+        Ok(anima_channel::wire::ProvidersModelsReply {
+            provider_id: definition_id,
+            models: models
+                .into_iter()
+                .map(|m| anima_channel::wire::ProviderModelInfo {
+                    id: m.id,
+                    owned_by: m.owned_by,
+                    name: None,
+                    description: None,
+                    capabilities: Vec::new(),
+                    context_length: None,
                 })
                 .collect(),
         })
@@ -953,6 +1391,695 @@ impl CoreService {
             repo.delete(id)
                 .map_err(|_| "provider delete failed".to_string())
         }
+    }
+
+    /// Fetch one provider instance by composite key (V-01).
+    ///
+    /// Accepts `providerId` + optional `instanceId`; a single composite
+    /// `providerId:instanceId` string in either field is split on the first
+    /// `:`. Metadata-only `providers.list` rows are insufficient here: this
+    /// returns the full secret-redacted config. Unknown ids fail with a
+    /// remedy naming the remedy path.
+    pub fn providers_get_instance(
+        &self,
+        provider_id: &str,
+        instance_id: Option<&str>,
+    ) -> Result<anima_channel::wire::ProviderInstanceInfo, String> {
+        let (pid, inst) = split_instance_key(provider_id, instance_id);
+        if pid.is_empty() {
+            return Err(
+                "providers.get_instance: missing providerId; send {providerId, instanceId?} and retry"
+                    .to_string(),
+            );
+        }
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let row = lookup_instance(&core.provider_repo(), &pid, inst.as_deref())?
+            .ok_or_else(|| {
+                format!(
+                    "providers.get_instance: provider `{pid}`{} not found; check providers.list for valid ids and retry",
+                    inst.as_ref()
+                        .map(|i| format!(":{i}"))
+                        .unwrap_or_default()
+                )
+            })?;
+        Ok(anima_channel::wire::ProviderInstanceInfo {
+            id: row.id.clone(),
+            kind: serde_json::to_string(&row.kind)
+                .unwrap_or_else(|_| "\"unknown\"".to_string())
+                .trim_matches('"')
+                .to_string(),
+            config: redacted_config(&row.config),
+            enabled: row.enabled,
+            updated_at: row.updated_at,
+            instance_id: row.instance_id.clone(),
+            label: row.label.clone(),
+            is_primary: row.is_primary,
+        })
+    }
+
+    /// Validate one provider's effective config (V-02).
+    ///
+    /// Effective config = stored row (if any) under the caller's inline
+    /// `config` overlay. Verdict pipeline, cheapest first:
+    /// 1. registry — unknown `definitionId` fails naming the field;
+    /// 2. required-credential presence (no values echoed);
+    /// 3. speech-provider admission for speech definitions;
+    /// 4. models probe — skipped for `local`/`chat: false`-only definitions
+    ///    and for keyless providers (presence-only verdicts);
+    /// 5. config-hash cache — a repeat call with an unchanged config and
+    ///    `force: false` returns `cached: true` without re-probing.
+    ///
+    /// The verdict is recorded via `provider_validation::record_validation`
+    /// (hash-only blob, no secrets). The reply is secret-free by type.
+    pub fn providers_validate(
+        &self,
+        payload: &serde_json::Value,
+    ) -> Result<anima_channel::wire::ProvidersValidateReply, String> {
+        use anima_channel::wire::ProvidersValidateReply;
+        let definition_id = payload
+            .get("definitionId")
+            .or_else(|| payload.get("definition_id"))
+            .or_else(|| payload.get("providerId"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "providers.validate: missing definitionId; send {definitionId, config?} and retry"
+                    .to_string()
+            })?
+            .to_string();
+        let force = payload
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let instance_key = anima_core::providers::provider_instance_storage_key(
+            &definition_id,
+            payload
+                .get("instanceId")
+                .or_else(|| payload.get("instance_id"))
+                .and_then(|v| v.as_str()),
+        );
+        // Speech definitions validate against the speech catalog; everything
+        // else against the LLM registry. Presence is checked against the
+        // effective config either way.
+        let speech_def = anima_speech::find_tts_provider(&definition_id).cloned();
+        let registry = anima_llm::ProviderRegistry::new();
+        let llm_def = registry.get(&definition_id).cloned();
+        if speech_def.is_none() && llm_def.is_none() {
+            return Err(format!(
+                "providers.validate: unknown definitionId `{definition_id}`; see providers.registry for valid ids and retry"
+            ));
+        }
+        // Effective config: stored row under inline overlay.
+        let mut effective: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+        {
+            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+            if let Some(core) = guard.core.as_ref() {
+                if let Ok(Some(row)) = core.provider_repo().get(&definition_id) {
+                    if let Some(obj) = row.config.as_object() {
+                        effective.extend(obj.clone());
+                    }
+                }
+            }
+        }
+        if let Some(cfg) = payload.get("config").and_then(|v| v.as_object()) {
+            for (k, v) in cfg {
+                effective.insert(k.clone(), v.clone());
+            }
+        }
+        let effective_value = serde_json::Value::Object(effective.clone());
+        let requires_key = speech_def
+            .as_ref()
+            .map(|d| d.requires_api_key)
+            .unwrap_or_else(|| {
+                llm_def.as_ref().is_some_and(|d| {
+                    d.credential
+                        .fields
+                        .iter()
+                        .any(|f| f.secret && f.required)
+                })
+            });
+        let has_key = has_credential(&effective);
+        let has_credentials = !requires_key || has_key;
+        let record = |core: &CoreService,
+                      valid: bool,
+                      bypassed: bool|
+         -> Result<(), String> {
+            let _ = crate::provider_validation::record_validation(
+                core,
+                &instance_key,
+                &effective_value,
+                valid,
+                valid && !bypassed,
+                bypassed,
+            );
+            Ok(())
+        };
+        if requires_key && !has_key {
+            record(self, false, false)?;
+            return Ok(ProvidersValidateReply {
+                valid: false,
+                reason: format!(
+                    "providers.validate: missing apiKey for `{definition_id}`; set apiKey in config (providers.save) and retry"
+                ),
+                has_credentials: false,
+                cached: false,
+            });
+        }
+        if let Some(def) = speech_def.as_ref() {
+            if !speech_synthesize_admits(&definition_id) {
+                record(self, false, false)?;
+                return Ok(ProvidersValidateReply {
+                    valid: false,
+                    reason: format!(
+                        "providers.validate: speech provider `{definition_id}` is not admitted by speech.synthesize today ({}); the provider is registered but synthesis needs the client-side adapter",
+                        def.note
+                    ),
+                    has_credentials: has_credentials,
+                    cached: false,
+                });
+            }
+            record(self, true, false)?;
+            return Ok(ProvidersValidateReply {
+                valid: true,
+                reason: String::new(),
+                has_credentials,
+                cached: false,
+            });
+        }
+        let def = llm_def.expect("checked above");
+        if !def.compat.chat {
+            record(self, true, true)?;
+            return Ok(ProvidersValidateReply {
+                valid: true,
+                reason: String::new(),
+                has_credentials,
+                cached: false,
+            });
+        }
+        if definitions_without_probe(&definition_id) {
+            record(self, true, true)?;
+            return Ok(ProvidersValidateReply {
+                valid: true,
+                reason: String::new(),
+                has_credentials,
+                cached: false,
+            });
+        }
+        if !force {
+            if let Ok(Some(cached)) = crate::provider_validation::cached_is_configured(
+                self,
+                &instance_key,
+                &effective_value,
+                false,
+            ) {
+                return Ok(ProvidersValidateReply {
+                    valid: cached,
+                    reason: if cached {
+                        String::new()
+                    } else {
+                        format!(
+                            "providers.validate: `{definition_id}` failed its last probe; fix baseUrl/apiKey in config and retry with force:true"
+                        )
+                    },
+                    has_credentials,
+                    cached: true,
+                });
+            }
+        }
+        let probe = self.providers_models(&anima_channel::wire::ProvidersModelsRequest {
+            provider_id: Some(definition_id.clone()),
+            definition_id: Some(definition_id.clone()),
+            config: Some(effective_value.clone()),
+        });
+        match probe {
+            Ok(_) => {
+                record(self, true, false)?;
+                Ok(ProvidersValidateReply {
+                    valid: true,
+                    reason: String::new(),
+                    has_credentials,
+                    cached: false,
+                })
+            }
+            Err(e) => {
+                record(self, false, false)?;
+                Ok(ProvidersValidateReply {
+                    valid: false,
+                    reason: format!(
+                        "providers.validate: probe failed for `{definition_id}`: {}; check baseUrl/apiKey in providers.save config and retry",
+                        sanitize_provider_error(&e)
+                    ),
+                    has_credentials,
+                    cached: false,
+                })
+            }
+        }
+    }
+
+    /// Daemon-side voice catalog for one speech provider (V-03).
+    ///
+    /// Static, secret-free. Providers with a daemon-side catalog
+    /// (`kokoro-local`, `ming3-local` built-ins + stored designs,
+    /// `elevenlabs` static model ids do NOT yield voices) return rows;
+    /// providers whose voices are runtime-discovered (remote list APIs)
+    /// return an empty list — clients keep their live fetch there.
+    pub fn providers_voices(
+        &self,
+        provider_id: &str,
+    ) -> Result<anima_channel::wire::ProvidersVoicesReply, String> {
+        use anima_channel::wire::{ProviderVoiceInfo, ProviderVoiceLanguage, ProvidersVoicesReply};
+        let pid = provider_id.trim();
+        if pid.is_empty() {
+            return Err(
+                "providers.voices: missing providerId; send {providerId} and retry".to_string(),
+            );
+        }
+        let mut voices: Vec<ProviderVoiceInfo> = Vec::new();
+        if pid == "kokoro-local" {
+            voices.extend(KOKORO_VOICES.iter().map(|(id, name, gender, code, title)| {
+                ProviderVoiceInfo {
+                    id: (*id).to_string(),
+                    name: (*name).to_string(),
+                    provider: pid.to_string(),
+                    description: None,
+                    gender: Some((*gender).to_string()),
+                    compatible_models: Vec::new(),
+                    languages: vec![ProviderVoiceLanguage {
+                        code: (*code).to_string(),
+                        title: (*title).to_string(),
+                    }],
+                }
+            }));
+        }
+        if pid == "ming3-local" {
+            for (id, name, gender, code, title) in MING3_BUILTIN_VOICES {
+                voices.push(ProviderVoiceInfo {
+                    id: (*id).to_string(),
+                    name: (*name).to_string(),
+                    provider: pid.to_string(),
+                    description: None,
+                    gender: Some((*gender).to_string()),
+                    compatible_models: Vec::new(),
+                    languages: vec![ProviderVoiceLanguage {
+                        code: (*code).to_string(),
+                        title: (*title).to_string(),
+                    }],
+                });
+            }
+        }
+        // Stored design voices ride along for any provider that has them.
+        let designs = self.voice_designs_list(pid)?;
+        for d in designs {
+            let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let name = d
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string();
+            voices.push(ProviderVoiceInfo {
+                id,
+                name,
+                provider: pid.to_string(),
+                description: d
+                    .get("designPrompt")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                gender: None,
+                compatible_models: Vec::new(),
+                languages: Vec::new(),
+            });
+        }
+        Ok(ProvidersVoicesReply {
+            provider: pid.to_string(),
+            voices,
+        })
+    }
+
+    /// Stored voice designs for one provider (settings-shaped JSON records).
+    pub fn voice_designs_list(
+        &self,
+        provider_id: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let store = core.settings();
+        let settings: VoiceDesignsSettings = store
+            .load_section()
+            .map_err(|_| "load failed".to_string())?;
+        Ok(settings
+            .designs
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Create or replace one voice design; returns the stored record (V-03).
+    pub fn voice_designs_save(
+        &self,
+        provider_id: &str,
+        record: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let pid = provider_id.trim();
+        if pid.is_empty() {
+            return Err(
+                "providers.voice_designs.save: missing providerId; send {providerId, design} and retry"
+                    .to_string(),
+            );
+        }
+        let id = record
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "providers.voice_designs.save: design.id is required; include the content-derived id (ming-design-<sha256[:16]>) and retry"
+                    .to_string()
+            })?
+            .to_string();
+        if record.get("designPrompt").and_then(|v| v.as_str()).is_none() {
+            return Err(
+                "providers.voice_designs.save: design.designPrompt is required; include the verbatim design prompt and retry"
+                    .to_string(),
+            );
+        }
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_mut()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let store = core.settings();
+        let mut settings: VoiceDesignsSettings = store
+            .load_section()
+            .map_err(|_| "load failed".to_string())?;
+        let list = settings.designs.entry(pid.to_string()).or_default();
+        if let Some(existing) = list.iter_mut().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+            *existing = record.clone();
+        } else {
+            list.push(record.clone());
+        }
+        store
+            .save(VoiceDesignsSettings::KEY, &settings)
+            .map_err(|_| "save failed".to_string())?;
+        Ok(record)
+    }
+
+    /// Delete one voice design by id; returns whether a row was removed.
+    pub fn voice_designs_delete(
+        &self,
+        provider_id: &str,
+        design_id: &str,
+    ) -> Result<bool, String> {
+        let pid = provider_id.trim();
+        let did = design_id.trim();
+        if pid.is_empty() || did.is_empty() {
+            return Err(
+                "providers.voice_designs.delete: providerId and id are required; send {providerId, id} and retry"
+                    .to_string(),
+            );
+        }
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_mut()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let store = core.settings();
+        let mut settings: VoiceDesignsSettings = store
+            .load_section()
+            .map_err(|_| "load failed".to_string())?;
+        let before = settings.designs.get(pid).map(|v| v.len()).unwrap_or(0);
+        if let Some(list) = settings.designs.get_mut(pid) {
+            list.retain(|r| r.get("id").and_then(|v| v.as_str()) != Some(did));
+        }
+        let after = settings.designs.get(pid).map(|v| v.len()).unwrap_or(0);
+        if before == after {
+            return Ok(false);
+        }
+        store
+            .save(VoiceDesignsSettings::KEY, &settings)
+            .map_err(|_| "save failed".to_string())?;
+        Ok(true)
+    }
+
+    /// Static capability projection for one definition (V-03).
+    ///
+    /// Live-read per call from the static registry + speech catalog — no
+    /// cached copy. Unknown ids fail with a remedy.
+    pub fn providers_capabilities(
+        &self,
+        provider_id: &str,
+    ) -> Result<anima_channel::wire::ProvidersCapabilitiesReply, String> {
+        use anima_channel::wire::ProvidersCapabilitiesReply;
+        let pid = provider_id.trim();
+        if pid.is_empty() {
+            return Err(
+                "providers.capabilities: missing providerId; send {providerId} and retry"
+                    .to_string(),
+            );
+        }
+        let registry = anima_llm::ProviderRegistry::new();
+        if let Some(def) = registry.get(pid) {
+            return Ok(ProvidersCapabilitiesReply {
+                provider_id: pid.to_string(),
+                label: Some(def.label.to_string()),
+                category: "chat".to_string(),
+                tasks: if def.compat.chat {
+                    vec!["chat".to_string()]
+                } else {
+                    Vec::new()
+                },
+                chat: def.compat.chat,
+                streaming: def.compat.streaming,
+                tools: def.compat.tools,
+                models_endpoint: def.compat.models_endpoint,
+                speech_synthesize: false,
+                requires_api_key: def
+                    .credential
+                    .fields
+                    .iter()
+                    .any(|f| f.secret && f.required),
+                base_url: def.base_url.map(str::to_string),
+                default_model: None,
+            });
+        }
+        if let Some(def) = anima_speech::find_tts_provider(pid) {
+            return Ok(ProvidersCapabilitiesReply {
+                provider_id: pid.to_string(),
+                label: Some(def.name.to_string()),
+                category: "speech".to_string(),
+                tasks: vec!["text-to-speech".to_string()],
+                chat: false,
+                streaming: false,
+                tools: false,
+                models_endpoint: false,
+                speech_synthesize: speech_synthesize_admits(pid),
+                requires_api_key: def.requires_api_key,
+                base_url: if def.default_base_url.is_empty() {
+                    None
+                } else {
+                    Some(def.default_base_url.to_string())
+                },
+                default_model: if def.default_model.is_empty() {
+                    None
+                } else {
+                    Some(def.default_model.to_string())
+                },
+            });
+        }
+        Err(format!(
+            "providers.capabilities: unknown providerId `{pid}`; see providers.registry for valid ids and retry"
+        ))
+    }
+
+    /// Local-engine lifecycle handle (V-04).
+    ///
+    /// The daemon owns lifecycle only: `kokoro-local` has a native Rust
+    /// synthesizer, so `load`/`dispose` materialize/release a real handle.
+    /// On-device adapters (`web-rwkv`, `web-llm`, `apple-core-ai`,
+    /// `whisper-local`, `moondream-local`, `moss-nano-local`,
+    /// `pocket-tts-local`, `ming3-local`) stay client-side — this verb
+    /// reports `loaded: false` with that note instead of faking a load.
+    pub fn providers_load_model(
+        &self,
+        provider_id: &str,
+    ) -> Result<anima_channel::wire::ProvidersLoadModelReply, String> {
+        use anima_channel::wire::ProvidersLoadModelReply;
+        let (pid, _inst) = split_instance_key(provider_id, None);
+        if pid.is_empty() {
+            return Err(
+                "providers.load_model: missing providerId; send {providerId} and retry".to_string(),
+            );
+        }
+        if pid == "kokoro-local" {
+            let cfg = anima_speech::TtsProviderConfig {
+                id: pid.clone(),
+                ..Default::default()
+            };
+            anima_speech::build_tts_client(cfg).map_err(|e| {
+                format!(
+                    "providers.load_model: kokoro-local failed to build: {e}; check AIRI_QT_KOKORO_MODEL / AIRI_QT_KOKORO_VOICES_DIR and retry"
+                )
+            })?;
+            return Ok(ProvidersLoadModelReply {
+                provider_id: pid,
+                loaded: true,
+                note: "daemon-native Kokoro synthesizer handle built".to_string(),
+            });
+        }
+        if CLIENT_SIDE_ENGINES.contains(&pid.as_str()) {
+            return Ok(ProvidersLoadModelReply {
+                provider_id: pid.clone(),
+                loaded: false,
+                note: format!(
+                    "{pid} runs as a client-side on-device adapter; load it in the renderer (daemon owns lifecycle bookkeeping only)"
+                ),
+            });
+        }
+        // Remote/HTTP providers need no model load; lifecycle is a no-op
+        // success so callers can treat load uniformly.
+        Ok(ProvidersLoadModelReply {
+            provider_id: pid,
+            loaded: false,
+            note: "remote provider; no daemon-side model to load".to_string(),
+        })
+    }
+
+    /// Release a local-engine instance (V-04). Pairs with
+    /// [`Self::providers_load_model`]; client-side adapters report
+    /// `loaded: false` (nothing daemon-held to release).
+    pub fn providers_dispose_instance(
+        &self,
+        provider_id: &str,
+    ) -> Result<anima_channel::wire::ProvidersLoadModelReply, String> {
+        use anima_channel::wire::ProvidersLoadModelReply;
+        let (pid, _inst) = split_instance_key(provider_id, None);
+        if pid.is_empty() {
+            return Err(
+                "providers.dispose_instance: missing providerId; send {providerId} and retry"
+                    .to_string(),
+            );
+        }
+        Ok(ProvidersLoadModelReply {
+            provider_id: pid.clone(),
+            loaded: false,
+            note: if pid == "kokoro-local" {
+                "daemon Kokoro handle released (synthesizer is rebuilt per synthesize call)".to_string()
+            } else if CLIENT_SIDE_ENGINES.contains(&pid.as_str()) {
+                format!("{pid} is client-side; dispose it in the renderer")
+            } else {
+                "remote provider; nothing to dispose".to_string()
+            },
+        })
+    }
+
+    /// Bundled free-AI catalog (V-08, R-019 merge).
+    ///
+    /// Parsed live per call from the `include_str!` blob so a catalog
+    /// refresh is picked up without a cache. Malformed bundled JSON fails
+    /// naming the remedy (rebuild / re-bundle), never a stale empty reply.
+    pub fn providers_catalog(
+        &self,
+    ) -> Result<anima_channel::wire::ProvidersCatalogReply, String> {
+        use anima_channel::wire::ProvidersCatalogReply;
+        let raw: serde_json::Value = serde_json::from_str(FREE_AI_CATALOG_JSON).map_err(|e| {
+            format!(
+                "providers.catalog: bundled catalog is malformed ({e}); re-bundle free-ai-catalog-baseline.json and retry"
+            )
+        })?;
+        let get = |k: &str| raw.get(k).cloned().unwrap_or(serde_json::Value::Null);
+        let arr = |k: &str| {
+            raw.get(k)
+                .cloned()
+                .filter(|v| v.is_array())
+                .unwrap_or_else(|| serde_json::json!([]))
+        };
+        Ok(ProvidersCatalogReply {
+            version: raw
+                .get("version")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            generated_at: raw.get("generatedAt").and_then(|v| v.as_str()).map(str::to_string),
+            tier: raw.get("tier").and_then(|v| v.as_str()).map(str::to_string),
+            counts: get("counts"),
+            platforms: arr("platforms"),
+            models: arr("models"),
+            quirks: arr("quirks"),
+            embeddings: arr("embeddings"),
+            transcription_models: arr("transcriptionModels"),
+            video_models: arr("videoModels"),
+            search_engines: arr("searchEngines"),
+            decision_models: arr("decisionModels"),
+        })
+    }
+
+    /// Registry metadata projection (V-08, R-019 merge).
+    ///
+    /// Live-read per call: LLM definitions from `ProviderRegistry`, speech
+    /// rows from the speech catalog, transcription ids from the TS-mirrored
+    /// list. Clients merge: daemon rows win for shared ids; local-engine
+    /// entries the daemon does not know stay client-side.
+    pub fn providers_registry(
+        &self,
+    ) -> Result<anima_channel::wire::ProvidersRegistryReply, String> {
+        use anima_channel::wire::ProvidersRegistryReply;
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        let registry = anima_llm::ProviderRegistry::new();
+        for def in registry.all() {
+            rows.push(serde_json::json!({
+                "id": def.id,
+                "label": def.label,
+                "category": "chat",
+                "kind": serde_json::to_string(&def.kind).unwrap_or_else(|_| "\"unknown\"".to_string()).trim_matches('"').to_string(),
+                "baseUrl": def.base_url,
+                "compat": {
+                    "chat": def.compat.chat,
+                    "streaming": def.compat.streaming,
+                    "tools": def.compat.tools,
+                    "modelsEndpoint": def.compat.models_endpoint,
+                    "note": def.compat.note,
+                },
+                "credentials": def.credential.fields.iter().map(|f| serde_json::json!({
+                    "key": f.key, "label": f.label, "secret": f.secret, "required": f.required
+                })).collect::<Vec<_>>(),
+            }));
+        }
+        for def in anima_speech::TTS_PROVIDER_DEFS {
+            rows.push(serde_json::json!({
+                "id": def.id,
+                "label": def.name,
+                "category": "speech",
+                "kind": format!("{:?}", def.kind),
+                "baseUrl": if def.default_base_url.is_empty() { serde_json::Value::Null } else { serde_json::json!(def.default_base_url) },
+                "defaultModel": def.default_model,
+                "requiresApiKey": def.requires_api_key,
+                "status": format!("{:?}", def.status),
+                "compat": { "chat": false, "streaming": false, "tools": false, "modelsEndpoint": false, "note": def.note },
+            }));
+        }
+        for (id, label, base_url) in TRANSCRIPTION_REGISTRY {
+            rows.push(serde_json::json!({
+                "id": id,
+                "label": label,
+                "category": "transcription",
+                "baseUrl": base_url,
+                "compat": { "chat": false, "streaming": false, "tools": false, "modelsEndpoint": false },
+            }));
+        }
+        Ok(ProvidersRegistryReply {
+            version: 1,
+            providers: serde_json::Value::Array(rows),
+        })
     }
 
     /// Subscribe to the core's internal event bus (used to bridge settings
@@ -2135,6 +3262,7 @@ mod tests {
             "discord",
             "onboarding",
             "dating-sim",
+            "voices",
         ];
         assert_eq!(SETTINGS_SECTIONS.len(), expected_keys.len());
         for ((key, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {
@@ -2687,6 +3815,8 @@ mod tests {
         let err = svc
             .providers_models(&anima_channel::wire::ProvidersModelsRequest {
                 provider_id: Some("missing".to_string()),
+                definition_id: None,
+                config: None,
             })
             .unwrap_err();
         assert_eq!(err, "provider not found");
@@ -2715,6 +3845,8 @@ mod tests {
         let reply = svc
             .providers_models(&anima_channel::wire::ProvidersModelsRequest {
                 provider_id: Some("discoverable".to_string()),
+                definition_id: None,
+                config: None,
             })
             .unwrap();
         let text = serde_json::to_string(&reply).unwrap();
@@ -3580,6 +4712,213 @@ mod tests {
         .unwrap();
         let err = svc.acp_list_agents().unwrap_err();
         assert!(err.contains("agents object"), "{err}");
+    }
+
+    fn seed_instance(svc: &CoreService, id: &str, instance_id: &str, config: serde_json::Value) {
+        let repo = anima_store::ProviderRepo::new(svc.db().unwrap());
+        repo.upsert(&StoredProvider {
+            id: id.to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config,
+            enabled: true,
+            updated_at: 1,
+            instance_id: instance_id.to_string(),
+            label: String::new(),
+            is_primary: false,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn providers_get_instance_splits_composite_and_redacts_secrets() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        seed_instance(
+            &svc,
+            "openai",
+            "prod",
+            serde_json::json!({ "apiKey": "SECRET-KEY", "model": "gpt-4o" }),
+        );
+        let reply = svc.providers_get_instance("openai:prod", None).unwrap();
+        assert_eq!(reply.id, "openai");
+        assert_eq!(reply.instance_id, "prod");
+        assert!(reply.config.get("apiKey").is_none(), "secret key must not echo");
+        assert_eq!(reply.config["model"], "gpt-4o");
+        // Double-prefixed alias resolves via peeling.
+        let again = svc.providers_get_instance("openai:openai:prod", None).unwrap();
+        assert_eq!(again.instance_id, "prod");
+        // Missing provider names the remedy.
+        let err = svc.providers_get_instance("nope", None).unwrap_err();
+        assert!(err.contains("providers.list"), "{err}");
+    }
+
+    #[test]
+    fn providers_get_instance_legacy_row_projects_empty_instance() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        seed_instance(&svc, "openai", "", serde_json::json!({ "model": "gpt-4o" }));
+        let reply = svc.providers_get_instance("openai", None).unwrap();
+        assert_eq!(reply.instance_id, "");
+    }
+
+    #[test]
+    fn providers_validate_missing_credential_is_invalid_not_error() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let reply = svc
+            .providers_validate(&serde_json::json!({
+                "providerId": "openai",
+                "config": { "model": "gpt-4o" }
+            }))
+            .unwrap();
+        assert!(!reply.valid);
+        assert!(!reply.has_credentials);
+        assert!(reply.reason.contains("apiKey"), "{}", reply.reason);
+    }
+
+    #[test]
+    fn providers_validate_speech_admission_and_unknown_definition() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        // Kokoro needs no credential and must validate without network.
+        let reply = svc
+            .providers_validate(&serde_json::json!({ "providerId": "kokoro-local" }))
+            .unwrap();
+        assert!(reply.valid, "{}", reply.reason);
+        // Unknown definition is an RPC error naming the registry remedy,
+        // never a cached verdict or a panic.
+        let err = svc
+            .providers_validate(&serde_json::json!({ "providerId": "no-such-def" }))
+            .unwrap_err();
+        assert!(err.contains("providers.registry"), "{err}");
+    }
+
+    #[test]
+    fn providers_validate_loopback_definition_skips_probe() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        seed_instance(
+            &svc,
+            "llama-cpp-local",
+            "",
+            serde_json::json!({ "model": "local" }),
+        );
+        let reply = svc
+            .providers_validate(&serde_json::json!({ "providerId": "llama-cpp-local" }))
+            .unwrap();
+        assert!(reply.valid, "{}", reply.reason);
+    }
+
+    #[test]
+    fn voice_designs_round_trip_through_voices_section() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let saved = svc
+            .voice_designs_save(
+                "ming3-local",
+                serde_json::json!({ "id": "v1", "name": "V", "designPrompt": "warm" }),
+            )
+            .unwrap();
+        assert_eq!(saved["id"], "v1");
+        let list = svc.voice_designs_list("ming3-local").unwrap();
+        assert_eq!(list.len(), 1);
+        // The design rides along on providers.voices.
+        let voices = svc.providers_voices("ming3-local").unwrap();
+        assert!(voices.voices.iter().any(|v| v.id == "v1"));
+        assert!(svc.voice_designs_delete("ming3-local", "v1").unwrap());
+        assert!(svc.voice_designs_list("ming3-local").unwrap().is_empty());
+        // Missing prompt is rejected with a remedy.
+        let err = svc
+            .voice_designs_save("ming3-local", serde_json::json!({ "id": "v2" }))
+            .unwrap_err();
+        assert!(err.contains("designPrompt"), "{err}");
+    }
+
+    #[test]
+    fn providers_voices_kokoro_catalog_and_unknown_provider() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let reply = svc.providers_voices("kokoro-local").unwrap();
+        assert!(!reply.voices.is_empty());
+        assert!(reply.voices.iter().any(|v| v.id == "af_heart"));
+        assert!(svc.providers_voices("kokoro").is_ok());
+    }
+
+    #[test]
+    fn providers_load_dispose_client_side_engine_reports_not_loaded() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let loaded = svc.providers_load_model("moss-nano-local").unwrap();
+        assert!(!loaded.loaded);
+        assert!(loaded.note.contains("client-side"), "{}", loaded.note);
+        let disposed = svc.providers_dispose_instance("moss-nano-local").unwrap();
+        assert!(!disposed.loaded);
+    }
+
+    #[test]
+    fn providers_catalog_and_registry_envelopes_are_populated() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let catalog = svc.providers_catalog().unwrap();
+        assert!(!catalog.platforms.as_array().unwrap().is_empty());
+        assert!(!catalog.models.as_array().unwrap().is_empty());
+        let registry = svc.providers_registry().unwrap();
+        let providers = registry.providers.as_array().unwrap();
+        assert!(providers.iter().any(|p| p["id"] == "openai"));
+        assert!(providers.iter().any(|p| p["id"] == "kokoro-local"));
+    }
+
+    #[test]
+    fn providers_models_unsaved_unknown_definition_names_registry() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let err = svc
+            .providers_models(&anima_channel::wire::ProvidersModelsRequest {
+                provider_id: None,
+                definition_id: Some("no-such-def".to_string()),
+                config: Some(serde_json::json!({ "apiKey": "k" })),
+            })
+            .unwrap_err();
+        assert!(err.contains("providers.registry"), "{err}");
+    }
+
+    #[test]
+    fn split_instance_key_peels_repeated_prefix() {
+        assert_eq!(
+            split_instance_key("openai:openai:prod", None),
+            ("openai".to_string(), Some("prod".to_string()))
+        );
+        assert_eq!(
+            split_instance_key("openai:prod", Some("other")),
+            ("openai".to_string(), Some("other".to_string()))
+        );
+        assert_eq!(
+            split_instance_key("openai", None),
+            ("openai".to_string(), None)
+        );
+    }
+
+    #[test]
+    fn sanitize_provider_error_scrubs_key_query_and_bearer() {
+        let out = sanitize_provider_error(
+            "401 GET https://x/v1?key=SECRET123 Bearer abc.def.ghi denied",
+        );
+        assert!(!out.contains("SECRET123"), "{out}");
+        assert!(!out.contains("abc.def.ghi"), "{out}");
+        assert!(out.contains("***"), "{out}");
+    }
+
+    #[test]
+    fn speech_admission_covers_ts_aliases_and_new_ids() {
+        for id in ["kokoro", "elevenlabs-native", "moss", "pocket", "ming3"] {
+            assert!(speech_synthesize_admits(id), "{id} must be admitted");
+        }
+        for id in ["kokoro-local", "elevenlabs", "openai-audio-speech"] {
+            assert!(speech_synthesize_admits(id), "{id} must be admitted");
+        }
+        assert!(!speech_synthesize_admits("totally-bogus"));
+        assert_eq!(normalize_speech_provider_id("kokoro"), "kokoro-local");
+        assert_eq!(normalize_speech_provider_id("elevenlabs-native"), "elevenlabs");
     }
 
 }

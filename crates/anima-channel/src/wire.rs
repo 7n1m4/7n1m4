@@ -212,7 +212,10 @@ pub struct ProvidersListReply {
 
 /// Provider metadata (no secrets).
 ///
-/// This type NEVER contains `apiKey`, `secret`, `token`, or `config` fields.
+/// Never carries credential values. `config` is the secret-redacted stored
+/// config (`strip_secret_config_keys`): secret-shaped keys are dropped,
+/// matching `providers.get_instance` policy — see the W4 options-bag ruling.
+/// The doc comment "never contains `config`" is retired by that ruling.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
@@ -238,6 +241,227 @@ pub struct ProviderInfo {
     /// Whether this instance is the primary one.
     #[serde(default)]
     pub is_primary: bool,
+    /// Secret-redacted stored config. Credential-shaped keys are absent.
+    #[serde(default)]
+    #[specta(type = specta_typescript::Unknown)]
+    pub config: Value,
+}
+/// `data` payload of a `providers.get_instance` reply (V-01).
+///
+/// Full metadata for one provider instance. `config` is the secret-redacted
+/// stored config (`strip_secret_config_keys`): secret-shaped keys are dropped,
+/// never masked, matching `providers.list` policy. `kind` here is the stored
+/// row kind, not the registry definition kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderInstanceInfo {
+    /// Provider identifier (e.g. `openai`).
+    pub id: String,
+    /// Stored provider kind tag (`open-ai-compatible`, `anthropic`, ...).
+    pub kind: String,
+    /// Secret-redacted stored config. Secret-shaped keys are absent.
+    #[specta(type = specta_typescript::Unknown)]
+    pub config: Value,
+    /// Whether this instance is enabled.
+    pub enabled: bool,
+    /// Unix milliseconds of last update.
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at: i64,
+    /// Instance id within the provider (empty string for the legacy row).
+    pub instance_id: String,
+    /// Human-readable label (empty string when unset).
+    pub label: String,
+    /// Whether this instance is the primary one for its provider id.
+    #[serde(default)]
+    pub is_primary: bool,
+}
+
+/// `data` payload of a `providers.validate` reply (V-02).
+///
+/// Secret-free by construction: the reply carries only the verdict, a
+/// human-readable `reason`, and `hasCredentials` presence bits. No config
+/// value, raw API key, or token ever reaches this struct. Gated like
+/// `chat.send`: validation may issue a bounded network probe with the
+/// daemon-held credential, so it requires the `allowActions` opt-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersValidateReply {
+    /// Whether the effective config validates.
+    pub valid: bool,
+    /// Human-readable failure reason (empty when valid). Never contains a
+    /// credential value; names the missing/invalid field instead.
+    pub reason: String,
+    /// Whether required credential fields are present (presence only).
+    pub has_credentials: bool,
+    /// Whether the verdict came from the config-hash cache (no re-probe).
+    pub cached: bool,
+}
+
+/// One voice in a `providers.voices` reply (V-03).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderVoiceInfo {
+    /// Voice identifier the TTS call expects.
+    pub id: String,
+    /// Human-readable voice name.
+    pub name: String,
+    /// Owning speech provider id.
+    pub provider: String,
+    /// Short description, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Gender label (`female`/`male`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gender: Option<String>,
+    /// Compatible model ids, when the provider scopes voices to models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compatible_models: Vec<String>,
+    /// BCP-47-ish `{code,title}` language tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<ProviderVoiceLanguage>,
+}
+
+/// Language tag on a [`ProviderVoiceInfo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderVoiceLanguage {
+    /// Language code (e.g. `en-US`).
+    pub code: String,
+    /// Human-readable language title.
+    pub title: String,
+}
+
+/// `data` payload of a `providers.voices` reply (V-03).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersVoicesReply {
+    /// Speech provider id the voices belong to.
+    pub provider: String,
+    /// Discovered voices (empty for providers with no daemon-side catalog;
+    /// runtime discovery stays client-side there).
+    pub voices: Vec<ProviderVoiceInfo>,
+}
+
+/// `data` payload of a `providers.capabilities` reply (V-03).
+///
+/// Static, live-read projection of the daemon's provider definition plus
+/// speech catalog rows matching `providerId`. No config, no secret, no
+/// network: a client learns what a definition can do without a probe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersCapabilitiesReply {
+    /// Provider definition id (`openai`, `kokoro-local`, ...).
+    pub provider_id: String,
+    /// Registry label, when the daemon knows this definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Category: `chat`, `speech`, `transcription`, ... (first match wins).
+    pub category: String,
+    /// Capability tasks (`chat`, `text-to-speech`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    /// Whether the provider can serve chat via a wired daemon client.
+    #[serde(default)]
+    pub chat: bool,
+    /// Whether streaming (SSE) responses are supported.
+    #[serde(default)]
+    pub streaming: bool,
+    /// Whether the wire accepts a `tools` parameter.
+    #[serde(default)]
+    pub tools: bool,
+    /// Whether a models list endpoint exists.
+    #[serde(default)]
+    pub models_endpoint: bool,
+    /// Whether `speech.synthesize` admits this provider id today.
+    #[serde(default)]
+    pub speech_synthesize: bool,
+    /// Whether an API key is required (LLM credential schema / speech def).
+    #[serde(default)]
+    pub requires_api_key: bool,
+    /// Default base URL from the definition, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Default model id from the definition, when any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+}
+
+/// `data` payload of a `providers.load_model` reply (V-04).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersLoadModelReply {
+    /// Composite `providerId:instanceId` (or bare provider id) that loaded.
+    pub provider_id: String,
+    /// Whether the daemon owns a live local-engine handle for this instance.
+    pub loaded: bool,
+    /// Honest note: client-side adapters (`loaded: false`) stay on-device.
+    pub note: String,
+}
+
+/// `data` payload of a `providers.catalog` reply (V-08).
+///
+/// Curated free-AI catalog bundled into the daemon (`include_str!`).
+/// R-019 merge: the daemon owns this catalog; clients keep their bundled
+/// copy as fallback and merge by `platform`/`modelId`. `counts` and the
+/// per-section arrays mirror the bundled JSON shape verbatim (opaque
+/// `Value` passthrough, so a catalog refresh needs no wire change).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersCatalogReply {
+    /// Catalog version string (e.g. `2026.11.07.3db98c`).
+    pub version: String,
+    /// Generation timestamp from the bundled catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_at: Option<String>,
+    /// Tier label (`monthly`, ...), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    /// Section counts object, verbatim.
+    #[specta(type = specta_typescript::Unknown)]
+    pub counts: Value,
+    /// Platform rows, verbatim.
+    #[specta(type = specta_typescript::Unknown)]
+    pub platforms: Value,
+    /// Model rows, verbatim.
+    #[specta(type = specta_typescript::Unknown)]
+    pub models: Value,
+    /// Quirk rows, verbatim.
+    #[specta(type = specta_typescript::Unknown)]
+    pub quirks: Value,
+    /// Embedding rows, verbatim (empty array when absent).
+    #[specta(type = specta_typescript::Unknown)]
+    pub embeddings: Value,
+    /// Transcription model rows, verbatim (empty array when absent).
+    #[specta(type = specta_typescript::Unknown)]
+    pub transcription_models: Value,
+    /// Video model rows, verbatim (empty array when absent).
+    #[specta(type = specta_typescript::Unknown)]
+    pub video_models: Value,
+    /// Search engine rows, verbatim (empty array when absent).
+    #[specta(type = specta_typescript::Unknown)]
+    pub search_engines: Value,
+    /// Decision model rows, verbatim (empty array when absent).
+    #[specta(type = specta_typescript::Unknown)]
+    pub decision_models: Value,
+}
+
+/// `data` payload of a `providers.registry` reply (V-08).
+///
+/// Live projection of the daemon's static LLM [`crate::PROVIDER_DEFS`]-mirror
+/// is intentionally NOT modelled here as typed defs; instead the reply carries
+/// the merged metadata verbatim as `Value` so the TS registry merge (R-019:
+/// daemon owns curated rows, client keeps local-engine entries) never needs a
+/// wire change when a definition is added. Struct shape stays typed at the
+/// envelope (`version`/`providers`) for forward compatibility.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersRegistryReply {
+    /// Registry schema version (bumped on envelope changes only).
+    pub version: u32,
+    /// One entry per daemon-known LLM definition, plus speech/transcription
+    /// catalog rows. Each entry is `{id,label,kind,baseUrl,compat,...}` JSON.
+    #[specta(type = specta_typescript::Unknown)]
+    pub providers: Value,
 }
 
 /// Model metadata returned by a provider's model listing.
@@ -249,6 +473,19 @@ pub struct ProviderModelInfo {
     /// Owning organization, if reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owned_by: Option<String>,
+    /// Human-readable name (TS `ModelInfo.name`), when the upstream reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Description, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Capability tags (e.g. `vision`, `tools`), when known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// Context window length in tokens, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Number)]
+    pub context_length: Option<i64>,
 }
 
 /// `data` payload of a `providers.models` request.
@@ -258,6 +495,16 @@ pub struct ProvidersModelsRequest {
     /// Optional provider id filter; omitted or unknown ids fail closed with `provider not found`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_id: Option<String>,
+    /// Optional registry definition id (`openai`, ...) for unsaved-config
+    /// discovery. Takes precedence over the stored-row lookup when both are
+    /// present; unknown definitions fail with a remedy naming the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_id: Option<String>,
+    /// Optional unsaved config (may carry `apiKey`/`baseUrl`/`model`).
+    /// Secrets are used for discovery only and never echoed in the reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub config: Option<Value>,
 }
 
 /// `data` payload of a `providers.models` reply.
@@ -1831,13 +2078,17 @@ mod tests {
     #[test]
     fn providers_models_request_omission_and_reply_shape() {
         assert_eq!(
-            serde_json::to_value(ProvidersModelsRequest { provider_id: None }).unwrap(),
+            serde_json::to_value(ProvidersModelsRequest { provider_id: None, definition_id: None, config: None }).unwrap(),
             json!({})
         );
         assert_eq!(
             serde_json::to_value(ProviderModelInfo {
                 id: "gpt-4o".to_string(),
                 owned_by: Some("openai".to_string()),
+                name: None,
+                description: None,
+                capabilities: Vec::new(),
+                context_length: None,
             })
             .unwrap(),
             json!({ "id": "gpt-4o", "ownedBy": "openai" })
@@ -1848,6 +2099,10 @@ mod tests {
                 models: vec![ProviderModelInfo {
                     id: "gpt-4o".to_string(),
                     owned_by: None,
+                    name: None,
+                    description: None,
+                    capabilities: Vec::new(),
+                    context_length: None,
                 }],
             })
             .unwrap(),
@@ -2132,6 +2387,7 @@ mod tests {
                 instance_id: None,
                 label: None,
                 is_primary: false,
+                config: serde_json::json!({ "base_url": "https://api.openai.com/v1", "model": "gpt-4o" }),
             }],
         };
         let value = serde_json::to_value(&reply).unwrap();
@@ -2144,7 +2400,6 @@ mod tests {
             "secret",
             "token",
             "authToken",
-            "config",
         ] {
             assert!(
                 !provider.contains_key(forbidden),
@@ -2168,6 +2423,7 @@ mod tests {
             instance_id: None,
             label: None,
             is_primary: false,
+            config: serde_json::Value::Object(serde_json::Map::new()),
         };
         let value = serde_json::to_value(&provider).unwrap();
         assert_eq!(value["updatedAt"], serde_json::json!(ms));
