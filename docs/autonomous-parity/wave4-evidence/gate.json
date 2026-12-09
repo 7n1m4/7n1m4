@@ -1,0 +1,66 @@
+{
+ "blob_sha256": "df3ca033814c686db925332e796fef8f935bdb35c40105926bb74db4c0b3c4ce",
+ "fixtures": {
+  "V16_gateway_loc": "crates/anima-daemon/src/gateway.rs:3669",
+  "V16_note_head": "handler returns Err not-implemented literal",
+  "V16_stub_not_implemented": true,
+  "census_counts": "38/38",
+  "census_importer_keys_eq_targets": true,
+  "display_model_resolve_present": true,
+  "flutter_acp_list_agents_summary": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "acpListAgents"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "flutter_display_model_manual_topup": "apps/flutter/lib/ui/model_stage.dart:217 literal client.call('display-model.resolve') (generic call(), builder verb-literal regex misses; feature=1 manually, wrapper=0)",
+  "flutter_display_model_resolve_summary": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "flutter_providers_list_summary": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersList"
+   ],
+   "test": 20,
+   "wrapper": 1
+  },
+  "flutter_providers_models_method_heuristic": "wave3 wrapper-method attribution lands providers.models on declaring method settingsSet due to multi-line Future decl at daemon_client.dart:961-962; read-verified correct owner is providersModels (decl 961, _callOk 963-964)",
+  "flutter_speech_summary": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "speechSynthesize"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "flutter_stt_summary": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "sttTranscribe"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "providers_gateway_locs": {
+   "providers.delete": "crates/anima-daemon/src/gateway.rs:959",
+   "providers.list": "crates/anima-daemon/src/gateway.rs:933",
+   "providers.models": "crates/anima-daemon/src/gateway.rs:2890",
+   "providers.save": "crates/anima-daemon/src/gateway.rs:943"
+  },
+  "providers_handlers_present_implemented": true,
+  "speech_allowlist_exact6": true
+ },
+ "git_sha": "e619d39b2ef8057ff48c1a672dac0f1afbef531c",
+ "targets": 38
+}

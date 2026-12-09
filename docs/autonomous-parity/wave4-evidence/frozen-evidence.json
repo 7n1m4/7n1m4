@@ -1,0 +1,4798 @@
+{
+ "adapted_from": "docs/autonomous-parity/wave3-evidence/wave3-build-evidence.py (verb/flutter/importer sections verbatim; scope narrowed)",
+ "barrels": {
+  "packages/stage-ui/src/stores/providers/web-rwkv/index.ts": {
+   "reexports": [
+    "packages/stage-ui/src/stores/providers/web-rwkv/format.ts"
+   ]
+  }
+ },
+ "builder": "docs/autonomous-parity/wave4-evidence/wave4-build-evidence.py",
+ "builder_id": "wave4-phase0",
+ "built_at": "2026-12-09T18:21:28.350326+00:00",
+ "cluster_of": {
+  "packages/stage-ui/src/stores/display-models.ts": 1,
+  "packages/stage-ui/src/stores/providers/aliyun/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts": 0,
+  "packages/stage-ui/src/stores/providers/aliyun/token.ts": 0,
+  "packages/stage-ui/src/stores/providers/aliyun/utils.ts": 0,
+  "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/converters.ts": 0,
+  "packages/stage-ui/src/stores/providers/elevenlabs/list-models.ts": 0,
+  "packages/stage-ui/src/stores/providers/elevenlabs/native.ts": 0,
+  "packages/stage-ui/src/stores/providers/free-ai-catalog.ts": 2,
+  "packages/stage-ui/src/stores/providers/helpers.ts": 0,
+  "packages/stage-ui/src/stores/providers/kokoro-audio-utils.ts": 0,
+  "packages/stage-ui/src/stores/providers/ming3-audio-utils.ts": 0,
+  "packages/stage-ui/src/stores/providers/ming3-catalog.ts": 0,
+  "packages/stage-ui/src/stores/providers/moondream/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/moss-audio-utils.ts": 0,
+  "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts": 0,
+  "packages/stage-ui/src/stores/providers/pocket-audio-utils.ts": 0,
+  "packages/stage-ui/src/stores/providers/registry/chat-local.ts": 0,
+  "packages/stage-ui/src/stores/providers/registry/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/registry/local-engines.ts": 0,
+  "packages/stage-ui/src/stores/providers/registry/speech.ts": 0,
+  "packages/stage-ui/src/stores/providers/registry/transcription.ts": 0,
+  "packages/stage-ui/src/stores/providers/runtime/instance-store.ts": 0,
+  "packages/stage-ui/src/stores/providers/runtime/instances.ts": 0,
+  "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts": 0,
+  "packages/stage-ui/src/stores/providers/runtime/models.ts": 0,
+  "packages/stage-ui/src/stores/providers/runtime/validation.ts": 0,
+  "packages/stage-ui/src/stores/providers/selectors/availability.ts": 0,
+  "packages/stage-ui/src/stores/providers/selectors/config.ts": 0,
+  "packages/stage-ui/src/stores/providers/sse-audio-stream.ts": 0,
+  "packages/stage-ui/src/stores/providers/types.ts": 0,
+  "packages/stage-ui/src/stores/providers/voicevox/engine.ts": 0,
+  "packages/stage-ui/src/stores/providers/web-llm/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/web-rwkv/format.ts": 0,
+  "packages/stage-ui/src/stores/providers/web-rwkv/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/web-speech-api/index.ts": 0,
+  "packages/stage-ui/src/stores/providers/whisper-local/index.ts": 0
+ },
+ "clusters": [
+  [
+   "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+   "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+   "packages/stage-ui/src/stores/providers/aliyun/token.ts",
+   "packages/stage-ui/src/stores/providers/aliyun/utils.ts",
+   "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts",
+   "packages/stage-ui/src/stores/providers/converters.ts",
+   "packages/stage-ui/src/stores/providers/elevenlabs/list-models.ts",
+   "packages/stage-ui/src/stores/providers/elevenlabs/native.ts",
+   "packages/stage-ui/src/stores/providers/helpers.ts",
+   "packages/stage-ui/src/stores/providers/kokoro-audio-utils.ts",
+   "packages/stage-ui/src/stores/providers/ming3-audio-utils.ts",
+   "packages/stage-ui/src/stores/providers/ming3-catalog.ts",
+   "packages/stage-ui/src/stores/providers/moondream/index.ts",
+   "packages/stage-ui/src/stores/providers/moss-audio-utils.ts",
+   "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts",
+   "packages/stage-ui/src/stores/providers/pocket-audio-utils.ts",
+   "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+   "packages/stage-ui/src/stores/providers/registry/index.ts",
+   "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+   "packages/stage-ui/src/stores/providers/registry/speech.ts",
+   "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+   "packages/stage-ui/src/stores/providers/runtime/instance-store.ts",
+   "packages/stage-ui/src/stores/providers/runtime/instances.ts",
+   "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts",
+   "packages/stage-ui/src/stores/providers/runtime/models.ts",
+   "packages/stage-ui/src/stores/providers/runtime/validation.ts",
+   "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+   "packages/stage-ui/src/stores/providers/selectors/config.ts",
+   "packages/stage-ui/src/stores/providers/sse-audio-stream.ts",
+   "packages/stage-ui/src/stores/providers/types.ts",
+   "packages/stage-ui/src/stores/providers/voicevox/engine.ts",
+   "packages/stage-ui/src/stores/providers/web-llm/index.ts",
+   "packages/stage-ui/src/stores/providers/web-rwkv/format.ts",
+   "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+   "packages/stage-ui/src/stores/providers/web-speech-api/index.ts",
+   "packages/stage-ui/src/stores/providers/whisper-local/index.ts"
+  ],
+  [
+   "packages/stage-ui/src/stores/display-models.ts"
+  ],
+  [
+   "packages/stage-ui/src/stores/providers/free-ai-catalog.ts"
+  ]
+ ],
+ "dynamic_risk_global_count": 17,
+ "dynamic_risk_global_wave4_relevant": [],
+ "fixtures": {
+  "V16_gateway_loc": "crates/anima-daemon/src/gateway.rs:3669",
+  "V16_note_head": "handler returns Err not-implemented literal",
+  "V16_stub_not_implemented": true,
+  "census_counts": "38/38",
+  "census_importer_keys_eq_targets": true,
+  "display_model_resolve_present": true,
+  "flutter_acp_list_agents_summary": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "acpListAgents"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "flutter_display_model_manual_topup": "apps/flutter/lib/ui/model_stage.dart:217 literal client.call('display-model.resolve') (generic call(), builder verb-literal regex misses; feature=1 manually, wrapper=0)",
+  "flutter_display_model_resolve_summary": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "flutter_providers_list_summary": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersList"
+   ],
+   "test": 20,
+   "wrapper": 1
+  },
+  "flutter_providers_models_method_heuristic": "wave3 wrapper-method attribution lands providers.models on declaring method settingsSet due to multi-line Future decl at daemon_client.dart:961-962; read-verified correct owner is providersModels (decl 961, _callOk 963-964)",
+  "flutter_speech_summary": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "speechSynthesize"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "flutter_stt_summary": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "sttTranscribe"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "providers_gateway_locs": {
+   "providers.delete": "crates/anima-daemon/src/gateway.rs:959",
+   "providers.list": "crates/anima-daemon/src/gateway.rs:933",
+   "providers.models": "crates/anima-daemon/src/gateway.rs:2890",
+   "providers.save": "crates/anima-daemon/src/gateway.rs:943"
+  },
+  "providers_handlers_present_implemented": true,
+  "speech_allowlist_exact6": true
+ },
+ "flutter_callers_wave4": {
+  "acp.list_agents": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 2177,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+    "kind": "feature",
+    "line": 68,
+    "via": "wrapper:acpListAgents"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+    "kind": "feature",
+    "line": 81,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+    "kind": "feature",
+    "line": 87,
+    "via": "verb-literal"
+   }
+  ],
+  "display-model.resolve": [],
+  "providers.delete": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1007,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 299,
+    "via": "wrapper:providersDelete"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 362,
+    "via": "wrapper:providersDelete"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 58,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 220,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 593,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.list": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 988,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 152,
+    "via": "wrapper:providersList"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 358,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_provider_nudge_test.dart",
+    "kind": "test",
+    "line": 115,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/emotion_tag_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 70,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/presence_status_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 69,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 66,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 130,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 149,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 66,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 55,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 179,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 231,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 266,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 431,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 437,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 514,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_catalog_test.dart",
+    "kind": "test",
+    "line": 22,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_destinations_test.dart",
+    "kind": "test",
+    "line": 72,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 79,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 270,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 333,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_caption_golden_execution_test.dart",
+    "kind": "test",
+    "line": 71,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.models": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 964,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 478,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1077,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
+    "kind": "feature",
+    "line": 340,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 466,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/audio_llm_settings_screen.dart",
+    "kind": "feature",
+    "line": 171,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
+    "kind": "feature",
+    "line": 136,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 476,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/stage/stage_screen.dart",
+    "kind": "feature",
+    "line": 335,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 495,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1257,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1275,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 43,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/modules_discord_editor_test.dart",
+    "kind": "test",
+    "line": 60,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 28,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 94,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 161,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 132,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 151,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 219,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 69,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 110,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 61,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 263,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 512,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 533,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 116,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/settings_destinations_test.dart",
+    "kind": "test",
+    "line": 71,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 187,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/support/fakes.dart",
+    "kind": "test",
+    "line": 130,
+    "via": "wrapper:settingsSet"
+   }
+  ],
+  "providers.save": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 996,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 273,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 313,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 327,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 398,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 134,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 152,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 169,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 302,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 457,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 500,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 510,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 574,
+    "via": "verb-literal"
+   }
+  ],
+  "speech.synthesize": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1588,
+    "via": "verb-literal"
+   }
+  ],
+  "stt.transcribe": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1613,
+    "via": "verb-literal"
+   }
+  ]
+ },
+ "flutter_lib_count": 123,
+ "flutter_test_count": 132,
+ "git_sha": "e619d39b2ef8057ff48c1a672dac0f1afbef531c",
+ "importers": {
+  "packages/stage-ui/src/stores/display-models.ts": {
+   "direct": [
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_rehearsal.vue",
+     "line": 21,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_studio.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 19,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/stores/tools/builtin/generate-motion.ts",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/App.vue",
+     "line": 8,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/main.ts",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue",
+     "line": 27,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/use-card-export.ts",
+     "line": 11,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/useActingCapabilities.ts",
+     "line": 10,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 15,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/guided.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/models/emotions.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/modules/cloud-sync.vue",
+     "line": 4,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/misc/CharacterAvatar.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/acting/EmotionCalibrationStudio.vue",
+     "line": 24,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
+     "line": 12,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue",
+     "line": 4,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue",
+     "line": 23,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-5-vessel.vue",
+     "line": 9,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-7-calibration.vue",
+     "line": 8,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/composables/useStarterCardCommit.ts",
+     "line": 22,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-finale.vue",
+     "line": 19,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-persona.vue",
+     "line": 24,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-tools.vue",
+     "line": 8,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-vessel.vue",
+     "line": 15,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue",
+     "line": 20,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue",
+     "line": 8,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue",
+     "line": 6,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue",
+     "line": 36,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenes/ControlStripHost.vue",
+     "line": 41,
+     "spec": "../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
+     "line": 1,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
+     "line": 25,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-expression-curation.ts",
+     "line": 3,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-expression-curation.ts",
+     "line": 15,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-idle-animations.ts",
+     "line": 4,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/libs/character-media-resolver.ts",
+     "line": 4,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/index.ts",
+     "line": 9,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/airi-card.ts",
+     "line": 40,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/tools/motion.ts",
+     "line": 8,
+     "spec": "../../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/settings/stage-model.ts",
+     "line": 1,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/settings/stage-model.ts",
+     "line": 10,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 703,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 1064,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 1442,
+     "spec": "./display-models"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_rehearsal.vue",
+     "line": 21,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_studio.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 19,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/stores/tools/builtin/generate-motion.ts",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/App.vue",
+     "line": 8,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/main.ts",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue",
+     "line": 27,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/use-card-export.ts",
+     "line": 11,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/useActingCapabilities.ts",
+     "line": 10,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 15,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/guided.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/models/emotions.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/modules/cloud-sync.vue",
+     "line": 4,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/misc/CharacterAvatar.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    }
+   ],
+   "prod": [
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_rehearsal.vue",
+     "line": 21,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/components/chat/chat_studio.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/pages/devtools/stage-vfx.vue",
+     "line": 19,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-tamagotchi/src/renderer/stores/tools/builtin/generate-motion.ts",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/App.vue",
+     "line": 8,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/main.ts",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "apps/stage-web/src/pages/devtools/live2d.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue",
+     "line": 27,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue",
+     "line": 5,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+     "line": 7,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+     "line": 9,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/use-card-export.ts",
+     "line": 11,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/composables/useActingCapabilities.ts",
+     "line": 10,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 15,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/guided.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/models/emotions.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/modules/cloud-sync.vue",
+     "line": 4,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/misc/CharacterAvatar.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/acting/EmotionCalibrationStudio.vue",
+     "line": 24,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
+     "line": 12,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue",
+     "line": 4,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue",
+     "line": 23,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-5-vessel.vue",
+     "line": 9,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-7-calibration.vue",
+     "line": 8,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/composables/useStarterCardCommit.ts",
+     "line": 22,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-finale.vue",
+     "line": 19,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-persona.vue",
+     "line": 24,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-tools.vue",
+     "line": 8,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-vessel.vue",
+     "line": 15,
+     "spec": "../../../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue",
+     "line": 20,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue",
+     "line": 8,
+     "spec": "../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue",
+     "line": 6,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue",
+     "line": 36,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue",
+     "line": 2,
+     "spec": "../../../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenes/ControlStripHost.vue",
+     "line": 41,
+     "spec": "../../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
+     "line": 1,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
+     "line": 25,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-expression-curation.ts",
+     "line": 3,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-expression-curation.ts",
+     "line": 15,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/use-idle-animations.ts",
+     "line": 4,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/libs/character-media-resolver.ts",
+     "line": 4,
+     "spec": "../stores/display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/index.ts",
+     "line": 9,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/airi-card.ts",
+     "line": 40,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/tools/motion.ts",
+     "line": 8,
+     "spec": "../../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/settings/stage-model.ts",
+     "line": 1,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/settings/stage-model.ts",
+     "line": 10,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 703,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 1064,
+     "spec": "./display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/sync-engine.ts",
+     "line": 1442,
+     "spec": "./display-models"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/modules/airi-card.test.ts",
+     "line": 18,
+     "spec": "../display-models"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/settings/stage-model.test.ts",
+     "line": 12,
+     "spec": "../display-models"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/aliyun/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 5,
+     "spec": "./"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 10,
+     "spec": "./"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 5,
+     "spec": "./"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 10,
+     "spec": "./"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/hearing-store.ts",
+     "line": 13,
+     "spec": "../providers/aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 13,
+     "spec": "../aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 26,
+     "spec": "../aliyun/stream-transcription"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun/stream-transcription"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+     "line": 6,
+     "spec": "@proj-anima/stage-ui/stores/providers/aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/hearing-store.ts",
+     "line": 13,
+     "spec": "../providers/aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 13,
+     "spec": "../aliyun/stream-transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 26,
+     "spec": "../aliyun/stream-transcription"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/aliyun/token.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+     "line": 10,
+     "spec": "./token"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+     "line": 10,
+     "spec": "./token"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/token.test.ts",
+     "line": 7,
+     "spec": "./token"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/aliyun/utils.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+     "line": 11,
+     "spec": "./utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 11,
+     "spec": "./utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/token.ts",
+     "line": 8,
+     "spec": "./utils"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+     "line": 11,
+     "spec": "./utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+     "line": 11,
+     "spec": "./utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/token.ts",
+     "line": 8,
+     "spec": "./utils"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/aliyun/utils.test.ts",
+     "line": 3,
+     "spec": "./utils"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/consciousness/useConsciousnessConfig.ts",
+     "line": 20,
+     "spec": "../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-2-consciousness.vue",
+     "line": 20,
+     "spec": "../../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 14,
+     "spec": "../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-consciousness.vue",
+     "line": 23,
+     "spec": "../../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 10,
+     "spec": "../apple-core-ai"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/consciousness/useConsciousnessConfig.ts",
+     "line": 20,
+     "spec": "../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-2-consciousness.vue",
+     "line": 20,
+     "spec": "../../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 14,
+     "spec": "../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-consciousness.vue",
+     "line": 23,
+     "spec": "../../../../../../stores/providers/apple-core-ai"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 10,
+     "spec": "../apple-core-ai"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/converters.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 8,
+     "spec": "../converters"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 8,
+     "spec": "../converters"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/converters.test.ts",
+     "line": 5,
+     "spec": "./converters"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/elevenlabs/list-models.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 41,
+     "spec": "../elevenlabs/list-models"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 41,
+     "spec": "../elevenlabs/list-models"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/elevenlabs/list-models.test.ts",
+     "line": 3,
+     "spec": "./list-models"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/elevenlabs/native.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 42,
+     "spec": "../elevenlabs/native"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 42,
+     "spec": "../elevenlabs/native"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/free-ai-catalog.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/free-hub/index.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/free-ai-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/index.ts",
+     "line": 30,
+     "spec": "./providers/free-ai-catalog"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/free-hub/index.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/free-ai-catalog"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/free-hub/index.vue",
+     "line": 2,
+     "spec": "@proj-anima/stage-ui/stores/providers/free-ai-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/index.ts",
+     "line": 30,
+     "spec": "./providers/free-ai-catalog"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/nap-chat.test.ts",
+     "line": 17,
+     "spec": "./providers/free-ai-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/free-ai-catalog.test.ts",
+     "line": 4,
+     "spec": "./free-ai-catalog"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/helpers.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+     "line": 6,
+     "spec": "../helpers"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 43,
+     "spec": "../helpers"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 27,
+     "spec": "../helpers"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+     "line": 6,
+     "spec": "../helpers"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 43,
+     "spec": "../helpers"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 27,
+     "spec": "../helpers"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/helpers.test.ts",
+     "line": 5,
+     "spec": "./helpers"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/kokoro-audio-utils.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 13,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 388,
+     "spec": "../kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 473,
+     "spec": "../kokoro-audio-utils"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 13,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 3,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+     "line": 13,
+     "spec": "@proj-anima/stage-ui/stores/providers/kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 388,
+     "spec": "../kokoro-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 473,
+     "spec": "../kokoro-audio-utils"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/kokoro-audio-utils.test.ts",
+     "line": 3,
+     "spec": "./kokoro-audio-utils"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/ming3-audio-utils.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/libs/inference/adapters/ming3.ts",
+     "line": 17,
+     "spec": "../../../stores/providers/ming3-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 44,
+     "spec": "../ming3-audio-utils"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/libs/inference/adapters/ming3.ts",
+     "line": 17,
+     "spec": "../../../stores/providers/ming3-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 44,
+     "spec": "../ming3-audio-utils"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/ming3-catalog.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/libs/inference/adapters/ming3.ts",
+     "line": 18,
+     "spec": "../../../stores/providers/ming3-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 45,
+     "spec": "../ming3-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/workers/ming3/worker.ts",
+     "line": 14,
+     "spec": "../../stores/providers/ming3-catalog"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/libs/inference/adapters/ming3.ts",
+     "line": 18,
+     "spec": "../../../stores/providers/ming3-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 45,
+     "spec": "../ming3-catalog"
+    },
+    {
+     "file": "packages/stage-ui/src/workers/ming3/worker.ts",
+     "line": 14,
+     "spec": "../../stores/providers/ming3-catalog"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/moondream/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 11,
+     "spec": "../moondream"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 11,
+     "spec": "../moondream"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/moss-audio-utils.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-6-speech.vue",
+     "line": 11,
+     "spec": "../../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 15,
+     "spec": "../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue",
+     "line": 14,
+     "spec": "../../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 53,
+     "spec": "../moss-audio-utils"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-6-speech.vue",
+     "line": 11,
+     "spec": "../../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 15,
+     "spec": "../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue",
+     "line": 14,
+     "spec": "../../../../../../stores/providers/moss-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 53,
+     "spec": "../moss-audio-utils"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/moss-audio-utils.test.ts",
+     "line": 3,
+     "spec": "./moss-audio-utils"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 54,
+     "spec": "../openai-compatible-builder"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 28,
+     "spec": "../openai-compatible-builder"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 54,
+     "spec": "../openai-compatible-builder"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 28,
+     "spec": "../openai-compatible-builder"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/pocket-audio-utils.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-6-speech.vue",
+     "line": 12,
+     "spec": "../../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 16,
+     "spec": "../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue",
+     "line": 15,
+     "spec": "../../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 55,
+     "spec": "../pocket-audio-utils"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-6-speech.vue",
+     "line": 12,
+     "spec": "../../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+     "line": 16,
+     "spec": "../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue",
+     "line": 15,
+     "spec": "../../../../../../stores/providers/pocket-audio-utils"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 55,
+     "spec": "../pocket-audio-utils"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/registry/chat-local.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 9,
+     "spec": "./chat-local"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 9,
+     "spec": "./chat-local"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/chat-local.test.ts",
+     "line": 3,
+     "spec": "./chat-local"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/registry/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 19,
+     "spec": "./providers/registry"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 19,
+     "spec": "./providers/registry"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.test.ts",
+     "line": 3,
+     "spec": "./index"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/metadata-contract.test.ts",
+     "line": 3,
+     "spec": "./index"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/registry/local-engines.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 10,
+     "spec": "./local-engines"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 10,
+     "spec": "./local-engines"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.test.ts",
+     "line": 5,
+     "spec": "./local-engines"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/registry/speech.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 11,
+     "spec": "./speech"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 11,
+     "spec": "./speech"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.test.ts",
+     "line": 5,
+     "spec": "./speech"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/round2-providers.test.ts",
+     "line": 3,
+     "spec": "./registry/speech"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/registry/transcription.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 12,
+     "spec": "./transcription"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 12,
+     "spec": "./transcription"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.test.ts",
+     "line": 3,
+     "spec": "./transcription"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/round2-providers.test.ts",
+     "line": 4,
+     "spec": "./registry/transcription"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/runtime/instance-store.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 20,
+     "spec": "./providers/runtime/instance-store"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 20,
+     "spec": "./providers/runtime/instance-store"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 11,
+     "spec": "./instance-store"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/runtime/instances.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 21,
+     "spec": "./providers/runtime/instances"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 21,
+     "spec": "./providers/runtime/instances"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/credential-dispose.test.ts",
+     "line": 2,
+     "spec": "./instances"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/credential-dispose.test.ts",
+     "line": 7,
+     "spec": "./instances"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 5,
+     "spec": "./instances"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 12,
+     "spec": "./instances"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 22,
+     "spec": "./providers/runtime/lifecycle"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 22,
+     "spec": "./providers/runtime/lifecycle"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/credential-dispose.test.ts",
+     "line": 8,
+     "spec": "./lifecycle"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/runtime/models.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 23,
+     "spec": "./providers/runtime/models"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 23,
+     "spec": "./providers/runtime/models"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/runtime/validation.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 24,
+     "spec": "./providers/runtime/validation"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 24,
+     "spec": "./providers/runtime/validation"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/validation.test.ts",
+     "line": 4,
+     "spec": "./validation"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/validation.test.ts",
+     "line": 9,
+     "spec": "./validation"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/selectors/availability.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 25,
+     "spec": "./providers/selectors/availability"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 25,
+     "spec": "./providers/selectors/availability"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/selectors/config.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+     "line": 2,
+     "spec": "./config"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 26,
+     "spec": "./providers/selectors/config"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+     "line": 2,
+     "spec": "./config"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 26,
+     "spec": "./providers/selectors/config"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 3,
+     "spec": "../selectors/config"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 10,
+     "spec": "../selectors/config"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/config.test.ts",
+     "line": 4,
+     "spec": "./config"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/config.test.ts",
+     "line": 9,
+     "spec": "./config"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/sse-audio-stream.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 56,
+     "spec": "../sse-audio-stream"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 56,
+     "spec": "../sse-audio-stream"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/sse-audio-stream.test.ts",
+     "line": 3,
+     "spec": "./sse-audio-stream"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/types.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue",
+     "line": 2,
+     "spec": "../../../../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/audio/audio-effects.ts",
+     "line": 1,
+     "spec": "../../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/constants/settings-search-index.ts",
+     "line": 1,
+     "spec": "../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/converters.ts",
+     "line": 5,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/helpers.ts",
+     "line": 1,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts",
+     "line": 1,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 15,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 14,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instances.ts",
+     "line": 13,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/models.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/validation.ts",
+     "line": 4,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/config.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 2,
+     "spec": "./providers/types"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue",
+     "line": 2,
+     "spec": "../../../../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/composables/audio/audio-effects.ts",
+     "line": 1,
+     "spec": "../../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/constants/settings-search-index.ts",
+     "line": 1,
+     "spec": "../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/converters.ts",
+     "line": 5,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/helpers.ts",
+     "line": 1,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts",
+     "line": 1,
+     "spec": "./types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/index.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 15,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 14,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instances.ts",
+     "line": 13,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/models.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/validation.ts",
+     "line": 4,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/config.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers.ts",
+     "line": 2,
+     "spec": "./providers/types"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/constants/settings-search-index.test.ts",
+     "line": 1,
+     "spec": "../stores/providers/types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/credential-dispose.test.ts",
+     "line": 1,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/instance-store.phase5.test.ts",
+     "line": 4,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/runtime/validation.test.ts",
+     "line": 3,
+     "spec": "../types"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/selectors/config.test.ts",
+     "line": 3,
+     "spec": "../types"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/voicevox/engine.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 16,
+     "spec": "../voicevox/engine"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 57,
+     "spec": "../voicevox/engine"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 16,
+     "spec": "../voicevox/engine"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/speech.ts",
+     "line": 57,
+     "spec": "../voicevox/engine"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/voicevox/engine.test.ts",
+     "line": 3,
+     "spec": "./engine"
+    }
+   ],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/web-llm/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 12,
+     "spec": "../web-llm"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 12,
+     "spec": "../web-llm"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/web-rwkv/format.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts",
+     "line": 8,
+     "spec": "../web-rwkv/format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/moondream/index.ts",
+     "line": 4,
+     "spec": "../web-rwkv/format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-llm/index.ts",
+     "line": 7,
+     "spec": "../web-rwkv/format"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts",
+     "line": 8,
+     "spec": "../web-rwkv/format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/moondream/index.ts",
+     "line": 4,
+     "spec": "../web-rwkv/format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-llm/index.ts",
+     "line": 7,
+     "spec": "../web-rwkv/format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 4,
+     "spec": "./format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 9,
+     "spec": "./format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 11,
+     "spec": "./format"
+    }
+   ],
+   "test": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/format.test.ts",
+     "line": 3,
+     "spec": "./format"
+    }
+   ],
+   "via_barrel": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 4,
+     "spec": "./format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 9,
+     "spec": "./format"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+     "line": 11,
+     "spec": "./format"
+    }
+   ]
+  },
+  "packages/stage-ui/src/stores/providers/web-rwkv/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue",
+     "line": 20,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 13,
+     "spec": "../web-rwkv"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue",
+     "line": 20,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+     "line": 18,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    },
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue",
+     "line": 20,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-rwkv"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+     "line": 13,
+     "spec": "../web-rwkv"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/web-speech-api/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue",
+     "line": 12,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-speech-api"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts",
+     "line": 13,
+     "spec": "../providers/web-speech-api"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 29,
+     "spec": "../web-speech-api"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue",
+     "line": 12,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-speech-api"
+    }
+   ],
+   "prod": [
+    {
+     "file": "packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue",
+     "line": 12,
+     "spec": "@proj-anima/stage-ui/stores/providers/web-speech-api"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts",
+     "line": 13,
+     "spec": "../providers/web-speech-api"
+    },
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 29,
+     "spec": "../web-speech-api"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  },
+  "packages/stage-ui/src/stores/providers/whisper-local/index.ts": {
+   "direct": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 30,
+     "spec": "../whisper-local"
+    }
+   ],
+   "dynamic_risk": [],
+   "package_export_path": [],
+   "prod": [
+    {
+     "file": "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+     "line": 30,
+     "spec": "../whisper-local"
+    }
+   ],
+   "test": [],
+   "via_barrel": []
+  }
+ },
+ "resolver_version": "multiline-v3 (wave3 verbatim)",
+ "scope": "NARROW: V-16 + V-01..V-08 providers.*/speech/stt + display-model.resolve (F-03); Flutter F-14+F-03; TS providers subtree + display-models.ts",
+ "target_count": 38,
+ "targets": [
+  "packages/stage-ui/src/stores/display-models.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/token.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/utils.ts",
+  "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts",
+  "packages/stage-ui/src/stores/providers/converters.ts",
+  "packages/stage-ui/src/stores/providers/elevenlabs/list-models.ts",
+  "packages/stage-ui/src/stores/providers/elevenlabs/native.ts",
+  "packages/stage-ui/src/stores/providers/free-ai-catalog.ts",
+  "packages/stage-ui/src/stores/providers/helpers.ts",
+  "packages/stage-ui/src/stores/providers/kokoro-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/ming3-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/ming3-catalog.ts",
+  "packages/stage-ui/src/stores/providers/moondream/index.ts",
+  "packages/stage-ui/src/stores/providers/moss-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts",
+  "packages/stage-ui/src/stores/providers/pocket-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+  "packages/stage-ui/src/stores/providers/registry/index.ts",
+  "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+  "packages/stage-ui/src/stores/providers/registry/speech.ts",
+  "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+  "packages/stage-ui/src/stores/providers/runtime/instance-store.ts",
+  "packages/stage-ui/src/stores/providers/runtime/instances.ts",
+  "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts",
+  "packages/stage-ui/src/stores/providers/runtime/models.ts",
+  "packages/stage-ui/src/stores/providers/runtime/validation.ts",
+  "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+  "packages/stage-ui/src/stores/providers/selectors/config.ts",
+  "packages/stage-ui/src/stores/providers/sse-audio-stream.ts",
+  "packages/stage-ui/src/stores/providers/types.ts",
+  "packages/stage-ui/src/stores/providers/voicevox/engine.ts",
+  "packages/stage-ui/src/stores/providers/web-llm/index.ts",
+  "packages/stage-ui/src/stores/providers/web-rwkv/format.ts",
+  "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+  "packages/stage-ui/src/stores/providers/web-speech-api/index.ts",
+  "packages/stage-ui/src/stores/providers/whisper-local/index.ts"
+ ],
+ "universe_count": 2400,
+ "verb_summary": {
+  "acp.cancel": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "acpCancel"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "acp.create_session": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "acpCreateSession"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "acp.list_agents": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "acpListAgents"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "acp.list_sessions": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "acpListSessions"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "acp.prompt": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "acpPrompt"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "acp.run": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "acpRun"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "cards.create": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "cardsCreate"
+   ],
+   "test": 12,
+   "wrapper": 1
+  },
+  "cards.delete": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "cardsDelete"
+   ],
+   "test": 13,
+   "wrapper": 1
+  },
+  "cards.export": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "cardsExport"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "cards.get": {
+   "class": "feature",
+   "feature": 9,
+   "methods": [
+    "cardsGet"
+   ],
+   "test": 28,
+   "wrapper": 1
+  },
+  "cards.import": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "cardsImport"
+   ],
+   "test": 12,
+   "wrapper": 1
+  },
+  "cards.list": {
+   "class": "feature",
+   "feature": 5,
+   "methods": [
+    "cardsList",
+    "cardsListPage"
+   ],
+   "test": 47,
+   "wrapper": 1
+  },
+  "cards.metadata": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "cardsUpdate"
+   ],
+   "test": 19,
+   "wrapper": 1
+  },
+  "cards.metadata.set": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "cardsUpdate"
+   ],
+   "test": 18,
+   "wrapper": 1
+  },
+  "cards.outfits.set": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "cardsOutfitsSet"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "cards.update": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "cardsUpdate"
+   ],
+   "test": 18,
+   "wrapper": 1
+  },
+  "chat.cancel": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "cancelChat"
+   ],
+   "test": 5,
+   "wrapper": 1
+  },
+  "chat.history": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "chatHistory",
+    "chatHistoryPage"
+   ],
+   "test": 38,
+   "wrapper": 1
+  },
+  "chat.send": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [],
+   "test": 63,
+   "wrapper": 0
+  },
+  "core.status": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [],
+   "test": 38,
+   "wrapper": 1
+  },
+  "dating_sim.evaluate": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "datingSimEvaluate"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "dating_sim.generate_choices": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "datingSimGenerateChoices"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "dating_sim.get": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "datingSimGet"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "dating_sim.set": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "datingSimSet"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "discord.start": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "discordStart"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "discord.status": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "discordStatus"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "discord.stop": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "discordStop"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "display-model.resolve": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "echo.delete": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "echo.list": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "echo.upsert": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "wrapper": 0
+  },
+  "event_log.append": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "eventLogAppend"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "event_log.clear": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "eventLogClear"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "event_log.recent": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "eventLogRecent"
+   ],
+   "test": 3,
+   "wrapper": 1
+  },
+  "i18n.translate": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "i18nTranslate"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "journal.append": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "journalAppend"
+   ],
+   "test": 9,
+   "wrapper": 1
+  },
+  "journal.delete": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "journalDelete"
+   ],
+   "test": 5,
+   "wrapper": 1
+  },
+  "journal.search": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "journalSearch"
+   ],
+   "test": 32,
+   "wrapper": 1
+  },
+  "mcp.config.get": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpConfigGet"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "mcp.config.set": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpConfigSet"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "mcp.list_servers": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpListServers"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "mcp.status": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpStatus"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "mcp.test": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpTest"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "mcp.tools_list": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "mcpToolsList"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "providers.delete": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersDelete"
+   ],
+   "test": 3,
+   "wrapper": 1
+  },
+  "providers.list": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersList"
+   ],
+   "test": 20,
+   "wrapper": 1
+  },
+  "providers.models": {
+   "class": "feature",
+   "feature": 9,
+   "methods": [
+    "settingsSet"
+   ],
+   "test": 20,
+   "wrapper": 1
+  },
+  "providers.save": {
+   "class": "feature",
+   "feature": 4,
+   "methods": [
+    "providersSave"
+   ],
+   "test": 8,
+   "wrapper": 1
+  },
+  "retrieval.search": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "retrievalSearch"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "retrieval.status": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "retrievalStatus"
+   ],
+   "test": 14,
+   "wrapper": 1
+  },
+  "sessions.activate": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "sessionsActivate"
+   ],
+   "test": 2,
+   "wrapper": 1
+  },
+  "sessions.auto_title": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "autoTitle",
+    "sessionsAutoTitle"
+   ],
+   "test": 4,
+   "wrapper": 1
+  },
+  "sessions.delete": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "sessionsDelete"
+   ],
+   "test": 11,
+   "wrapper": 1
+  },
+  "sessions.export": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "sessionsExport"
+   ],
+   "test": 4,
+   "wrapper": 1
+  },
+  "sessions.fork": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "sessionsFork"
+   ],
+   "test": 3,
+   "wrapper": 1
+  },
+  "sessions.import": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 8,
+   "wrapper": 0
+  },
+  "sessions.list": {
+   "class": "feature",
+   "feature": 4,
+   "methods": [
+    "sessionsList",
+    "sessionsListPage"
+   ],
+   "test": 54,
+   "wrapper": 1
+  },
+  "sessions.media.scrub": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "sessionsMediaScrub"
+   ],
+   "test": 7,
+   "wrapper": 1
+  },
+  "sessions.universe.set": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "sessionsUniverseSet"
+   ],
+   "test": 4,
+   "wrapper": 1
+  },
+  "settings.get": {
+   "class": "feature",
+   "feature": 28,
+   "methods": [
+    "settingsGet"
+   ],
+   "test": 97,
+   "wrapper": 1
+  },
+  "settings.set": {
+   "class": "feature",
+   "feature": 11,
+   "methods": [
+    "settingsSet"
+   ],
+   "test": 19,
+   "wrapper": 1
+  },
+  "speech.synthesize": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "speechSynthesize"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "stmm.delete": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmDelete"
+   ],
+   "test": 9,
+   "wrapper": 1
+  },
+  "stmm.ensure_yesterday": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmEnsureYesterday"
+   ],
+   "test": 4,
+   "wrapper": 1
+  },
+  "stmm.list": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmList"
+   ],
+   "test": 19,
+   "wrapper": 1
+  },
+  "stmm.rebuild": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmRebuild"
+   ],
+   "test": 5,
+   "wrapper": 1
+  },
+  "stmm.rebuild_today": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmRebuildToday"
+   ],
+   "test": 4,
+   "wrapper": 1
+  },
+  "stmm.upsert": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "stmmUpsert"
+   ],
+   "test": 19,
+   "wrapper": 1
+  },
+  "stt.transcribe": {
+   "class": "wrapper-only",
+   "feature": 0,
+   "methods": [
+    "sttTranscribe"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "vault.archive.apply": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "vaultArchiveApply"
+   ],
+   "test": 10,
+   "wrapper": 1
+  },
+  "vault.archive.collect": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "vaultArchiveCollect"
+   ],
+   "test": 7,
+   "wrapper": 1
+  },
+  "vault.archive.inspect": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "vaultArchiveInspect"
+   ],
+   "test": 7,
+   "wrapper": 1
+  },
+  "vault.secret_key_policy": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "vaultSecretKeyPolicy"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
+  "vault.status": {
+   "class": "feature",
+   "feature": 3,
+   "methods": [
+    "vaultStatus"
+   ],
+   "test": 27,
+   "wrapper": 1
+  }
+ },
+ "verbs": [
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:910",
+   "implemented": true,
+   "verb": "core.status"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:933",
+   "implemented": true,
+   "verb": "providers.list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:943",
+   "implemented": true,
+   "verb": "providers.save"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:959",
+   "implemented": true,
+   "verb": "providers.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:977",
+   "implemented": true,
+   "verb": "settings.get"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1020",
+   "implemented": true,
+   "verb": "settings.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1050",
+   "implemented": true,
+   "verb": "i18n.translate"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1067",
+   "implemented": true,
+   "verb": "display-model.resolve"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1081",
+   "implemented": true,
+   "verb": "vault.status"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1095",
+   "implemented": true,
+   "verb": "vault.secret_key_policy"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1146",
+   "implemented": true,
+   "verb": "vault.archive.collect"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1175",
+   "implemented": true,
+   "verb": "vault.archive.inspect"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1200",
+   "implemented": true,
+   "verb": "vault.archive.apply"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1235",
+   "implemented": true,
+   "verb": "sessions.media.scrub"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1269",
+   "implemented": true,
+   "verb": "chat.send"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1545",
+   "implemented": true,
+   "verb": "chat.cancel"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1582",
+   "implemented": true,
+   "verb": "chat.history"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1694",
+   "implemented": true,
+   "verb": "stmm.list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1707",
+   "implemented": true,
+   "verb": "stmm.upsert"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1747",
+   "implemented": true,
+   "verb": "stmm.rebuild"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1871",
+   "implemented": true,
+   "verb": "journal.append"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:1946",
+   "implemented": true,
+   "verb": "event_log.append"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2002",
+   "implemented": true,
+   "verb": "event_log.recent"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2017",
+   "implemented": true,
+   "verb": "event_log.clear"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2034",
+   "implemented": true,
+   "verb": "journal.search"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2208",
+   "implemented": true,
+   "verb": "stmm.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2240",
+   "implemented": true,
+   "verb": "stmm.rebuild_today"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2314",
+   "implemented": true,
+   "verb": "stmm.ensure_yesterday"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2386",
+   "implemented": true,
+   "verb": "dating_sim.get"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2403",
+   "implemented": true,
+   "verb": "dating_sim.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2433",
+   "implemented": true,
+   "verb": "dating_sim.evaluate"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2460",
+   "implemented": true,
+   "verb": "dating_sim.generate_choices"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2528",
+   "implemented": true,
+   "verb": "echo.upsert"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2572",
+   "implemented": true,
+   "verb": "echo.list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2591",
+   "implemented": true,
+   "verb": "echo.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2615",
+   "implemented": true,
+   "verb": "journal.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2643",
+   "implemented": true,
+   "verb": "retrieval.status"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2651",
+   "implemented": true,
+   "verb": "retrieval.search"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2667",
+   "implemented": true,
+   "verb": "cards.list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2745",
+   "implemented": true,
+   "verb": "cards.get"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2760",
+   "implemented": true,
+   "verb": "cards.export"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2776",
+   "implemented": true,
+   "verb": "cards.import"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2793",
+   "implemented": true,
+   "verb": "cards.create"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2810",
+   "implemented": true,
+   "verb": "cards.update"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2827",
+   "implemented": true,
+   "verb": "cards.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2844",
+   "implemented": true,
+   "verb": "cards.metadata"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2858",
+   "implemented": true,
+   "verb": "cards.metadata.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2879",
+   "implemented": true,
+   "verb": "cards.outfits.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2890",
+   "implemented": true,
+   "verb": "providers.models"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2903",
+   "implemented": true,
+   "verb": "sessions.list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:2990",
+   "implemented": true,
+   "verb": "sessions.export"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3015",
+   "implemented": true,
+   "verb": "sessions.import"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3035",
+   "implemented": true,
+   "verb": "sessions.delete"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3056",
+   "implemented": true,
+   "verb": "sessions.fork"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3091",
+   "implemented": true,
+   "verb": "sessions.activate"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3124",
+   "implemented": true,
+   "verb": "sessions.universe.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3157",
+   "implemented": true,
+   "verb": "sessions.auto_title"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3216",
+   "implemented": true,
+   "verb": "mcp.list_servers"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3247",
+   "implemented": true,
+   "verb": "mcp.tools_list"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3350",
+   "implemented": true,
+   "verb": "mcp.config.get"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3359",
+   "implemented": true,
+   "verb": "mcp.config.set"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3375",
+   "implemented": true,
+   "verb": "mcp.status"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3388",
+   "implemented": true,
+   "verb": "discord.status"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3398",
+   "implemented": true,
+   "verb": "discord.start"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3412",
+   "implemented": true,
+   "verb": "discord.stop"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3425",
+   "implemented": true,
+   "verb": "mcp.test"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3471",
+   "implemented": true,
+   "verb": "acp.run"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3576",
+   "implemented": true,
+   "verb": "acp.prompt"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3669",
+   "implemented": false,
+   "note": "handler returns Err not-implemented literal",
+   "verb": "acp.list_agents"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3677",
+   "implemented": true,
+   "verb": "acp.list_sessions"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3741",
+   "implemented": true,
+   "verb": "acp.cancel"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3803",
+   "implemented": true,
+   "verb": "acp.create_session"
+  },
+  {
+   "allowlist": [
+    "airi-audio-server",
+    "openai-audio-speech",
+    "openai-compatible-audio-speech",
+    "xai-audio-speech",
+    "index-tts-vllm",
+    "comet-api-speech"
+   ],
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:3868",
+   "implemented": true,
+   "verb": "speech.synthesize"
+  },
+  {
+   "gateway_loc": "crates/anima-daemon/src/gateway.rs:4016",
+   "implemented": true,
+   "verb": "stt.transcribe"
+  }
+ ],
+ "wave4_verbs": {
+  "acp.list_agents": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:3669",
+     "implemented": false,
+     "note": "handler returns Err not-implemented literal",
+     "verb": "acp.list_agents"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 2177,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+     "kind": "feature",
+     "line": 68,
+     "via": "wrapper:acpListAgents"
+    },
+    {
+     "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+     "kind": "feature",
+     "line": 81,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/modules/acp_status_screen.dart",
+     "kind": "feature",
+     "line": 87,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "feature",
+    "feature": 3,
+    "methods": [
+     "acpListAgents"
+    ],
+    "test": 0,
+    "wrapper": 1
+   },
+   "v_item": "V-16",
+   "wrapper_methods": [
+    {
+     "decl_line": 2176,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "acpListAgents",
+     "wrapper_line": 2177
+    }
+   ]
+  },
+  "display-model.resolve": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:1067",
+     "implemented": true,
+     "verb": "display-model.resolve"
+    }
+   ],
+   "flutter_callers": [],
+   "summary": {
+    "class": "none",
+    "feature": 0,
+    "methods": [],
+    "test": 0,
+    "wrapper": 0
+   },
+   "v_item": "F-03 (+V-15 catalog gap)",
+   "wrapper_methods": []
+  },
+  "providers.delete": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:959",
+     "implemented": true,
+     "verb": "providers.delete"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 1007,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 299,
+     "via": "wrapper:providersDelete"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 362,
+     "via": "wrapper:providersDelete"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 58,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 220,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 593,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "feature",
+    "feature": 2,
+    "methods": [
+     "providersDelete"
+    ],
+    "test": 3,
+    "wrapper": 1
+   },
+   "v_item": "V-01..V-08 (existing)",
+   "wrapper_methods": [
+    {
+     "decl_line": 1003,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "providersDelete",
+     "wrapper_line": 1006
+    }
+   ]
+  },
+  "providers.list": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:933",
+     "implemented": true,
+     "verb": "providers.list"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 988,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 152,
+     "via": "wrapper:providersList"
+    },
+    {
+     "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+     "kind": "feature",
+     "line": 358,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/chat_provider_nudge_test.dart",
+     "kind": "test",
+     "line": 115,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/emotion_tag_golden_widget_replay_test.dart",
+     "kind": "test",
+     "line": 70,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/presence_status_golden_widget_replay_test.dart",
+     "kind": "test",
+     "line": 69,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/provider_selection_test.dart",
+     "kind": "test",
+     "line": 66,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+     "kind": "test",
+     "line": 130,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+     "kind": "test",
+     "line": 149,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_ui_test.dart",
+     "kind": "test",
+     "line": 66,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 55,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 179,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 231,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 266,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 431,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 437,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 514,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_catalog_test.dart",
+     "kind": "test",
+     "line": 22,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_destinations_test.dart",
+     "kind": "test",
+     "line": 72,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+     "kind": "test",
+     "line": 79,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_search_test.dart",
+     "kind": "test",
+     "line": 270,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_search_test.dart",
+     "kind": "test",
+     "line": 333,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/stage_caption_golden_execution_test.dart",
+     "kind": "test",
+     "line": 71,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "feature",
+    "feature": 2,
+    "methods": [
+     "providersList"
+    ],
+    "test": 20,
+    "wrapper": 1
+   },
+   "v_item": "V-01..V-08 (existing)",
+   "wrapper_methods": [
+    {
+     "decl_line": 987,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "providersList",
+     "wrapper_line": 988
+    }
+   ]
+  },
+  "providers.models": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:2890",
+     "implemented": true,
+     "verb": "providers.models"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 964,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+     "kind": "feature",
+     "line": 478,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+     "kind": "feature",
+     "line": 1077,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
+     "kind": "feature",
+     "line": 340,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 466,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/settings/audio_llm_settings_screen.dart",
+     "kind": "feature",
+     "line": 171,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
+     "kind": "feature",
+     "line": 136,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+     "kind": "feature",
+     "line": 476,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/features/stage/stage_screen.dart",
+     "kind": "feature",
+     "line": 335,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+     "kind": "feature",
+     "line": 495,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/daemon_client_test.dart",
+     "kind": "test",
+     "line": 1257,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/daemon_client_test.dart",
+     "kind": "test",
+     "line": 1275,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+     "kind": "test",
+     "line": 43,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/modules_discord_editor_test.dart",
+     "kind": "test",
+     "line": 60,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/provider_selection_test.dart",
+     "kind": "test",
+     "line": 28,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/provider_selection_test.dart",
+     "kind": "test",
+     "line": 94,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/provider_selection_test.dart",
+     "kind": "test",
+     "line": 161,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+     "kind": "test",
+     "line": 132,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+     "kind": "test",
+     "line": 151,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+     "kind": "test",
+     "line": 219,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_ui_test.dart",
+     "kind": "test",
+     "line": 69,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_models_ui_test.dart",
+     "kind": "test",
+     "line": 110,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 61,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 263,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 512,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 533,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+     "kind": "test",
+     "line": 116,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/settings_destinations_test.dart",
+     "kind": "test",
+     "line": 71,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/settings_golden_trace_test.dart",
+     "kind": "test",
+     "line": 187,
+     "via": "wrapper:settingsSet"
+    },
+    {
+     "file": "apps/flutter/test/support/fakes.dart",
+     "kind": "test",
+     "line": 130,
+     "via": "wrapper:settingsSet"
+    }
+   ],
+   "summary": {
+    "class": "feature",
+    "feature": 9,
+    "methods": [
+     "settingsSet"
+    ],
+    "test": 20,
+    "wrapper": 1
+   },
+   "v_item": "V-03/V-08-adjacent (existing)",
+   "wrapper_methods": [
+    {
+     "decl_line": 948,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "settingsSet",
+     "wrapper_line": 963
+    }
+   ]
+  },
+  "providers.save": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:943",
+     "implemented": true,
+     "verb": "providers.save"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 996,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 273,
+     "via": "wrapper:providersSave"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 313,
+     "via": "wrapper:providersSave"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 327,
+     "via": "wrapper:providersSave"
+    },
+    {
+     "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+     "kind": "feature",
+     "line": 398,
+     "via": "wrapper:providersSave"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 134,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 152,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 169,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 302,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 457,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 500,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 510,
+     "via": "verb-literal"
+    },
+    {
+     "file": "apps/flutter/test/providers_screen_test.dart",
+     "kind": "test",
+     "line": 574,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "feature",
+    "feature": 4,
+    "methods": [
+     "providersSave"
+    ],
+    "test": 8,
+    "wrapper": 1
+   },
+   "v_item": "V-01..V-08 (existing)",
+   "wrapper_methods": [
+    {
+     "decl_line": 995,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "providersSave",
+     "wrapper_line": 996
+    }
+   ]
+  },
+  "speech.synthesize": {
+   "entry": [
+    {
+     "allowlist": [
+      "airi-audio-server",
+      "openai-audio-speech",
+      "openai-compatible-audio-speech",
+      "xai-audio-speech",
+      "index-tts-vllm",
+      "comet-api-speech"
+     ],
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:3868",
+     "implemented": true,
+     "verb": "speech.synthesize"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 1588,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "wrapper-only",
+    "feature": 0,
+    "methods": [
+     "speechSynthesize"
+    ],
+    "test": 0,
+    "wrapper": 1
+   },
+   "v_item": "V-05/V-06",
+   "wrapper_methods": [
+    {
+     "decl_line": 1562,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "speechSynthesize",
+     "wrapper_line": 1588
+    }
+   ]
+  },
+  "stt.transcribe": {
+   "entry": [
+    {
+     "gateway_loc": "crates/anima-daemon/src/gateway.rs:4016",
+     "implemented": true,
+     "verb": "stt.transcribe"
+    }
+   ],
+   "flutter_callers": [
+    {
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "kind": "wrapper",
+     "line": 1613,
+     "via": "verb-literal"
+    }
+   ],
+   "summary": {
+    "class": "wrapper-only",
+    "feature": 0,
+    "methods": [
+     "sttTranscribe"
+    ],
+    "test": 0,
+    "wrapper": 1
+   },
+   "v_item": "V-07",
+   "wrapper_methods": [
+    {
+     "decl_line": 1600,
+     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+     "method": "sttTranscribe",
+     "wrapper_line": 1613
+    }
+   ]
+  }
+ },
+ "wave_id": "wave4",
+ "wrapper_only_verbs": [
+  "acp.prompt",
+  "dating_sim.evaluate",
+  "dating_sim.generate_choices",
+  "dating_sim.get",
+  "dating_sim.set",
+  "event_log.append",
+  "speech.synthesize",
+  "stt.transcribe"
+ ]
+}
