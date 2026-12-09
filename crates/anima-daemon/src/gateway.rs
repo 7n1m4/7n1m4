@@ -3666,10 +3666,11 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "acp.list_agents".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
-                    Err("acp.list_agents is not implemented by the daemon: there is no persistent agent registry (acp.json) wired yet; use acp.run with an explicit command".to_string())
+                    core.acp_list_agents()
                 }),
             );
         }
@@ -7334,13 +7335,11 @@ mod tests {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         let h = handlers.get("acp.list_agents").expect("registered");
-        // Fails for the documented "not implemented" reason, not the gate:
-        // read-only verbs must remain callable without opt-in.
-        let err = h("acp.list_agents", &serde_json::json!({})).expect_err("not implemented");
-        assert!(
-            !err.starts_with(ACTIONS_DISABLED_PREFIX),
-            "read-only verb must bypass the gate: {err}"
-        );
+        // Read-only verb: callable without the actions opt-in, and a
+        // missing registry reads as an empty list rather than an error.
+        let reply = h("acp.list_agents", &serde_json::json!({}))
+            .expect("empty registry read");
+        assert_eq!(reply, serde_json::json!({ "agents": [] }));
     }
 
     #[test]

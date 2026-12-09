@@ -28,6 +28,11 @@ type SettingsSaveFn =
 /// `settings.set` PATCH keeps the stored credential instead of rotating it.
 pub const MCP_SECRET_MASK: &str = "********";
 
+/// File name of the daemon-owned ACP agent registry, kept beside the
+/// store (`airi.sqlite`). Mirrors the Electrobun `<appData>/airi/acp.json`
+/// shape; the daemon never writes this file implicitly.
+const ACP_REGISTRY_FILE: &str = "acp.json";
+
 /// Mask every leaf value in an MCP secret container (`env`/`headers`).
 fn mask_secret_map(value: &serde_json::Value) -> serde_json::Value {
     match value {
@@ -563,6 +568,9 @@ struct CoreInner {
     mic: Option<anima_stt::MicService>,
     /// In-memory event log service (single writer).
     event_log: anima_core::EventLogService,
+    /// Daemon-owned ACP agent registry path (`acp.json` beside the store).
+    /// `None` when no platform data dir exists (registry then reads empty).
+    acp_registry_path: Option<PathBuf>,
 }
 
 /// Shared id normalization for card metadata reads and writes: both paths must
@@ -580,10 +588,17 @@ impl CoreService {
     /// Open the store using the same rules as Slint: an explicit profile dir
     /// wins, otherwise the platform data dir + `airi-slint/airi.sqlite`.
     pub fn open(profile: Option<PathBuf>) -> Self {
-        let path = match profile {
-            Some(p) => p.join("airi.sqlite"),
+        let (path, acp_registry_path): (PathBuf, Option<PathBuf>) = match profile {
+            Some(p) => {
+                let registry = p.join(ACP_REGISTRY_FILE);
+                (p.join("airi.sqlite"), Some(registry))
+            }
             None => match dirs::data_dir() {
-                Some(d) => d.join("airi-slint").join("airi.sqlite"),
+                Some(d) => {
+                    let dir = d.join("airi-slint");
+                    let registry = dir.join(ACP_REGISTRY_FILE);
+                    (dir.join("airi.sqlite"), Some(registry))
+                }
                 None => {
                     return Self::unavailable("no platform data directory".to_string());
                 }
@@ -615,6 +630,7 @@ impl CoreService {
                         mic_config: anima_stt::MicConfig::default(),
                         mic: None,
                         event_log: anima_core::EventLogService::new(),
+                        acp_registry_path,
                     })),
                 }
             }
@@ -634,6 +650,7 @@ impl CoreService {
                 mic_config: anima_stt::MicConfig::default(),
                 mic: None,
                 event_log: anima_core::EventLogService::new(),
+                acp_registry_path: None,
             })),
         }
     }
@@ -1923,6 +1940,110 @@ impl CoreService {
             return Err("invalid card document".to_string());
         }
         Ok(doc)
+    }
+}
+
+/// Project one stored ACP agent config into its secret-free wire view.
+///
+/// `env` never crosses the wire (it may hold credentials); secret-shaped
+/// CLI args are masked in place. `command`/`args`/`cwd` stay visible so a
+/// client can render and edit the registry. Returns `None` for an entry
+/// without a non-empty `command` (the TS schema requires `min(1)`).
+fn acp_agent_view(name: &str, cfg: &serde_json::Value) -> Option<serde_json::Value> {
+    let command = cfg.get("command")?.as_str()?;
+    if command.is_empty() {
+        return None;
+    }
+    let args: Vec<serde_json::Value> = cfg
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|a| match a.as_str() {
+                    Some(s) => serde_json::Value::String(mask_secret_arg(s)),
+                    None => a.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let enabled = cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let permission_policy = cfg
+        .get("permissionPolicy")
+        .and_then(|v| v.as_str())
+        .filter(|p| matches!(*p, "prompt" | "auto-read" | "auto-all"))
+        .unwrap_or("prompt");
+    let mut view = serde_json::json!({
+        "name": name,
+        "state": "stopped",
+        "command": command,
+        "args": args,
+        "pid": serde_json::Value::Null,
+        "enabled": enabled,
+        "permissionPolicy": permission_policy,
+    });
+    if let Some(cwd) = cfg.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        view["cwd"] = serde_json::json!(cwd);
+    }
+    Some(view)
+}
+
+impl CoreService {
+    /// List registered ACP agents from the daemon-owned `acp.json`
+    /// registry (live-read on every call so edits take effect without a
+    /// restart, mirroring the gateway's per-call config read).
+    ///
+    /// A missing registry is an empty list, not an error — the daemon
+    /// never writes one implicitly. A present-but-unreadable or malformed
+    /// registry fails closed with a message naming the file and the
+    /// remedy, rather than echoing stored config. `env` values (which may
+    /// hold credentials) never cross the wire; secret-shaped args are
+    /// masked. No agent is spawned here — execution stays on the gated
+    /// `acp.run`/`acp.prompt` verbs with an explicit command.
+    pub fn acp_list_agents(&self) -> Result<serde_json::Value, String> {
+        let path = {
+            let guard = self
+                .inner
+                .lock()
+                .map_err(|_| "lock poisoned".to_string())?;
+            guard.acp_registry_path.clone()
+        };
+        let Some(path) = path else {
+            return Ok(serde_json::json!({ "agents": [] }));
+        };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(serde_json::json!({ "agents": [] }));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "acp.json at {} could not be read; check its permissions or remove the file and retry",
+                    path.display()
+                ));
+            }
+        };
+        let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+            format!(
+                "acp.json at {} is not valid JSON; fix the file so it contains an agents object mapping names to command entries, or remove it and retry",
+                path.display()
+            )
+        })?;
+        let Some(agents) = parsed.get("agents").and_then(|v| v.as_object()) else {
+            return Err(format!(
+                "acp.json at {} must contain an agents object mapping names to command entries; fix the file or remove it and retry",
+                path.display()
+            ));
+        };
+        let mut list: Vec<serde_json::Value> = agents
+            .iter()
+            .filter_map(|(name, cfg)| acp_agent_view(name, cfg))
+            .collect();
+        list.sort_by(|a, b| {
+            let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            an.cmp(bn)
+        });
+        Ok(serde_json::json!({ "agents": list }))
     }
 }
 
@@ -3367,4 +3488,98 @@ mod tests {
             .unwrap();
         assert!(raw["onboarding/v3-draft"].get("llmApiKey").is_none());
     }
+    #[test]
+    fn acp_list_agents_missing_registry_is_empty() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        assert_eq!(
+            svc.acp_list_agents().unwrap(),
+            serde_json::json!({ "agents": [] })
+        );
+    }
+
+    #[test]
+    fn acp_list_agents_projects_registry_without_secrets() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        std::fs::write(
+            dir.path().join("acp.json"),
+            serde_json::json!({
+                "agents": {
+                    "codex": {
+                        "command": "codex",
+                        "args": ["--token=CLI-SECRET", "--port=8080"],
+                        "env": { "API_KEY": "ENV-SECRET" },
+                        "cwd": "/tmp/work",
+                        "enabled": false,
+                        "permissionPolicy": "auto-read"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let reply = svc.acp_list_agents().unwrap();
+        let text = reply.to_string();
+        assert!(!text.contains("CLI-SECRET"), "{text}");
+        assert!(!text.contains("ENV-SECRET"), "{text}");
+        assert!(!text.contains("API_KEY"), "{text}");
+        let agents = reply["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        let agent = &agents[0];
+        assert_eq!(agent["name"], "codex");
+        assert_eq!(agent["state"], "stopped");
+        assert_eq!(agent["command"], "codex");
+        assert_eq!(
+            agent["args"],
+            serde_json::json!([format!("--token={MCP_SECRET_MASK}"), "--port=8080"])
+        );
+        assert!(agent["pid"].is_null());
+        assert_eq!(agent["enabled"], false);
+        assert_eq!(agent["permissionPolicy"], "auto-read");
+        assert_eq!(agent["cwd"], "/tmp/work");
+        assert!(agent.get("env").is_none());
+    }
+
+    #[test]
+    fn acp_list_agents_skips_entries_without_command() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        std::fs::write(
+            dir.path().join("acp.json"),
+            serde_json::json!({
+                "agents": {
+                    "broken": { "args": ["--flag"] },
+                    "empty": { "command": "" },
+                    "ok": { "command": "true" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let reply = svc.acp_list_agents().unwrap();
+        let agents = reply["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0]["name"], "ok");
+    }
+
+    #[test]
+    fn acp_list_agents_malformed_registry_errors_with_remedy() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        std::fs::write(dir.path().join("acp.json"), "{not json").unwrap();
+        let err = svc.acp_list_agents().unwrap_err();
+        assert!(err.contains("acp.json"), "{err}");
+        assert!(err.contains("remove it and retry"), "{err}");
+
+        std::fs::write(
+            dir.path().join("acp.json"),
+            serde_json::json!({ "nope": {} }).to_string(),
+        )
+        .unwrap();
+        let err = svc.acp_list_agents().unwrap_err();
+        assert!(err.contains("agents object"), "{err}");
+    }
+
 }
