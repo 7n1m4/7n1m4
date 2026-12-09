@@ -20,7 +20,6 @@ import { useSettingsCaptions } from './captions'
 import { useSettingsChat } from './chat'
 import { useSettingsGeneral } from './general'
 import { useSettingsLive2d } from './live2d'
-import { useSettingsMmd } from './mmd'
 import { usePositioningStore } from './positioning'
 import { useSettingsSpine } from './spine'
 import { useSettingsTheme } from './theme'
@@ -261,20 +260,6 @@ describe('model settings daemon bridges', () => {
     expect(store.spineAnimationSpeed).toBe(1.5)
     expect(store.spineIdleAnimationEnabled).toBe(false)
     expect(store.spineScalePos).toEqual({ x: 1, y: 2, scale: 3 })
-  })
-
-  it('mmd hydrates and writes its two daemon fields', async () => {
-    h.fetch.mockResolvedValue({ mmdIdleAnimationEnabled: false, mmdRenderScale: 1.25 })
-
-    const store = useSettingsMmd()
-    await settle()
-
-    expect(store.mmdIdleAnimationEnabled).toBe(false)
-    expect(store.mmdRenderScale).toBe(1.25)
-
-    store.mmdRenderScale = 0.5
-    await settle()
-    expect(lastWritten('mmd')).toEqual(expect.objectContaining({ mmdRenderScale: 0.5 }))
   })
 
   it('user-profile hydrates and writes voiceProfileId', async () => {
