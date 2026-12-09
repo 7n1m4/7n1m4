@@ -205,3 +205,10 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Files (5): D packages/stage-ui/src/stores/chat/state.ts; D packages/stage-ui/src/stores/providers/registry/metadata.test.ts; D packages/stage-ui/src/stores/providers/registry/metadata.ts; M packages/stage-ui/src/stores/settings/daemon-bridged.test.ts; D packages/stage-ui/src/stores/settings/mmd.ts.
 - Gates (all green): pnpm -F @proj-anima/stage-ui typecheck (exit 0); npx vitest run packages/stage-ui/src/stores/settings/daemon-bridged.test.ts (13/13 pass).
 - Pointer: /tmp/deletion-map.md (DELETE-READY stores).
+
+### 2026-12-09 — MAGA retrospective: nested delegation doctrine
+
+- Swarm retro: 50-worker deletion-mapping wave, 15-min wall, 1,926 tool-calls (58% grep), 3 DELETE-READY / 166 BLOCKED, evidence /tmp/retro-evidence.md.
+- Doctrine: AGENTS.md §§11.10–11.13 (nested coordinator > lane-lead > worker, frozen evidence pipeline, ruling escrow, deadlines/stragglers/failure budget). Write waves keep max 5 concurrent editing lanes, coordinator sole committer; read-only/audit fan-out exempt.
+- Design: docs/autonomous-parity/nested-delegation.md (726-line proposal, committed verbatim).
+- Target: ≤20-min wall for ~310-file waves at ~100 agents.
