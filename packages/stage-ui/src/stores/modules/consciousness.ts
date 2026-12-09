@@ -3,13 +3,10 @@ import { refManualReset } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, watch } from 'vue'
 
-import { NativeAI } from '../../libs/native-ai'
-import { useOnboardingStore } from '../onboarding'
 import { useProvidersStore } from '../providers'
 
 export const useConsciousnessStore = defineStore('consciousness', () => {
   const providersStore = useProvidersStore()
-  const onboardingStore = useOnboardingStore()
 
   // State
   const activeProvider = useLocalStorageManualReset<string>('settings/consciousness/active-provider', '')
@@ -84,36 +81,6 @@ export const useConsciousnessStore = defineStore('consciousness', () => {
       await loadModelsForProvider(newProvider)
     }
   })
-
-  // Proactively download on-device Apple Core AI models when selected
-  watch([activeProvider, activeModel], async ([provider, model]) => {
-    if (provider === 'apple-core-ai' && model && NativeAI.isNative()) {
-      const isCached = await NativeAI.isModelCached(model)
-      if (!isCached) {
-        // NOTICE: `console.info` (not `console.log`) because eslint's no-console
-        // only allows warn/error/info.
-        console.info('[Consciousness] Starting proactive background download for on-device model:', model)
-        NativeAI.downloadModel({ modelId: model, repo: model }).catch((err) => {
-          console.warn('[Consciousness] Proactive Core AI background download failed:', err)
-        })
-      }
-    }
-  }, { immediate: true })
-
-  // Self-healing: Reset active provider if it no longer exists
-  watch(activeProvider, () => {
-    // Bypass self-healing during onboarding
-    if (onboardingStore.needsOnboarding)
-      return
-
-    if (Object.keys(providersStore.providerMetadata).length > 0 && activeProvider.value) {
-      const baseId = activeProvider.value.includes(':') ? activeProvider.value.split(':')[0] : activeProvider.value
-      if (!providersStore.providerMetadata[baseId]) {
-        activeProvider.value = ''
-        activeModel.value = ''
-      }
-    }
-  }, { immediate: true })
 
   return {
     // State

@@ -69,24 +69,6 @@ export function stageArtistryIntrusion(data: { prompt: string, timestamp: number
   }
 }
 
-/** Stage pending tool call reflection(s) for injection into the next user turn. */
-export function stageToolCallsIntrusion(data: ToolCallStagingData, skipBroadcast = false) {
-  if (pendingIntrusionStaging.toolCalls) {
-    pendingIntrusionStaging.toolCalls.calls.push(...data.calls)
-    pendingIntrusionStaging.toolCalls.timestamp = data.timestamp
-  }
-  else {
-    pendingIntrusionStaging.toolCalls = {
-      calls: [...data.calls],
-      timestamp: data.timestamp,
-    }
-  }
-  console.warn('[Intrusion Staging] Tool calls reflection staged locally:', data.calls.length, 'call(s)')
-  if (!skipBroadcast) {
-    postIntrusionStaging({ type: 'toolCalls', data })
-  }
-}
-
 export interface LeaseIntrusionsOptions {
   leaseJournal?: boolean
   leaseArtistry?: boolean
