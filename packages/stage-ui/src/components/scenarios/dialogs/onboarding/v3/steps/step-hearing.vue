@@ -2,7 +2,7 @@
 import type { MicToggleHotkey } from '@proj-anima/stage-shared/shortcuts'
 
 import type { ProviderMetadata } from '../../../../../../stores/providers'
-import type { ProgressPayload } from '../../v2/whisper-loader'
+import type { ProgressPayload } from '../whisper-loader'
 
 import { useElectronEventaInvoke } from '@proj-anima/electron-vueuse'
 import { isStageTamagotchi } from '@proj-anima/stage-shared'
@@ -26,7 +26,7 @@ import { useAudioContext } from '../../../../../../stores/audio'
 import { useHearingSpeechInputPipeline } from '../../../../../../stores/modules/hearing'
 import { useProvidersStore } from '../../../../../../stores/providers'
 import { useSettingsAudioDevice } from '../../../../../../stores/settings'
-import { ensureWhisperLoaded } from '../../v2/whisper-loader'
+import { ensureWhisperLoaded } from '../whisper-loader'
 import { useOnboardingV3Draft } from '../stores/useOnboardingV3Draft'
 
 const props = defineProps<{

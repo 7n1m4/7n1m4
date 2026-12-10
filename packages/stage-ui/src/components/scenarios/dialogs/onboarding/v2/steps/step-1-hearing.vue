@@ -24,7 +24,7 @@ import { useProvidersStore } from '../../../../../../stores/providers'
 import { useSettingsAudioDevice } from '../../../../../../stores/settings'
 import { useOnboardingV2Draft } from '../draft-store'
 import { onboardingV2GateKey } from '../gate'
-import { ensureWhisperLoaded } from '../whisper-loader'
+import { ensureWhisperLoaded } from '../../v3/whisper-loader'
 
 // V2 onboarding — Step 1: Hearing / STT Playground.
 // Real implementation: provider matrix, in-context Whisper download, lock-key

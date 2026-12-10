@@ -16,7 +16,7 @@ import { getMossAdapterInstance } from '../../../../../stores/providers/moss-aud
 import { getPocketTtsAdapterInstance } from '../../../../../stores/providers/pocket-audio-utils'
 import { useSettingsAudioDevice } from '../../../../../stores/settings'
 import { KOKORO_MODELS } from '../../../../../workers/kokoro/constants'
-import { ensureWhisperLoaded } from '../v2/whisper-loader'
+import { ensureWhisperLoaded } from './whisper-loader'
 import { useStarterCardCommit } from './composables/useStarterCardCommit'
 import { useOnboardingV3Draft } from './stores/useOnboardingV3Draft'
 
