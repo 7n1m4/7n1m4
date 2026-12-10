@@ -246,3 +246,11 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Holds/ghosts: 13 coordinator holds excluded (artistry x5, motion x2, vision/index, system1 x2, transcription/browser-web-speech-api, speech/app-local-audio-speech, cloud/local-fs); 3 ghosts skipped absent on disk (developer.vue, v2/settings.vue, v2/settings/index.vue)
 - Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; stage-pages/stage-web/stage-layouts typecheck pre-existing errors only, no new errors from this deletion set
 - Next: matrix Deleted ledger carries v3 entries and Owned lists struck; holds await per-group ruling; no push
+- 2026-12-10 purge batch v4: commit 8b21aa55 (5 files) + follow-up 81a0e0c9 (strip dialogs/index.ts:3, delete audio-input barrel+dir)
+- Deleted: AudioWaveform.vue, devtools/audio-record.vue, audio-spectrum.story.vue, hearing-config-dialog.vue, hearing-config.vue
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; web+pages pre-existing-only
+- Next: matrix Deleted ledger carries v4 entries and Owned lists struck; no push
+- 2026-12-10 purge batch v5: commits 6186f22b (114 files), 589c00fd (setup trio, 4 paths incl. setup.ts strip), b352272c (4 tag drops)
+- Groups: 53 stories, 24 components, 22 devtools+cluster, 18 playground/orphans, 3 trio, 4 tag-lines; full list: git show --stat 6186f22b
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; web+pages pre-existing-only
+- Next: matrix Deleted ledger carries v5/trio/tag entries and Owned lists struck; no push
