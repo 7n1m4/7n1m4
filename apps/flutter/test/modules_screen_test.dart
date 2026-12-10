@@ -191,7 +191,7 @@ void main() {
       find.textContaining('have no daemon settings section'),
       findsOneWidget,
     );
-    expect(client.settingsLoads, 6);
+    expect(client.settingsLoads, 7);
   });
 
   testWidgets('saves a whole typed section and preserves unrelated keys', (
@@ -285,7 +285,7 @@ void main() {
     await tester.pumpWidget(screenWith(sections, client));
     await tester.pumpAndSettle();
 
-    expect(client.settingsLoads, 6);
+    expect(client.settingsLoads, 7);
 
     await tester.enterText(
       find.byKey(const Key('modules-consciousness-activeProvider')),
