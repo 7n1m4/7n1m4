@@ -230,3 +230,11 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - feat(stage-ui,flutter): wave4b daemon-first providers legs + engine UI coverage — daemon-first seam + secret-safe strip/ingest, restored fallbacks, Flutter V-01..V-05/V-08 legs; reviewer APPROVE.
 - Gates: vitest @proj-anima/stage-ui src/stores/providers 26 files / 239 tests passed; typecheck only the 6 pre-existing errors in runtime/models.ts + runtime/models.test.ts (files untouched); flutter test providers_engine + speech_engine_status + providers_screen +24 all passed; flutter analyze touched Dart dirs 0 errors (18 info).
 - Note: registry/local-engines.ts carries no diff in this wave (verified git diff HEAD empty); providers_screen_test.dart is tracked unmodified and gate-only.
+- 2026-12-10 purge batch v1: commit 8f252e5a (units A-D, 55 deletions + 6 barrel strips, 5 empty barrels deleted)
+- Holds/deviations: none held out (settings-general-fields deleted despite tamagotchi sole import per R-031; providers advanced/basic deleted despite container-story import, story left dangling); gates RED beyond 6 pre-existing (stage-ui 67 = 6+61 missing-export, ui 5)
+- Docs: R-027..R-033 appended to wave5 rulings.jsonl; matrix stale prose flipped to providers_engine feat2
+- Next: coordinator decision on 61 live-consumer errors (migrate consumers or revert kit deletions); no push
+- 2026-12-10 purge restore: commit 11e76311d818c77906665b8c93399b9d7d05762c (51 files: 50 Unit B/C kit leaves + barrels restored; Units A/D + history.story deletions stand)
+- Cause: importer chain through @proj-anima/ui package barrel not walked; 61 typecheck errors in batch v1 8f252e5a; rule R-034 added.
+- Gates: stage-ui typecheck only 6 pre-existing (models.ts 3xTS2304 Ref, models.test.ts 3xTS7006); @proj-anima/ui typecheck 0 errors.
+- Next: top-down kit sequencing (barrels die last, end-consumer set empty before any leaf deletion); no push
