@@ -8,6 +8,7 @@
 // fails closed (nothing is written); a finite numeric is clamped into range.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,14 @@ const List<String> _kSectionKeys = <String>[
   'spine',
   'mmd',
   'positioning',
+];
+
+/// Bundled MAGIC profile ids, mirrored from the TS profile registry
+/// (`idle-calm` / `speaking-excited`); the daemon default is
+/// `speaking-excited`.
+const List<String> _live2dMagicProfileIds = <String>[
+  'speaking-excited',
+  'idle-calm',
 ];
 
 class AvatarModelSettingsEditor extends StatefulWidget {
@@ -41,9 +50,7 @@ class AvatarModelSettingsEditor extends StatefulWidget {
 class _Draft {
   _Draft(this.values) : loaded = true;
 
-  _Draft.unavailable()
-    : values = const <String, dynamic>{},
-      loaded = false;
+  _Draft.unavailable() : values = const <String, dynamic>{}, loaded = false;
 
   Map<String, dynamic> values;
   bool loaded;
@@ -101,7 +108,9 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     }
 
     try {
-      await Future.wait(<Future<void>>[for (final key in _kSectionKeys) load(key)]);
+      await Future.wait(<Future<void>>[
+        for (final key in _kSectionKeys) load(key),
+      ]);
     } finally {
       if (mounted) setState(() => _generation++);
       _decrementInFlight();
@@ -142,7 +151,8 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     } on DaemonClientException catch (e) {
       if (mounted) {
         setState(
-          () => _error = userSafeConnectionError(e, context: 'settings.set:$key'),
+          () =>
+              _error = userSafeConnectionError(e, context: 'settings.set:$key'),
         );
       }
     } finally {
@@ -163,19 +173,24 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _buildCard('stage-model', 'Stage Model', 'Save stage model', <Widget>[
-              _textField(
-                label: 'Model id',
-                value: _string(_drafts['stage-model']!.values['modelId']),
-                enabled: _enabled('stage-model'),
-                onChanged: (text) =>
-                    _edit('stage-model', 'modelId', text.trim()),
-              ),
-              Text(
-                _catalogSummary(_drafts['stage-model']!.values['catalog']),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ]),
+            _buildCard(
+              'stage-model',
+              'Stage Model',
+              'Save stage model',
+              <Widget>[
+                _textField(
+                  label: 'Model id',
+                  value: _string(_drafts['stage-model']!.values['modelId']),
+                  enabled: _enabled('stage-model'),
+                  onChanged: (text) =>
+                      _edit('stage-model', 'modelId', text.trim()),
+                ),
+                Text(
+                  _catalogSummary(_drafts['stage-model']!.values['catalog']),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
             _buildCard('live2d', 'Live2D', 'Save Live2D', <Widget>[
               _switchTile(
                 'live2d',
@@ -224,6 +239,52 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                 fallback: 0,
                 enabled: _enabled('live2d'),
                 onChanged: (v) => _edit('live2d', 'live2dMaxFps', v),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'MAGIC motion',
+                style: TextStyle(fontWeight: FontWeight.w500),
+              ),
+              _choiceField(
+                label: 'MAGIC profile',
+                value: _string(_drafts['live2d']!.values['profileId']),
+                options: _live2dMagicProfileIds,
+                enabled: _enabled('live2d'),
+                onChanged: (v) => _edit('live2d', 'profileId', v),
+              ),
+              _switchTile(
+                'live2d',
+                'enabled',
+                'MAGIC motion enabled',
+                fallback: false,
+              ),
+              _enabledModelsField(),
+              _switchTile(
+                'live2d',
+                'speechDynamicsEnabled',
+                'Speech dynamics',
+                fallback: true,
+              ),
+              _doubleField(
+                label: 'MAGIC intensity',
+                value: _drafts['live2d']!.values['intensity'],
+                min: 0.1,
+                max: 1,
+                fallback: 1,
+                enabled: _enabled('live2d'),
+                onChanged: (v) => _edit('live2d', 'intensity', v),
+              ),
+              _switchTile(
+                'live2d',
+                'skipMouthOpen',
+                'Skip mouth-open in MAGIC poses',
+                fallback: true,
+              ),
+              _switchTile(
+                'live2d',
+                'forceViewTarget',
+                'Force view target in MAGIC poses',
+                fallback: true,
               ),
             ]),
             _buildCard('spine', 'Spine', 'Save Spine', <Widget>[
@@ -288,12 +349,17 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                 onChanged: (v) => _edit('mmd', 'mmdRenderScale', v),
               ),
             ]),
-            _buildCard('positioning', 'Positioning', 'Save positioning', <Widget>[
-              Text(
-                _positioningSummary(_drafts['positioning']!.values['models']),
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ]),
+            _buildCard(
+              'positioning',
+              'Positioning',
+              'Save positioning',
+              <Widget>[
+                Text(
+                  _positioningSummary(_drafts['positioning']!.values['models']),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 8),
@@ -379,6 +445,34 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     );
   }
 
+  Widget _choiceField({
+    required String label,
+    required String value,
+    required List<String> options,
+    required bool enabled,
+    required ValueChanged<String> onChanged,
+  }) {
+    final current = options.contains(value) ? value : options.first;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: DropdownButtonFormField<String>(
+        key: ValueKey<String>('field-$label'),
+        // ignore: deprecated_member_use — tracks edits, not initialValue.
+        value: current,
+        decoration: InputDecoration(labelText: label),
+        items: <DropdownMenuItem<String>>[
+          for (final option in options)
+            DropdownMenuItem<String>(value: option, child: Text(option)),
+        ],
+        onChanged: enabled
+            ? (String? selected) {
+                if (selected != null) onChanged(selected);
+              }
+            : null,
+      ),
+    );
+  }
+
   Widget _doubleField({
     required String label,
     required Object? value,
@@ -426,7 +520,9 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
       child: TextFormField(
         key: ValueKey<String>('field-$label'),
         enabled: enabled,
-        initialValue: _fmt(_clampNum(value, min.toDouble(), max.toDouble(), fallback.toDouble())),
+        initialValue: _fmt(
+          _clampNum(value, min.toDouble(), max.toDouble(), fallback.toDouble()),
+        ),
         keyboardType: TextInputType.number,
         inputFormatters: <TextInputFormatter>[
           FilteringTextInputFormatter.digitsOnly,
@@ -444,7 +540,9 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
   /// axis is clamped independently; the other axes and unknown keys survive.
   List<Widget> _positionScaleFields(String key, String field) {
     final raw = _drafts[key]!.values[field];
-    final pos = raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+    final pos = raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : <String, dynamic>{};
     final widgets = <Widget>[
       const SizedBox(height: 4),
       const Text('Placement', style: TextStyle(fontWeight: FontWeight.w500)),
@@ -490,6 +588,35 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     return widgets;
   }
 
+  /// JSON editor for the MAGIC per-model overrides (`modelId -> enabled`).
+  /// An empty editor means no overrides; invalid JSON or a non-map is
+  /// rejected in [_prepare] before anything is written.
+  Widget _enabledModelsField() {
+    final raw = _drafts['live2d']!.values['enabledModels'];
+    final initial = raw is Map ? _fmtEnabledModels(raw) : '{}';
+    return KeyedSubtree(
+      key: ValueKey<String>('enabledModels-$_generation'),
+      child: TextFormField(
+        key: const ValueKey<String>('field-enabledModels'),
+        enabled: _enabled('live2d'),
+        initialValue: initial,
+        maxLines: 3,
+        decoration: const InputDecoration(
+          labelText: 'MAGIC per-model enabled (JSON object)',
+        ),
+        onChanged: (text) => _edit('live2d', 'enabledModelsRaw', text),
+      ),
+    );
+  }
+
+  static String _fmtEnabledModels(Map<dynamic, dynamic> raw) {
+    final entries = <String>[
+      for (final entry in raw.entries)
+        '${jsonEncode(entry.key.toString())}: ${entry.value == true}',
+    ];
+    return '{${entries.join(', ')}}';
+  }
+
   // --------------------------------------------------------------------------
   // Fail-closed validation + numeric clamp (pure)
   // --------------------------------------------------------------------------
@@ -499,7 +626,8 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     Map<String, dynamic> source,
   ) {
     final values = Map<String, dynamic>.from(source);
-    String? fail() => 'Some values are invalid. Check each field and try again.';
+    String? fail() =>
+        'Some values are invalid. Check each field and try again.';
 
     switch (key) {
       case 'stage-model':
@@ -511,16 +639,35 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
             !_checkBool(values, 'live2dIdleAnimationEnabled') ||
             !_checkBool(values, 'live2dAutoBlinkEnabled') ||
             !_checkBool(values, 'live2dForceAutoBlinkEnabled') ||
-            !_checkBool(values, 'live2dShadowEnabled')) {
+            !_checkBool(values, 'live2dShadowEnabled') ||
+            !_checkBool(values, 'enabled') ||
+            !_checkBool(values, 'speechDynamicsEnabled') ||
+            !_checkBool(values, 'skipMouthOpen') ||
+            !_checkBool(values, 'forceViewTarget')) {
           return (values: null, error: fail());
         }
+        if (values.containsKey('profileId') &&
+            (values['profileId'] is! String ||
+                !_live2dMagicProfileIds.contains(values['profileId']))) {
+          return (values: null, error: fail());
+        }
+        final enabledModels = _prepareEnabledModels(values);
+        if (enabledModels == null) return (values: null, error: fail());
+        values['enabledModels'] = enabledModels;
+        values.remove('enabledModelsRaw');
         values['live2dFollowSpeed'] = _clampNum(
           values['live2dFollowSpeed'],
           0,
           1,
           0.5,
         );
-        values['live2dMaxFps'] = _clampInt(values['live2dMaxFps'], 0, 100000, 0);
+        values['intensity'] = _clampNum(values['intensity'], 0.1, 1, 1);
+        values['live2dMaxFps'] = _clampInt(
+          values['live2dMaxFps'],
+          0,
+          100000,
+          0,
+        );
       case 'spine':
         if (!_checkBool(values, 'idleAnimationEnabled')) {
           return (values: null, error: fail());
@@ -528,7 +675,12 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
         values['maxFps'] = _clampInt(values['maxFps'], 0, 100000, 0);
         values['renderScale'] = _clampNum(values['renderScale'], 0.1, 8, 1);
         values['mixDuration'] = _clampNum(values['mixDuration'], 0, 60, 0.2);
-        values['animationSpeed'] = _clampNum(values['animationSpeed'], 0, 16, 1);
+        values['animationSpeed'] = _clampNum(
+          values['animationSpeed'],
+          0,
+          16,
+          1,
+        );
         final pos = _clampPositionScale(values['scalePos']);
         if (pos == null) return (values: null, error: fail());
         values['scalePos'] = pos;
@@ -536,7 +688,12 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
         if (!_checkBool(values, 'mmdIdleAnimationEnabled')) {
           return (values: null, error: fail());
         }
-        values['mmdRenderScale'] = _clampNum(values['mmdRenderScale'], 0.1, 8, 1);
+        values['mmdRenderScale'] = _clampNum(
+          values['mmdRenderScale'],
+          0.1,
+          8,
+          1,
+        );
       case 'positioning':
         if (values.containsKey('models') && values['models'] is! Map) {
           return (values: null, error: fail());
@@ -547,6 +704,36 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
 
   bool _checkBool(Map<String, dynamic> values, String field) =>
       !values.containsKey(field) || values[field] is bool;
+
+  /// Resolve the MAGIC overrides for save. The editor writes its raw JSON
+  /// text under `enabledModelsRaw`; without an edit, the loaded map stands.
+  /// Returns `null` on invalid JSON, a non-map, or a non-bool value.
+  Map<String, dynamic>? _prepareEnabledModels(Map<String, dynamic> values) {
+    if (!values.containsKey('enabledModelsRaw')) {
+      final raw = values['enabledModels'];
+      if (raw == null) return <String, dynamic>{};
+      if (raw is! Map) return null;
+      for (final value in raw.values) {
+        if (value is! bool) return null;
+      }
+      return Map<String, dynamic>.from(raw);
+    }
+    final text = values['enabledModelsRaw'];
+    if (text is! String) return null;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return <String, dynamic>{};
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(trimmed);
+    } on FormatException {
+      return null;
+    }
+    if (decoded is! Map<String, dynamic>) return null;
+    for (final value in decoded.values) {
+      if (value is! bool) return null;
+    }
+    return decoded;
+  }
 
   /// A present `scalePos` must be a map; absent yields the daemon default.
   /// Returns `null` only when the present value is the wrong type.
@@ -562,7 +749,12 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     return pos;
   }
 
-  static double _clampNum(Object? value, double min, double max, double fallback) {
+  static double _clampNum(
+    Object? value,
+    double min,
+    double max,
+    double fallback,
+  ) {
     if (value is num && value.isFinite) return value.clamp(min, max).toDouble();
     return fallback;
   }
@@ -578,9 +770,8 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
       ? value.toStringAsFixed(0)
       : value.toString();
 
-  static String _catalogSummary(Object? catalog) => catalog is List
-      ? 'Known models: ${catalog.length}'
-      : 'Known models: 0';
+  static String _catalogSummary(Object? catalog) =>
+      catalog is List ? 'Known models: ${catalog.length}' : 'Known models: 0';
 
   static String _positioningSummary(Object? models) => models is Map
       ? 'Per-model placements: ${models.length}'

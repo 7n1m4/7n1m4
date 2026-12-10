@@ -8,6 +8,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
@@ -241,6 +242,25 @@ const List<_ModuleSection> _sections = <_ModuleSection>[
       kind: _FieldKind.boolean,
     ),
   ]),
+  _ModuleSection(
+    'factorio',
+    'Factorio',
+    Icons.sports_esports_outlined,
+    <_ModuleField>[
+      _ModuleField('enabled', 'Factorio enabled', kind: _FieldKind.boolean),
+      _ModuleField(
+        'serverAddress',
+        'Server address (host or IP)',
+        kind: _FieldKind.text,
+      ),
+      _ModuleField(
+        'serverPort',
+        'Server port (0 = unset)',
+        kind: _FieldKind.integer,
+      ),
+      _ModuleField('username', 'Username', kind: _FieldKind.text),
+    ],
+  ),
 ];
 
 /// One loaded section: the daemon's own map plus the user's edits.
@@ -281,6 +301,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
   final Map<String, List<String>> _hearingProviderIds =
       <String, List<String>>{};
   bool _busy = false;
+  String? _factorioReachability;
   String? _error;
   String? _status;
 
@@ -499,11 +520,50 @@ class _ModulesScreenState extends State<ModulesScreen> {
     }
   }
 
+  /// TCP-probe the SAVED Factorio endpoint (address/port in the draft).
+  /// An unsaved edit is probed only after it is saved, so this tile never
+  /// reports reachability for values the daemon does not hold.
+  Future<void> _checkFactorioReachability() async {
+    final draft = _drafts['factorio']!;
+    if (!draft.loaded || _busy) return;
+    final host = draft.values['serverAddress']?.toString().trim() ?? '';
+    final rawPort = draft.values['serverPort'];
+    final port = rawPort is num ? rawPort.toInt() : 0;
+    if (host.isEmpty || port <= 0) {
+      setState(
+        () => _factorioReachability =
+            'Set a server address and port, then save before checking.',
+      );
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _factorioReachability = null;
+    });
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(seconds: 5),
+      );
+      if (!mounted) return;
+      setState(() => _factorioReachability = 'Reachable at $host:$port.');
+    } on Object {
+      if (!mounted) return;
+      setState(() => _factorioReachability = 'Not reachable at $host:$port.');
+    } finally {
+      socket?.destroy();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   String _numberError(String section, _ModuleField field) => switch (section) {
     'local-llm' =>
       'Context size, max tokens, GPU layers and temperature must be numbers.',
     'hearing' => 'Auto-send delay and VAD threshold must be numbers.',
     'vision' => 'Context window must be a whole number.',
+    'factorio' => 'Server port must be a whole number.',
     'speech' => switch (field.key) {
       'rate' ||
       'pitch' ||
@@ -590,6 +650,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
               onTap: () => _jump(_cardKeys[section.key]!),
             ),
           DiscordSectionEditor(client: widget.client),
+          TwitterSectionEditor(client: widget.client),
           const _UnavailableNotice(
             'Integration modules (MCP and ACP) have no daemon settings '
             'section in this build, so they are not edited as settings here. '
@@ -647,6 +708,26 @@ class _ModulesScreenState extends State<ModulesScreen> {
             const SizedBox(height: 8),
             for (final field in section.fields)
               _buildField(section, field, draft),
+            if (section.key == 'factorio') ...<Widget>[
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    key: const Key('modules-factorio-reachability'),
+                    onPressed: _busy ? null : _checkFactorioReachability,
+                    icon: const Icon(Icons.network_check_outlined),
+                    label: const Text('Check reachability'),
+                  ),
+                ],
+              ),
+              if (_factorioReachability != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(_factorioReachability!),
+                ),
+            ],
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
@@ -1273,6 +1354,245 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
                   key: const Key('modules-discord-save'),
                   onPressed: _saving ? null : _save,
                   child: const Text('Save Discord'),
+                ),
+              ),
+            ],
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            if (_status != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_status!),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Token-safe editor for the daemon's registered `settings/twitter` section.
+///
+/// The read is lazy, like Discord: opening Companion Connectors must not add
+/// another `settings.get` call. The daemon returns only `has*` hints, never
+/// credential values, so every password field starts blank and blank means
+/// "keep the stored value". Saving merges the typed patch onto the loaded
+/// token-free view and drops every credential/hint key from the source map,
+/// so a stored secret is never echoed back as a writable field.
+class TwitterSectionEditor extends StatefulWidget {
+  const TwitterSectionEditor({super.key, required this.client});
+
+  final DaemonClient client;
+
+  @override
+  State<TwitterSectionEditor> createState() => _TwitterSectionEditorState();
+}
+
+// Credential fields and their `has*` read hints, in display order.
+const Map<String, String> _twitterCredentialHints = <String, String>{
+  'apiKey': 'hasApiKey',
+  'apiSecret': 'hasApiSecret',
+  'accessToken': 'hasAccessToken',
+  'accessTokenSecret': 'hasAccessTokenSecret',
+};
+
+const Map<String, String> _twitterCredentialLabels = <String, String>{
+  'apiKey': 'API key',
+  'apiSecret': 'API secret',
+  'accessToken': 'Access token',
+  'accessTokenSecret': 'Access-token secret',
+};
+
+class _TwitterSectionEditorState extends State<TwitterSectionEditor> {
+  final Map<String, TextEditingController> _credentialControllers =
+      <String, TextEditingController>{
+        for (final key in _twitterCredentialHints.keys)
+          key: TextEditingController(),
+      };
+  Map<String, dynamic>? _view;
+  bool _enabled = false;
+  bool _loading = false;
+  bool _saving = false;
+  String? _status;
+  String? _error;
+  void Function()? _unsubscribeEvents;
+  int _loadGen = 0;
+  bool _reloadAfterSave = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _unsubscribeEvents = widget.client.onEvent((event) {
+      if (event.topic != EventTopic.settingsChanged) return;
+      if (event.data['section'] != 'twitter') return;
+      if (_saving) {
+        _reloadAfterSave = true;
+        return;
+      }
+      unawaited(_load());
+    });
+  }
+
+  @override
+  void dispose() {
+    _unsubscribeEvents?.call();
+    for (final controller in _credentialControllers.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final gen = ++_loadGen;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final view = await widget.client.settingsGet('twitter');
+      if (!mounted || gen != _loadGen) return;
+      setState(() {
+        _view = view;
+        _enabled = view['enabled'] == true;
+        _loading = false;
+      });
+    } on Object catch (error) {
+      if (mounted && gen == _loadGen) {
+        setState(() {
+          _error = userSafeConnectionError(
+            error,
+            context: 'settings.get:twitter',
+          );
+          _loading = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _save() async {
+    final view = _view;
+    if (view == null || _saving) return;
+    // Merge onto the token-free view, dropping every credential/hint key:
+    // only a freshly typed, non-blank value may write a credential.
+    final patch = <String, dynamic>{...view, 'enabled': _enabled};
+    for (final entry in _twitterCredentialHints.entries) {
+      patch.remove(entry.key);
+      patch.remove(entry.value);
+      final typed = _credentialControllers[entry.key]!.text.trim();
+      if (typed.isNotEmpty) patch[entry.key] = typed;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+      _status = null;
+    });
+    _loadGen++;
+    try {
+      final saved = await widget.client.settingsSet('twitter', patch);
+      if (!mounted) return;
+      final reloadQueued = _reloadAfterSave;
+      _reloadAfterSave = false;
+      setState(() {
+        _saving = false;
+        if (saved) {
+          _status = 'X (Twitter) settings saved.';
+          for (final controller in _credentialControllers.values) {
+            controller.clear();
+          }
+          final nextView = <String, dynamic>{
+            ...(_view ?? view),
+            'enabled': _enabled,
+          };
+          for (final entry in _twitterCredentialHints.entries) {
+            nextView.remove(entry.key);
+            final typed = patch[entry.key];
+            if (typed is String && typed.isNotEmpty) {
+              nextView[entry.value] = true;
+            }
+          }
+          _view = nextView;
+        } else {
+          _status = 'X (Twitter) settings were not saved.';
+        }
+      });
+      if (!saved && reloadQueued) unawaited(_load());
+    } on Object catch (error) {
+      if (mounted) {
+        final reloadQueued = _reloadAfterSave;
+        _reloadAfterSave = false;
+        setState(() {
+          _saving = false;
+          _error = userSafeConnectionError(
+            error,
+            context: 'settings.set:twitter',
+          );
+        });
+        if (reloadQueued) unawaited(_load());
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final view = _view;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text(
+              'X (Twitter)',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            if (view == null)
+              FilledButton(
+                key: const Key('modules-twitter-load'),
+                onPressed: _loading ? null : _load,
+                child: const Text('Load X (Twitter) settings'),
+              )
+            else ...<Widget>[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _enabled,
+                onChanged: _saving
+                    ? null
+                    : (value) => setState(() => _enabled = value),
+                title: const Text('X (Twitter) enabled'),
+              ),
+              for (final entry in _twitterCredentialHints.entries)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: TextField(
+                    key: Key('modules-twitter-${entry.key}'),
+                    controller: _credentialControllers[entry.key],
+                    obscureText: true,
+                    enabled: !_saving,
+                    decoration: InputDecoration(
+                      labelText:
+                          '${_twitterCredentialLabels[entry.key]} '
+                          '(blank = keep existing)',
+                      helperText: view[entry.value] == true
+                          ? 'Configured.'
+                          : 'Not configured.',
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  key: const Key('modules-twitter-save'),
+                  onPressed: _saving ? null : _save,
+                  child: const Text('Save X (Twitter)'),
                 ),
               ),
             ],
