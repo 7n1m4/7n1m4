@@ -266,3 +266,24 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Groups: gadgets/threshold-meter, menu/voice-card, misc/error-container, modules/MessagingDiscord, physics/cursor-floating, dialogs/about-dialog, validation-details dialog, PoppinText.web; animationsx2, fieldx2 (FieldWithEndcap, field-key-values), radio, input-file + input-key-value cluster, skeleton; brief said 7+9, actual 8+8 (PoppinText.web is stage-ui), total 16
 - Barrel surgery: 10 live-barrel strips; 3 emptied barrels deleted + parent strips (dialogs/about, dialogs/validation-details, ui form/radio); cluster atomic (field-key-values + input-key-value; input-file, BasicInputFile sibling untouched)
 - Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; matrix Deleted ledger carries v8 entry and Owned lists struck; no push
+- 2026-12-11 wave-6 speech: `707eee51` feat(flutter): speech playground screen (synthesize/transcribe feature caller) (2 files: speech_playground_screen.dart + navigation_shell route, Speech dest 6)
+- R-005 flip: speech.synthesize/stt.transcribe feature=0→feature (file-pick WAV, no mic rewiring)
+- Gates: flutter analyze both files 0 errors (3 pre-existing infos); flutter test speech_engine_status+navigation_tab_activation_refresh 8/8 pass; no screen widget test yet
+- 2026-12-11 wave-6 daemon: `d4f65c24` feat(daemon): wave-6 gap verbs (gaming, twitter, live2d-magic, display-model.list, stickers, backup section)
+- MIXED COMMIT: 6 owned Rust/generated-TS paths swept 7 pre-staged caption-lane paths (6 Flutter + RendererStage.vue), verified byte-identical by caption lane; verbs gaming.ping, display-model.list, stickers.list/get/put/delete; store schema v10
+- Gates: cargo check touched crates Finished (2 pre-existing warnings); wire-types drift --check ok; core 121/channel 293/store-lib 40 pass; journal_scoping.rs:97 (outside lane) sole failure → fixed by fdc210e3
+- 2026-12-11 fix: `fdc210e3` fix(parity): journal_scoping schema version 10 (brief cited fdc210e9 — nonexistent SHA; actual fdc210e3, 1 file journal_scoping.rs assert 9→10)
+- Gates: scoped store test pin updated; no other paths in commit
+- 2026-12-11 wave-6 caption TS drops: `9de4ccb2` feat(parity): wave-6 TS drops — HeadTetheredCaption.vue + beat-sync settings page (2 deletions, pre-reboot)
+- Flutter caption leg rode d4f65c24 (7 paths byte-identical, zero delta — nothing re-committed); head-pose anchor client-local optional, no fabricated pose
+- Gates: flutter analyze 4 files 0 errors; stage_parity_test 26/26; stage-ui typecheck 6 pre-existing only; stage-pages pre-existing only (stage_caption_overlay_test load blocked by other-lane uncommitted avatar editor break)
+- 2026-12-11 wave-6 modules: `e1353773` feat(flutter): wave-6 factorio/twitter/live2d-magic sections (2 files, +547/−36)
+- Gates: flutter analyze both 0 errors (1 pre-existing info); avatar_model_settings_editor_test 3/3; combined modules run 35 pass/2 fail = only the pre-existing load-count pins 6 (intended, fixed by e930dbbb)
+- 2026-12-11 test pin: `e930dbbb` test(flutter): modules load-count pin 6 to 7 (factorio section) (1 file, both assertions :194/:288 count settingsGet per section, 7 incl factorio)
+- Gates: flutter test test/modules_screen_test.dart 13/13 All tests passed
+- 2026-12-11 wave-6 flutter2: `d70b6804` feat(flutter): wave-6 models + stickers screens (7 files, +1578/0: daemon_client wrappers displayModelList/stickers*, 4 new screens, catalog routes)
+- Gates: flutter analyze 7 files 0 errors (6 pre-existing infos); closest tests 79 pass/3 fail — same 3 reproduce at HEAD (pre-existing, no new failures); throwaway smoke 5/5 green then deleted
+- 2026-12-11 purge v9: `340595a5` feat(parity): purge batch v9 — wave-6 unblocked leaves + v3 picker repoint (9 paths, +1/−1437)
+- 5 deletions (magic-settings, import-hub, sticker-manager+sticker-upload-dialog pair, speech-playground) + 2 barrel strips (providers/index.ts:13, stickers/index.ts:1) + SettingsQuickAccess strip; variance: step-consciousness v2→v3 picker repoint rode this commit, not separate
+- HOLD model-assignment-modal.vue (live importer model-settings/index.vue:16,312-324; closureF ends-∅ overturned); onboarding-dialog+v2/** now tam-only (terminal wave); stickers.ts/sticker-stack+widget/hearing.ts named-gap holds (placement rendering, bg-removal cutout, live mic/VAD)
+- Gates: staged set == expected 9; stage-ui typecheck 6 pre-existing only; stage-pages pre-existing only; post-change grep zero references to deleted .vue; matrix Deleted ledger carries v9 + holds, pins 756f0878 untouched; no push

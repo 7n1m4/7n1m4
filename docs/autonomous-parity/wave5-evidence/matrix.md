@@ -131,10 +131,8 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-hearing.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue`
 `packages/stage-ui/src/components/scenarios/providers/speech-playground-openai-compatible.vue`
-`packages/stage-ui/src/components/scenarios/providers/speech-playground.vue`
 `packages/stage-ui/src/components/scenarios/providers/speech-streaming-playground.vue`
 `packages/stage-ui/src/components/scenes/CaptionPanel.vue`
-`packages/stage-ui/src/components/scenes/HeadTetheredCaption.vue`
 `packages/stage-ui/src/stores/audio.ts`
 `packages/stage-ui/src/stores/modules/gemini-live-seams.ts`
 `packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts`
@@ -199,7 +197,6 @@ Owned items:
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue`
 `packages/stage-pages/src/pages/settings/airi-card/foundry.vue`
 `packages/stage-pages/src/pages/settings/airi-card/guided.vue`
-`packages/stage-pages/src/pages/settings/airi-card/import-hub.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue`
@@ -208,7 +205,6 @@ Owned items:
 `packages/stage-pages/src/pages/settings/models/emotions.vue`
 `packages/stage-pages/src/pages/settings/models/explore.vue`
 `packages/stage-pages/src/pages/settings/modules/agentic-os.vue`
-`packages/stage-pages/src/pages/settings/modules/beat-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/cloud-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/components/GlobalFacultiesMatrix.vue`
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeHistoryModal.vue`
@@ -255,7 +251,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue`
 `packages/stage-ui/src/components/widgets/SettingsSearchBar.vue`
 `packages/stage-ui/src/components/widgets/SettingsThemeHeaderWidget.vue`
-`packages/stage-ui/src/features/motions/live2d/components/magic-settings.vue`
 `packages/stage-ui/src/stores/background.ts`
 `packages/stage-ui/src/stores/chat/context-providers/stickers.ts`
 `packages/stage-ui/src/stores/custom-characters.ts`
@@ -495,9 +490,7 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/providers/provider-model-browser.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-validation-alerts.vue`
 `packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue`
-`packages/stage-ui/src/components/scenarios/stickers/sticker-manager.vue`
 `packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue`
-`packages/stage-ui/src/components/scenarios/stickers/sticker-upload-dialog.vue`
 `packages/stage-ui/src/components/scenarios/stickers/sticker-widget.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-pwa-update-ready.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-root.vue`
@@ -768,3 +761,14 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `4d48c075` (purge batch v6, 8 files): `packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/index.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`, `packages/stage-pages/src/pages/settings/providers/vision/index.vue`, `packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`, `packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`; 5 holds stay in Owned: `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`, `packages/stage-pages/src/pages/settings/providers/motion/index.vue`, `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`, `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`, `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
 - `e89fb7ec` (purge batch v7, 34 files struck from lane Owned lists; groups per brief: characters 2, layouts 4, topology 6, airi-card dialogs 6, vault modals 3, settings pages 3 (`settings/index.vue`, `ModelSettingsSkeleton.vue`, `EntityDetailModal.vue`), v2 pair 2, audio-studio 1, provider stories 4, misc 2 (`[...all].vue`, `context-flow-entry-card.vue` — the latter also described as counted in devtools); full list: `git show --stat e89fb7ec`. Discrepancy vs `git show --stat e89fb7ec` (34 files): the brief groups sum to 33 (2+4+6+6+3+3+2+1+4+2); `packages/stage-layouts/src/layouts/home.vue` is in no brief group (layouts 4 + `home.vue` = the 5th layout-ish file), and `context-flow-entry-card.vue` is double-described (misc + devtools). True partition of the 34: characters 2, layouts 5 (incl. `home.vue`), topology 6, airi-card dialogs 6, vault modals 3, settings pages 3, v2 pair 2, audio-studio 1, provider stories 4, misc 1 (`[...all].vue`), devtools 1 (`context-flow-entry-card.vue`) = 34. Not forced.
 - `0194a93f` (purge batch v8, 16 files struck from lane Owned lists; 31 paths total in commit incl. barrel strips/deletions; full list: `git show --stat 0194a93f`): groups — stage-ui 8: gadgets/threshold-meter, menu/voice-card, misc/error-container, modules/MessagingDiscord, physics/cursor-floating, dialogs/about-dialog, validation-details dialog, PoppinText.web; ui 8: animations×2, field×2 (FieldWithEndcap, field-key-values), radio, input-file + input-key-value cluster, skeleton. Note: brief described the split as 7 stage-ui + 9 ui; actual deletions split 8 + 8 (`PoppinText.web.vue` is stage-ui widgets), total 16 either way. Barrel surgery: 10 live-barrel strips (gadgets ThresholdMeter, menu VoiceCard, misc ErrorContainer, modules MessagingDiscord, physics CursorFloating, widgets PoppinText, animations AnimatedHeight/TransitionHorizontal, field FieldKeyValues/FieldWithEndcap, input InputFile/InputKeyValue, layouts Skeleton); 3 emptied barrels deleted + parent strips (scenarios/dialogs/about/index.ts + dir, dialogs/index.ts `export *` removed; scenarios/dialogs/validation-details/index.ts + dir, dialogs/index.ts `export *` removed; ui form/radio/index.ts + dir, form/index.ts `export *` removed); cluster atomic (field-key-values.vue + input-key-value.vue deleted together, sole consumer was the pair itself; input-file.vue deleted, BasicInputFile sibling untouched). Gates: stage-ui 6 pre-existing only; ui 0.
+- `707eee51` feat(flutter): speech playground screen (synthesize/transcribe feature caller) — 2 files (`speech_playground_screen.dart` new + `navigation_shell.dart` route, Speech destination 6); R-005 flip: `speech.synthesize`/`stt.transcribe` gain a feature caller (were wrapper-only feature=0 at `d7bdadee`). Freeze pins/`756f0878` blob lines above untouched (re-freeze is a separate Phase-0 step).
+- `d4f65c24` feat(daemon): wave-6 gap verbs — MIXED-COMMIT attribution explicit: 6 daemon-owned paths (`crates/anima-core/src/settings.rs`, `crates/anima-store/src/lib.rs`, `crates/anima-daemon/src/core.rs`, `crates/anima-daemon/src/gateway.rs`, `crates/anima-channel/src/wire.rs`, generated `packages/server-shared/src/types/generated/anima-channel.ts`) swept in 7 caption-lane paths pre-staged in the shared index (`apps/flutter/lib/features/stage/head_tethered_caption.dart` new, `stage_caption_overlay.dart`, `stage_overlay_state.dart`, `stage_overlays.dart`, `apps/flutter/test/stage_caption_overlay_test.dart`, `apps/flutter/test/stage_parity_test.dart`, `packages/stage-ui/src/components/scenes/RendererStage.vue`); brief said 7 caption Flutter files, `git show` counts 6 + `RendererStage.vue`. Verbs: `gaming.ping`, `display-model.list`, `stickers.list/get/put/delete`, factorio/twitter/backup settings sections, Live2D magic fields; store schema v10 (stickers table).
+- `fdc210e3` fix(parity): journal_scoping schema version 10 — 1 file (`crates/anima-store/tests/journal_scoping.rs`, assert 9→10 at :97); fixes the sole scoped failure left by `d4f65c24`. Note: brief cited `fdc210e9`; that SHA does not exist, `git show fdc210e3` is this commit.
+- `9de4ccb2` feat(parity): wave-6 TS drops — 2 deletions struck from lane Owned lists (both verified in `git show --name-only --diff-filter=D 9de4ccb2`): `packages/stage-ui/src/components/scenes/HeadTetheredCaption.vue` (speech-purge), `packages/stage-pages/src/pages/settings/modules/beat-sync.vue` (settings-purge).
+- `e1353773` feat(flutter): wave-6 factorio/twitter/live2d-magic sections — 2 files (`modules_screen.dart`, `avatar_model_settings_editor.dart`); load-count pin intentionally stale 6 (see `e930dbbb`).
+- `e930dbbb` test(flutter): modules load-count pin 6 to 7 (factorio section) — 1 file (`modules_screen_test.dart`, both assertions).
+- `d70b6804` feat(flutter): wave-6 models + stickers screens — 7 files (`daemon_client.dart` wrappers `displayModelList`/`stickers*`, `display_models_screen.dart`, `model_explore_screen.dart`, `emotion_calibration_screen.dart`, `sticker_manager_screen.dart` new, `settings_catalog.dart`/`settings_screen.dart` routes).
+- `340595a5` feat(parity): purge batch v9 — wave-6 unblocked leaves + v3 picker repoint — 9 paths (+1/−1437): 5 deletions struck from lane Owned lists (each verified in `git show --name-only --diff-filter=D 340595a5`): `packages/stage-ui/src/features/motions/live2d/components/magic-settings.vue` (settings-purge), `packages/stage-pages/src/pages/settings/airi-card/import-hub.vue` (settings-purge), `packages/stage-ui/src/components/scenarios/stickers/sticker-manager.vue` + `sticker-upload-dialog.vue` (atomic pair, misc-purge), `packages/stage-ui/src/components/scenarios/providers/speech-playground.vue` (speech-purge); 2 barrel strips (`providers/index.ts:13`, `stickers/index.ts:1`; both barrels non-empty, kept); `SettingsQuickAccess.vue` card-hub-importer entry stripped whole-object (file kept in Owned); ONE-LINE variance: the `step-consciousness.vue` v2→v3 picker repoint rode this purge commit instead of a separate commit (subject describes it).
+- HOLD `packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue` (misc-purge Owned, stays): live importer `packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue:16,312-324` (imports + instantiates); closureF ends-∅ claim overturned by the v9 probe. Visual-assets cover question moot until that importer dies.
+- HOLD `packages/stage-ui/src/components/scenarios/dialogs/onboarding/onboarding-dialog.vue` + `onboarding/v2/**` (misc-purge + speech-purge `step-1-hearing.vue`/`step-6-speech.vue`, stay): last non-tamagotchi consumer repointed in `340595a5` (`step-consciousness.vue:16` now imports v3 `../components/provider-picker-grid.vue`; post-change grep: no non-tam file imports v2 picker grid); tree now tamagotchi-only (reference shell) — terminal wave pending.
+- HOLD `packages/stage-ui/src/stores/stickers.ts` + `packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue` (settings/misc Owned, stay): named gaps placement rendering, bg-removal cutout. HOLD `packages/stage-ui/src/stores/modules/hearing.ts` (speech-purge Owned, stays): named gap live mic/VAD pipeline.
