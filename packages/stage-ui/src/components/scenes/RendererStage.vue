@@ -10,7 +10,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, toRaw, watch } from 'v
 
 import DatingSimOverlay from './DatingSimOverlay.vue'
 import HeadTetheredCanvas2D from './HeadTetheredCanvas2D.vue'
-import HeadTetheredCaption from './HeadTetheredCaption.vue'
 import HeadTetheredRadialMenu from './HeadTetheredRadialMenu.vue'
 
 import { useIdleAnimations } from '../../composables'
@@ -552,19 +551,12 @@ defineExpose({
       @offset-change="(val) => emits('offsetChange', val)"
     />
     <!--
-      Head-tethered caption plank — in-scene comic speech bubble that follows
-      the model's head pose. Live2D-only in MVP. Lives outside the model
-      components so it stays alive across their remounts; the adapter hooks
-      the Live2D store's active model.
-
-      NOTICE: `:live2d-scene-ref` passes the *component instance*, not the
-      resolved PIXI app. HeadTetheredCaption polls `live2dApp()` lazily to
-      cope with the canvas booting after the model.
+      Head-tethered caption plank — in-scene speech bubble that follows the
+      model's head pose. Live2D-only in MVP; the Flutter stage renders its
+      own plank (`head_tethered_caption.dart`). The Vue host that attached
+      the PIXI adapter retired with the Vue stage; the Live2D adapter in
+      `@proj-anima/stage-ui-live2d` stays for the reference shell.
     -->
-    <HeadTetheredCaption
-      v-if="stageModelRenderer === 'live2d' && settingsStore.headTetheredCaptionEnabled"
-      :live2d-scene-ref="live2dSceneRef"
-    />
     <HeadTetheredCanvas2D
       v-if="(stageModelRenderer === 'vrm' || stageModelRenderer === 'mmd' || stageModelRenderer === 'spine') && settingsStore.headTetheredCaptionEnabled"
       :scene-ref="stageModelRenderer === 'vrm' ? vrmViewerRef : stageModelRenderer === 'mmd' ? mmdViewerRef : spineViewerRef"

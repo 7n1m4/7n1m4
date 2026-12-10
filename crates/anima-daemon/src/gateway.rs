@@ -1201,6 +1201,16 @@ impl Gateway {
                                 .map_err(|e| e.to_string())?,
                         }));
                     }
+                    // Twitter credentials are write-only; same token-free
+                    // projection through the dedicated (data-layer) read.
+                    if section == "twitter" {
+                        let projected = core.twitter_settings_get()?;
+                        return Ok(serde_json::json!({
+                            "section": section,
+                            "settings": serde_json::to_string(&projected)
+                                .map_err(|e| e.to_string())?,
+                        }));
+                    }
                     let mut reply = core.settings_get(section)?;
                     if let Ok(settings) = serde_json::from_str::<serde_json::Value>(&reply.settings)
                     {
@@ -1272,6 +1282,90 @@ impl Gateway {
                     let reply = core.resolve_display_model(id)?;
                     serde_json::to_value(reply).map_err(|e| e.to_string())
                 }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "display-model.list".to_string(),
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    let reply = core.list_display_models()?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "gaming.ping".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::GamingPingRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let reply = core.gaming_ping(&req)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stickers.list".to_string(),
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    let reply = core.stickers_list()?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stickers.put".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::StickerPutRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let reply = core.stickers_put(&req)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stickers.get".to_string(),
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let req: anima_channel::wire::StickerRequest =
+                        serde_json::from_value(value.clone())
+                            .map_err(|_| "invalid request".to_string())?;
+                    let reply = core.stickers_get(&req.id)?;
+                    serde_json::to_value(reply).map_err(|e| e.to_string())
+                }),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
+                "stickers.delete".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::StickerRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let reply = core.stickers_delete(&req.id)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
             );
         }
         {

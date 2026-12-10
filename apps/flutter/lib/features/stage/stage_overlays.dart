@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'stage_atmosphere.dart';
 import 'stage_background.dart';
 import 'stage_caption_overlay.dart';
+import 'head_tethered_caption.dart';
 import 'stage_overlay_state.dart';
 
 /// The stage background layer (Vue `RendererStage.vue` `showBackground` +
@@ -365,10 +366,16 @@ class StageOverlays extends StatelessWidget {
         StageBackgroundLayer(background: state.background),
         StageAtmosphereLayer(state: state),
         if (state.showModel) model,
-        if (state.captionStyle.isVisible)
+        if (state.captionStyle.isVisible && !state.captionStyle.isHead)
           StageCaptionOverlay(
             caption: state.caption,
             style: state.captionStyle,
+          ),
+        if (state.captionStyle.showsHeadPlank)
+          HeadTetheredCaption(
+            caption: state.caption,
+            style: state.captionStyle,
+            anchor: state.headAnchor,
           ),
         if (strip != null) strip!,
       ],

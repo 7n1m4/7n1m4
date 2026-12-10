@@ -1192,6 +1192,117 @@ pub struct CatalogDescriptor {
     pub url: String,
 }
 
+/// Reply of `display-model.list`.
+///
+/// Merge precedence (R-019): the daemon catalog wins on id conflict,
+/// client presets fill gaps; IndexedDB binaries never cross the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayModelListReply {
+    /// All catalog descriptors known to the daemon.
+    pub models: Vec<CatalogDescriptor>,
+}
+
+/// Request of `gaming.ping`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GamingPingRequest {
+    /// Host to probe (name or IP).
+    pub host: String,
+    /// TCP port to probe.
+    pub port: u16,
+}
+
+/// Reply of `gaming.ping`: a single TCP connect probe result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GamingPingReply {
+    /// Whether the TCP connect succeeded within the probe timeout.
+    pub reachable: bool,
+    /// Round-trip latency in milliseconds; `null` when unreachable.
+    #[specta(type = specta_typescript::Number)]
+    pub latency_ms: Option<u64>,
+}
+
+/// Sticker descriptor returned by `stickers.list` / `stickers.put`
+/// (metadata only; bytes cross the wire as base64 on `stickers.get`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerInfo {
+    /// Sticker id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Byte length of the stored payload.
+    #[specta(type = specta_typescript::Number)]
+    pub size: u64,
+    /// Created timestamp (ms).
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: i64,
+    /// Updated timestamp (ms).
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at: i64,
+}
+
+/// Reply of `stickers.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerListReply {
+    /// All stickers, newest first.
+    pub stickers: Vec<StickerInfo>,
+}
+
+/// Request of `stickers.put`. Base64 at the boundary only; the daemon
+/// decodes and owns the bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPutRequest {
+    /// Sticker id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Standard base64 payload.
+    pub data_b64: String,
+}
+
+/// Reply of `stickers.put`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerPutReply {
+    /// Whether the write succeeded.
+    pub ok: bool,
+    /// The stored sticker descriptor.
+    pub sticker: StickerInfo,
+}
+
+/// Request of `stickers.get` / `stickers.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerRequest {
+    /// Sticker id.
+    pub id: String,
+}
+
+/// Reply of `stickers.get`: base64 payload at the boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerGetReply {
+    /// Sticker id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Standard base64 payload.
+    pub data_b64: String,
+}
+
+/// Reply of `stickers.delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StickerDeleteReply {
+    /// Whether a row was removed.
+    pub deleted: bool,
+}
+
 /// Reply of `cards.metadata` and `cards.metadata.set`.
 ///
 /// Local, daemon-owned flags for one card. No user identity, social graph,
@@ -1881,6 +1992,16 @@ pub fn type_collection() -> specta::Types {
         .register::<CardDeleteReply>()
         .register::<CatalogFormat>()
         .register::<CatalogDescriptor>()
+        .register::<DisplayModelListReply>()
+        .register::<GamingPingRequest>()
+        .register::<GamingPingReply>()
+        .register::<StickerInfo>()
+        .register::<StickerListReply>()
+        .register::<StickerPutRequest>()
+        .register::<StickerPutReply>()
+        .register::<StickerRequest>()
+        .register::<StickerGetReply>()
+        .register::<StickerDeleteReply>()
         .register::<CardMetadataReply>()
         .register::<CardMetadataSetRequest>()
         .register::<SessionExportReply>()

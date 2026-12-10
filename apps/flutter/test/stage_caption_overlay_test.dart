@@ -418,7 +418,7 @@ void main() {
       expect(style.isVisible, isTrue);
     });
 
-    test('malformed and unimplemented docking values fall back to bottom', () {
+    test('malformed docking values fall back to bottom', () {
       final style = StageCaptionStyle.fromSettings(<String, dynamic>{
         'docking': 'nonsense',
         'font_size': 'big',
@@ -428,17 +428,54 @@ void main() {
       expect(style.docking, StageCaptionDocking.bottom);
       expect(style.scale, 1.0);
       expect(style.alpha, 0.2, reason: 'the shared caption opacity default');
-      for (final value in <String>['head', 'nonsense']) {
-        expect(
-          StageCaptionStyle.dockingFrom(value),
-          StageCaptionDocking.bottom,
-          reason: '$value has no renderer in this client',
-        );
-      }
+      expect(
+        StageCaptionStyle.dockingFrom('nonsense'),
+        StageCaptionDocking.bottom,
+      );
       expect(
         const StageCaptionStyle(docking: StageCaptionDocking.none).isVisible,
         isFalse,
       );
+    });
+
+    test('the head docking edge and head-tether settings map', () {
+      expect(StageCaptionStyle.dockingFrom('head'), StageCaptionDocking.head);
+      final style = StageCaptionStyle.fromSettings(<String, dynamic>{
+        'docking': 'head',
+        'headTetheredCaptionEnabled': true,
+        'headTetheredCaptionOffset': <String, dynamic>{'x': 8, 'y': -40},
+        'headTetheredCaptionFollowStrength': 65,
+      });
+      expect(style.isHead, isTrue);
+      expect(style.showsHeadPlank, isTrue);
+      expect(style.headOffsetX, 8);
+      expect(style.headOffsetY, -40);
+      expect(style.headFollowStrength, 65);
+      // The head-tether switch is independent of the docking edge.
+      expect(
+        const StageCaptionStyle(headEnabled: true).showsHeadPlank,
+        isTrue,
+      );
+      expect(
+        const StageCaptionStyle(docking: StageCaptionDocking.none)
+            .showsHeadPlank,
+        isFalse,
+      );
+      expect(
+        const StageCaptionStyle(enabled: false, headEnabled: true)
+            .showsHeadPlank,
+        isFalse,
+      );
+      // Malformed head values keep the daemon defaults, never zeros.
+      final malformed = StageCaptionStyle.fromSettings(<String, dynamic>{
+        'headTetheredCaptionEnabled': 'yes',
+        'headTetheredCaptionOffset': 'left',
+        'headTetheredCaptionFollowStrength': 'hard',
+      });
+      expect(malformed.headEnabled, isFalse);
+      expect(malformed.headOffsetX, 0);
+      expect(malformed.headOffsetY, -15);
+      expect(malformed.headFollowStrength, 100);
     });
   });
 

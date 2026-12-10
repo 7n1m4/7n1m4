@@ -17,6 +17,7 @@ import '../../speech/lip_sync_rms_data.dart';
 import '../chat/chat_terminal_frame.dart';
 import 'model_expression.dart';
 import 'stage_atmosphere.dart';
+import 'head_tethered_caption.dart';
 import 'stage_background.dart';
 
 /// One sentence-sync segment of an assistant turn (Vue `CaptionSegment`).
@@ -253,7 +254,7 @@ class StageCaptionController extends ChangeNotifier {
 }
 
 /// Where the caption bar docks (Vue `settingsStore.captionDocking`).
-enum StageCaptionDocking { none, top, bottom }
+enum StageCaptionDocking { none, top, bottom, head }
 
 /// Caption appearance, derived from the daemon's `captions` settings section
 /// (`crates/anima-core/src/settings.rs` `CaptionsSettings`). Percentages are
@@ -264,6 +265,10 @@ class StageCaptionStyle {
     this.docking = StageCaptionDocking.bottom,
     this.fontSize = 100,
     this.opacity = 20,
+    this.headEnabled = false,
+    this.headOffsetX = 0,
+    this.headOffsetY = -15,
+    this.headFollowStrength = 100,
   });
 
   /// The daemon's `captions.enabled` switch, independent of docking.
@@ -272,17 +277,41 @@ class StageCaptionStyle {
   final double fontSize;
   final double opacity;
 
+  /// The in-scene head-tethered plank switch (`headTetheredCaptionEnabled`),
+  /// independent of [docking]: the Vue reference can run the plank and a
+  /// docked bar at the same time, and `docking: 'head'` alone does not turn
+  /// the plank on.
+  final bool headEnabled;
+
+  /// Pixel offset of the plank from its head anchor
+  /// (`headTetheredCaptionOffset`, default `{x: 0, y: -15}`).
+  final double headOffsetX;
+  final double headOffsetY;
+
+  /// Perspective strength of the plank transform in percent
+  /// (`headTetheredCaptionFollowStrength`, 100 == full).
+  final double headFollowStrength;
+
   bool get isVisible => enabled && docking != StageCaptionDocking.none;
 
   bool get isTop => docking == StageCaptionDocking.top;
 
+  /// The stored `head` docking edge: a real head anchor, never the bottom bar.
+  bool get isHead => docking == StageCaptionDocking.head;
+
+  /// Whether the head-tethered plank renders: its own switch, or the `head`
+  /// docking edge, while captions are enabled at all.
+  bool get showsHeadPlank =>
+      enabled && (headEnabled || isHead);
+
   double get scale => fontSize.clamp(50, 200) / 100;
   double get alpha => opacity.clamp(0, 100) / 100;
 
-  /// A stored `head` value reads as bottom until a head-tethered renderer
-  /// exists; advertising an unimplemented edge would be a silent lie.
+  /// A stored `head` value is a real edge now that the head-tethered plank
+  /// exists; anything unrecognized still falls back to bottom.
   static StageCaptionDocking dockingFrom(Object? value) => switch (value) {
     'top' => StageCaptionDocking.top,
+    'head' => StageCaptionDocking.head,
     'none' => StageCaptionDocking.none,
     _ => StageCaptionDocking.bottom,
   };
@@ -292,11 +321,24 @@ class StageCaptionStyle {
     final size = settings['fontSize'] ?? settings['font_size'];
     final alpha = settings['opacity'];
     final enabled = settings['enabled'];
+    final headEnabled = settings['headTetheredCaptionEnabled'];
+    final headOffset = settings['headTetheredCaptionOffset'];
+    final headStrength = settings['headTetheredCaptionFollowStrength'];
+    double? finiteNum(Object? value) =>
+        value is num && value.isFinite ? value.toDouble() : null;
     return StageCaptionStyle(
       enabled: enabled is! bool || enabled,
       docking: dockingFrom(settings['docking']),
-      fontSize: size is num && size.isFinite ? size.toDouble() : 100,
-      opacity: alpha is num && alpha.isFinite ? alpha.toDouble() : 20,
+      fontSize: finiteNum(size) ?? 100,
+      opacity: finiteNum(alpha) ?? 20,
+      headEnabled: headEnabled is bool && headEnabled,
+      headOffsetX: headOffset is Map
+          ? finiteNum(headOffset['x']) ?? 0
+          : 0,
+      headOffsetY: headOffset is Map
+          ? finiteNum(headOffset['y']) ?? -15
+          : -15,
+      headFollowStrength: finiteNum(headStrength) ?? 100,
     );
   }
 }
@@ -377,6 +419,7 @@ class StageRenderState extends ChangeNotifier {
   int? _lastFrameSeq;
   final Stopwatch _clock = Stopwatch();
   Duration _elapsed = Duration.zero;
+  ModelHeadAnchor? _headAnchor;
 
   StageBackground get background => _background;
   StageCaptionStyle get captionStyle => _captions;
@@ -392,6 +435,16 @@ class StageRenderState extends ChangeNotifier {
   String? get actorId => _actorId;
   StageExpressionCue? get cue => _cue;
   LipSyncRmsData? get frame => _frame;
+
+  /// Client-local head anchor for the tethered plank, supplied by the stage
+  /// shell when a renderer can report the model's head. Null keeps the
+  /// plank at the surface top-center.
+  ModelHeadAnchor? get headAnchor => _headAnchor;
+
+  void setHeadAnchor(ModelHeadAnchor? anchor) {
+    _headAnchor = anchor;
+    notifyListeners();
+  }
 
   /// Current ambient phase, or 0 while paused or before the first tick.
   double get idlePhase => _paused ? 0 : _idle.phaseAt(_elapsed);

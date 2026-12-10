@@ -4,8 +4,9 @@
 // Vue reference (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`):
 // speaker nameplate, sentence-sync segments with an active accent, a
 // top/bottom docking edge, opacity and font-scale from the daemon's
-// `captions` settings section. Only top and bottom docking are implemented;
-// a stored `head` value is read as bottom by [StageCaptionStyle.dockingFrom].
+// `captions` settings section. The `head` docking edge and the
+// head-tethered switch render the in-scene plank instead
+// (`head_tethered_caption.dart`); this bar never stands in for it.
 //
 // The widget is pure: it renders a [StageCaptionSnapshot] and never reads or
 // writes daemon state.
@@ -32,7 +33,7 @@ class StageCaptionOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (!style.isVisible || caption.isEmpty) {
+    if (!style.isVisible || style.isHead || caption.isEmpty) {
       return const SizedBox.shrink();
     }
     final text = caption.segments.isEmpty

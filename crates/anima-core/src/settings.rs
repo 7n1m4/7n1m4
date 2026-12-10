@@ -1089,6 +1089,30 @@ pub struct Live2dSettings {
     /// Maximum render frames per second; 0 means unlimited.
     #[serde(default)]
     pub live2d_max_fps: u32,
+    /// MAGIC (fitted-motion) driver profile id. Mirrors the TS
+    /// `settings/live2d/magic/profile` key; bundled ids are
+    /// `idle-calm` / `speaking-excited`.
+    #[serde(default = "default_live2d_magic_profile_id", rename = "profileId")]
+    pub magic_profile_id: String,
+    /// Whether the MAGIC driver is enabled globally.
+    #[serde(default, rename = "enabled")]
+    pub magic_enabled: bool,
+    /// Per-model MAGIC overrides (`modelId -> enabled`); a missing entry
+    /// falls back to [`Self::magic_enabled`].
+    #[serde(default, rename = "enabledModels")]
+    pub magic_enabled_models: HashMap<String, bool>,
+    /// Whether speech-dynamics modulation is on.
+    #[serde(default = "default_true", rename = "speechDynamicsEnabled")]
+    pub magic_speech_dynamics_enabled: bool,
+    /// MAGIC intensity multiplier.
+    #[serde(default = "default_live2d_magic_intensity", rename = "intensity")]
+    pub magic_intensity: f64,
+    /// Skip mouth-open parameters in MAGIC poses.
+    #[serde(default = "default_true", rename = "skipMouthOpen")]
+    pub magic_skip_mouth_open: bool,
+    /// Force the MAGIC driver to follow the view target.
+    #[serde(default = "default_true", rename = "forceViewTarget")]
+    pub magic_force_view_target: bool,
 }
 
 impl Default for Live2dSettings {
@@ -1101,8 +1125,23 @@ impl Default for Live2dSettings {
             live2d_force_auto_blink_enabled: false,
             live2d_shadow_enabled: true,
             live2d_max_fps: 0,
+            magic_profile_id: default_live2d_magic_profile_id(),
+            magic_enabled: false,
+            magic_enabled_models: HashMap::new(),
+            magic_speech_dynamics_enabled: true,
+            magic_intensity: default_live2d_magic_intensity(),
+            magic_skip_mouth_open: true,
+            magic_force_view_target: true,
         }
     }
+}
+
+fn default_live2d_magic_profile_id() -> String {
+    "speaking-excited".to_string()
+}
+
+fn default_live2d_magic_intensity() -> f64 {
+    1.0
 }
 
 fn default_live2d_follow_speed() -> f64 {
@@ -2414,6 +2453,139 @@ impl SettingsSection for DatingSimSettings {
     const KEY: &'static str = "settings/dating-sim";
 }
 
+// ============================================================================
+// Wave-6 sections: Factorio / Twitter / Backup
+// ============================================================================
+
+fn default_factorio_port() -> u16 {
+    34197
+}
+
+/// Factorio gaming module settings (`settings/factorio`).
+///
+/// Mirrors the persisted keys of `gaming-module-factory.ts`:
+/// `settings/factorio/enabled`, `server-address`, `server-port`, `username`.
+/// `server_port` is nullable in TS; the daemon stores `0` for "unset"
+/// (the factory's `configured` check treats `null` as not configured).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactorioSettings {
+    /// Whether the Factorio module is enabled.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Game server address (host or IP), empty when unset.
+    #[serde(default)]
+    pub server_address: String,
+    /// Game server port; 0 means unset (TS `null`).
+    #[serde(default = "default_factorio_port")]
+    pub server_port: u16,
+    /// In-game username.
+    #[serde(default)]
+    pub username: String,
+}
+
+impl Default for FactorioSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            server_address: String::new(),
+            server_port: default_factorio_port(),
+            username: String::new(),
+        }
+    }
+}
+
+impl SettingsSection for FactorioSettings {
+    const KEY: &'static str = "settings/factorio";
+}
+
+/// X (Twitter) module settings (`settings/twitter`).
+///
+/// Mirrors the persisted keys of `stores/modules/twitter.ts`: `enabled`,
+/// `api-key`, `api-secret`, `access-token`, `access-token-secret`. All four
+/// credential fields are write-only over the wire: accepted on a gated
+/// `settings.set` but never returned by `settings.get` (see
+/// [`TwitterSettingsView`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwitterSettings {
+    /// Whether the X module is enabled.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Consumer API key. Write-only.
+    #[serde(default)]
+    pub api_key: String,
+    /// Consumer API secret. Write-only.
+    #[serde(default)]
+    pub api_secret: String,
+    /// User access token. Write-only.
+    #[serde(default)]
+    pub access_token: String,
+    /// User access-token secret. Write-only.
+    #[serde(default)]
+    pub access_token_secret: String,
+}
+
+impl SettingsSection for TwitterSettings {
+    const KEY: &'static str = "settings/twitter";
+}
+
+/// Secret-free view of [`TwitterSettings`] returned by `settings.get('twitter')`.
+///
+/// Built field-by-field so credential values never enter the output shape;
+/// the `has_*` flags let a thin client show whether each credential is
+/// configured without receiving it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwitterSettingsView {
+    /// Whether the X module is enabled.
+    pub enabled: bool,
+    /// Whether a non-empty API key is stored.
+    pub has_api_key: bool,
+    /// Whether a non-empty API secret is stored.
+    pub has_api_secret: bool,
+    /// Whether a non-empty access token is stored.
+    pub has_access_token: bool,
+    /// Whether a non-empty access-token secret is stored.
+    pub has_access_token_secret: bool,
+}
+
+impl TwitterSettings {
+    /// Project into the secret-free wire view. Credential values are never copied.
+    pub fn public_view(&self) -> TwitterSettingsView {
+        TwitterSettingsView {
+            enabled: self.enabled,
+            has_api_key: !self.api_key.trim().is_empty(),
+            has_api_secret: !self.api_secret.trim().is_empty(),
+            has_access_token: !self.access_token.trim().is_empty(),
+            has_access_token_secret: !self.access_token_secret.trim().is_empty(),
+        }
+    }
+}
+
+/// Backup settings section (`settings/backup`).
+///
+/// Mirrors `stores/backup.ts`: `enabled`, `path`, `last-time`. Only the
+/// persisted section lands in Wave-6; `backup.*` verbs are deferred to
+/// Wave-7. `last_time` is unix epoch milliseconds (0 = never backed up).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSettings {
+    /// Whether scheduled backup is enabled.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Target backup path (file or directory), empty when unset.
+    #[serde(default)]
+    pub path: String,
+    /// Last successful backup time, unix epoch ms (0 = never).
+    #[serde(default)]
+    pub last_time: i64,
+}
+
+impl SettingsSection for BackupSettings {
+    const KEY: &'static str = "settings/backup";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3066,6 +3238,13 @@ mod tests {
             live2d_force_auto_blink_enabled: true,
             live2d_shadow_enabled: false,
             live2d_max_fps: 30,
+            magic_profile_id: "idle-calm".to_string(),
+            magic_enabled: true,
+            magic_enabled_models: HashMap::from([("model-a".to_string(), false)]),
+            magic_speech_dynamics_enabled: false,
+            magic_intensity: 1.5,
+            magic_skip_mouth_open: false,
+            magic_force_view_target: false,
         };
         store.save_section(&live2d).unwrap();
         assert_eq!(store.load_section::<Live2dSettings>().unwrap(), live2d);

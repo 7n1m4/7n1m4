@@ -455,6 +455,9 @@ settings_sections!(
     ("onboarding", anima_core::settings::OnboardingSettings),
     ("dating-sim", anima_core::settings::DatingSimSettings),
     ("voices", VoiceDesignsSettings),
+    ("factorio", anima_core::settings::FactorioSettings),
+    ("twitter", anima_core::settings::TwitterSettings),
+    ("backup", anima_core::settings::BackupSettings),
 );
 
 /// Resolve a settings-section name to its typed load/save operations.
@@ -491,6 +494,18 @@ fn mcp_view(store: &anima_core::settings::SettingsStore) -> Result<serde_json::V
         .map_err(|_| "load failed".to_string())?
         .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     Ok(mask_mcp_config(&stored))
+}
+
+/// Project the stored Twitter section into its credential-free wire view.
+///
+/// Shared by `settings_get` and the gateway's dedicated read so the two
+/// cannot drift apart. Fails closed on an undecodable blob rather than
+/// echoing stored credentials.
+fn twitter_view(store: &anima_core::settings::SettingsStore) -> Result<serde_json::Value, String> {
+    let settings: anima_core::settings::TwitterSettings = store
+        .load_section()
+        .map_err(|_| "load failed".to_string())?;
+    serde_json::to_value(settings.public_view()).map_err(|_| "serialize failed".to_string())
 }
 
 /// Merge a primary PATCH and its mirror selection, then commit both in one
@@ -2113,6 +2128,11 @@ impl CoreService {
                 .map_err(|_| "serialize failed".to_string())?
         } else if section == "mcp" {
             serde_json::to_string(&mcp_view(&store)?).map_err(|_| "serialize failed".to_string())?
+        } else if section == "twitter" {
+            // Twitter credentials are write-only; project the credential-free
+            // view here (data layer) so every `settings_get` caller is safe.
+            serde_json::to_string(&twitter_view(&store)?)
+                .map_err(|_| "serialize failed".to_string())?
         } else {
             let (load, _) = settings_section(section)
                 .ok_or_else(|| format!("unknown settings section: {section}"))?;
@@ -2359,6 +2379,165 @@ impl CoreService {
             .into_iter()
             .find(|e| e.id == id)
             .ok_or_else(|| format!("unknown display model id: {id}"))
+    }
+
+    /// List all display model descriptors in the daemon catalog.
+    ///
+    /// Merge precedence (R-019): the daemon catalog wins on id conflict,
+    /// client presets fill gaps; IndexedDB binaries never cross the wire.
+    /// This verb returns only the daemon side of that merge.
+    pub fn list_display_models(
+        &self,
+    ) -> Result<anima_channel::wire::DisplayModelListReply, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = &guard.core;
+        let Some(core) = core else {
+            return Err("store unavailable".to_string());
+        };
+        let store = core.settings();
+        let settings: anima_core::settings::StageModelSettings = store
+            .load_section::<anima_core::settings::StageModelSettings>()
+            .map_err(|_| "load failed".to_string())?;
+        Ok(anima_channel::wire::DisplayModelListReply {
+            models: settings.catalog,
+        })
+    }
+
+    /// Secret-free projection of the stored Twitter config for `settings.get`.
+    pub fn twitter_settings_get(&self) -> Result<serde_json::Value, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        twitter_view(&core.settings())
+    }
+
+    /// TCP-connect probe for `gaming.ping` (Factorio server reachability).
+    ///
+    /// One connect attempt with a short timeout; no protocol exchange.
+    pub fn gaming_ping(
+        &self,
+        req: &anima_channel::wire::GamingPingRequest,
+    ) -> Result<anima_channel::wire::GamingPingReply, String> {
+        use std::net::TcpStream;
+        use std::time::Duration;
+        let host = req.host.trim();
+        if host.is_empty() {
+            return Err("missing host".to_string());
+        }
+        if req.port == 0 {
+            return Err("invalid port".to_string());
+        }
+        let addr = format!("{host}:{}", req.port);
+        let started = std::time::Instant::now();
+        let stream = TcpStream::connect_timeout(
+            &addr
+                .parse()
+                .map_err(|_| "invalid host".to_string())?,
+            Duration::from_secs(2),
+        );
+        match stream {
+            Ok(_) => Ok(anima_channel::wire::GamingPingReply {
+                reachable: true,
+                latency_ms: Some(started.elapsed().as_millis() as u64),
+            }),
+            Err(_) => Ok(anima_channel::wire::GamingPingReply {
+                reachable: false,
+                latency_ms: None,
+            }),
+        }
+    }
+
+    fn sticker_repo(&self) -> Result<anima_store::StickerRepo, String> {
+        let db = self.db().ok_or_else(|| "store unavailable".to_string())?;
+        Ok(anima_store::StickerRepo::new(db))
+    }
+
+    /// List stickers (metadata only, newest first).
+    pub fn stickers_list(&self) -> Result<anima_channel::wire::StickerListReply, String> {
+        let repo = self.sticker_repo()?;
+        let stickers: Vec<anima_channel::wire::StickerInfo> = repo
+            .list()
+            .map_err(|_| "store query failed".to_string())?
+            .into_iter()
+            .map(|s| anima_channel::wire::StickerInfo {
+                id: s.id,
+                name: s.name,
+                size: s.data.len() as u64,
+                created_at: s.created_at,
+                updated_at: s.updated_at,
+            })
+            .collect();
+        Ok(anima_channel::wire::StickerListReply { stickers })
+    }
+
+    /// Store a sticker from its base64 payload (daemon owns the bytes).
+    pub fn stickers_put(
+        &self,
+        req: &anima_channel::wire::StickerPutRequest,
+    ) -> Result<anima_channel::wire::StickerPutReply, String> {
+        use base64::Engine;
+        let id = req.id.trim();
+        if id.is_empty() {
+            return Err("missing id".to_string());
+        }
+        let data =
+            base64::engine::general_purpose::STANDARD
+                .decode(&req.data_b64)
+                .map_err(|_| "invalid dataB64".to_string())?;
+        let repo = self.sticker_repo()?;
+        let stored = repo
+            .put(id, &req.name, &data)
+            .map_err(|_| "store query failed".to_string())?;
+        Ok(anima_channel::wire::StickerPutReply {
+            ok: true,
+            sticker: anima_channel::wire::StickerInfo {
+                id: stored.id,
+                name: stored.name,
+                size: stored.data.len() as u64,
+                created_at: stored.created_at,
+                updated_at: stored.updated_at,
+            },
+        })
+    }
+
+    /// Fetch one sticker's bytes as base64.
+    pub fn stickers_get(
+        &self,
+        id: &str,
+    ) -> Result<anima_channel::wire::StickerGetReply, String> {
+        use base64::Engine;
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("missing id".to_string());
+        }
+        let repo = self.sticker_repo()?;
+        let stored = repo
+            .get(id)
+            .map_err(|_| "store query failed".to_string())?
+            .ok_or_else(|| format!("unknown sticker id: {id}"))?;
+        Ok(anima_channel::wire::StickerGetReply {
+            id: stored.id,
+            name: stored.name,
+            data_b64: base64::engine::general_purpose::STANDARD.encode(&stored.data),
+        })
+    }
+
+    /// Delete one sticker.
+    pub fn stickers_delete(
+        &self,
+        id: &str,
+    ) -> Result<anima_channel::wire::StickerDeleteReply, String> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err("missing id".to_string());
+        }
+        let repo = self.sticker_repo()?;
+        let deleted = repo
+            .delete(id)
+            .map_err(|_| "store query failed".to_string())?;
+        Ok(anima_channel::wire::StickerDeleteReply { deleted })
     }
 
     pub fn vault_status(&self) -> Result<anima_channel::wire::VaultStatusReply, String> {

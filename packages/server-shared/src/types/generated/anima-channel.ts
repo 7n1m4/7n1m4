@@ -401,6 +401,17 @@ export type DiscordStatusReply = {
 	hasToken: boolean,
 };
 
+/**
+ *  Reply of `display-model.list`.
+ *
+ *  Merge precedence (R-019): the daemon catalog wins on id conflict,
+ *  client presets fill gaps; IndexedDB binaries never cross the wire.
+ */
+export type DisplayModelListReply = {
+	/**  All catalog descriptors known to the daemon. */
+	models: CatalogDescriptor[],
+};
+
 /**  Chat domain statistics. */
 export type DomainStatsData = {
 	/**  Number of sessions. */
@@ -494,6 +505,22 @@ export type EventTopic =
 "status.changed" |
 /**  A settings section changed (client should reload that section). */
 "settings.changed";
+
+/**  Reply of `gaming.ping`: a single TCP connect probe result. */
+export type GamingPingReply = {
+	/**  Whether the TCP connect succeeded within the probe timeout. */
+	reachable: boolean,
+	/**  Round-trip latency in milliseconds; `null` when unreachable. */
+	latencyMs: number,
+};
+
+/**  Request of `gaming.ping`. */
+export type GamingPingRequest = {
+	/**  Host to probe (name or IP). */
+	host: string,
+	/**  TCP port to probe. */
+	port: number,
+};
 
 /**  `data` payload of a `gateway.auth` reply. */
 export type GatewayAuthReply = {
@@ -1061,6 +1088,72 @@ export type StatusChangedData = {
 	seq: number,
 	/**  Producer timestamp, unix epoch milliseconds (stamped by the bus). */
 	ts_ms: number,
+};
+
+/**  Reply of `stickers.delete`. */
+export type StickerDeleteReply = {
+	/**  Whether a row was removed. */
+	deleted: boolean,
+};
+
+/**  Reply of `stickers.get`: base64 payload at the boundary. */
+export type StickerGetReply = {
+	/**  Sticker id. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Standard base64 payload. */
+	dataB64: string,
+};
+
+/**
+ *  Sticker descriptor returned by `stickers.list` / `stickers.put`
+ *  (metadata only; bytes cross the wire as base64 on `stickers.get`).
+ */
+export type StickerInfo = {
+	/**  Sticker id. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Byte length of the stored payload. */
+	size: number,
+	/**  Created timestamp (ms). */
+	createdAt: number,
+	/**  Updated timestamp (ms). */
+	updatedAt: number,
+};
+
+/**  Reply of `stickers.list`. */
+export type StickerListReply = {
+	/**  All stickers, newest first. */
+	stickers: StickerInfo[],
+};
+
+/**  Reply of `stickers.put`. */
+export type StickerPutReply = {
+	/**  Whether the write succeeded. */
+	ok: boolean,
+	/**  The stored sticker descriptor. */
+	sticker: StickerInfo,
+};
+
+/**
+ *  Request of `stickers.put`. Base64 at the boundary only; the daemon
+ *  decodes and owns the bytes.
+ */
+export type StickerPutRequest = {
+	/**  Sticker id. */
+	id: string,
+	/**  Display name. */
+	name: string,
+	/**  Standard base64 payload. */
+	dataB64: string,
+};
+
+/**  Request of `stickers.get` / `stickers.delete`. */
+export type StickerRequest = {
+	/**  Sticker id. */
+	id: string,
 };
 
 /**  A short-term-memory daily summary surfaced to thin clients. */

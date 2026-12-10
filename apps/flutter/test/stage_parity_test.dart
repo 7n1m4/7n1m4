@@ -238,7 +238,7 @@ void main() {
     test('only implemented docking edges are recognized', () {
       expect(StageCaptionStyle.dockingFrom('none'), StageCaptionDocking.none);
       expect(StageCaptionStyle.dockingFrom('top'), StageCaptionDocking.top);
-      expect(StageCaptionStyle.dockingFrom('head'), StageCaptionDocking.bottom);
+      expect(StageCaptionStyle.dockingFrom('head'), StageCaptionDocking.head);
       expect(
         const StageCaptionStyle(docking: StageCaptionDocking.none).isVisible,
         isFalse,

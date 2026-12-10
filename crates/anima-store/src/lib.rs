@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// v6: local card metadata (liked/bookmarked flags owned by the daemon).
 /// v7: character card documents (`cards`).
 /// v8: journal entries gain nullable `character_id`/`universe_id` scoping columns.
-const SCHEMA_VERSION: i32 = 9;
+/// v9: additive instance columns on `providers`; `dating_sim_state` + `echo_chips`.
+/// v10: wave-6 `stickers` (daemon-owned sticker bytes).
+const SCHEMA_VERSION: i32 = 10;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -370,6 +372,21 @@ impl Database {
                     created_at integer not null default 0
                 );
                 create index if not exists idx_echo_chips_character on echo_chips(character_id);
+                "#,
+            )?;
+        }
+        if current < 10 {
+            // Wave-6 stickers: daemon owns the bytes (BLOB); clients cross
+            // the wire with base64 at the API boundary only.
+            tx.execute_batch(
+                r#"
+                create table if not exists stickers (
+                    id text primary key,
+                    name text not null default '',
+                    data blob not null,
+                    created_at integer not null default 0,
+                    updated_at integer not null default 0
+                );
                 "#,
             )?;
         }
@@ -2449,7 +2466,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
 
         let summaries = SummaryRepo::new(db.clone());
         summaries
@@ -2497,7 +2514,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
 
         // v1 data survived the upgrade.
         let session = SessionRepo::new(db.clone());
@@ -2527,7 +2544,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
         let entries = JournalRepo::new(db).list_recent(10).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].content, "persisted");
@@ -2745,7 +2762,7 @@ mod tests {
             let version: i32 = db
                 .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
                 .expect("read user_version");
-            assert_eq!(version, 9);
+            assert_eq!(version, SCHEMA_VERSION);
             let table_count: i64 = db
                 .with_connection(|c| {
                     Ok(c.query_row(
@@ -3229,7 +3246,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
         let exists: i64 = db
             .with_connection(|c| {
                 Ok(c.query_row(
@@ -3262,7 +3279,7 @@ mod tests {
         let version: i32 = db
             .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
             .expect("read user_version");
-        assert_eq!(version, 9);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(CardRepo::new(db).get("c1").unwrap().unwrap().name, "Card");
     }
 }
@@ -3586,4 +3603,112 @@ fn row_to_card(row: CardRow) -> Result<StoredCard> {
         created_at: row.created_at,
         updated_at: row.updated_at,
     })
+}
+
+// ============================================================================
+// Stickers (wave-6 blob custody)
+// ============================================================================
+
+/// A stored sticker. Bytes live in the daemon store; the wire carries
+/// base64 only at the API boundary (`stickers.*` handlers).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredSticker {
+    /// Sticker id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Raw sticker bytes.
+    pub data: Vec<u8>,
+    /// Created timestamp (ms).
+    pub created_at: i64,
+    /// Updated timestamp (ms).
+    pub updated_at: i64,
+}
+
+/// Sticker repository.
+#[derive(Clone)]
+pub struct StickerRepo {
+    db: Database,
+}
+
+impl StickerRepo {
+    /// Create sticker repository.
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    /// List stickers newest-first (metadata + bytes).
+    pub fn list(&self) -> Result<Vec<StoredSticker>> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "select id, name, data, created_at, updated_at from stickers order by updated_at desc, rowid desc",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, name, data, created_at, updated_at) = row?;
+            out.push(StoredSticker {
+                id,
+                name,
+                data,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Get one sticker by id.
+    pub fn get(&self, id: &str) -> Result<Option<StoredSticker>> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let row = conn
+            .query_row(
+                "select id, name, data, created_at, updated_at from stickers where id = ?1",
+                params![id],
+                |row| {
+                    Ok(StoredSticker {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        data: row.get(2)?,
+                        created_at: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Insert or replace a sticker (upsert on id).
+    pub fn put(&self, id: &str, name: &str, data: &[u8]) -> Result<StoredSticker> {
+        let ts = now_ms();
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        conn.execute(
+            "insert into stickers (id, name, data, created_at, updated_at) values (?1, ?2, ?3, ?4, ?4)
+             on conflict(id) do update set name = excluded.name, data = excluded.data, updated_at = excluded.updated_at",
+            params![id, name, data, ts],
+        )?;
+        Ok(StoredSticker {
+            id: id.to_string(),
+            name: name.to_string(),
+            data: data.to_vec(),
+            created_at: ts,
+            updated_at: ts,
+        })
+    }
+
+    /// Delete a sticker by id; returns whether a row was removed.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let n = conn.execute("delete from stickers where id = ?1", params![id])?;
+        Ok(n > 0)
+    }
 }
