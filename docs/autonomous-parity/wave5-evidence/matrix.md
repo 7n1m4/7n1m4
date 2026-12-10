@@ -165,17 +165,11 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 Settings-shaped stores + all settings SFCs/pages. 25 daemon sections (blob `settings_sections`); R-017/R-021 inventory rulings apply. Unified settings store is prerequisite, handled last (standing deletion-order rule).
 
 Owned items:
-`apps/stage-web/src/pages/settings/characters/components/CharacterCreate.vue`
 `apps/stage-web/src/pages/settings/characters/components/CharacterDialog.vue`
 `apps/stage-web/src/pages/settings/characters/components/CharacterItem.vue`
-`apps/stage-web/src/pages/settings/characters/index.vue`
-`apps/stage-web/src/pages/settings/index.vue`
 `apps/stage-web/src/pages/settings/system/developer.vue`
-`apps/stage-web/src/pages/settings/system/index.vue`
 `packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsBreadcrumbHeader.vue`
 `packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsSidebarNav.vue`
-`packages/stage-layouts/src/layouts/settings.vue`
-`packages/stage-pages/src/components/settings-general-fields.vue`
 `packages/stage-pages/src/composables/settings-topology/components/AstrolabeCanopy.vue`
 `packages/stage-pages/src/composables/settings-topology/components/FullPageSettingsEngine.vue`
 `packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue`
@@ -190,10 +184,7 @@ Owned items:
 `packages/stage-pages/src/composables/settings-topology/components/StaticTopologyNodeStudy.vue`
 `packages/stage-pages/src/composables/settings-topology/components/TopologySvgScene.vue`
 `packages/stage-pages/src/composables/settings-topology/components/TransmissionWaveMechanism.vue`
-`packages/stage-pages/src/pages/settings/about/index.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardCreate.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardCreationDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardDetailDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue`
@@ -209,7 +200,6 @@ Owned items:
 `packages/stage-pages/src/pages/settings/airi-card/components/TabLoadingPlaceholder.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/VoiceCreatorModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabActing.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabArtistry.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabGeneration.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabIdentity.vue`
@@ -229,28 +219,22 @@ Owned items:
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabPlayground.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabRouting.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue`
-`packages/stage-pages/src/pages/settings/airi-card/edit.vue`
 `packages/stage-pages/src/pages/settings/airi-card/foundry.vue`
 `packages/stage-pages/src/pages/settings/airi-card/guided.vue`
 `packages/stage-pages/src/pages/settings/airi-card/import-hub.vue`
-`packages/stage-pages/src/pages/settings/airi-card/index.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue`
 `packages/stage-pages/src/pages/settings/data/components/ExportVaultModal.vue`
 `packages/stage-pages/src/pages/settings/data/components/ImportVaultModal.vue`
 `packages/stage-pages/src/pages/settings/data/components/ScrubHistoryModal.vue`
-`packages/stage-pages/src/pages/settings/data/index.vue`
 `packages/stage-pages/src/pages/settings/dating-sim.vue`
 `packages/stage-pages/src/pages/settings/index.vue`
-`packages/stage-pages/src/pages/settings/memory/index.vue`
 `packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue`
 `packages/stage-pages/src/pages/settings/models/components/ModelSettingsSkeleton.vue`
 `packages/stage-pages/src/pages/settings/models/emotions.vue`
 `packages/stage-pages/src/pages/settings/models/explore.vue`
-`packages/stage-pages/src/pages/settings/models/index.vue`
 `packages/stage-pages/src/pages/settings/modules/agentic-os.vue`
-`packages/stage-pages/src/pages/settings/modules/artistry.vue`
 `packages/stage-pages/src/pages/settings/modules/beat-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/cloud-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/components/EntityDetailModal.vue`
@@ -259,89 +243,27 @@ Owned items:
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeMemoryView.vue`
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeProvisioningModal.vue`
 `packages/stage-pages/src/pages/settings/modules/components/McpConnectionTestPanel.vue`
-`packages/stage-pages/src/pages/settings/modules/consciousness.vue`
 `packages/stage-pages/src/pages/settings/modules/gaming-factorio.vue`
-`packages/stage-pages/src/pages/settings/modules/hearing.vue`
-`packages/stage-pages/src/pages/settings/modules/index.vue`
 `packages/stage-pages/src/pages/settings/modules/libp2p.vue`
-`packages/stage-pages/src/pages/settings/modules/mcp.vue`
 `packages/stage-pages/src/pages/settings/modules/memory-lifetime.vue`
-`packages/stage-pages/src/pages/settings/modules/memory-long-term.vue`
 `packages/stage-pages/src/pages/settings/modules/memory-short-term.vue`
-`packages/stage-pages/src/pages/settings/modules/memory-signals.vue`
-`packages/stage-pages/src/pages/settings/modules/messaging-discord.vue`
 `packages/stage-pages/src/pages/settings/modules/messaging-friends.vue`
-`packages/stage-pages/src/pages/settings/modules/speech.vue`
 `packages/stage-pages/src/pages/settings/modules/system-one.vue`
 `packages/stage-pages/src/pages/settings/modules/text-to-motion.vue`
-`packages/stage-pages/src/pages/settings/modules/vision.vue`
 `packages/stage-pages/src/pages/settings/modules/x.vue`
 `packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`
 `packages/stage-pages/src/pages/settings/providers/artistry/index.vue`
 `packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`
 `packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`
 `packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/[providerId].vue`
-`packages/stage-pages/src/pages/settings/providers/chat/amazon-bedrock.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/apple-core-ai.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/azure-ai-foundry.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/blip-local.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/index.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/lm-studio.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/moondream-local.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/ollama.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/qwen-portal.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/web-llm.vue`
-`packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue`
-`packages/stage-pages/src/pages/settings/providers/cloud/index.vue`
 `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
-`packages/stage-pages/src/pages/settings/providers/cloud/s3.vue`
-`packages/stage-pages/src/pages/settings/providers/free-hub/index.vue`
-`packages/stage-pages/src/pages/settings/providers/index.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/index.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/airi-audio-server.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/alibaba-cloud-model-studio.vue`
 `packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/aws-polly-tts.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/chatterbox.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/comet-api-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/deepgram-tts.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/elevenlabs.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/index-tts-vllm.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/index.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/microsoft-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/moss-nano-local.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/openai-audio-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/openai-compatible-audio-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/openrouter-audio-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/player2-speech.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/pocket-tts-local.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/virtual-audio-studio.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/volcengine.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/xai-audio-speech.vue`
 `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`
 `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue`
 `packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/comet-api-transcription.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/deepgram-transcription.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/index.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/openai-audio-transcription.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/openai-compatible-audio-transcription.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/whisper-local.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/xai-audio-transcription.vue`
 `packages/stage-pages/src/pages/settings/providers/vision/index.vue`
-`packages/stage-pages/src/pages/settings/scene/index.vue`
-`packages/stage-pages/src/pages/settings/stage/index.vue`
-`packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue`
-`packages/stage-pages/src/pages/settings/system/chat.vue`
-`packages/stage-pages/src/pages/settings/system/color-scheme.vue`
-`packages/stage-pages/src/pages/settings/system/connection.vue`
-`packages/stage-pages/src/pages/settings/system/general.vue`
-`packages/stage-pages/src/pages/settings/system/index.vue`
-`packages/stage-pages/src/pages/settings/system/user-profile.vue`
 `packages/stage-pages/src/pages/v2/settings.vue`
 `packages/stage-pages/src/pages/v2/settings/index.vue`
 `packages/stage-ui/src/components/modules/GamingModuleSettings.vue`
@@ -368,8 +290,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/WardrobeMeshTreeNode.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/hacker-studio/HackerStudioShell.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-customization.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-lhack/LHackerPanel.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/mmd.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/spine.vue`
@@ -639,7 +559,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/chat/components/action-menu/index.vue`
 `packages/stage-ui/src/components/scenarios/chat/components/sticker.vue`
 `packages/stage-ui/src/components/scenarios/chat/error-item.vue`
-`packages/stage-ui/src/components/scenarios/chat/history.story.vue`
 `packages/stage-ui/src/components/scenarios/chat/history.vue`
 `packages/stage-ui/src/components/scenarios/chat/response-part.vue`
 `packages/stage-ui/src/components/scenarios/chat/tool-call-block.vue`
@@ -917,3 +836,97 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 6. Rulings copy 27/27 valid JSON, ids R-001..R-026 exactly once (+R-010a),
    sha256 `a462e8618359ca025e54523ebb125a5d222bb59eb3103cc9a7ab17fc9090d61a` byte-identical to wave3. ✓
 7. No repo edits outside `docs/autonomous-parity/wave5-evidence/`. ✓
+## Deleted (batches v1+)
+
+> Amendment 2026-12-10 (purge-remap2): files below were deleted by purge batch v1 (`8f252e5a`) and struck from their lane Owned lists. Pins, totals, and blob lines above are unchanged; census drift vs blob `5f41e736…` (770 targets) is expected - the blob predates the deletions. Restored kit leaves (revert `11e76311`) are NOT listed: they exist on disk again.
+
+- `8f252e5a` `apps/stage-web/src/pages/settings/characters/components/CharacterCreate.vue`
+- `8f252e5a` `packages/stage-pages/src/components/settings-general-fields.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/airi-card/components/CardCreate.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabArtistry.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/airi-card/edit.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/modules/mcp.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/modules/memory-long-term.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/providers/speech/chatterbox.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/system/chat.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/system/color-scheme.vue`
+- `8f252e5a` `packages/stage-pages/src/pages/settings/system/connection.vue`
+- `8f252e5a` `packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-customization.vue`
+- `8f252e5a` `packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-lhack/LHackerPanel.vue`
+- `8f252e5a` `packages/stage-ui/src/components/scenarios/chat/history.story.vue`
+- `5f539552f5` `packages/ui/src/components/form/select/option.vue`
+- `5f539552f5` `packages/ui/src/components/form/range/color-hue-range.vue`
+- `5f539552f5` `packages/ui/src/components/form/range/round-range.vue`
+- `5f539552f5` `packages/stage-ui/src/components/form/range/color-hue-range.story.vue`
+- `5f539552f5` `packages/stage-ui/src/components/form/range/round-range.story.vue`
+- `5f539552f5` `packages/stage-layouts/src/components/Layouts/ViewControls/Inputs.vue`
+- `5f539552f5` `packages/stage-layouts/src/components/Layouts/ViewControls/index.ts`
+- `5f539552f5` note: barrel-line strips are edits, not deletions - `packages/ui/src/components/form/range/index.ts`, `packages/ui/src/components/form/select/index.ts`; follow-up `0e5ece4646` `packages/stage-layouts/package.json` dangling ViewControls export removed
+- `eef695fd` state: 66 files (62 stage-pages settings + 3 stage-web settings + 1 stage-layouts); 13 coordinator holds: `packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/index.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`, `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`, `packages/stage-pages/src/pages/settings/providers/motion/index.vue`, `packages/stage-pages/src/pages/settings/providers/vision/index.vue`, `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`, `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`, `packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`, `packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`, `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`; 3 ghosts skipped (developer.vue, v2/settings.vue, v2/settings/index.vue absent on disk)
+- `eef695fd` `apps/stage-web/src/pages/settings/characters/index.vue`
+- `eef695fd` `apps/stage-web/src/pages/settings/index.vue`
+- `eef695fd` `apps/stage-web/src/pages/settings/system/index.vue`
+- `eef695fd` `packages/stage-layouts/src/layouts/settings.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/about/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/airi-card/components/CardCreationDialog.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/airi-card/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/data/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/memory/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/models/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/artistry.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/consciousness.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/hearing.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/memory-signals.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/modules/vision.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/[providerId].vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/amazon-bedrock.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/apple-core-ai.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/azure-ai-foundry.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/blip-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/lm-studio.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/moondream-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/ollama.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/qwen-portal.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/web-llm.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/cloud/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/cloud/s3.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/free-hub/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/airi-audio-server.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/alibaba-cloud-model-studio.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/aws-polly-tts.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/comet-api-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/deepgram-tts.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/elevenlabs.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/index-tts-vllm.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/microsoft-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/moss-nano-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/openai-audio-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/openai-compatible-audio-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/openrouter-audio-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/player2-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/pocket-tts-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/virtual-audio-studio.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/volcengine.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/speech/xai-audio-speech.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/comet-api-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/deepgram-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/openai-audio-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/openai-compatible-audio-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/whisper-local.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/providers/transcription/xai-audio-transcription.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/scene/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/stage/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/system/general.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/system/index.vue`
+- `eef695fd` `packages/stage-pages/src/pages/settings/system/user-profile.vue`

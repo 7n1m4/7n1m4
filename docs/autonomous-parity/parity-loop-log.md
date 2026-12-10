@@ -238,3 +238,11 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Cause: importer chain through @proj-anima/ui package barrel not walked; 61 typecheck errors in batch v1 8f252e5a; rule R-034 added.
 - Gates: stage-ui typecheck only 6 pre-existing (models.ts 3xTS2304 Ref, models.test.ts 3xTS7006); @proj-anima/ui typecheck 0 errors.
 - Next: top-down kit sequencing (barrels die last, end-consumer set empty before any leaf deletion); no push
+- 2026-12-10 purge batch v2: commits 5f539552f5 + export fix 0e5ece4646 (9 paths: 7 deletions + 2 barrel-line strips)
+- Deleted: ui select/option.vue, range/color-hue-range.vue, range/round-range.vue, stage-ui range color-hue-range.story.vue + round-range.story.vue, stage-layouts ViewControls/Inputs.vue + index.ts; strips in ui range/index.ts + select/index.ts; 0e5ece4646 removes dangling ViewControls export from stage-layouts package.json
+- Gates: @proj-anima/ui typecheck 0 errors; @proj-anima/stage-ui typecheck 6 pre-existing errors only
+- Next: matrix Deleted ledger now carries v2 entries; no push
+- 2026-12-10 purge batch v3: commit eef695fd (66 files: 62 stage-pages settings + 3 stage-web settings + 1 stage-layouts)
+- Holds/ghosts: 13 coordinator holds excluded (artistry x5, motion x2, vision/index, system1 x2, transcription/browser-web-speech-api, speech/app-local-audio-speech, cloud/local-fs); 3 ghosts skipped absent on disk (developer.vue, v2/settings.vue, v2/settings/index.vue)
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; stage-pages/stage-web/stage-layouts typecheck pre-existing errors only, no new errors from this deletion set
+- Next: matrix Deleted ledger carries v3 entries and Owned lists struck; holds await per-group ruling; no push
