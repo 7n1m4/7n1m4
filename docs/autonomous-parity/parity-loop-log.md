@@ -304,3 +304,7 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - 2026-12-11 purge v10: `3f8ab49a` feat(parity): purge batch v10 — model-settings domino (6 paths, 1430 deletions: model-settings/index.vue + model-assignment modal+barrel + SettingsQuickAccess deleted, dialogs/index.ts + model-settings/index.ts strips)
 - Domino: modal's sole importer index.vue died same commit (supersedes v9 HOLD); model-selector.vue/DiscoverCarousel HELD (R-041); sticker/hearing BLOCKEDs unchanged
 - Gates: staged-set check; stage-ui 6 pre-existing only, stage-pages pre-existing-only; no push
+- 2026-12-11 wave-7 freeze: `5de92353` chore(parity): wave-7 phase-0 freeze + remap (blob `a9d4a8d0…`, census 484 = 162 TS + 322 Vue, delta -19; READY 45 / REPOINT 35 / BLOCKED 399 / tam 5 / ghost 6)
+- Pins/blob verified against sidecar; no duplicate header update; no push
+- 2026-12-11 purge v11: `352e4896` feat(parity): purge batch v11 — quartet, topology cascade, configurator, whisper move (18 paths: 13 deletes struck + whisper-loader v2→v3 with 3 import repoints incl. v2 step-1-hearing)
+- Post-v11: v2 tree tam-only (terminal wave); markdown-stress BLOCKED under R-017 (no DROP ruling, coordinator decision); matrix ledger carries freeze-7 + v11; no push

@@ -157,14 +157,6 @@ Settings-shaped stores + all settings SFCs/pages. 25 daemon sections (blob `sett
 
 Owned items:
 `apps/stage-web/src/pages/settings/system/developer.vue`
-`packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue`
-`packages/stage-pages/src/composables/settings-topology/components/QuantizedOdometerMechanism.vue`
-`packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue`
-`packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderCombined.vue`
-`packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderOrbital.vue`
-`packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderTrack.vue`
-`packages/stage-pages/src/composables/settings-topology/components/SettingsRecallOverlay.vue`
-`packages/stage-pages/src/composables/settings-topology/components/TopologySvgScene.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue`
@@ -236,12 +228,8 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelSceneSettings.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/WardrobeMeshTreeNode.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/hacker-studio/HackerStudioShell.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/mmd.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/spine.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-expressions.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-vhack/HackerPanel.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue`
 `packages/stage-ui/src/components/widgets/SettingsSearchBar.vue`
 `packages/stage-ui/src/components/widgets/SettingsThemeHeaderWidget.vue`
 `packages/stage-ui/src/stores/background.ts`
@@ -507,7 +495,6 @@ Owned items:
 `packages/stage-ui/src/stores/character/orchestrator/store.ts`
 `packages/stage-ui/src/stores/characters.ts`
 `packages/stage-ui/src/stores/companion.ts`
-`packages/stage-ui/src/stores/configurator.ts`
 `packages/stage-ui/src/stores/dating-sim.ts`
 `packages/stage-ui/src/stores/devtools/plugin-host-debug.ts`
 `packages/stage-ui/src/stores/devtools/websocket-inspector.ts`
@@ -791,3 +778,7 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `9e7c7f17` test(parity): topology pins after catalog sweep — 1 path (`settings-topology/topology.test.ts` only): count pins 27/26/24 → 24/23/21 (verified against actuals), `mod-consciousness` absence asserted post-sweep, hub order = models/modules/providers/system/docs. Gates: topology test 32/32 green.
 - `3f8ab49a` feat(parity): purge batch v10 — model-settings domino — 6 paths (1430 deletions): 4 deletions struck from Owned (verified `git show --name-status --diff-filter=D 3f8ab49a`): `packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue` (settings-purge), `packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue` (misc-purge; supersedes the v9 HOLD above — its sole live importer `model-settings/index.vue:16,312-324` died in this same commit, domino order), `packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue` (settings-purge); barrel `model-assignment/index.ts` deleted (never a census target: absent from Owned, mismatch noted, not struck); strips in `dialogs/index.ts` + `model-settings/index.ts` (barrel kept alive by `ModelCustomizer.vue` sibling).
 - HOLD `packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue` (misc-purge Owned, stays): live consumers via foundry/guided/tabs (R-041 defer); deletion pending those ends. HOLD `packages/stage-ui/src/components/scenarios/dialogs/onboarding/onboarding-dialog.vue` + `onboarding/v2/**` (misc/speech Owned, stay, unchanged from v9): tree now tamagotchi-only reference shell — terminal wave pending. HOLD `packages/stage-ui/src/stores/stickers.ts` + `sticker-stack.vue` + `sticker-widget.vue` and `packages/stage-ui/src/stores/modules/hearing.ts` (unchanged BLOCKEDs): named gaps placement rendering, bg-removal cutout, live mic/VAD pipeline.
+- `5de92353` chore(parity): wave-7 phase-0 freeze + remap — blob `a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca` (`a9d4a8d0…`, sidecar verified); census 484 = 162 TS + 322 Vue, delta -19 vs Wave-6 503; verdicts READY 45 / REPOINT 35 / BLOCKED 399 / tam 5 / ghost 6 (490 Owned rows). Header pins/blob lines updated by that commit, verified here, not duplicated.
+- `352e4896` feat(parity): purge batch v11 — quartet, topology cascade, configurator, whisper move — 18 paths: 13 deletions struck from Owned (verified `git diff --diff-filter=D --name-only 352e4896^ 352e4896` = 14 paths: the 13 Owned below + `packages/stage-ui/src/stores/configurator.test.ts` test co-delete, never in Owned — mismatch reported, not struck): model-settings quartet 4 (`packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue`, `mmd.vue`, `spine.vue`, `vrm.vue`, settings-purge), topology cascade 8 (`packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue`, `QuantizedOdometerMechanism.vue`, `SettingsDynamicClusterList.vue`, `SettingsHeaderCombined.vue`, `SettingsHeaderOrbital.vue`, `SettingsHeaderTrack.vue`, `SettingsRecallOverlay.vue`, `TopologySvgScene.vue`, settings-purge), `packages/stage-ui/src/stores/configurator.ts` (misc-purge).
+- `352e4896` whisper move (same commit): `onboarding/v2/whisper-loader.ts` -> `onboarding/v3/whisper-loader.ts` (R100) + 3 import repoints — `v2/steps/step-1-hearing.vue` (`../../v3/whisper-loader`, the v2 step-1-hearing consequence repoint), `v3/quick-start.vue` (`./whisper-loader`), `v3/steps/step-hearing.vue` (`../whisper-loader`, type + value). `step-1-hearing.vue` stays in Owned (speech-purge) and now imports from v3 — fine, not struck.
+- Post-v11 state: `onboarding-dialog.vue` + `onboarding/v2/**` now tam-only (17 tracked files under `v2/` after the whisper-loader move out; 18 incl. `onboarding-dialog.vue`) — terminal wave pending. `markdown-stress.ts` stays BLOCKED in Owned (misc-purge) under standing R-017 — no DROP ruling, coordinator decision recorded here (supersedes its wave-7 READY listing above).
