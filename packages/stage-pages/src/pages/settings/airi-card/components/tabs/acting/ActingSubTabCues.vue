@@ -3,7 +3,6 @@ import type { CharacterCueAllowlist } from '@proj-anima/stage-ui/types/card.sche
 
 import { extractTokensFromPrompt } from '@proj-anima/stage-ui/composables'
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
 interface Props {
@@ -28,15 +27,6 @@ const autoCuesEnabled = defineModel<boolean>('autoCuesEnabled', { default: false
 const autoCueExpressions = defineModel<boolean>('autoCueExpressions', { default: true })
 const autoCueMotions = defineModel<boolean>('autoCueMotions', { default: false })
 
-const router = useRouter()
-
-function openEmotionCalibration() {
-  const modelId = props.selectedDisplayModelId
-  router.push({
-    path: '/settings/models/emotions',
-    query: modelId ? { model: modelId } : {},
-  })
-}
 
 const allowlistEmotionsCount = computed(() => {
   return Object.keys(selectedActingCueAllowlist.value?.emotions || {}).length
@@ -313,14 +303,6 @@ function onInsertVfx(vfxKey: string) {
               >
                 <div class="i-solar:magic-stick-3-bold-duotone text-primary-500" />
                 <span>Sync from Directives</span>
-              </button>
-              <button
-                type="button"
-                class="flex items-center gap-1.5 border border-neutral-200 rounded-lg bg-white px-3 py-1.5 text-xs text-neutral-700 font-medium shadow-sm transition dark:border-neutral-700 dark:bg-neutral-800 hover:bg-neutral-50 dark:text-neutral-200 dark:hover:bg-neutral-700"
-                @click="openEmotionCalibration"
-              >
-                <div class="i-solar:tuning-square-2-bold-duotone text-primary-500" />
-                <span>{{ hasCalibratedAllowlist ? 'Recalibrate in Studio' : 'Launch Emotion Studio' }}</span>
               </button>
             </div>
           </div>
