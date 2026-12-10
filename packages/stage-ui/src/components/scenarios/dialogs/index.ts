@@ -1,5 +1,4 @@
 export * from './about'
-export { default as AboutDialogWithContent } from './about.vue'
 export * from './background-picker'
 export { default as CharacterContextDialog } from './CharacterContextDialog.vue'
 export { default as GetNativeAppDialog } from './download/GetNativeAppDialog.vue'
