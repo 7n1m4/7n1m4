@@ -160,38 +160,22 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 Settings-shaped stores + all settings SFCs/pages. 25 daemon sections (blob `settings_sections`); R-017/R-021 inventory rulings apply. Unified settings store is prerequisite, handled last (standing deletion-order rule).
 
 Owned items:
-`apps/stage-web/src/pages/settings/characters/components/CharacterDialog.vue`
-`apps/stage-web/src/pages/settings/characters/components/CharacterItem.vue`
 `apps/stage-web/src/pages/settings/system/developer.vue`
-`packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsBreadcrumbHeader.vue`
-`packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsSidebarNav.vue`
-`packages/stage-pages/src/composables/settings-topology/components/AstrolabeCanopy.vue`
-`packages/stage-pages/src/composables/settings-topology/components/FullPageSettingsEngine.vue`
 `packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue`
-`packages/stage-pages/src/composables/settings-topology/components/QuantizedGeometryKey.vue`
-`packages/stage-pages/src/composables/settings-topology/components/QuantizedMomentumMechanism.vue`
 `packages/stage-pages/src/composables/settings-topology/components/QuantizedOdometerMechanism.vue`
 `packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue`
 `packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderCombined.vue`
 `packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderOrbital.vue`
 `packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderTrack.vue`
 `packages/stage-pages/src/composables/settings-topology/components/SettingsRecallOverlay.vue`
-`packages/stage-pages/src/composables/settings-topology/components/StaticTopologyNodeStudy.vue`
 `packages/stage-pages/src/composables/settings-topology/components/TopologySvgScene.vue`
-`packages/stage-pages/src/composables/settings-topology/components/TransmissionWaveMechanism.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardDetailDialog.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CardListItem.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CreateModeSelectorDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CustomCharacterModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/DeleteCardDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/SyncCardDialog.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/TabLoadingPlaceholder.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/VoiceCreatorModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabActing.vue`
@@ -220,19 +204,13 @@ Owned items:
 `packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue`
-`packages/stage-pages/src/pages/settings/data/components/ExportVaultModal.vue`
-`packages/stage-pages/src/pages/settings/data/components/ImportVaultModal.vue`
-`packages/stage-pages/src/pages/settings/data/components/ScrubHistoryModal.vue`
 `packages/stage-pages/src/pages/settings/dating-sim.vue`
-`packages/stage-pages/src/pages/settings/index.vue`
 `packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue`
-`packages/stage-pages/src/pages/settings/models/components/ModelSettingsSkeleton.vue`
 `packages/stage-pages/src/pages/settings/models/emotions.vue`
 `packages/stage-pages/src/pages/settings/models/explore.vue`
 `packages/stage-pages/src/pages/settings/modules/agentic-os.vue`
 `packages/stage-pages/src/pages/settings/modules/beat-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/cloud-sync.vue`
-`packages/stage-pages/src/pages/settings/modules/components/EntityDetailModal.vue`
 `packages/stage-pages/src/pages/settings/modules/components/GlobalFacultiesMatrix.vue`
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeHistoryModal.vue`
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeMemoryView.vue`
@@ -246,29 +224,15 @@ Owned items:
 `packages/stage-pages/src/pages/settings/modules/system-one.vue`
 `packages/stage-pages/src/pages/settings/modules/text-to-motion.vue`
 `packages/stage-pages/src/pages/settings/modules/x.vue`
-`packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`
-`packages/stage-pages/src/pages/settings/providers/artistry/index.vue`
-`packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`
-`packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`
-`packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`
 `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/index.vue`
-`packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`
 `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`
 `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`
-`packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`
-`packages/stage-pages/src/pages/settings/providers/vision/index.vue`
-`packages/stage-pages/src/pages/v2/settings.vue`
-`packages/stage-pages/src/pages/v2/settings/index.vue`
 `packages/stage-ui/src/components/modules/GamingModuleSettings.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-advanced-settings.story.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-advanced-settings.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-basic-settings.story.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-basic-settings.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-settings-container.story.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-settings-container.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.story.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.vue`
 `packages/stage-ui/src/components/scenarios/providers/speech-provider-settings.vue`
 `packages/stage-ui/src/components/scenarios/providers/transcription-provider-settings.vue`
@@ -278,7 +242,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/settings/button-bar.vue`
 `packages/stage-ui/src/components/scenarios/settings/check-bar.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelCustomizerSkeleton.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelPromptGeneratorModal.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelSceneSettings.vue`
@@ -360,7 +323,6 @@ Owned items:
 `apps/component-calling/src/plugins/plugin-component-calling-weather/components/Weather.vue`
 `apps/stage-web/src/App.vue`
 `apps/stage-web/src/components/Devtools/PerformanceOverlay.vue`
-`apps/stage-web/src/pages/[...all].vue`
 `apps/stage-web/src/pages/index.vue`
 `packages/stage-layouts/src/components/Backgrounds/DialogPicker.vue`
 `packages/stage-layouts/src/components/Backgrounds/Provider.vue`
@@ -376,10 +338,8 @@ Owned items:
 `packages/stage-layouts/src/components/Backgrounds/patterns/pattern-stars.vue`
 `packages/stage-layouts/src/components/Layouts/HeaderLink.vue`
 `packages/stage-layouts/src/components/Layouts/InteractiveArea.vue`
-`packages/stage-layouts/src/components/Layouts/InteractiveArea/Actions/About.vue`
 `packages/stage-layouts/src/components/Layouts/MobileHeader.vue`
 `packages/stage-layouts/src/components/Layouts/MobileHeaderLink.vue`
-`packages/stage-layouts/src/components/Layouts/MobileInteractiveArea.vue`
 `packages/stage-layouts/src/components/Layouts/MobileSessionSwitcherPopover.vue`
 `packages/stage-layouts/src/components/Layouts/MobileUtilityPopover.vue`
 `packages/stage-layouts/src/components/Layouts/ViewControls/Inputs.vue`
@@ -387,10 +347,8 @@ Owned items:
 `packages/stage-layouts/src/components/Widgets/ChatContainer.vue`
 `packages/stage-layouts/src/components/Widgets/IndicatorMicVolume.vue`
 `packages/stage-layouts/src/layouts/default.vue`
-`packages/stage-layouts/src/layouts/home.vue`
 `packages/stage-layouts/src/layouts/plain.vue`
 `packages/stage-layouts/src/layouts/stage.vue`
-`packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-entry-card.vue`
 `packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-preview.vue`
 `packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-spark-notify.vue`
 `packages/stage-pages/src/pages/knowledge-graph/MindMapExplorer.vue`
@@ -814,3 +772,5 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `6186f22b` (purge batch v5, 114 files struck from lane Owned lists; 118 deletions + 9 barrel-line strips, 127 paths total; full list: git show --stat 6186f22b): group counts — 53 stories, 24 components, 22 devtools+cluster, 18 playground/orphans, 3 trio, 4 tag-lines (trio and tag-lines are the `589c00fd`/`b352272c` follow-ups below; counts are descriptive groupings across both commits, not a partition of the 114). Full list: `git show --stat 6186f22b`, `git show --stat 589c00fd`, `git show --stat b352272c`
 - `589c00fd` (setup trio, 4 paths): delete `packages/stage-ui/stories/components/CharacterCardColorControls.vue`, `packages/stage-ui/stories/components/ColorPickerControl.vue`, `packages/stage-ui/stories/components/ThemeColorsHueControl.vue`; strip `packages/stage-ui/stories/setup.ts` (2 imports + 2 `app.component` registrations)
 - `b352272c` (4 tag drops, edits not deletions): drop dangling `<ThemeColorsHueControl />` tags from `provider-advanced-settings.story.vue`, `provider-basic-settings.story.vue`, `provider-settings-container.story.vue`, `provider-settings-layout.story.vue` (files remain in Owned lists)
+- `4d48c075` (purge batch v6, 8 files): `packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/index.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`, `packages/stage-pages/src/pages/settings/providers/vision/index.vue`, `packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`, `packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`; 5 holds stay in Owned: `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`, `packages/stage-pages/src/pages/settings/providers/motion/index.vue`, `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`, `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`, `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
+- `e89fb7ec` (purge batch v7, 34 files struck from lane Owned lists; groups per brief: characters 2, layouts 4, topology 6, airi-card dialogs 6, vault modals 3, settings pages 3 (`settings/index.vue`, `ModelSettingsSkeleton.vue`, `EntityDetailModal.vue`), v2 pair 2, audio-studio 1, provider stories 4, misc 2 (`[...all].vue`, `context-flow-entry-card.vue` — the latter also described as counted in devtools); full list: `git show --stat e89fb7ec`. Discrepancy vs `git show --stat e89fb7ec` (34 files): the brief groups sum to 33 (2+4+6+6+3+3+2+1+4+2); `packages/stage-layouts/src/layouts/home.vue` is in no brief group (layouts 4 + `home.vue` = the 5th layout-ish file), and `context-flow-entry-card.vue` is double-described (misc + devtools). True partition of the 34: characters 2, layouts 5 (incl. `home.vue`), topology 6, airi-card dialogs 6, vault modals 3, settings pages 3, v2 pair 2, audio-studio 1, provider stories 4, misc 1 (`[...all].vue`), devtools 1 (`context-flow-entry-card.vue`) = 34. Not forced.

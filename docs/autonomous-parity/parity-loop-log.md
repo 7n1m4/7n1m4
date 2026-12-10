@@ -254,3 +254,11 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Groups: 53 stories, 24 components, 22 devtools+cluster, 18 playground/orphans, 3 trio, 4 tag-lines; full list: git show --stat 6186f22b
 - Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; web+pages pre-existing-only
 - Next: matrix Deleted ledger carries v5/trio/tag entries and Owned lists struck; no push
+- 2026-12-10 purge batch v6: commit 4d48c075 (8 files: artistry comfyui/index/nanobanana/pollinations/replicate + vision/index + speech/app-local-audio-speech + transcription/browser-web-speech-api)
+- Holds: motion/flowmdm.vue, motion/index.vue, system1/[providerId].vue, system1/laya-local.vue, cloud/local-fs.vue stay in Owned (5 holds)
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; stage-pages/stage-web/stage-layouts typecheck pre-existing-only
+- Next: matrix Deleted ledger carries v6 entry and Owned lists struck; no push
+- 2026-12-10 purge batch v7: commit e89fb7ec (34 files: freed dialogs/modals/topology; see matrix Deleted ledger for groups + brief-group-sum discrepancy vs git show --stat)
+- Groups (brief): characters 2, layouts 4, topology 6, airi-card dialogs 6, vault modals 3, settings pages 3, v2 pair 2, audio-studio 1, provider stories 4, misc 2; discrepancy noted in matrix.md (brief sums 33; home.vue ungrouped, context-flow-entry-card double-described)
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; stage-pages/stage-web/stage-layouts typecheck pre-existing-only
+- Next: matrix Deleted ledger carries v7 entry and Owned lists struck; no push
