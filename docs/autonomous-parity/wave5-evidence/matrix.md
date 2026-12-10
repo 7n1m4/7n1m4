@@ -1,7 +1,7 @@
 # Wave-5 Matrix — FLATTENED mode (6 read-only mapping lanes)
 
-> Built 2026-12-10 by `wave5-evidence` (Phase-0 single agent, coordinator-spawned,
-> before any lane spawns). HEAD `a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335` (`git rev-parse HEAD`).
+> Wave-6 Phase-0 freeze 2026-12-10 by `wave6-freeze` (evidence-builder only; app code untouched).
+> HEAD `d7bdadeeb647c5425ce79732e4730f37057b60e4` (`git rev-parse HEAD`).
 > Tree modifications: none outside `docs/autonomous-parity/wave5-evidence/` (builder isolation).
 >
 > **Mode: FLATTENED** (AGENTS.md §11.10 reading for this wave): the coordinator is the
@@ -11,16 +11,15 @@
 > All six lanes below are **read-only mapping lanes** (lane_type: mapping/audit):
 > no application-code edits in Wave-5 mapping; verdicts only.
 >
-> `rulings_head: R-026@a462e8618359`
+> `rulings_head: R-041@4cd7647e29f1`
 > (first 12 hex of sha256 of `rulings.jsonl`; full sha256
-> `a462e8618359ca025e54523ebb125a5d222bb59eb3103cc9a7ab17fc9090d61a` — byte-identical copy of
-> `docs/autonomous-parity/wave3-evidence/rulings.jsonl`; 27 lines:
-> R-001..R-015 + R-010a + R-016..R-026, each exactly once. Escrow:
+> `4cd7647e29f16ac504fd5b7e74719fe4c657c91fc52771761e407b8f5004fcee`; 42 lines:
+> R-001..R-015 + R-010a + R-016..R-041, each exactly once, incl. R-035..R-041 Wave-6 Phase-0. Escrow:
 > `docs/autonomous-parity/wave5-evidence/rulings.jsonl`.
 >
 > Frozen blob (read-only evidence, pins HEAD above):
 > `docs/autonomous-parity/wave5-evidence/frozen-evidence.json`
-> sha256 `5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4`
+> sha256 `756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751`
 > (+ `.sha256` sidecar, verified with `sha256sum --check` from this dir). Builder:
 > `docs/autonomous-parity/wave5-evidence/wave5-build-evidence.py`
 > (adapted from wave4 builder; verb/flutter/importer sections reused verbatim,
@@ -30,12 +29,12 @@
 
 ## Scope & census (full purge-candidate universe)
 
-- **Targets: 770** = 165 non-test TS stores under
-  `packages/stage-ui/src/stores/**` + 605 Vue SFCs under `apps/`+`packages/` excluding
-  `apps/stage-tamagotchi/**` (reference-only: inside the 2,404-file importer
+- **Targets: 503** = 165 non-test TS stores under
+  `packages/stage-ui/src/stores/**` + 338 Vue SFCs on disk under `apps/`+`packages/` excluding
+  `apps/stage-tamagotchi/**` (reference-only: inside the 2,128-file importer
   universe, 0 targets; its prod importer edges into targets are recorded in
   each slice `importers` list). Census gate: resolver keys == targets ==
-  slices = 770/770/770 (N/N).
+  slices = 503/503/503 (N/N). Wave-5 pin was 770 (165 TS + 605 Vue); delta -267 is purge batches v1-v8 deletions now on disk, no new targets.
 - **Verbs: 85 registered, 0 not-implemented** at HEAD. Wave-4 D1/D2
   verbs are implemented: `acp.list_agents` (gateway.rs:3873) + the full
   `providers.*` spine — `providers.get_instance` (:990), `providers.validate`
@@ -47,7 +46,7 @@
   specced, not implemented as new verbs; `speech.synthesize` (:4072) allowlist
   is 25 ids from `crates/anima-daemon/src/core.rs` `SPEECH_SYNTHESIZE_ALLOWED`
   (builder reads core.rs; gateway inline const no longer exists).
-- **`display-model.list` still missing** (no such verb in the registry);
+- **`display-model.list` absent** (no such verb in the registry; new-fixture FAIL-loud check below);
   `display-model.resolve` (:1265) is implemented. R-019 merge scope stands.
 - **Flutter callers (blob `verb_summary`):** `providers.get_instance` class
   `feature` (feat2 via `providers_engine.dart` post-4b; wrapper+feature legs
@@ -58,7 +57,7 @@
   (see blob `wave5_verbs` for per-verb callers).
 - **Settings inventory:** 25 sections in blob `settings_sections` (daemon
   `core.rs` + Flutter hits).
-- **Lane partition (mechanical, disjoint, exhaustive):** providers-purge 39, speech-purge 26, display-model-purge 1, settings-purge 233, sessions-purge 25, misc-purge 446 = 770. Partition rule
+- **Lane partition (mechanical, disjoint, exhaustive):** providers-purge 39, speech-purge 21, display-model-purge 1, settings-purge 116, sessions-purge 25, misc-purge 301 = 503. (Wave-5 original census was 39/26/1/233/25/446 = 770; lane counts above are the surviving Owned rows on disk at `d7bdadee` — 6 misc rows deleted by purge batches were already struck from Owned in the Deleted section but counted in the original misc total.) Partition rule
   (applied in this order): `stores/providers/**`+`stores/providers.ts` →
   providers-purge; `display-model*` → display-model-purge;
   `stores/settings/**` or path contains `settings` or settings-shaped store
@@ -633,29 +632,39 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
   mapping (writer-count cap §11.6 binds concurrent *editing* lanes only —
   mapping workers write nothing, so this wave is exempt). Coordinator is sole
   committer (§11.7); workers commit nothing.
-- Lane rows are pairwise disjoint and exhaustive over the 770-target census
-  (union check at spawn: `set(union) == set(blob targets)`, no overlaps).
-- misc-purge (446) and settings-purge (233) are large: coordinator should
+- Lane rows are pairwise disjoint and exhaustive over the 503-target census
+  (union check at spawn: surviving Owned rows == set(blob targets), no overlaps; 6 pre-existing misc Owned rows deleted by purge batches are not on disk — see Deleted section).
+- misc-purge (301 surviving) and settings-purge (116 surviving) are large: coordinator should
   split each into ≤40-file worker slices (2–4 files/worker per §11.10 sizing)
   at spawn without changing lane ownership.
 - Frozen blob HEAD must equal spawn-time HEAD; a HEAD move touching evidence
   surfaces invalidates the freeze — builder re-runs, new hash = new matrix
   version (§11.11).
 
-## Verification gate (all pass, this build)
+## Verification gate (Wave-6 Phase-0 re-freeze, all pass, this build)
 
 1. `providers.get_instance` implemented:true (gateway.rs:990) + full spine
    implemented; `acp.list_agents` implemented:true (gateway.rs:3873);
    0 not-implemented verbs of 85. ✓ (blob `fixtures`)
-2. `display-model.list` still missing from the registry. ✓
-3. `speech.synthesize` allowlist = 25 ids from core.rs
-   `SPEECH_SYNTHESIZE_ALLOWED`. ✓
-4. Blob sha256 == sidecar: `5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4` (`sha256sum --check` OK). ✓
-5. Census: importer keys == targets == slices = 770/770/770;
-   blob `git_sha` == `a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335`. ✓
-6. Rulings copy 27/27 valid JSON, ids R-001..R-026 exactly once (+R-010a),
-   sha256 `a462e8618359ca025e54523ebb125a5d222bb59eb3103cc9a7ab17fc9090d61a` byte-identical to wave3. ✓
-7. No repo edits outside `docs/autonomous-parity/wave5-evidence/`. ✓
+2. Multiline-import catch: resolver `multiline-v3` — CharacterAvatar.vue →
+   `display-models.ts`, MessagingFriends.vue → `session-store.ts`,
+   HeadTetheredCanvas2D.vue → `settings/index.ts` all present in blob importers. ✓
+3. `dating_sim.*` feature:0 — `dating_sim.get/set/evaluate/generate_choices` all
+   class `wrapper-only`, feature=0 (blob `verb_summary`). ✓
+4. `speech.synthesize` allowlist = 25 ids from core.rs
+   `SPEECH_SYNTHESIZE_ALLOWED`; class `wrapper-only` feature=0. ✓
+5. Known zero-consumer shapes: 63 targets with 0 prod importers (e.g. import-hub.vue,
+   beat-sync.vue settings page, cloud-sync.vue, foundry.vue, guided.vue); slices carry
+   empty prod lists. ✓
+6. New fixture: `display-model.list` absent AND `embassy.*` absent (0 verbs) in the
+   rebuilt 85-verb registry at HEAD `d7bdadee` — rebuild ran on current gateway. ✓
+7. Blob sha256 == sidecar: `756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751` (`sha256sum --check` OK). ✓
+8. Census: importer keys == targets == slices = 503/503/503 (165 TS + 338 Vue, delta -267 vs Wave-5 770);
+   blob `git_sha` == `d7bdadeeb647c5425ce79732e4730f37057b60e4`. ✓
+9. Rulings 42/42 valid JSON, ids R-001..R-041 exactly once (+R-010a within range),
+   sha256 `4cd7647e29f16ac504fd5b7e74719fe4c657c91fc52771761e407b8f5004fcee`;
+   `rulings_head: R-041@4cd7647e29f1`. ✓
+10. No repo edits outside `docs/autonomous-parity/wave5-evidence/`. ✓
 ## Deleted (batches v1+)
 
 > Amendment 2026-12-10 (purge-remap2): files below were deleted by purge batch v1 (`8f252e5a`) and struck from their lane Owned lists. Pins, totals, and blob lines above are unchanged; census drift vs blob `5f41e736…` (770 targets) is expected - the blob predates the deletions. Restored kit leaves (revert `11e76311`) are NOT listed: they exist on disk again.

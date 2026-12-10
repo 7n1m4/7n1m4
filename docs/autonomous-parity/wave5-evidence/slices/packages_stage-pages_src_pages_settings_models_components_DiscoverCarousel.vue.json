@@ -4,8 +4,8 @@
   "packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue",
   "packages/stage-pages/src/pages/settings/models/explore.vue"
  ],
- "cluster_id": 18,
- "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue",
+ "cluster_id": 10,
+ "evidence_ref": "frozen:756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751#packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue",
  "file": "packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue",
  "flutter_callers_for_relevant": {
   "settings.get": [
@@ -971,7 +971,7 @@
    }
   ]
  },
- "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
  "importers": {
   "direct": [
    {

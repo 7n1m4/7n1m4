@@ -2,28 +2,20 @@
  "barrel": null,
  "cluster": [
   "packages/stage-ui/src/components/gadgets/test-dummy-marker-flat.vue",
-  "packages/stage-ui/src/components/gadgets/test-dummy-marker.story.vue",
   "packages/stage-ui/src/components/gadgets/test-dummy-marker.vue",
-  "packages/stage-ui/src/components/graphics/volumed.story.vue",
   "packages/stage-ui/src/components/graphics/volumed.vue",
-  "packages/stage-ui/src/components/physics/cursor-momentum.story.vue",
   "packages/stage-ui/src/components/physics/cursor-momentum.vue"
  ],
  "cluster_id": 3,
- "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/components/gadgets/test-dummy-marker.vue",
+ "evidence_ref": "frozen:756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751#packages/stage-ui/src/components/gadgets/test-dummy-marker.vue",
  "file": "packages/stage-ui/src/components/gadgets/test-dummy-marker.vue",
  "flutter_callers_for_relevant": {},
- "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
  "importers": {
   "direct": [
    {
     "file": "packages/stage-ui/src/components/gadgets/index.ts",
     "line": 4,
-    "spec": "./test-dummy-marker.vue"
-   },
-   {
-    "file": "packages/stage-ui/src/components/gadgets/test-dummy-marker.story.vue",
-    "line": 5,
     "spec": "./test-dummy-marker.vue"
    }
   ],
@@ -33,11 +25,6 @@
    {
     "file": "packages/stage-ui/src/components/gadgets/index.ts",
     "line": 4,
-    "spec": "./test-dummy-marker.vue"
-   },
-   {
-    "file": "packages/stage-ui/src/components/gadgets/test-dummy-marker.story.vue",
-    "line": 5,
     "spec": "./test-dummy-marker.vue"
    }
   ],
