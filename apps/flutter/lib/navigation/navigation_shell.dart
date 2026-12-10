@@ -25,6 +25,7 @@ import '../features/stage/stage_background.dart';
 import '../features/stage/stage_scene_manager.dart';
 import '../features/stage/stage_scenes_screen.dart';
 import '../features/stage/stage_screen.dart';
+import '../features/speech/speech_playground_screen.dart';
 import '../connection/connection_error.dart';
 import '../ui/status_bits.dart';
 
@@ -235,7 +236,7 @@ class SettingsSearchShortcut {
   }
 }
 
-/// Thin navigation shell: six destinations, no business logic.
+/// Thin navigation shell: seven destinations, no business logic.
 /// An adaptive NavigationRail for wide/desktop windows is deferred.
 class NavigationShell extends StatefulWidget {
   const NavigationShell({
@@ -550,6 +551,7 @@ class _NavigationShellState extends State<NavigationShell> {
       ConnectionsScreen(client: widget.client),
       const AboutScreen(),
       TickerMode(enabled: _stageVisible, child: _buildStage()),
+      SpeechPlaygroundScreen(client: widget.client),
     ];
 
     return Scaffold(
@@ -596,6 +598,11 @@ class _NavigationShellState extends State<NavigationShell> {
             icon: const Icon(Icons.landscape_outlined),
             selectedIcon: const Icon(Icons.landscape),
             label: AppLocalizations.of(context)!.navStage,
+          ),
+          NavigationDestination(
+            icon: const Icon(Icons.record_voice_over_outlined),
+            selectedIcon: const Icon(Icons.record_voice_over),
+            label: 'Speech',
           ),
         ],
       ),
