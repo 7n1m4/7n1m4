@@ -1,0 +1,887 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.story.vue",
+  "packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.vue"
+ ],
+ "cluster_id": 32,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.vue",
+ "file": "packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.vue",
+ "flutter_callers_for_relevant": {
+  "providers.capabilities": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 101,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 105,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 71,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 204,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.catalog": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 175,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 176,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 125,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 355,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.delete": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1027,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 336,
+    "via": "wrapper:providersDelete"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 399,
+    "via": "wrapper:providersDelete"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 58,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 220,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 593,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.dispose_instance": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 165,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 169,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 119,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.get_instance": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 47,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 54,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 54,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 199,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.list": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1008,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 207,
+    "via": "wrapper:providersList"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 358,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_provider_nudge_test.dart",
+    "kind": "test",
+    "line": 115,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/emotion_tag_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 70,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/presence_status_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 69,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 66,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 50,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 130,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 149,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 66,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 55,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 179,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 231,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 266,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 431,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 437,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 514,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_catalog_test.dart",
+    "kind": "test",
+    "line": 22,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_destinations_test.dart",
+    "kind": "test",
+    "line": 72,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 79,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 270,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 333,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_caption_golden_execution_test.dart",
+    "kind": "test",
+    "line": 71,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.load_model": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 156,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 159,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 113,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.models": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 984,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 478,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1077,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
+    "kind": "feature",
+    "line": 340,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 503,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/audio_llm_settings_screen.dart",
+    "kind": "feature",
+    "line": 171,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
+    "kind": "feature",
+    "line": 136,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 476,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/stage/stage_screen.dart",
+    "kind": "feature",
+    "line": 335,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 495,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1257,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1275,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 43,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/modules_discord_editor_test.dart",
+    "kind": "test",
+    "line": 60,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 28,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 94,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 161,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 132,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 151,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 219,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 69,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 110,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 61,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 263,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 512,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 533,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 116,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/settings_destinations_test.dart",
+    "kind": "test",
+    "line": 71,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 187,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/support/fakes.dart",
+    "kind": "test",
+    "line": 130,
+    "via": "wrapper:settingsSet"
+   }
+  ],
+  "providers.registry": [],
+  "providers.save": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 1016,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 310,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 350,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 364,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 435,
+    "via": "wrapper:providersSave"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 134,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 152,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 169,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 302,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 457,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 500,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 510,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_screen_test.dart",
+    "kind": "test",
+    "line": 574,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.validate": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 66,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 74,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 106,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 226,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 234,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.voice_designs.delete": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 146,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 149,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 306,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 341,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.voice_designs.list": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 112,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 115,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 96,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 208,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 298,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.voice_designs.save": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 131,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 134,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 301,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 322,
+    "via": "verb-literal"
+   }
+  ],
+  "providers.voices": [
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 82,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_engine.dart",
+    "kind": "feature",
+    "line": 85,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 81,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 202,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_engine_test.dart",
+    "kind": "test",
+    "line": 273,
+    "via": "verb-literal"
+   }
+  ]
+ },
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/stage-ui/src/components/scenarios/providers/index.ts",
+    "line": 3,
+    "spec": "./provider-api-key-input.vue"
+   },
+   {
+    "file": "packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.story.vue",
+    "line": 4,
+    "spec": "./provider-api-key-input.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/stage-ui/src/components/scenarios/providers/index.ts",
+    "line": 3,
+    "spec": "./provider-api-key-input.vue"
+   },
+   {
+    "file": "packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.story.vue",
+    "line": 4,
+    "spec": "./provider-api-key-input.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": [
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 2,
+   "verb": "providers.capabilities",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 2,
+   "verb": "providers.catalog",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersDelete"
+   ],
+   "test": 3,
+   "verb": "providers.delete",
+   "wrapper": 1
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 1,
+   "verb": "providers.dispose_instance",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 2,
+   "verb": "providers.get_instance",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "providersList"
+   ],
+   "test": 21,
+   "verb": "providers.list",
+   "wrapper": 1
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 1,
+   "verb": "providers.load_model",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 9,
+   "methods": [
+    "settingsSet"
+   ],
+   "test": 20,
+   "verb": "providers.models",
+   "wrapper": 1
+  },
+  {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
+   "test": 0,
+   "verb": "providers.registry",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 4,
+   "methods": [
+    "providersSave"
+   ],
+   "test": 8,
+   "verb": "providers.save",
+   "wrapper": 1
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 3,
+   "verb": "providers.validate",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 2,
+   "verb": "providers.voice_designs.delete",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 3,
+   "verb": "providers.voice_designs.list",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 2,
+   "verb": "providers.voice_designs.save",
+   "wrapper": 0
+  },
+  {
+   "class": "feature",
+   "feature": 2,
+   "methods": [],
+   "test": 3,
+   "verb": "providers.voices",
+   "wrapper": 0
+  }
+ ]
+}

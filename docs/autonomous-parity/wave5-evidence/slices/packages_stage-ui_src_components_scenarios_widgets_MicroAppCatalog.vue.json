@@ -1,0 +1,34 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui/src/components/scenarios/chat/ChatWorkspaceWidgetsPanel.vue",
+  "packages/stage-ui/src/components/scenarios/widgets/MicroAppCatalog.vue"
+ ],
+ "cluster_id": 28,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/components/scenarios/widgets/MicroAppCatalog.vue",
+ "file": "packages/stage-ui/src/components/scenarios/widgets/MicroAppCatalog.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/stage-ui/src/components/scenarios/chat/ChatWorkspaceWidgetsPanel.vue",
+    "line": 9,
+    "spec": "../widgets/MicroAppCatalog.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/stage-ui/src/components/scenarios/chat/ChatWorkspaceWidgetsPanel.vue",
+    "line": 9,
+    "spec": "../widgets/MicroAppCatalog.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

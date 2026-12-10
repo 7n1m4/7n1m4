@@ -1,0 +1,45 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui/src/stores/plugin-host-capabilities.ts"
+ ],
+ "cluster_id": 148,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/stores/plugin-host-capabilities.ts",
+ "file": "packages/stage-ui/src/stores/plugin-host-capabilities.ts",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 27,
+    "spec": "@proj-anima/stage-ui/stores/plugin-host-capabilities"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 27,
+    "spec": "@proj-anima/stage-ui/stores/plugin-host-capabilities"
+   }
+  ],
+  "prod": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 27,
+    "spec": "@proj-anima/stage-ui/stores/plugin-host-capabilities"
+   }
+  ],
+  "test": [
+   {
+    "file": "packages/stage-ui/src/stores/plugin-host-capabilities.test.ts",
+    "line": 3,
+    "spec": "./plugin-host-capabilities"
+   }
+  ],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

@@ -1,0 +1,44 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui/src/components/gadgets/threshold-meter.story.vue",
+  "packages/stage-ui/src/components/gadgets/threshold-meter.vue"
+ ],
+ "cluster_id": 19,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/components/gadgets/threshold-meter.vue",
+ "file": "packages/stage-ui/src/components/gadgets/threshold-meter.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/stage-ui/src/components/gadgets/index.ts",
+    "line": 5,
+    "spec": "./threshold-meter.vue"
+   },
+   {
+    "file": "packages/stage-ui/src/components/gadgets/threshold-meter.story.vue",
+    "line": 4,
+    "spec": "./threshold-meter.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/stage-ui/src/components/gadgets/index.ts",
+    "line": 5,
+    "spec": "./threshold-meter.vue"
+   },
+   {
+    "file": "packages/stage-ui/src/components/gadgets/threshold-meter.story.vue",
+    "line": 4,
+    "spec": "./threshold-meter.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

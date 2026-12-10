@@ -1,0 +1,33 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/ui/src/components/form/field/field-checkbox.vue"
+ ],
+ "cluster_id": 160,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/ui/src/components/form/field/field-checkbox.vue",
+ "file": "packages/ui/src/components/form/field/field-checkbox.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/ui/src/components/form/field/index.ts",
+    "line": 1,
+    "spec": "./field-checkbox.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/ui/src/components/form/field/index.ts",
+    "line": 1,
+    "spec": "./field-checkbox.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

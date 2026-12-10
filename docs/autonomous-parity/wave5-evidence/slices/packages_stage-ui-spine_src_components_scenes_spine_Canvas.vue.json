@@ -1,0 +1,45 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui-spine/src/components/scenes/Spine.vue",
+  "packages/stage-ui-spine/src/components/scenes/spine/Canvas.vue",
+  "packages/stage-ui-spine/src/components/scenes/spine/Model.vue"
+ ],
+ "cluster_id": 10,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui-spine/src/components/scenes/spine/Canvas.vue",
+ "file": "packages/stage-ui-spine/src/components/scenes/spine/Canvas.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/stage-ui-spine/src/components/scenes/Spine.vue",
+    "line": 7,
+    "spec": "./spine/Canvas.vue"
+   },
+   {
+    "file": "packages/stage-ui-spine/src/components/scenes/spine/index.ts",
+    "line": 1,
+    "spec": "./Canvas.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/stage-ui-spine/src/components/scenes/Spine.vue",
+    "line": 7,
+    "spec": "./spine/Canvas.vue"
+   },
+   {
+    "file": "packages/stage-ui-spine/src/components/scenes/spine/index.ts",
+    "line": 1,
+    "spec": "./Canvas.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

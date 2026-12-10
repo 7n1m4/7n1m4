@@ -1,0 +1,25 @@
+{
+ "barrel": null,
+ "cluster": [
+  "apps/stage-web/src/pages/settings/characters/components/CharacterDialog.vue",
+  "apps/stage-web/src/pages/settings/characters/components/CharacterItem.vue",
+  "apps/stage-web/src/pages/settings/characters/index.vue",
+  "packages/stage-pages/src/pages/v2/index.vue",
+  "packages/stage-ui/src/stores/characters.ts"
+ ],
+ "cluster_id": 5,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-pages/src/pages/v2/index.vue",
+ "file": "packages/stage-pages/src/pages/v2/index.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

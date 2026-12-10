@@ -1,0 +1,45 @@
+{
+ "barrel": null,
+ "cluster": [
+  "packages/stage-ui/src/stores/backup.ts"
+ ],
+ "cluster_id": 145,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-ui/src/stores/backup.ts",
+ "file": "packages/stage-ui/src/stores/backup.ts",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 11,
+    "spec": "@proj-anima/stage-ui/stores/backup"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 11,
+    "spec": "@proj-anima/stage-ui/stores/backup"
+   }
+  ],
+  "prod": [
+   {
+    "file": "apps/stage-tamagotchi/src/renderer/App.vue",
+    "line": 11,
+    "spec": "@proj-anima/stage-ui/stores/backup"
+   }
+  ],
+  "test": [
+   {
+    "file": "packages/stage-ui/src/stores/backup.test.ts",
+    "line": 6,
+    "spec": "./backup"
+   }
+  ],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}

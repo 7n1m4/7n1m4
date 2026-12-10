@@ -1,0 +1,1526 @@
+{
+ "barrel": null,
+ "cluster": [
+  "apps/stage-web/src/App.vue",
+  "apps/stage-web/src/components/AudioWaveform.vue",
+  "apps/stage-web/src/components/Devtools/PerformanceOverlay.vue",
+  "apps/stage-web/src/pages/devtools/live2d.vue",
+  "apps/stage-web/src/pages/devtools/model-driver-mediapipe.vue",
+  "apps/stage-web/src/pages/devtools/performance-playground.vue",
+  "apps/stage-web/src/pages/devtools/polaroid.vue",
+  "apps/stage-web/src/pages/index.vue",
+  "apps/stage-web/src/pages/settings/index.vue",
+  "apps/stage-web/src/pages/settings/system/developer.vue",
+  "packages/stage-layouts/src/components/Backgrounds/DialogPicker.vue",
+  "packages/stage-layouts/src/components/Backgrounds/Provider.vue",
+  "packages/stage-layouts/src/components/Backgrounds/default/index.vue",
+  "packages/stage-layouts/src/components/Backgrounds/default/preview.vue",
+  "packages/stage-layouts/src/components/Layouts/InteractiveArea.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileHeader.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileHeaderLink.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileInteractiveArea.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileSessionSwitcherPopover.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileUtilityPopover.vue",
+  "packages/stage-layouts/src/components/Layouts/MobileWhisperSheet.vue",
+  "packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsBreadcrumbHeader.vue",
+  "packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsSidebarNav.vue",
+  "packages/stage-layouts/src/components/Layouts/ViewControls/Inputs.vue",
+  "packages/stage-layouts/src/components/Widgets/ChatArea.vue",
+  "packages/stage-layouts/src/components/Widgets/ChatContainer.vue",
+  "packages/stage-layouts/src/components/Widgets/IndicatorMicVolume.vue",
+  "packages/stage-layouts/src/layouts/settings.vue",
+  "packages/stage-pages/src/components/settings-general-fields.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/AstrolabeCanopy.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/FullPageSettingsEngine.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/QuantizedGeometryKey.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/QuantizedMomentumMechanism.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/QuantizedOdometerMechanism.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderCombined.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderOrbital.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/SettingsHeaderTrack.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/SettingsRecallOverlay.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/StaticTopologyNodeStudy.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/TopologySvgScene.vue",
+  "packages/stage-pages/src/composables/settings-topology/components/TransmissionWaveMechanism.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-actions.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-entry-card.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-filters.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-preview.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-spark-notify.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-stream.vue",
+  "packages/stage-pages/src/pages/devtools/context-flow/index.vue",
+  "packages/stage-pages/src/pages/devtools/markdown-stress.vue",
+  "packages/stage-pages/src/pages/devtools/orbital-navigation.vue",
+  "packages/stage-pages/src/pages/devtools/providers-transcription-realtime-aliyun-nls.vue",
+  "packages/stage-pages/src/pages/devtools/websocket-inspector.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/MindMapExplorer.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/ChronologicalTimelineView.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/ConstellationCanvas.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/EntityDetailDrawer.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/KnowledgeGraphOverview.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/MindMapHeader.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/MindMapZeroState.vue",
+  "packages/stage-pages/src/pages/knowledge-graph/components/UniversalTimeScrubber.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardCreationDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardDetailDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardEditorForm.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardExportDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CardListItem.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CreateModeSelectorDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/CustomCharacterModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/DeleteCardDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/SyncCardDialog.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/TabLoadingPlaceholder.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/VoiceCreatorModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabActing.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabGeneration.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabIdentity.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabProactivity.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabTools.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabCues.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabIdling.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabPacingPlayground.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabStickers.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabThinking.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabVoice.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/components/CardStickerAddModal.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabMemory.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabPlayground.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabRouting.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/edit.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/guided.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/import-hub.vue",
+  "packages/stage-pages/src/pages/settings/airi-card/index.vue",
+  "packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue",
+  "packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue",
+  "packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue",
+  "packages/stage-pages/src/pages/settings/data/components/ExportVaultModal.vue",
+  "packages/stage-pages/src/pages/settings/data/components/ImportVaultModal.vue",
+  "packages/stage-pages/src/pages/settings/data/components/ScrubHistoryModal.vue",
+  "packages/stage-pages/src/pages/settings/data/index.vue",
+  "packages/stage-pages/src/pages/settings/dating-sim.vue",
+  "packages/stage-pages/src/pages/settings/index.vue",
+  "packages/stage-pages/src/pages/settings/memory/index.vue",
+  "packages/stage-pages/src/pages/settings/models/components/ModelSettingsSkeleton.vue",
+  "packages/stage-pages/src/pages/settings/models/emotions.vue",
+  "packages/stage-pages/src/pages/settings/models/index.vue",
+  "packages/stage-pages/src/pages/settings/modules/agentic-os.vue",
+  "packages/stage-pages/src/pages/settings/modules/artistry.vue",
+  "packages/stage-pages/src/pages/settings/modules/cloud-sync.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/EntityDetailModal.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/GlobalFacultiesMatrix.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/LifetimeHistoryModal.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/LifetimeMemoryView.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/LifetimeProvisioningModal.vue",
+  "packages/stage-pages/src/pages/settings/modules/components/McpConnectionTestPanel.vue",
+  "packages/stage-pages/src/pages/settings/modules/hearing.vue",
+  "packages/stage-pages/src/pages/settings/modules/index.vue",
+  "packages/stage-pages/src/pages/settings/modules/libp2p.vue",
+  "packages/stage-pages/src/pages/settings/modules/mcp.vue",
+  "packages/stage-pages/src/pages/settings/modules/memory-lifetime.vue",
+  "packages/stage-pages/src/pages/settings/modules/memory-long-term.vue",
+  "packages/stage-pages/src/pages/settings/modules/memory-short-term.vue",
+  "packages/stage-pages/src/pages/settings/modules/memory-signals.vue",
+  "packages/stage-pages/src/pages/settings/modules/speech.vue",
+  "packages/stage-pages/src/pages/settings/modules/system-one.vue",
+  "packages/stage-pages/src/pages/settings/modules/text-to-motion.vue",
+  "packages/stage-pages/src/pages/settings/modules/vision.vue",
+  "packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue",
+  "packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue",
+  "packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue",
+  "packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/[providerId].vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/amazon-bedrock.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/apple-core-ai.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/azure-ai-foundry.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/blip-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/lm-studio.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/moondream-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/ollama.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/qwen-portal.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/web-llm.vue",
+  "packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue",
+  "packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue",
+  "packages/stage-pages/src/pages/settings/providers/cloud/s3.vue",
+  "packages/stage-pages/src/pages/settings/providers/free-hub/index.vue",
+  "packages/stage-pages/src/pages/settings/providers/index.vue",
+  "packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/airi-audio-server.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/alibaba-cloud-model-studio.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/aws-polly-tts.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/comet-api-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/deepgram-tts.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/elevenlabs.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/index-tts-vllm.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/microsoft-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/moss-nano-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/openai-audio-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/openai-compatible-audio-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/openrouter-audio-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/player2-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/pocket-tts-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/virtual-audio-studio.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/volcengine.vue",
+  "packages/stage-pages/src/pages/settings/providers/speech/xai-audio-speech.vue",
+  "packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue",
+  "packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/aliyun-nls-transcription.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/comet-api-transcription.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/deepgram-transcription.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/openai-audio-transcription.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/openai-compatible-audio-transcription.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/whisper-local.vue",
+  "packages/stage-pages/src/pages/settings/providers/transcription/xai-audio-transcription.vue",
+  "packages/stage-pages/src/pages/settings/scene/index.vue",
+  "packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue",
+  "packages/stage-pages/src/pages/settings/system/chat.vue",
+  "packages/stage-pages/src/pages/settings/system/color-scheme.vue",
+  "packages/stage-pages/src/pages/settings/system/connection.vue",
+  "packages/stage-pages/src/pages/settings/system/general.vue",
+  "packages/stage-pages/src/pages/settings/system/user-profile.vue",
+  "packages/stage-ui-live2d/src/components/scenes/Live2D.vue",
+  "packages/stage-ui-live2d/src/components/scenes/live2d/Canvas.vue",
+  "packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue",
+  "packages/stage-ui/src/components/gadgets/level-meter.story.vue",
+  "packages/stage-ui/src/components/gadgets/level-meter.vue",
+  "packages/stage-ui/src/components/layouts/page-header.vue",
+  "packages/stage-ui/src/components/markdown/markdown-renderer.story.vue",
+  "packages/stage-ui/src/components/markdown/markdown-renderer.vue",
+  "packages/stage-ui/src/components/menu/radio-card-detail.story.vue",
+  "packages/stage-ui/src/components/menu/radio-card-detail.vue",
+  "packages/stage-ui/src/components/menu/radio-card-many-select.vue",
+  "packages/stage-ui/src/components/menu/radio-card-simple.story.vue",
+  "packages/stage-ui/src/components/menu/radio-card-simple.vue",
+  "packages/stage-ui/src/components/misc/CharacterAvatar.vue",
+  "packages/stage-ui/src/components/misc/profile-switcher-popover.vue",
+  "packages/stage-ui/src/components/modules/GamingFactorio.vue",
+  "packages/stage-ui/src/components/modules/GamingModuleSettings.vue",
+  "packages/stage-ui/src/components/modules/MessagingDiscord.vue",
+  "packages/stage-ui/src/components/modules/MessagingFriends.vue",
+  "packages/stage-ui/src/components/modules/X.vue",
+  "packages/stage-ui/src/components/scenarios/acting/EmotionCalibrationStudio.vue",
+  "packages/stage-ui/src/components/scenarios/chat/BrainModelFavoriteModal.vue",
+  "packages/stage-ui/src/components/scenarios/chat/BrainModelPicker.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ChatBrainPopover.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ChatGroundingPopover.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ChatMemoryPopover.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ChatSessionModal.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ChatWorkspaceTerminalPanel.vue",
+  "packages/stage-ui/src/components/scenarios/chat/DirectorNoteBubble.vue",
+  "packages/stage-ui/src/components/scenarios/chat/JournalMomentModal.vue",
+  "packages/stage-ui/src/components/scenarios/chat/JournalPreviewModal.vue",
+  "packages/stage-ui/src/components/scenarios/chat/MusicTrackPreview.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ProducerChoiceBubble.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ProducerGuidanceModal.vue",
+  "packages/stage-ui/src/components/scenarios/chat/ProviderSetupNudge.vue",
+  "packages/stage-ui/src/components/scenarios/chat/VoiceInputHover.vue",
+  "packages/stage-ui/src/components/scenarios/chat/VoiceInputHoverCard.vue",
+  "packages/stage-ui/src/components/scenarios/chat/WhisperComposerBar.vue",
+  "packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue",
+  "packages/stage-ui/src/components/scenarios/chat/assistant-item.vue",
+  "packages/stage-ui/src/components/scenarios/chat/components/CharacterContextView.vue",
+  "packages/stage-ui/src/components/scenarios/chat/components/DirectorMonitorView.vue",
+  "packages/stage-ui/src/components/scenarios/chat/components/action-menu/index.vue",
+  "packages/stage-ui/src/components/scenarios/chat/components/sticker.vue",
+  "packages/stage-ui/src/components/scenarios/chat/error-item.vue",
+  "packages/stage-ui/src/components/scenarios/chat/history.story.vue",
+  "packages/stage-ui/src/components/scenarios/chat/history.vue",
+  "packages/stage-ui/src/components/scenarios/chat/response-part.vue",
+  "packages/stage-ui/src/components/scenarios/chat/tool-call-block.vue",
+  "packages/stage-ui/src/components/scenarios/chat/user-item.vue",
+  "packages/stage-ui/src/components/scenarios/consciousness/ConsciousnessProbeTester.vue",
+  "packages/stage-ui/src/components/scenarios/consciousness/ConsciousnessRouteSelector.vue",
+  "packages/stage-ui/src/components/scenarios/consciousness/ConsciousnessWorkspace.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/CharacterContextDialog.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/ExpressionCurationModal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/UniversePickerModal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/VoiceCreatorModal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker-dialog.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/cloudflare/CloudflareConnectDialog.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/model-selector/Live2DReportModal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/onboarding-dialog.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/step-provider-configuration.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/step-start-choice.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/components/companion-bubble.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/components/lock-key-picker.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/components/provider-picker-grid.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/components/stt-test-box.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/onboarding-v2.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-0-welcome.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-1-hearing.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-2-consciousness.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-3-user-profile.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-4-persona.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-5-vessel.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-6-speech.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-7-calibration.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-cloud-restore.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/assistant-bubble.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/comfyui-workflow-modal.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/experience-compatibility-panel.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/provider-picker-grid.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/sliding-stepper.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/vessel-coverflow.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/onboarding-v3.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-appearance.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-artistry.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-consciousness.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-emotions.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-experience.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-finale.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-hearing.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-memory.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-persona.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-proactivity.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-profile.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-sensory.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-speech.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-thinking.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-tools.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-triage.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-vessel.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-vision.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-welcome.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundDialogPicker.vue",
+  "packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue",
+  "packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue",
+  "packages/stage-ui/src/components/scenarios/providers/provider-instances-section.vue",
+  "packages/stage-ui/src/components/scenarios/providers/provider-model-browser.vue",
+  "packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.story.vue",
+  "packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.vue",
+  "packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue",
+  "packages/stage-ui/src/components/scenarios/providers/speech-playground.vue",
+  "packages/stage-ui/src/components/scenarios/providers/speech-provider-settings.vue",
+  "packages/stage-ui/src/components/scenarios/providers/speech-streaming-playground.vue",
+  "packages/stage-ui/src/components/scenarios/providers/transcription-playground.vue",
+  "packages/stage-ui/src/components/scenarios/providers/transcription-provider-settings.vue",
+  "packages/stage-ui/src/components/scenarios/settings/StageControlEditor.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelCustomizerSkeleton.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelPromptGeneratorModal.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelSceneSettings.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/components/WardrobeMeshTreeNode.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/hacker-studio/HackerStudioShell.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-customization.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/live2d-lhack/LHackerPanel.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/mmd.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/spine.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-expressions.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-vhack/HackerPanel.vue",
+  "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue",
+  "packages/stage-ui/src/components/scenarios/stickers/sticker-manager.vue",
+  "packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue",
+  "packages/stage-ui/src/components/scenarios/stickers/sticker-upload-dialog.vue",
+  "packages/stage-ui/src/components/scenarios/stickers/sticker-widget.vue",
+  "packages/stage-ui/src/components/scenarios/widgets/StageWidgetOverlay.vue",
+  "packages/stage-ui/src/components/scenarios/widgets/StageWidgetsContainer.vue",
+  "packages/stage-ui/src/components/scenes/CaptionPanel.vue",
+  "packages/stage-ui/src/components/scenes/ControlStripHost.vue",
+  "packages/stage-ui/src/components/scenes/DatingSimOverlay.vue",
+  "packages/stage-ui/src/components/scenes/HeadTetheredCanvas2D.vue",
+  "packages/stage-ui/src/components/scenes/HeadTetheredCaption.vue",
+  "packages/stage-ui/src/components/scenes/HeadTetheredRadialMenu.vue",
+  "packages/stage-ui/src/components/scenes/ModeSelectorModal.vue",
+  "packages/stage-ui/src/components/scenes/RendererStage.vue",
+  "packages/stage-ui/src/components/scenes/StorySelectorModal.vue",
+  "packages/stage-ui/src/components/widgets/ColorPalette.vue",
+  "packages/stage-ui/src/components/widgets/SettingsSearchBar.vue",
+  "packages/stage-ui/src/components/widgets/SettingsThemeHeaderWidget.vue",
+  "packages/stage-ui/src/stores/agentic-intentions.ts",
+  "packages/stage-ui/src/stores/agentic.ts",
+  "packages/stage-ui/src/stores/ai/models/vad.ts",
+  "packages/stage-ui/src/stores/analytics/index.ts",
+  "packages/stage-ui/src/stores/animadex-wizard.ts",
+  "packages/stage-ui/src/stores/audio.ts",
+  "packages/stage-ui/src/stores/background.ts",
+  "packages/stage-ui/src/stores/character/index.ts",
+  "packages/stage-ui/src/stores/character/notebook.ts",
+  "packages/stage-ui/src/stores/character/orchestrator/agents/event-handler-spark-notify/index.ts",
+  "packages/stage-ui/src/stores/character/orchestrator/index.ts",
+  "packages/stage-ui/src/stores/character/orchestrator/store.ts",
+  "packages/stage-ui/src/stores/chat.ts",
+  "packages/stage-ui/src/stores/chat/compaction.ts",
+  "packages/stage-ui/src/stores/chat/constants.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/datetime.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/eternal-record.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/expressions.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/index.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/scenes.ts",
+  "packages/stage-ui/src/stores/chat/context-providers/stickers.ts",
+  "packages/stage-ui/src/stores/chat/context-store.ts",
+  "packages/stage-ui/src/stores/chat/error-formatter.ts",
+  "packages/stage-ui/src/stores/chat/grounding-assembler.ts",
+  "packages/stage-ui/src/stores/chat/hooks.ts",
+  "packages/stage-ui/src/stores/chat/input-bridge.ts",
+  "packages/stage-ui/src/stores/chat/intrusion-staging.ts",
+  "packages/stage-ui/src/stores/chat/intrusions.ts",
+  "packages/stage-ui/src/stores/chat/maintenance.ts",
+  "packages/stage-ui/src/stores/chat/message-sanitizer.ts",
+  "packages/stage-ui/src/stores/chat/recent-topics.ts",
+  "packages/stage-ui/src/stores/chat/salience.ts",
+  "packages/stage-ui/src/stores/chat/session-message-merge.ts",
+  "packages/stage-ui/src/stores/chat/session-store.ts",
+  "packages/stage-ui/src/stores/chat/stream-store.ts",
+  "packages/stage-ui/src/stores/chat/tool-bridge.ts",
+  "packages/stage-ui/src/stores/companion.ts",
+  "packages/stage-ui/src/stores/configurator.ts",
+  "packages/stage-ui/src/stores/custom-characters.ts",
+  "packages/stage-ui/src/stores/dating-sim.ts",
+  "packages/stage-ui/src/stores/devtools/websocket-inspector.ts",
+  "packages/stage-ui/src/stores/display-models.ts",
+  "packages/stage-ui/src/stores/echo-chips.ts",
+  "packages/stage-ui/src/stores/embassy-inbox.ts",
+  "packages/stage-ui/src/stores/entity-ledger.ts",
+  "packages/stage-ui/src/stores/event-log.ts",
+  "packages/stage-ui/src/stores/faculty-defaults.ts",
+  "packages/stage-ui/src/stores/index.ts",
+  "packages/stage-ui/src/stores/journal-preview.ts",
+  "packages/stage-ui/src/stores/lhack.ts",
+  "packages/stage-ui/src/stores/live2d.ts",
+  "packages/stage-ui/src/stores/llm.ts",
+  "packages/stage-ui/src/stores/markdown-stress.ts",
+  "packages/stage-ui/src/stores/mcp-tool-bridge.ts",
+  "packages/stage-ui/src/stores/mcp-web-config.ts",
+  "packages/stage-ui/src/stores/mcp.ts",
+  "packages/stage-ui/src/stores/memory-lifetime.ts",
+  "packages/stage-ui/src/stores/memory-short-term.ts",
+  "packages/stage-ui/src/stores/memory-text-journal.ts",
+  "packages/stage-ui/src/stores/mods/api/channel-server.ts",
+  "packages/stage-ui/src/stores/mods/api/context-bridge.ts",
+  "packages/stage-ui/src/stores/modules/airi-card.ts",
+  "packages/stage-ui/src/stores/modules/arcade-knowledge.ts",
+  "packages/stage-ui/src/stores/modules/artistry-autonomous.ts",
+  "packages/stage-ui/src/stores/modules/artistry-template.ts",
+  "packages/stage-ui/src/stores/modules/artistry.ts",
+  "packages/stage-ui/src/stores/modules/cloudflare-auth.ts",
+  "packages/stage-ui/src/stores/modules/cloudflare.ts",
+  "packages/stage-ui/src/stores/modules/consciousness.ts",
+  "packages/stage-ui/src/stores/modules/cors-proxy-worker-script.ts",
+  "packages/stage-ui/src/stores/modules/discord-outbound.ts",
+  "packages/stage-ui/src/stores/modules/discord.ts",
+  "packages/stage-ui/src/stores/modules/gaming-factorio.ts",
+  "packages/stage-ui/src/stores/modules/gaming-module-factory.ts",
+  "packages/stage-ui/src/stores/modules/gemini-live-seams.ts",
+  "packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts",
+  "packages/stage-ui/src/stores/modules/hearing-store.ts",
+  "packages/stage-ui/src/stores/modules/hearing.ts",
+  "packages/stage-ui/src/stores/modules/index.ts",
+  "packages/stage-ui/src/stores/modules/libp2p.ts",
+  "packages/stage-ui/src/stores/modules/live-session.ts",
+  "packages/stage-ui/src/stores/modules/nan0.ts",
+  "packages/stage-ui/src/stores/modules/screen-watcher.ts",
+  "packages/stage-ui/src/stores/modules/speech.ts",
+  "packages/stage-ui/src/stores/modules/system-one.ts",
+  "packages/stage-ui/src/stores/modules/text-to-motion.ts",
+  "packages/stage-ui/src/stores/modules/tools/motion.ts",
+  "packages/stage-ui/src/stores/modules/tools/text-journal.ts",
+  "packages/stage-ui/src/stores/modules/twitter.ts",
+  "packages/stage-ui/src/stores/modules/vision.ts",
+  "packages/stage-ui/src/stores/modules/vision/orchestrator.ts",
+  "packages/stage-ui/src/stores/nap-chat-coordinator.ts",
+  "packages/stage-ui/src/stores/nap-chat.ts",
+  "packages/stage-ui/src/stores/onboarding.ts",
+  "packages/stage-ui/src/stores/peers.ts",
+  "packages/stage-ui/src/stores/perf-tracer-bridge.ts",
+  "packages/stage-ui/src/stores/presence.ts",
+  "packages/stage-ui/src/stores/proactivity-telemetry.ts",
+  "packages/stage-ui/src/stores/proactivity.ts",
+  "packages/stage-ui/src/stores/providers.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/index.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/stream-transcription.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/token.ts",
+  "packages/stage-ui/src/stores/providers/aliyun/utils.ts",
+  "packages/stage-ui/src/stores/providers/apple-core-ai/index.ts",
+  "packages/stage-ui/src/stores/providers/converters.ts",
+  "packages/stage-ui/src/stores/providers/elevenlabs/list-models.ts",
+  "packages/stage-ui/src/stores/providers/elevenlabs/native.ts",
+  "packages/stage-ui/src/stores/providers/free-ai-catalog.ts",
+  "packages/stage-ui/src/stores/providers/helpers.ts",
+  "packages/stage-ui/src/stores/providers/kokoro-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/ming3-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/ming3-catalog.ts",
+  "packages/stage-ui/src/stores/providers/moondream/index.ts",
+  "packages/stage-ui/src/stores/providers/moss-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/openai-compatible-builder.ts",
+  "packages/stage-ui/src/stores/providers/pocket-audio-utils.ts",
+  "packages/stage-ui/src/stores/providers/registry/chat-local.ts",
+  "packages/stage-ui/src/stores/providers/registry/index.ts",
+  "packages/stage-ui/src/stores/providers/registry/local-engines.ts",
+  "packages/stage-ui/src/stores/providers/registry/speech.ts",
+  "packages/stage-ui/src/stores/providers/registry/transcription.ts",
+  "packages/stage-ui/src/stores/providers/runtime/daemon-providers.ts",
+  "packages/stage-ui/src/stores/providers/runtime/instance-store.ts",
+  "packages/stage-ui/src/stores/providers/runtime/instances.ts",
+  "packages/stage-ui/src/stores/providers/runtime/lifecycle.ts",
+  "packages/stage-ui/src/stores/providers/runtime/models.ts",
+  "packages/stage-ui/src/stores/providers/runtime/validation.ts",
+  "packages/stage-ui/src/stores/providers/selectors/availability.ts",
+  "packages/stage-ui/src/stores/providers/selectors/config.ts",
+  "packages/stage-ui/src/stores/providers/sse-audio-stream.ts",
+  "packages/stage-ui/src/stores/providers/types.ts",
+  "packages/stage-ui/src/stores/providers/voicevox/engine.ts",
+  "packages/stage-ui/src/stores/providers/web-llm/index.ts",
+  "packages/stage-ui/src/stores/providers/web-rwkv/format.ts",
+  "packages/stage-ui/src/stores/providers/web-rwkv/index.ts",
+  "packages/stage-ui/src/stores/providers/web-speech-api/index.ts",
+  "packages/stage-ui/src/stores/providers/whisper-local/index.ts",
+  "packages/stage-ui/src/stores/settings/audio-device.ts",
+  "packages/stage-ui/src/stores/settings/captions.ts",
+  "packages/stage-ui/src/stores/settings/chat.ts",
+  "packages/stage-ui/src/stores/settings/control-strip.ts",
+  "packages/stage-ui/src/stores/settings/controls-island.ts",
+  "packages/stage-ui/src/stores/settings/general.ts",
+  "packages/stage-ui/src/stores/settings/index.ts",
+  "packages/stage-ui/src/stores/settings/live2d.ts",
+  "packages/stage-ui/src/stores/settings/positioning.ts",
+  "packages/stage-ui/src/stores/settings/spine.ts",
+  "packages/stage-ui/src/stores/settings/stage-model.ts",
+  "packages/stage-ui/src/stores/settings/theme.ts",
+  "packages/stage-ui/src/stores/settings/user-profile.ts",
+  "packages/stage-ui/src/stores/speech-runtime.ts",
+  "packages/stage-ui/src/stores/stage-widgets.ts",
+  "packages/stage-ui/src/stores/stickers.ts",
+  "packages/stage-ui/src/stores/sync-engine-merge.ts",
+  "packages/stage-ui/src/stores/sync-engine.ts",
+  "packages/stage-ui/src/stores/sync-lease.ts",
+  "packages/stage-ui/src/stores/sync-tombstones.ts",
+  "packages/stage-ui/src/stores/vhack.ts"
+ ],
+ "cluster_id": 0,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue",
+ "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue",
+ "flutter_callers_for_relevant": {
+  "settings.get": [
+   {
+    "file": "apps/flutter/lib/app.dart",
+    "kind": "feature",
+    "line": 94,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/app.dart",
+    "kind": "feature",
+    "line": 94,
+    "section": "theme",
+    "via": "settings-section:theme"
+   },
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 948,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 327,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 327,
+    "section": "chat",
+    "via": "settings-section:chat"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 338,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 338,
+    "section": "chat-provider",
+    "via": "settings-section:chat-provider"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 354,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/chat/chat_composer_controller.dart",
+    "kind": "feature",
+    "line": 354,
+    "section": "cards",
+    "via": "settings-section:cards"
+   },
+   {
+    "file": "apps/flutter/lib/features/memory/memory_screen.dart",
+    "kind": "feature",
+    "line": 122,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/memory/memory_screen.dart",
+    "kind": "feature",
+    "line": 122,
+    "section": "general",
+    "via": "settings-section:general"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 359,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1031,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1031,
+    "section": "discord",
+    "via": "settings-section:discord"
+   },
+   {
+    "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
+    "kind": "feature",
+    "line": 313,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/onboarding/first_run_gate.dart",
+    "kind": "feature",
+    "line": 36,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 214,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/audio_llm_settings_screen.dart",
+    "kind": "feature",
+    "line": 74,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
+    "kind": "feature",
+    "line": 89,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/memory_signals_screen.dart",
+    "kind": "feature",
+    "line": 82,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 246,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/main.dart",
+    "kind": "feature",
+    "line": 160,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/main.dart",
+    "kind": "feature",
+    "line": 160,
+    "section": "speech",
+    "via": "settings-section:speech"
+   },
+   {
+    "file": "apps/flutter/lib/main.dart",
+    "kind": "feature",
+    "line": 198,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/main.dart",
+    "kind": "feature",
+    "line": 198,
+    "section": "speech",
+    "via": "settings-section:speech"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 38,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 494,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 506,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 506,
+    "section": "captions",
+    "via": "settings-section:captions"
+   },
+   {
+    "file": "apps/flutter/test/app_theme_test.dart",
+    "kind": "test",
+    "line": 24,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/app_theme_test.dart",
+    "kind": "test",
+    "line": 92,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/app_theme_test.dart",
+    "kind": "test",
+    "line": 134,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/avatar_model_settings_editor_test.dart",
+    "kind": "test",
+    "line": 64,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 40,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 47,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 68,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 73,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 155,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 227,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 330,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 411,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 468,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_composer_context_test.dart",
+    "kind": "test",
+    "line": 541,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_early_terminal_test.dart",
+    "kind": "test",
+    "line": 31,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_metadata_busy_test.dart",
+    "kind": "test",
+    "line": 60,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_metadata_toggles_test.dart",
+    "kind": "test",
+    "line": 52,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_provider_nudge_test.dart",
+    "kind": "test",
+    "line": 81,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_provider_nudge_test.dart",
+    "kind": "test",
+    "line": 114,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_reconnect_stream_test.dart",
+    "kind": "test",
+    "line": 106,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_reconnect_stream_test.dart",
+    "kind": "test",
+    "line": 522,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_send_mode_test.dart",
+    "kind": "test",
+    "line": 26,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_session_ux_test.dart",
+    "kind": "test",
+    "line": 81,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_session_ux_test.dart",
+    "kind": "test",
+    "line": 166,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_session_ux_test.dart",
+    "kind": "test",
+    "line": 314,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/chat_settings_changed_reload_test.dart",
+    "kind": "test",
+    "line": 31,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1244,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1244,
+    "section": "general",
+    "via": "settings-section:general"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1246,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/journal_retrieval_golden_execution_test.dart",
+    "kind": "test",
+    "line": 162,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/journal_scope_test.dart",
+    "kind": "test",
+    "line": 193,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_screen_test.dart",
+    "kind": "test",
+    "line": 20,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_screen_test.dart",
+    "kind": "test",
+    "line": 41,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_signals_screen_test.dart",
+    "kind": "test",
+    "line": 17,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_signals_screen_test.dart",
+    "kind": "test",
+    "line": 149,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 45,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 47,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 50,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 158,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 801,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/memory_ui_test.dart",
+    "kind": "test",
+    "line": 936,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 60,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 90,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 111,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_discord_editor_test.dart",
+    "kind": "test",
+    "line": 43,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_discord_editor_test.dart",
+    "kind": "test",
+    "line": 199,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_screen_test.dart",
+    "kind": "test",
+    "line": 44,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_screen_test.dart",
+    "kind": "test",
+    "line": 154,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_screen_test.dart",
+    "kind": "test",
+    "line": 202,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_screen_test.dart",
+    "kind": "test",
+    "line": 243,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/navigation_tab_activation_refresh_test.dart",
+    "kind": "test",
+    "line": 33,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/navigation_tab_activation_refresh_test.dart",
+    "kind": "test",
+    "line": 211,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 43,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 44,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 45,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 84,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 120,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_golden_execution_test.dart",
+    "kind": "test",
+    "line": 125,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 30,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 31,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 32,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/providers_models_ui_test.dart",
+    "kind": "test",
+    "line": 76,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 52,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 129,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 137,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_destinations_test.dart",
+    "kind": "test",
+    "line": 67,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 80,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 88,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 145,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 152,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 179,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 179,
+    "section": "captions",
+    "via": "settings-section:captions"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 216,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 216,
+    "section": "captions",
+    "via": "settings-section:captions"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 103,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 118,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 256,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 180,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 231,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 281,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 369,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 477,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 537,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 941,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_screen_test.dart",
+    "kind": "test",
+    "line": 957,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 289,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_search_test.dart",
+    "kind": "test",
+    "line": 343,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_caption_overlay_test.dart",
+    "kind": "test",
+    "line": 1093,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 90,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 372,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 415,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 444,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 478,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stage_card_selection_test.dart",
+    "kind": "test",
+    "line": 497,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/stmm_authority_execution_test.dart",
+    "kind": "test",
+    "line": 166,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/support/fakes.dart",
+    "kind": "test",
+    "line": 108,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/test/support/fakes.dart",
+    "kind": "test",
+    "line": 113,
+    "via": "verb-literal"
+   }
+  ],
+  "settings.set": [
+   {
+    "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
+    "kind": "wrapper",
+    "line": 973,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 478,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1077,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1077,
+    "section": "discord",
+    "via": "settings-section:discord"
+   },
+   {
+    "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
+    "kind": "feature",
+    "line": 340,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/providers/providers_screen.dart",
+    "kind": "feature",
+    "line": 503,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/audio_llm_settings_screen.dart",
+    "kind": "feature",
+    "line": 171,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
+    "kind": "feature",
+    "line": 136,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/settings_screen.dart",
+    "kind": "feature",
+    "line": 476,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/stage/stage_screen.dart",
+    "kind": "feature",
+    "line": 335,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/stage/stage_screen.dart",
+    "kind": "feature",
+    "line": 335,
+    "section": "captions",
+    "via": "settings-section:captions"
+   },
+   {
+    "file": "apps/flutter/lib/navigation/navigation_shell.dart",
+    "kind": "feature",
+    "line": 495,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1257,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1257,
+    "section": "general",
+    "via": "settings-section:general"
+   },
+   {
+    "file": "apps/flutter/test/daemon_client_test.dart",
+    "kind": "test",
+    "line": 1261,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/modules_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 43,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/modules_discord_editor_test.dart",
+    "kind": "test",
+    "line": 60,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 28,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 30,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 34,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 90,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/provider_selection_test.dart",
+    "kind": "test",
+    "line": 148,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_audit_fixes_test.dart",
+    "kind": "test",
+    "line": 116,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 101,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 124,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 187,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_trace_test.dart",
+    "kind": "test",
+    "line": 187,
+    "section": "captions",
+    "via": "settings-section:captions"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 133,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 266,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/settings_golden_widget_replay_test.dart",
+    "kind": "test",
+    "line": 307,
+    "via": "verb-literal"
+   },
+   {
+    "file": "apps/flutter/test/support/fakes.dart",
+    "kind": "test",
+    "line": 130,
+    "via": "wrapper:settingsSet"
+   }
+  ]
+ },
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue",
+    "line": 7,
+    "spec": "./cognition/CognitionSubTabAffect.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue",
+    "line": 7,
+    "spec": "./cognition/CognitionSubTabAffect.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": [
+  {
+   "class": "feature",
+   "feature": 28,
+   "methods": [
+    "settingsGet"
+   ],
+   "test": 97,
+   "verb": "settings.get",
+   "wrapper": 1
+  },
+  {
+   "class": "feature",
+   "feature": 11,
+   "methods": [
+    "settingsSet"
+   ],
+   "test": 19,
+   "verb": "settings.set",
+   "wrapper": 1
+  }
+ ]
+}

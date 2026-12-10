@@ -1,0 +1,34 @@
+{
+ "barrel": null,
+ "cluster": [
+  "apps/component-calling/src/plugins/plugin-component-calling-weather/components/Skeleton.vue",
+  "apps/component-calling/src/plugins/plugin-component-calling-weather/components/Weather.vue"
+ ],
+ "cluster_id": 15,
+ "evidence_ref": "frozen:5f41e736a492f0523da28e6c6f4037b83895ef092e69fc1281bdf07204aa46d4#apps/component-calling/src/plugins/plugin-component-calling-weather/components/Skeleton.vue",
+ "file": "apps/component-calling/src/plugins/plugin-component-calling-weather/components/Skeleton.vue",
+ "flutter_callers_for_relevant": {},
+ "git_sha": "a2e8aae6fd10ea1f8a04fb73c2b321f6136b1335",
+ "importers": {
+  "direct": [
+   {
+    "file": "apps/component-calling/src/plugins/plugin-component-calling-weather/components/Weather.vue",
+    "line": 3,
+    "spec": "./Skeleton.vue"
+   }
+  ],
+  "dynamic_risk": [],
+  "package_export_path": [],
+  "prod": [
+   {
+    "file": "apps/component-calling/src/plugins/plugin-component-calling-weather/components/Weather.vue",
+    "line": 3,
+    "spec": "./Skeleton.vue"
+   }
+  ],
+  "test": [],
+  "via_barrel": []
+ },
+ "reexports": [],
+ "relevant_verbs": []
+}
