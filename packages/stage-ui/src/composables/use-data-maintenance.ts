@@ -29,10 +29,8 @@ import { useTextJournalStore } from '../stores/memory-text-journal'
 import { useAiriCardStore } from '../stores/modules/airi-card'
 import { useConsciousnessStore } from '../stores/modules/consciousness'
 import { useDiscordStore } from '../stores/modules/discord'
-import { useFactorioStore } from '../stores/modules/gaming-factorio'
 import { useHearingStore } from '../stores/modules/hearing'
 import { useSpeechStore } from '../stores/modules/speech'
-import { useTwitterStore } from '../stores/modules/twitter'
 import { useOnboardingStore } from '../stores/onboarding'
 import { useProvidersStore } from '../stores/providers'
 import { useSettings, useSettingsAudioDevice } from '../stores/settings'
@@ -72,9 +70,7 @@ export function useDataMaintenance() {
   const hearingStore = useHearingStore()
   const speechStore = useSpeechStore()
   const consciousnessStore = useConsciousnessStore()
-  const twitterStore = useTwitterStore()
   const discordStore = useDiscordStore()
-  const factorioStore = useFactorioStore()
   const mcpStore = useMcpStore()
   const onboardingStore = useOnboardingStore()
   const airiCardStore = useAiriCardStore()
@@ -96,9 +92,7 @@ export function useDataMaintenance() {
     hearingStore.resetState()
     speechStore.resetState()
     consciousnessStore.resetState()
-    twitterStore.resetState()
     discordStore.resetState()
-    factorioStore.resetState()
   }
 
   function deleteAllChatSessions() {

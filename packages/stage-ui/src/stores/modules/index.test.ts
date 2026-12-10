@@ -15,13 +15,11 @@ describe('stores/modules index barrel', () => {
     expect(modules.useArcadeKnowledgeStore).toBeTypeOf('function')
     expect(modules.useConsciousnessStore).toBeTypeOf('function')
     expect(modules.useDiscordStore).toBeTypeOf('function')
-    expect(modules.useFactorioStore).toBeTypeOf('function')
     expect(modules.useHearingStore).toBeTypeOf('function')
     expect(modules.useHearingSpeechInputPipeline).toBeTypeOf('function')
     expect(modules.useNan0Store).toBeTypeOf('function')
     expect(modules.useSpeechStore).toBeTypeOf('function')
     expect(modules.useTextToMotionStore).toBeTypeOf('function')
-    expect(modules.useTwitterStore).toBeTypeOf('function')
   })
 
   it('exports the non-store helpers re-exported through the barrel', () => {
@@ -43,13 +41,11 @@ describe('stores/modules index barrel', () => {
       useArcadeKnowledgeStore: true,
       useConsciousnessStore: true,
       useDiscordStore: true,
-      useFactorioStore: true,
       useHearingStore: true,
       useHearingSpeechInputPipeline: true,
       useNan0Store: true,
       useSpeechStore: true,
       useTextToMotionStore: true,
-      useTwitterStore: true,
       buildSystemPrompt: true,
       isMainWindow: true,
       toSignedPercent: true,

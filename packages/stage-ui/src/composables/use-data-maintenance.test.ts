@@ -145,12 +145,6 @@ vi.mock('../stores/modules/discord', () => ({
   }),
 }))
 
-vi.mock('../stores/modules/gaming-factorio', () => ({
-  useFactorioStore: () => ({
-    resetState: vi.fn(),
-  }),
-}))
-
 vi.mock('../stores/modules/hearing', () => ({
   useHearingStore: () => ({
     resetState: vi.fn(),
@@ -159,12 +153,6 @@ vi.mock('../stores/modules/hearing', () => ({
 
 vi.mock('../stores/modules/speech', () => ({
   useSpeechStore: () => ({
-    resetState: vi.fn(),
-  }),
-}))
-
-vi.mock('../stores/modules/twitter', () => ({
-  useTwitterStore: () => ({
     resetState: vi.fn(),
   }),
 }))

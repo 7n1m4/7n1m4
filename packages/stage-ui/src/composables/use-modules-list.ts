@@ -4,16 +4,12 @@ import { getBeatSyncState, listenBeatSyncStateChange } from '@proj-anima/stage-s
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import factorioIcon from '../assets/factorio-simple.png'
-
 import { useArtistryStore } from '../stores/modules/artistry'
 import { useConsciousnessStore } from '../stores/modules/consciousness'
 import { useDiscordStore } from '../stores/modules/discord'
-import { useFactorioStore } from '../stores/modules/gaming-factorio'
 import { useHearingStore } from '../stores/modules/hearing'
 import { useSpeechStore } from '../stores/modules/speech'
 import { useSystemOneStore } from '../stores/modules/system-one'
-import { useTwitterStore } from '../stores/modules/twitter'
 import { useVisionStore } from '../stores/modules/vision'
 import { useSyncEngineStore } from '../stores/sync-engine'
 
@@ -38,8 +34,6 @@ export function useModulesList() {
   const speechStore = useSpeechStore()
   const hearingStore = useHearingStore()
   const discordStore = useDiscordStore()
-  const twitterStore = useTwitterStore()
-  const factorioStore = useFactorioStore()
   const artistryStore = useArtistryStore()
   const visionStore = useVisionStore()
   const syncEngineStore = useSyncEngineStore()
@@ -144,24 +138,6 @@ export function useModulesList() {
       to: '/settings/modules/messaging-friends',
       configured: true,
       category: 'messaging',
-    },
-    {
-      id: 'x',
-      name: t('settings.pages.modules.x.title'),
-      description: t('settings.pages.modules.x.description'),
-      icon: 'i-simple-icons:x',
-      to: '/settings/modules/x',
-      configured: twitterStore.configured,
-      category: 'messaging',
-    },
-    {
-      id: 'gaming-factorio',
-      name: t('settings.pages.modules.gaming-factorio.title'),
-      description: t('settings.pages.modules.gaming-factorio.description'),
-      iconImage: factorioIcon,
-      to: '/settings/modules/gaming-factorio',
-      configured: factorioStore.configured,
-      category: 'gaming',
     },
     {
       id: 'mcp-server',
