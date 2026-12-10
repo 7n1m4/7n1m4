@@ -287,3 +287,20 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - 5 deletions (magic-settings, import-hub, sticker-manager+sticker-upload-dialog pair, speech-playground) + 2 barrel strips (providers/index.ts:13, stickers/index.ts:1) + SettingsQuickAccess strip; variance: step-consciousness v2→v3 picker repoint rode this commit, not separate
 - HOLD model-assignment-modal.vue (live importer model-settings/index.vue:16,312-324; closureF ends-∅ overturned); onboarding-dialog+v2/** now tam-only (terminal wave); stickers.ts/sticker-stack+widget/hearing.ts named-gap holds (placement rendering, bg-removal cutout, live mic/VAD)
 - Gates: staged set == expected 9; stage-ui typecheck 6 pre-existing only; stage-pages pre-existing only; post-change grep zero references to deleted .vue; matrix Deleted ledger carries v9 + holds, pins 756f0878 untouched; no push
+- 2026-12-11 repoint emotions: `f28fcb6d` feat(parity): repoint emotions/explore ends, drop pages (3 paths: emotions.vue deleted; ActingSubTabCues+ModelCustomizer repoints)
+- HOLD explore.vue+DiscoverCarousel (sole push end was model-settings/index.vue, struck by v10; page live via model-selector foundry/guided/tabs, R-041); tam dead-route note chat_rehearsal.vue:644
+- Gates: stage-ui typecheck 6 pre-existing only, stage-pages pre-existing-only; no push
+- 2026-12-11 repoint X/gaming: `6b3f26cf` feat(parity): repoint X/twitter + gaming onto daemon sections (15 paths: 7 deletes twitter.ts/gaming-factorio.ts/factory/X.vue/GamingFactorio.vue/x.vue/gaming page + 2 test deletes, use-data-maintenance resets, use-modules-list strip approved dead file, barrel/test strips)
+- Residue GamingModuleSettings.vue flagged (deleted by 695b3d0b); catalog lines reported to follow-up
+- Gates: stage-ui typecheck 6 pre-existing only; stage-pages 4 pre-existing; one pre-existing persona-prompt failure at HEAD untouched; no push
+- 2026-12-11 catalog sweep: `695b3d0b` chore(parity): sweep dead catalog entries (3 paths, 508 deletions: settings-catalog 29 entries + topology fixtures 3 + GamingModuleSettings.vue delete, R-002 probed)
+- HOLD explore catalog entry (page live on disk); hub order models/modules/providers/system/docs
+- Gates: stage-ui 6 pre-existing, stage-pages 4 pre-existing, none in touched files; no push
+- 2026-12-11 speech repoint: `c435107e` feat(parity): repoint speech store ends (2 paths: App.vue/main.ts debug bridge dropped, −5 lines)
+- STORE HELD speech.ts: 3 named gaps — no TS synthesis caller, voice-listing, playback semantics (ControlStripHost live TTS, UST/settings-sync no daemon replacement wired)
+- Gates: stage-ui typecheck 6 pre-existing only; speech.test.ts + use-data-maintenance.test.ts pass; no push
+- 2026-12-11 topology pins: `9e7c7f17` test(parity): topology pins after catalog sweep (1 path topology.test.ts: counts 27/26/24→24/23/21 verified actuals, mod-consciousness absence asserted)
+- Gates: topology test 32/32 green; no push
+- 2026-12-11 purge v10: `3f8ab49a` feat(parity): purge batch v10 — model-settings domino (6 paths, 1430 deletions: model-settings/index.vue + model-assignment modal+barrel + SettingsQuickAccess deleted, dialogs/index.ts + model-settings/index.ts strips)
+- Domino: modal's sole importer index.vue died same commit (supersedes v9 HOLD); model-selector.vue/DiscoverCarousel HELD (R-041); sticker/hearing BLOCKEDs unchanged
+- Gates: staged-set check; stage-ui 6 pre-existing only, stage-pages pre-existing-only; no push

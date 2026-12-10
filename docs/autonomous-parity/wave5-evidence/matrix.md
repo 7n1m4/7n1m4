@@ -197,12 +197,10 @@ Owned items:
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue`
 `packages/stage-pages/src/pages/settings/airi-card/foundry.vue`
 `packages/stage-pages/src/pages/settings/airi-card/guided.vue`
-`packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue`
 `packages/stage-pages/src/pages/settings/dating-sim.vue`
 `packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue`
-`packages/stage-pages/src/pages/settings/models/emotions.vue`
 `packages/stage-pages/src/pages/settings/models/explore.vue`
 `packages/stage-pages/src/pages/settings/modules/agentic-os.vue`
 `packages/stage-pages/src/pages/settings/modules/cloud-sync.vue`
@@ -211,20 +209,17 @@ Owned items:
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeMemoryView.vue`
 `packages/stage-pages/src/pages/settings/modules/components/LifetimeProvisioningModal.vue`
 `packages/stage-pages/src/pages/settings/modules/components/McpConnectionTestPanel.vue`
-`packages/stage-pages/src/pages/settings/modules/gaming-factorio.vue`
 `packages/stage-pages/src/pages/settings/modules/libp2p.vue`
 `packages/stage-pages/src/pages/settings/modules/memory-lifetime.vue`
 `packages/stage-pages/src/pages/settings/modules/memory-short-term.vue`
 `packages/stage-pages/src/pages/settings/modules/messaging-friends.vue`
 `packages/stage-pages/src/pages/settings/modules/system-one.vue`
 `packages/stage-pages/src/pages/settings/modules/text-to-motion.vue`
-`packages/stage-pages/src/pages/settings/modules/x.vue`
 `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`
 `packages/stage-pages/src/pages/settings/providers/motion/index.vue`
 `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`
 `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`
-`packages/stage-ui/src/components/modules/GamingModuleSettings.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-advanced-settings.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-basic-settings.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-settings-container.vue`
@@ -242,7 +237,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelSceneSettings.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/components/WardrobeMeshTreeNode.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/hacker-studio/HackerStudioShell.vue`
-`packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/mmd.vue`
 `packages/stage-ui/src/components/scenarios/settings/model-settings/spine.vue`
@@ -255,7 +249,6 @@ Owned items:
 `packages/stage-ui/src/stores/chat/context-providers/stickers.ts`
 `packages/stage-ui/src/stores/custom-characters.ts`
 `packages/stage-ui/src/stores/faculty-defaults.ts`
-`packages/stage-ui/src/stores/modules/twitter.ts`
 `packages/stage-ui/src/stores/settings/audio-device.ts`
 `packages/stage-ui/src/stores/settings/captions.ts`
 `packages/stage-ui/src/stores/settings/chat.ts`
@@ -388,9 +381,7 @@ Owned items:
 `packages/stage-ui/src/components/misc/ProcessLifecycleCard.vue`
 `packages/stage-ui/src/components/misc/alert.vue`
 `packages/stage-ui/src/components/misc/profile-switcher-popover.vue`
-`packages/stage-ui/src/components/modules/GamingFactorio.vue`
 `packages/stage-ui/src/components/modules/MessagingFriends.vue`
-`packages/stage-ui/src/components/modules/X.vue`
 `packages/stage-ui/src/components/physics/cursor-momentum.vue`
 `packages/stage-ui/src/components/scenarios/StageConfigOverlay.vue`
 `packages/stage-ui/src/components/scenarios/about/about-content.vue`
@@ -434,7 +425,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/cloudflare/CloudflareConnectDialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/download/GetNativeAppDialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/model-selector/Live2DReportModal.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue`
@@ -551,8 +541,6 @@ Owned items:
 `packages/stage-ui/src/stores/modules/cors-proxy-worker-script.ts`
 `packages/stage-ui/src/stores/modules/discord-outbound.ts`
 `packages/stage-ui/src/stores/modules/discord.ts`
-`packages/stage-ui/src/stores/modules/gaming-factorio.ts`
-`packages/stage-ui/src/stores/modules/gaming-module-factory.ts`
 `packages/stage-ui/src/stores/modules/index.ts`
 `packages/stage-ui/src/stores/modules/libp2p.ts`
 `packages/stage-ui/src/stores/modules/nan0.ts`
@@ -772,3 +760,10 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - HOLD `packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue` (misc-purge Owned, stays): live importer `packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue:16,312-324` (imports + instantiates); closureF ends-∅ claim overturned by the v9 probe. Visual-assets cover question moot until that importer dies.
 - HOLD `packages/stage-ui/src/components/scenarios/dialogs/onboarding/onboarding-dialog.vue` + `onboarding/v2/**` (misc-purge + speech-purge `step-1-hearing.vue`/`step-6-speech.vue`, stay): last non-tamagotchi consumer repointed in `340595a5` (`step-consciousness.vue:16` now imports v3 `../components/provider-picker-grid.vue`; post-change grep: no non-tam file imports v2 picker grid); tree now tamagotchi-only (reference shell) — terminal wave pending.
 - HOLD `packages/stage-ui/src/stores/stickers.ts` + `packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue` (settings/misc Owned, stay): named gaps placement rendering, bg-removal cutout. HOLD `packages/stage-ui/src/stores/modules/hearing.ts` (speech-purge Owned, stays): named gap live mic/VAD pipeline.
+- `f28fcb6d` feat(parity): repoint emotions/explore ends, drop pages — 3 paths (1 delete + 2 repoint edits, verified `git show --name-status f28fcb6d`): delete `packages/stage-pages/src/pages/settings/models/emotions.vue` (settings-purge, struck from Owned); repoints in `ActingSubTabCues.vue` + `ModelCustomizer.vue` (route pushes removed). HOLD `packages/stage-pages/src/pages/settings/models/explore.vue` + `components/DiscoverCarousel.vue` (settings-purge Owned, stay): sole remaining push end was `model-settings/index.vue` at landing, already struck by `3f8ab49a` below; page stays live via `model-selector.vue` consumers (foundry/guided/tabs) per R-041. Note: tam dead-route ref `chat_rehearsal.vue:644` (tamagotchi reference shell, no action).
+- `6b3f26cf` feat(parity): repoint X/twitter + gaming onto daemon sections — 15 paths: 7 deletions struck from Owned (verified `git show --name-status --diff-filter=D 6b3f26cf`): `packages/stage-ui/src/stores/modules/twitter.ts` (settings-purge), `packages/stage-ui/src/stores/modules/gaming-factorio.ts` + `gaming-module-factory.ts` (misc-purge), `packages/stage-ui/src/components/modules/X.vue` + `GamingFactorio.vue` (misc-purge), `packages/stage-pages/src/pages/settings/modules/x.vue` + `gaming-factorio.vue` (settings-purge); 2 test deletions `gaming-factorio.test.ts` + `gaming-module-factory.test.ts` were never census targets (mismatch vs Owned: absent, not struck); strips in `modules/index.ts`, `components/modules/index.ts`, `modules/index.test.ts`; `use-data-maintenance.ts` + test resets (live file, resets only); `use-modules-list.ts` strip approved (dead file, zero consumers). Residue flagged at landing: `GamingModuleSettings.vue` (deleted by `695b3d0b` below); catalog lines reported to follow-up lane.
+- `695b3d0b` chore(parity): sweep dead catalog entries — 3 paths (508 deletions): `settings-catalog.ts` 29 dead entries stripped + `settings-topology/fixtures.ts` 3 fixtures stripped (edits, files stay); delete `packages/stage-ui/src/components/modules/GamingModuleSettings.vue` (settings-purge, struck from Owned; orphan, zero importers, R-002 probed). HOLD catalog entry for `models/explore.vue` (page live on disk).
+- `c435107e` feat(parity): repoint speech store ends — 2 paths (`apps/stage-web/src/App.vue`, `apps/stage-web/src/main.ts`; debug bridge dropped, −5 lines): HOLD `packages/stage-ui/src/stores/modules/speech.ts` (speech-purge Owned, stays): 3 named gaps block deletion — no TS synthesis caller onto `speech.synthesize`, voice-listing, playback semantics (live chat TTS host `ControlStripHost` + UST/settings-sync ends have no TS-side daemon replacement wired). Store not half-repointed.
+- `9e7c7f17` test(parity): topology pins after catalog sweep — 1 path (`settings-topology/topology.test.ts` only): count pins 27/26/24 → 24/23/21 (verified against actuals), `mod-consciousness` absence asserted post-sweep, hub order = models/modules/providers/system/docs. Gates: topology test 32/32 green.
+- `3f8ab49a` feat(parity): purge batch v10 — model-settings domino — 6 paths (1430 deletions): 4 deletions struck from Owned (verified `git show --name-status --diff-filter=D 3f8ab49a`): `packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue` (settings-purge), `packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue` (misc-purge; supersedes the v9 HOLD above — its sole live importer `model-settings/index.vue:16,312-324` died in this same commit, domino order), `packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue` (settings-purge); barrel `model-assignment/index.ts` deleted (never a census target: absent from Owned, mismatch noted, not struck); strips in `dialogs/index.ts` + `model-settings/index.ts` (barrel kept alive by `ModelCustomizer.vue` sibling).
+- HOLD `packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue` (misc-purge Owned, stays): live consumers via foundry/guided/tabs (R-041 defer); deletion pending those ends. HOLD `packages/stage-ui/src/components/scenarios/dialogs/onboarding/onboarding-dialog.vue` + `onboarding/v2/**` (misc/speech Owned, stay, unchanged from v9): tree now tamagotchi-only reference shell — terminal wave pending. HOLD `packages/stage-ui/src/stores/stickers.ts` + `sticker-stack.vue` + `sticker-widget.vue` and `packages/stage-ui/src/stores/modules/hearing.ts` (unchanged BLOCKEDs): named gaps placement rendering, bg-removal cutout, live mic/VAD pipeline.
