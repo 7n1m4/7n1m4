@@ -1,3 +1,6 @@
+// MIGRATED-BY-SYNC (note-only): pure region→endpoint projections; no
+// daemon verb applies. Behavior is identical with or without a daemon.
+
 export function nlsMetaEndpointFromRegion(region: string): URL {
   return new URL(`http://nls-meta.${region}.aliyuncs.com`)
 }

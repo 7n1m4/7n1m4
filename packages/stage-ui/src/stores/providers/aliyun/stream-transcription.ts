@@ -10,6 +10,13 @@ import { timeout as promiseTimeout } from 'es-toolkit/promise'
 import { createAliyunNLSSession } from './'
 import { nlsWebSocketEndpointFromRegion } from './utils'
 
+// BLOCKED (note-only, daemon streaming transcription): realtime NLS runs
+// over a client WebSocket session with the user's AK/SK-signed token —
+// the daemon has no streaming-transcription verb and must not receive
+// signing material (see `./token.ts`). This bridge stays client-side
+// verbatim; `providers.validate` (V-02) covers credential checks via
+// `runtime/validation.ts`.
+
 type SessionOptions = NonNullable<Parameters<typeof createAliyunNLSSession>[3]>
 type AudioChunk = ArrayBuffer | ArrayBufferView
 

@@ -12,6 +12,11 @@ import type { ProgressInfo } from '@xsai-transformers/shared/types'
 
 import type { System1Provider } from '../../libs/providers/types'
 
+// MIGRATED-BY-SYNC (note-only): these are pure wire/type contracts shared
+// by every registry/runtime leg — no daemon call belongs in a type
+// module. Daemon row shapes live in `runtime/daemon-providers.ts` and map
+// into the interfaces below at each call site.
+
 export interface ProviderValidationResult {
   errors: unknown[]
   reason: string

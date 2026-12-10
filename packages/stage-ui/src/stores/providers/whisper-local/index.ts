@@ -1,3 +1,7 @@
+// Residual BLOCKED (daemon transcription): no daemon transcription verb
+// forwards to a client Whisper worker, so this provider stays client-side.
+// Do not fake daemon transcription support here.
+
 import type { TranscriptionProvider } from '@xsai-ext/providers/utils'
 
 import { getWhisperAdapter } from '../../../libs/inference/adapters/whisper'

@@ -1,3 +1,7 @@
+// Residual BLOCKED (daemon transcription): no daemon verb can drive a
+// browser SpeechRecognition session, so recognition stays client-side.
+// Do not fake daemon transcription support here.
+
 import type { TranscriptionProviderWithExtraOptions } from '@xsai-ext/providers/utils'
 import type { StreamTranscriptionDelta, StreamTranscriptionResult } from '@xsai/stream-transcription'
 

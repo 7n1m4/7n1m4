@@ -1,3 +1,7 @@
+// Residual BLOCKED (daemon synthesis): `speech.synthesize` has no
+// VOICEVOX-family adapter (audio_query/speakers/synthesis HTTP contract),
+// so this engine stays client-side. Do not fake daemon synthesis here.
+
 /**
  * The HTTP contract of a VOICEVOX-family speech engine (VOICEVOX, AivisSpeech).
  */

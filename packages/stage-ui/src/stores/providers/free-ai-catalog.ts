@@ -1,3 +1,42 @@
+import type { DaemonProvidersDeps } from './runtime/daemon-providers'
+
+import { createDaemonProviders } from './runtime/daemon-providers'
+
+/**
+ * Daemon-first catalog fetch (V-08 `providers.catalog`, R-019 merge).
+ * The bundled baseline JSON stays authoritative offline; daemon rows
+ * merge over it by `platform:modelId` (daemon wins on shared ids, local
+ * rows preserved). This store is synchronous/Pinia, so the daemon fetch
+ * is exposed as an async helper for callers to hydrate with — the
+ * computed `allModels` below is untouched and never awaits the daemon.
+ */
+export async function fetchDaemonCatalogModels(deps: DaemonProvidersDeps = {}): Promise<RemoteCatalogModel[] | null> {
+  const daemon = createDaemonProviders(deps)
+  if (!daemon.daemonAvailable())
+    return null
+  try {
+    const reply = await daemon.getCatalog()
+    const rows = (reply as { models?: unknown, catalog?: unknown }).models ?? (reply as { catalog?: unknown }).catalog
+    if (!Array.isArray(rows))
+      return null
+    return rows.filter((r): r is RemoteCatalogModel => !!r && typeof r === 'object')
+  }
+  catch {
+    return null
+  }
+}
+
+export function mergeCatalogModels(baseline: RemoteCatalogModel[], daemonRows: RemoteCatalogModel[] | null): RemoteCatalogModel[] {
+  if (!daemonRows || daemonRows.length === 0)
+    return [...baseline]
+  const byId = new Map(baseline.map(m => [`${m.platform}:${m.modelId}`, m]))
+  for (const row of daemonRows) {
+    if (row && typeof row.modelId === 'string')
+      byId.set(`${row.platform}:${row.modelId}`, row)
+  }
+  return [...byId.values()]
+}
+
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
@@ -86,8 +125,17 @@ export const useFreeAICatalogStore = defineStore('free-ai-catalog', () => {
   const sortDirection = ref<'asc' | 'desc'>('asc')
   const viewMode = ref<'cards' | 'table'>('table')
   const selectedModelId = ref<string | null>(null)
+  // Daemon catalog rows (V-08): null until `refreshFromDaemon` lands;
+  // the baseline below stays authoritative offline.
+  const daemonCatalogRows = ref<RemoteCatalogModel[] | null>(null)
 
-  // Normalize all models and merge platform-level quirks
+  async function refreshFromDaemon() {
+    const rows = await fetchDaemonCatalogModels()
+    if (rows && rows.length > 0)
+      daemonCatalogRows.value = rows
+  }
+
+  void refreshFromDaemon().catch(() => {})
   const allModels = computed<FreeAICatalogModel[]>(() => {
     const list: FreeAICatalogModel[] = []
     const rootQuirks = rawCatalog.quirks || []
@@ -132,7 +180,8 @@ export const useFreeAICatalogStore = defineStore('free-ai-catalog', () => {
       }
     }
 
-    for (const m of (rawCatalog.models || [])) {
+    const mergedModels = mergeCatalogModels(rawCatalog.models || [], daemonCatalogRows.value)
+    for (const m of mergedModels) {
       list.push(normalizeItem(m, m.supportsVision ? 'vision' : 'chat'))
     }
     for (const m of (rawCatalog.transcriptionModels || [])) {

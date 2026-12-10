@@ -1,9 +1,17 @@
 import type { ModelInfo, ProviderMetadata, VoiceInfo } from './types'
+import type { DaemonProvidersDeps } from './runtime/daemon-providers'
 
 import { generateSpeech } from '@xsai/generate-speech'
 import { generateText } from '@xsai/generate-text'
 import { listModels } from '@xsai/model'
 import { message } from '@xsai/utils-chat'
+
+import { createDaemonProviders, stripSecretConfigKeys } from './runtime/daemon-providers'
+
+export interface OpenAICompatibleBuilderOptions {
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
+}
 
 type ProviderCreator = (apiKey: string, baseUrl: string) => any
 
@@ -51,6 +59,8 @@ export function buildOpenAICompatibleProvider(
     validation?: ('health' | 'model_list' | 'chat_completions')[]
     additionalHeaders?: Record<string, string>
     transcriptionFeatures?: ProviderMetadata['transcriptionFeatures']
+    daemonRequest?: OpenAICompatibleBuilderOptions['daemonRequest']
+    hasDaemon?: OpenAICompatibleBuilderOptions['hasDaemon']
   },
 ): ProviderMetadata {
   const {
@@ -72,6 +82,8 @@ export function buildOpenAICompatibleProvider(
     ...rest
   } = options
 
+  const daemon = createDaemonProviders({ daemonRequest: options.daemonRequest, hasDaemon: options.hasDaemon })
+
   const resolvedCategory = category ?? 'chat'
 
   const defaultCapabilities = {
@@ -83,6 +95,29 @@ export function buildOpenAICompatibleProvider(
       // If not configured yet, avoid remote calls and return empty
       if (!apiKey || !baseUrl) {
         return []
+      }
+
+      // Daemon-first (V-02 unsaved `providers.models`): the daemon resolves
+      // models from the live registry definition plus this inline config;
+      // its reply is id/ownedBy-only today. Any miss/error falls through
+      // to the untouched local `listModels` body below.
+      if (daemon.daemonAvailable()) {
+        try {
+          const daemonModels = await daemon.listModels({ definitionId: id, config: stripSecretConfigKeys(config) })
+          if (daemonModels.length > 0) {
+            return daemonModels.filter(m => !!m.id).map((model): ModelInfo => ({
+              id: model.id,
+              name: model.name ?? model.id,
+              provider: id,
+              description: model.description ?? '',
+              contextLength: model.contextLength ?? 0,
+              deprecated: false,
+            }))
+          }
+        }
+        catch {
+          // Daemon miss: local fallback below.
+        }
       }
 
       const provider = await creator(apiKey, baseUrl)

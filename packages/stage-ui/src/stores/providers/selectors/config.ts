@@ -15,6 +15,13 @@ import { keylessOrOptionalKey } from '../../../libs/providers/types'
  *
  * Only `shouldListProvider` / `isProviderConfigured` remain internal; every
  * returned member participates in the store's public API.
+ *
+ * MIGRATED-BY-SYNC (note-only): pure projections of the instance store —
+ * no daemon call belongs here. Once `runtime/instance-store.ts` syncs
+ * (`providers.list` hydrate + `providers.save` write-through), these
+ * selectors read daemon-consistent state for free. Repointing them to
+ * `providers.get_instance` directly would duplicate the store sync and
+ * break the pure-projection contract above.
  */
 export interface ProvidersConfigSelectorsState {
   providerCredentials: Ref<Record<string, Record<string, unknown>>>

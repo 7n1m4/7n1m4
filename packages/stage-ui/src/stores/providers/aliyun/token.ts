@@ -7,6 +7,15 @@ import { v4 as uuidV4 } from 'uuid'
 
 import { nlsMetaEndpointFromRegion } from './utils'
 
+// Residual BLOCKED (daemon token mint): the Aliyun NLS token flow
+// (`CreateToken` HMAC-SHA1 signing, below) needs the user's
+// accessKeySecret client-side — the daemon has no
+// `aliyun-nls.token` verb and must never receive raw AK/SK material to
+// sign with. Token minting therefore stays client-side verbatim;
+// `providers.validate` (V-02) covers credential validation for this
+// provider from `runtime/validation.ts`. Do not route secrets to the
+// daemon for signing.
+
 const SIGNING_METHOD = 'HMAC-SHA1'
 const SIGNATURE_VERSION = '1.0'
 const API_VERSION = '2019-02-28'

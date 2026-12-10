@@ -1,9 +1,12 @@
 import type { Ref, WritableComputedRef } from 'vue'
 
 import type { ProviderInstanceConfig } from '../types'
+import type { DaemonProvidersDeps } from './daemon-providers'
 
 import { useLocalStorage } from '@vueuse/core'
 import { computed } from 'vue'
+
+import { createDaemonProviders, isSecretConfigKey } from './daemon-providers'
 
 /**
  * Internal persisted shape for multi-instance provider options.
@@ -41,11 +44,157 @@ type LegacyProviderCredentials = Record<string, Record<string, unknown>>
  */
 export function createProviderInstanceStore(
   initialState?: Ref<ProviderInstanceStoreSnapshot | LegacyProviderCredentials>,
+  daemonDeps?: DaemonProvidersDeps,
 ) {
   const state = (initialState ?? useLocalStorage<ProviderInstanceStoreSnapshot | LegacyProviderCredentials>(STORAGE_KEY, {
     version: 2,
     instancesByInstanceKey: {},
   })) as Ref<ProviderInstanceStoreSnapshot | LegacyProviderCredentials>
+
+  // Daemon-first sync (ruling (a), now landed): local writes mirror to the
+  // daemon via `providers.save` (arbitrary `config` passthrough plus the
+  // top-level model/baseUrl/apiKey spellings this daemon build reads), and
+  // `hydrateFromDaemon`/`loadInstanceFromDaemon` pull the secret-redacted
+  // `providers.list` / `providers.get_instance` projection back in. Local
+  // state is always written first and stays the offline fallback: every
+  // daemon leg is guarded by `daemonAvailable()` and swallows errors, and
+  // daemon config merges never overwrite a locally-held secret (the daemon
+  // projection drops secret-shaped keys, so local credentials survive).
+  const daemon = createDaemonProviders(daemonDeps ?? {})
+
+  // NOTICE: daemon config is a secret-redacted projection, but a hostile or
+  // buggy daemon could echo a credential back. Secret-shaped keys (shared
+  // `isSecretConfigKey` policy, mirroring the daemon) are dropped
+  // unconditionally on ingest — never copied into local options.
+
+  // Daemon `ProviderKind` tags are kebab-case and closed (openai-compatible,
+  // anthropic, google-gemini, aws-bedrock, local-server). Guess from the id;
+  // unknown ids default to openai-compatible, matching the builder below.
+  function providerKindFor(providerId: string): string {
+    const id = providerId.toLowerCase()
+    if (id.includes('anthropic') || id.includes('claude'))
+      return 'anthropic'
+    if (id.includes('google') || id.includes('gemini'))
+      return 'google-gemini'
+    if (id.includes('bedrock') || id.includes('aws'))
+      return 'aws-bedrock'
+    if (id.includes('ollama') || id.includes('lm-studio') || id.includes('llama') || id.includes('-local') || id === 'local')
+      return 'local-server'
+    return 'openai-compatible'
+  }
+
+  function stringOption(options: Record<string, unknown>, key: string): string | undefined {
+    const value = options[key]
+    return typeof value === 'string' && value.trim().length > 0 ? value : undefined
+  }
+
+  async function syncInstanceToDaemon(instance: PersistedProviderInstance): Promise<void> {
+    if (!daemon.daemonAvailable())
+      return
+    const options = instance.options ?? {}
+    // Never materialize empty auto-created stubs on the daemon.
+    if (Object.keys(options).length === 0)
+      return
+    const infix = cleanInfix(instance.providerId, instance.id)
+    const model = stringOption(options, 'model')
+    const baseUrl = stringOption(options, 'baseUrl') ?? stringOption(options, 'base_url')
+    const apiKey = stringOption(options, 'apiKey') ?? stringOption(options, 'api_key')
+    try {
+      await daemon.saveProvider({
+        id: instance.providerId,
+        kind: providerKindFor(instance.providerId),
+        config: options,
+        ...(model ? { model } : {}),
+        ...(baseUrl ? { baseUrl } : {}),
+        // The daemon preserves stored secrets unless rotation is explicit;
+        // a locally-written key is an explicit edit, so opt in.
+        ...(apiKey ? { apiKey, rotateSecrets: true } : {}),
+        enabled: true,
+        instanceId: infix === PRIMARY_INSTANCE_INFIX ? '' : infix,
+        label: instance.label ?? '',
+        setPrimary: instance.isPrimary || infix === PRIMARY_INSTANCE_INFIX,
+      })
+    }
+    catch {
+      // Daemon unreachable/rejecting: local row already persisted above.
+    }
+  }
+
+  function daemonConfigEntries(config: unknown, model: string, baseUrl: string): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    if (isPlainRecord(config)) {
+      for (const [key, value] of Object.entries(config)) {
+        if (key === 'base_url')
+          out.baseUrl = value
+        else if (key === 'api_key')
+          out.apiKey = value
+        else
+          out[key] = value
+      }
+    }
+    if (model)
+      out.model = model
+    if (baseUrl)
+      out.baseUrl = baseUrl
+    return out
+  }
+
+  function applyDaemonRow(
+    snap: ProviderInstanceStoreSnapshot,
+    row: { providerId: string, instanceId?: string | null, label?: string | null, isPrimary?: boolean, entries: Record<string, unknown> },
+  ): PersistedProviderInstance {
+    const infix = row.instanceId && row.instanceId !== PRIMARY_INSTANCE_INFIX
+      ? cleanInfix(row.providerId, row.instanceId)
+      : PRIMARY_INSTANCE_INFIX
+    const key = toStorageKey(row.providerId, infix)
+    const local = snap.instancesByInstanceKey[key]
+    const options: Record<string, unknown> = { ...(local?.options ?? {}) }
+    for (const [entryKey, value] of Object.entries(row.entries)) {
+      // Secret-shaped keys are dropped unconditionally: a daemon reply can
+      // never plant a credential into local options (see NOTICE above).
+      if (isSecretConfigKey(entryKey))
+        continue
+      options[entryKey] = value
+    }
+    const merged = normalizeInstance({
+      id: infix,
+      label: (row.label && row.label.trim()) || local?.label || 'Default',
+      options,
+      isPrimary: local ? local.isPrimary : (!!row.isPrimary || infix === PRIMARY_INSTANCE_INFIX),
+    }, row.providerId, infix)
+    snap.instancesByInstanceKey[key] = merged
+    return merged
+  }
+
+  async function hydrateFromDaemon(): Promise<number> {
+    if (!daemon.daemonAvailable())
+      return 0
+    let rows
+    try {
+      rows = await daemon.listProviders()
+    }
+    catch {
+      return 0
+    }
+    if (!rows || rows.length === 0)
+      return 0
+    const snap = snapshot()
+    let count = 0
+    for (const row of rows) {
+      applyDaemonRow(snap, {
+        providerId: row.id,
+        instanceId: row.instanceId,
+        label: row.label,
+        isPrimary: row.isPrimary,
+        entries: daemonConfigEntries(row.config, row.model, row.baseUrl),
+      })
+      count++
+    }
+    return count
+  }
+
+  // (fix 4: single-instance `providers.get_instance` hydrate lives in
+  // `runtime/instances.ts`, the production call site; no second copy here.)
 
   function isLegacy(raw: any): raw is LegacyProviderCredentials {
     return !!raw
@@ -198,6 +347,7 @@ export function createProviderInstanceStore(
     const rowForWrite = normalizeInstance(instance, instance.providerId, instance.id ?? PRIMARY_INSTANCE_INFIX)
     const storageKey = rowForWrite.instanceId
     snap.instancesByInstanceKey[storageKey] = rowForWrite
+    void syncInstanceToDaemon(rowForWrite)
     return snap.instancesByInstanceKey[storageKey]
   }
 
@@ -237,6 +387,9 @@ export function createProviderInstanceStore(
         continue
       row.isPrimary = key === `${providerId}:${instanceId}`
     }
+    const promoted = readRow(providerId, instanceId)
+    if (promoted)
+      void syncInstanceToDaemon(promoted)
   }
 
   function setInstanceLabel(providerId: string, instanceId: string, label: string) {
@@ -245,6 +398,11 @@ export function createProviderInstanceStore(
     writeRow(row)
   }
 
+
+  // Residual BLOCKED: per-instance delete stays local-only. The daemon
+  // gateway hardcodes `providers.delete` to `instance_id=None` (whole
+  // family), so deleting one named instance over the wire would wipe its
+  // siblings. Only `removeAllInstances` (family delete) mirrors daemon-side.
   function removeInstance(providerId: string, instanceId?: string) {
     const snap = snapshot()
     const key = `${providerId}:${instanceId ?? PRIMARY_INSTANCE_INFIX}`
@@ -273,6 +431,11 @@ export function createProviderInstanceStore(
       if (key.startsWith(prefix))
         delete snap.instancesByInstanceKey[key]
     }
+    // Family delete is the only delete the daemon supports today (its
+    // gateway hardcodes instance_id=None); per-instance teardown stays
+    // local — see residual note on `removeInstance`.
+    if (daemon.daemonAvailable())
+      void daemon.deleteProvider(providerId).catch(() => {})
   }
 
   function ensurePrimaryInstance(providerId: string, template: Record<string, unknown> = {}) {
@@ -387,6 +550,9 @@ export function createProviderInstanceStore(
           options: options ?? {},
           isPrimary: true,
         }, providerId, PRIMARY_INSTANCE_INFIX)
+        const written = snap.instancesByInstanceKey[`${providerId}:${PRIMARY_INSTANCE_INFIX}`]
+        if (written)
+          void syncInstanceToDaemon(written)
       }
     },
   })
@@ -404,5 +570,7 @@ export function createProviderInstanceStore(
     removeAllInstances,
     ensurePrimaryInstance,
     providerCredentials,
+    hydrateFromDaemon,
+    syncInstanceToDaemon,
   }
 }

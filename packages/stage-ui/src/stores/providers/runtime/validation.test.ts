@@ -123,4 +123,50 @@ describe('provider validation IPC payload', () => {
       region: 'cn-shanghai',
     })
   })
+
+describe('provider validation daemon legs (V-02)', () => {
+  function boot(daemonRequest: unknown, hasDaemon: () => boolean, localValid: boolean) {
+    const localValidator = vi.fn(() => Promise.resolve({ errors: [], reason: '', valid: localValid }))
+    const meta: ProviderMetadata = {
+      ...metadata,
+      validators: { validateProviderConfig: localValidator },
+    }
+    const validation = createProviderValidation({
+      providerCredentials: ref({ [PROVIDER_ID]: { ...aliyunConfig } }),
+      providerRuntimeState: ref({}),
+      providerValidationInFlight: new Map(),
+      providerMetadata: { [PROVIDER_ID]: meta },
+      t: ((key: string) => key) as unknown as ProviderValidationDeps['t'],
+      getDefaultProviderConfig: () => ({ ...aliyunConfig }),
+      isProviderConfigured: () => true,
+      markProviderAdded: () => {},
+      daemonRequest: daemonRequest as ProviderValidationDeps['daemonRequest'],
+      hasDaemon,
+    })
+    return { validation, localValidator }
+  }
+
+  it('prefers daemon valid verdict and skips local validator', async () => {
+    const daemonRequest = vi.fn(() => Promise.resolve({ valid: true, reason: 'ok', hasCredentials: true, cached: false }))
+    const { validation, localValidator } = boot(daemonRequest, () => true, false)
+    expect(await validation.validateProvider(PROVIDER_ID)).toBe(true)
+    expect(daemonRequest).toHaveBeenCalledWith('providers.validate', expect.objectContaining({ definitionId: PROVIDER_ID }))
+    expect(localValidator).not.toHaveBeenCalled()
+  })
+
+  it('falls back to local validator when daemon unavailable', async () => {
+    const daemonRequest = vi.fn(() => Promise.resolve({ valid: false, reason: 'no', hasCredentials: false, cached: false }))
+    const { validation, localValidator } = boot(daemonRequest, () => false, true)
+    expect(await validation.validateProvider(PROVIDER_ID)).toBe(true)
+    expect(daemonRequest).not.toHaveBeenCalled()
+    expect(localValidator).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to local validator when daemon errors', async () => {
+    const daemonRequest = vi.fn(() => Promise.reject(new Error('unreachable')))
+    const { validation, localValidator } = boot(daemonRequest, () => true, true)
+    expect(await validation.validateProvider(PROVIDER_ID)).toBe(true)
+    expect(localValidator).toHaveBeenCalledTimes(1)
+  })
+})
 })

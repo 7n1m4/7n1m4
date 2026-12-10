@@ -1,9 +1,45 @@
 import type { ProviderMetadata } from '../types'
+import type { DaemonProvidersDeps } from '../runtime/daemon-providers'
 
 import { createOllama } from '@xsai-ext/providers/create'
 import { createPlayer2 } from '@xsai-ext/providers/special/create'
 
 import { validateProviderBaseUrl } from '../helpers'
+import { createDaemonProviders, stripSecretConfigKeys } from '../runtime/daemon-providers'
+
+/**
+ * Daemon-first validation (V-02 `providers.validate`). These two entries
+ * are loopback/local servers, so the daemon skips its network probe and
+ * returns a presence verdict; the reachability fetch below stays the
+ * local fallback on any daemon miss.
+ */
+export interface ChatLocalDaemonDeps {
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
+}
+
+let chatLocalDaemon: ReturnType<typeof createDaemonProviders> | undefined
+function getChatLocalDaemon() {
+  chatLocalDaemon ??= createDaemonProviders()
+  return chatLocalDaemon
+}
+
+async function validateViaDaemon(definitionId: string, config: Record<string, unknown>): Promise<{ errors: Error[], reason: string, valid: boolean } | undefined> {
+  const daemon = getChatLocalDaemon()
+  if (!daemon.daemonAvailable())
+    return undefined
+  try {
+    const reply = await daemon.validateProvider({ definitionId, config: stripSecretConfigKeys(config) })
+    return {
+      errors: reply.valid ? [] : [new Error(reply.reason || 'Provider validation failed')],
+      reason: reply.reason,
+      valid: reply.valid,
+    }
+  }
+  catch {
+    return undefined
+  }
+}
 
 /**
  * Local/self-hosted chat provider metadata registry.
@@ -94,6 +130,11 @@ export const chatLocalMetadata: Record<string, ProviderMetadata> = {
           return res
         }
 
+        // Daemon verdict is advisory only — the reachability fetch below
+        // always runs (it is the only proof the local server is up).
+        const daemonVerdict = await validateViaDaemon('vllm', config)
+        void daemonVerdict
+
         // Check if the vLLM is reachable
         try {
           const response = await fetch(`${(config.baseUrl as string).trim()}models`, { headers: (config.headers as HeadersInit) || undefined })
@@ -156,6 +197,11 @@ export const chatLocalMetadata: Record<string, ProviderMetadata> = {
         if (res) {
           return res
         }
+
+        // Daemon verdict is advisory only — the reachability fetch below
+        // always runs (it is the only proof the local server is up).
+        const daemonVerdict = await validateViaDaemon('player2', config)
+        void daemonVerdict
 
         // Check if the local running Player 2 is reachable
         try {

@@ -6,6 +6,11 @@
  * rate — silence trimming, peak normalization).
  */
 
+// BLOCKED (note-only, daemon synthesis): the Pocket TTS adapter below is
+// a client-side engine; `providers.load_model` (V-04) is bookkeeping only
+// and honestly reports `loaded: false` for it. Reference conditioning is
+// pure DSP with no daemon verb. No synthesis is faked here.
+
 let pocketTtsAdapter: any = null
 
 /**

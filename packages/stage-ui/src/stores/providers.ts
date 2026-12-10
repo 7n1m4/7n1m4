@@ -38,6 +38,9 @@ export type {
 
 export const useProvidersStore = defineStore('providers', () => {
   const instanceStore = createProviderInstanceStore()
+  // Daemon-first hydrate (V-01): pull the daemon's redacted provider rows
+  // once at store creation; local rows/secrets always win on merge.
+  void instanceStore.hydrateFromDaemon().catch(() => {})
   const providerCredentials = instanceStore.providerCredentials
   const addedProviders = useLocalStorage<Record<string, boolean>>('settings/providers/added', {})
   const providerInstanceCache = ref<Record<string, unknown>>({})

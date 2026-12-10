@@ -1,8 +1,11 @@
 import type { Ref } from 'vue'
 
 import type { ProviderMetadata, ProviderRuntimeState } from '../types'
+import type { DaemonProvidersDeps } from './daemon-providers'
 
 import { ref, watch } from 'vue'
+
+import { createDaemonProviders } from './daemon-providers'
 
 export interface ProviderLifecycleDeps {
   providerCredentials: Ref<Record<string, Record<string, unknown>>>
@@ -10,6 +13,10 @@ export interface ProviderLifecycleDeps {
   providerRuntimeState: Ref<Record<string, ProviderRuntimeState>>
   providerMetadata: Record<string, ProviderMetadata>
   disposeProviderInstance: (providerId: string) => Promise<void>
+  /** Injectable daemon transport for the V-04 dispose / family-delete legs. */
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  /** Whether a daemon backs this stage. Defaults to `hasDaemon()`. */
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
 }
 
 /**
@@ -35,6 +42,8 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
     addedProviders,
     providerRuntimeState,
   } = deps
+
+  const daemon = createDaemonProviders({ daemonRequest: deps.daemonRequest, hasDaemon: deps.hasDaemon })
 
   // ----------------------------------------------------------------------------------
   // Public state management
@@ -62,7 +71,19 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
     delete providerCredentials.value[providerId]
     delete providerRuntimeState.value[providerId]
     delete addedProviders.value[providerId]
+    // Daemon mirror (gated family delete): local state above is the
+    // offline fallback and is never rolled back on a daemon miss.
+    if (daemon.daemonAvailable())
+      void daemon.deleteProvider(providerId).catch(() => {})
   }
+
+  // Residual BLOCKED (per-instance teardown): daemon `providers.delete`
+  // hardcodes instance_id=None (whole family), so there is no safe wire
+  // spelling for deleting one named instance. `deleteProvider` above is
+  // already family-shaped (drops credentials + runtime + added flag for the
+  // base id), so its daemon mirror below is exact; per-instance teardown
+  // stays local in `runtime/instance-store.ts#removeInstance` until the
+  // gateway forwards an instanceId.
 
   function forceProviderConfigured(providerId: string) {
     if (providerRuntimeState.value[providerId]) {
@@ -80,6 +101,24 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
     providerCredentials.value = {}
     addedProviders.value = {}
     providerRuntimeState.value = {}
+  }
+
+  /**
+   * Daemon-first dispose (V-04 `providers.dispose_instance`): the daemon
+   * releases daemon-native handles (kokoro-local) and honestly reports
+   * `loaded: false` for client-side adapters — local renderer-side disposal
+   * below always runs, so a daemon miss never skips the cache eviction.
+   */
+  async function disposeProviderInstanceWithDaemon(providerKey: string): Promise<void> {
+    if (daemon.daemonAvailable()) {
+      try {
+        await daemon.disposeInstance(providerKey)
+      }
+      catch {
+        // Daemon unreachable: local disposal below still runs.
+      }
+    }
+    await deps.disposeProviderInstance(providerKey)
   }
 
   // ----------------------------------------------------------------------------------
@@ -120,7 +159,7 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
 
       for (const providerId of affected) {
         // Since credentials changed, dispose the cached instance so new creds take effect.
-        void deps.disposeProviderInstance(providerId)
+        void disposeProviderInstanceWithDaemon(providerId)
       }
     }, { deep: true, immediate: true })
   }
@@ -132,5 +171,6 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
     resetProviderSettings,
     previousCredentialHashes,
     registerCredentialWatch,
+    disposeProviderInstanceWithDaemon,
   }
 }

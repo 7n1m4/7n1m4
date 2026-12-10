@@ -38,7 +38,7 @@ import {
 } from '../../../constants/voices/starter-voice-catalog'
 import { getKokoroAdapter } from '../../../libs/inference/adapters/kokoro'
 import { getDefaultKokoroModel, getKokoroVoiceList, KOKORO_MODELS, kokoroModelsToModelInfo } from '../../../workers/kokoro/constants'
-import { models as elevenLabsModels } from '../elevenlabs/list-models'
+import { listElevenLabsModelsViaDaemon } from '../elevenlabs/list-models'
 import { createNativeElevenLabsProvider } from '../elevenlabs/native'
 import { logWarn, toProviderRootBaseUrl, toV1SpeechBaseUrl, validateProviderBaseUrl } from '../helpers'
 import { getMing3AdapterInstance, sanitizeMing3InputText } from '../ming3-audio-utils'
@@ -60,6 +60,79 @@ import {
   synthesizeSpeech as synthesizeVoicevoxSpeech,
 
 } from '../voicevox/engine'
+import type { DaemonProvidersDeps } from '../runtime/daemon-providers'
+
+import { createDaemonProviders } from '../runtime/daemon-providers'
+
+/**
+ * Daemon-first speech legs (V-03 voices, V-04 load_model). `providers.voices`
+ * returns the daemon-side catalog only (kokoro stock, ming3 builtins +
+ * stored designs; empty elsewhere — runtime discovery stays client-side).
+ * `providers.load_model` is lifecycle bookkeeping: kokoro-local loads
+ * daemon-native, every client-side adapter honestly reports
+ * `loaded: false` and loads locally. Both helpers swallow daemon misses
+ * and always run the local leg, so offline behavior is identical.
+ */
+export interface SpeechDaemonDeps {
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
+}
+
+let speechDaemon: ReturnType<typeof createDaemonProviders> | undefined
+function getSpeechDaemon() {
+  speechDaemon ??= createDaemonProviders()
+  return speechDaemon
+}
+
+export async function withDaemonVoices(providerId: string, local: () => Promise<VoiceInfo[]>, deps: DaemonProvidersDeps = {}): Promise<VoiceInfo[]> {
+  const daemon = deps.daemonRequest || deps.hasDaemon ? createDaemonProviders(deps) : getSpeechDaemon()
+  const localVoices = await local()
+  if (!daemon.daemonAvailable())
+    return localVoices
+  try {
+    const rows = await daemon.listVoices(providerId)
+    if (!rows || rows.length === 0)
+      return localVoices
+    // Merge by id (daemon wins on shared ids, local-only rows preserved):
+    // kokoro cloned profiles and local designs must survive a daemon hit.
+    const byId = new Map(localVoices.map(v => [v.id, v]))
+    for (const v of rows) {
+      if (!v.id)
+        continue
+      byId.set(v.id, {
+        id: v.id,
+        name: v.name,
+        provider: v.provider || providerId,
+        ...(v.description ? { description: v.description } : {}),
+        ...(v.gender ? { gender: v.gender } : {}),
+        ...(v.compatibleModels && v.compatibleModels.length > 0 ? { compatibleModels: v.compatibleModels } : {}),
+        languages: v.languages ?? [],
+      } satisfies VoiceInfo)
+    }
+    return [...byId.values()]
+  }
+  catch {
+    return localVoices
+  }
+}
+
+export async function withDaemonLoad(providerId: string, local: () => Promise<void>, deps: DaemonProvidersDeps = {}): Promise<{ loaded: boolean, note: string }> {
+  const daemon = deps.daemonRequest || deps.hasDaemon ? createDaemonProviders(deps) : getSpeechDaemon()
+  let loaded = false
+  let note = `${providerId} runs as a client-side on-device adapter`
+  if (daemon.daemonAvailable()) {
+    try {
+      const reply = await daemon.loadModel(providerId)
+      loaded = reply.loaded
+      note = reply.note
+    }
+    catch {
+      // Daemon miss: local load below is authoritative.
+    }
+  }
+  await local()
+  return { loaded, note }
+}
 
 const baseUrlValidator = { value: validateProviderBaseUrl }
 
@@ -446,20 +519,22 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
           }
 
           try {
-            const adapter = await getKokoroAdapter()
-            const onProgress = _hooks?.onProgress
-              ? (p: any) => {
-                  _hooks.onProgress!({
-                    status: 'progress',
-                    file: p.file || '',
-                    name: p.file || '',
-                    progress: p.percent,
-                    loaded: p.loaded ?? 0,
-                    total: p.total ?? 0,
-                  })
-                }
-              : undefined
-            await adapter.loadModel(modelDef.quantization, modelDef.platform, { onProgress })
+            await withDaemonLoad('kokoro-local', async () => {
+              const adapter = await getKokoroAdapter()
+              const onProgress = _hooks?.onProgress
+                ? (p: any) => {
+                    _hooks.onProgress!({
+                      status: 'progress',
+                      file: p.file || '',
+                      name: p.file || '',
+                      progress: p.percent,
+                      loaded: p.loaded ?? 0,
+                      total: p.total ?? 0,
+                    })
+                  }
+                : undefined
+              await adapter.loadModel(modelDef.quantization, modelDef.platform, { onProgress })
+            })
           }
           catch (error) {
             console.error('Failed to load Kokoro model:', error)
@@ -467,26 +542,27 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
           }
         },
 
-        listVoices: async (_config: Record<string, unknown>) => {
-          const stock = getKokoroVoiceList()
-          try {
-            const { getKokoroVoiceProfiles } = await import('../kokoro-audio-utils')
-            const customProfiles = await getKokoroVoiceProfiles()
-            const customVoices = customProfiles.map(p => ({
-              id: p.id,
-              name: `👤 ${p.name}`,
-              provider: 'kokoro-local',
-              languages: [{ code: 'en-US', title: 'English' }],
-              description: p.blendSummary
-                ? `Custom cloned voice: ${p.blendSummary}`
-                : `Custom cloned voice from ${p.sourceFilename}`,
-            }))
-            return [...stock, ...customVoices]
-          }
-          catch {
-            return stock
-          }
-        },
+        listVoices: async (_config: Record<string, unknown>) =>
+          withDaemonVoices('kokoro-local', async () => {
+            const stock = getKokoroVoiceList()
+            try {
+              const { getKokoroVoiceProfiles } = await import('../kokoro-audio-utils')
+              const customProfiles = await getKokoroVoiceProfiles()
+              const customVoices = customProfiles.map(p => ({
+                id: p.id,
+                name: `👤 ${p.name}`,
+                provider: 'kokoro-local',
+                languages: [{ code: 'en-US', title: 'English' }],
+                description: p.blendSummary
+                  ? `Custom cloned voice: ${p.blendSummary}`
+                  : `Custom cloned voice from ${p.sourceFilename}`,
+              }))
+              return [...stock, ...customVoices] as VoiceInfo[]
+            }
+            catch {
+              return stock as VoiceInfo[]
+            }
+          }),
       },
 
       validators: {
@@ -1044,50 +1120,53 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
           ]
         },
         loadModel: async (_config: Record<string, unknown>, hooks?: { onProgress?: (progress: ProgressInfo) => Promise<void> | void }) => {
-          const adapter = await getMing3AdapterInstance()
-          await adapter.loadModel({
-            model: (_config.model as string) || MING3_MODEL_ID,
-            threads: (_config.threads as number | 'auto' | undefined) ?? 'auto',
-            onProgress: (p: any) => {
-              if (hooks?.onProgress) {
-                hooks.onProgress({
-                  status: 'progress',
-                  file: p.file || 'ming-3.0-tts-0.5b',
-                  name: p.name || p.file || 'ming-3.0-tts-0.5b',
-                  progress: p.percent ?? 0,
-                  loaded: p.loaded ?? 0,
-                  total: p.total ?? 0,
-                })
-              }
-            },
+          await withDaemonLoad('ming3-local', async () => {
+            const adapter = await getMing3AdapterInstance()
+            await adapter.loadModel({
+              model: (_config.model as string) || MING3_MODEL_ID,
+              threads: (_config.threads as number | 'auto' | undefined) ?? 'auto',
+              onProgress: (p: any) => {
+                if (hooks?.onProgress) {
+                  hooks.onProgress({
+                    status: 'progress',
+                    file: p.file || 'ming-3.0-tts-0.5b',
+                    name: p.name || p.file || 'ming-3.0-tts-0.5b',
+                    progress: p.percent ?? 0,
+                    loaded: p.loaded ?? 0,
+                    total: p.total ?? 0,
+                  })
+                }
+              },
+            })
           })
         },
-        listVoices: async (_config: Record<string, unknown>) => {
-          const builtin: VoiceInfo[] = MING3_BUILTIN_VOICES.map(v => ({
-            id: v.id,
-            name: v.name,
-            provider: 'ming3-local',
-            languages: [{ code: v.languageCode, title: v.languageTitle }],
-            gender: v.gender,
-            description: v.description,
-            compatibleModels: [MING3_MODEL_ID],
-          }))
-          try {
-            const designs = await listMingDesignVoices()
-            const custom: VoiceInfo[] = designs.map(d => ({
-              id: d.id,
-              name: d.name,
+        listVoices: async (_config: Record<string, unknown>) =>
+          withDaemonVoices('ming3-local', async () => {
+            const builtin: VoiceInfo[] = MING3_BUILTIN_VOICES.map(v => ({
+              id: v.id,
+              name: v.name,
               provider: 'ming3-local',
-              languages: [{ code: 'mul', title: 'Multilingual' }],
-              description: d.designPrompt.length > 140 ? `${d.designPrompt.slice(0, 140)}…` : d.designPrompt,
+              languages: [{ code: v.languageCode, title: v.languageTitle }],
+              gender: v.gender,
+              description: v.description,
               compatibleModels: [MING3_MODEL_ID],
             }))
-            return [...builtin, ...custom]
-          }
-          catch {
-            return [...builtin]
-          }
-        },
+            try {
+              const designs = await listMingDesignVoices()
+              const custom: VoiceInfo[] = designs.map(d => ({
+                id: d.id,
+                name: d.name,
+                provider: 'ming3-local',
+                languages: [{ code: 'mul', title: 'Multilingual' }],
+                description: d.designPrompt.length > 140 ? `${d.designPrompt.slice(0, 140)}…` : d.designPrompt,
+                compatibleModels: [MING3_MODEL_ID],
+              }))
+              return [...builtin, ...custom]
+            }
+            catch {
+              return [...builtin]
+            }
+          }),
         getSpeechCapabilities: async (_config: Record<string, unknown>) => {
           return {
             supportsPresets: false,
@@ -2069,16 +2148,15 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
         supportsSSML: true,
         supportsPitch: true,
         listModels: async () => {
-          return elevenLabsModels.map((model) => {
-            return {
-              id: model.model_id,
-              name: model.name,
-              provider: 'elevenlabs',
-              description: model.description,
-              contextLength: 0,
-              deprecated: false,
-            } satisfies ModelInfo
-          })
+          const rows = await listElevenLabsModelsViaDaemon()
+          return rows.map((model): ModelInfo => ({
+            id: model.model_id,
+            name: model.name ?? model.model_id,
+            provider: 'elevenlabs',
+            description: model.description ?? '',
+            contextLength: 0,
+            deprecated: false,
+          }))
         },
         listVoices: async (config: Record<string, unknown>) => {
           const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : ''
@@ -3056,23 +3134,24 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
           contextLength: 0,
           deprecated: false,
         }],
-        listVoices: async (config) => {
-          const baseUrl = typeof config.baseUrl === 'string' && config.baseUrl.trim()
-            ? config.baseUrl.trim()
-            : 'http://localhost:50021/'
-          try {
-            const speakers = await fetchVoicevoxSpeakers(baseUrl)
-            return speakers.flatMap(speaker => (speaker.styles ?? []).map(style => ({
-              id: String(style.id),
-              name: `${speaker.name} / ${style.name}`,
-              provider: 'voicevox',
-              languages: [{ code: 'ja', title: 'Japanese' }],
-            })))
-          }
-          catch {
-            return []
-          }
-        },
+        listVoices: async (config) =>
+          withDaemonVoices('voicevox', async () => {
+            const baseUrl = typeof config.baseUrl === 'string' && config.baseUrl.trim()
+              ? config.baseUrl.trim()
+              : 'http://localhost:50021/'
+            try {
+              const speakers = await fetchVoicevoxSpeakers(baseUrl)
+              return speakers.flatMap(speaker => (speaker.styles ?? []).map(style => ({
+                id: String(style.id),
+                name: `${speaker.name} / ${style.name}`,
+                provider: 'voicevox',
+                languages: [{ code: 'ja', title: 'Japanese' }],
+              } satisfies VoiceInfo)))
+            }
+            catch {
+              return []
+            }
+          }),
       },
       validators: {
         validateProviderConfig: async (config) => {

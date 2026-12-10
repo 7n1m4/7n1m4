@@ -1,3 +1,7 @@
+// Residual BLOCKED (daemon chat): no daemon verb forwards to a native
+// CoreML session, so chat stays on the local `NativeAI` bridge.
+// Do not fake daemon chat support here.
+
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 
 import type { TokenStreamEvent } from '../../../libs/native-ai'

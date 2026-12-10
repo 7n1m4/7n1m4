@@ -6,6 +6,12 @@
  * and style vector extraction for Kokoro-82M zero-shot voice cloning.
  */
 
+// BLOCKED (note-only, daemon voices): the 28 stock acoustics + cloned
+// voice profiles/blobs below are client-side artifacts. The daemon
+// `providers.voices` leg (V-03, `registry/speech.ts#withDaemonVoices`)
+// covers stock voice *listing*; profile persistence here has no daemon
+// verb (blobs never leave the client) and stays localforage verbatim.
+
 import localforage from 'localforage'
 
 export interface KokoroVoiceProfile {

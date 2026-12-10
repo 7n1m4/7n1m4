@@ -7,6 +7,9 @@
  * Kept DOM-free and side-effect-free for direct unit testing.
  */
 
+// MIGRATED-BY-SYNC (note-only): pure formatting, no daemon verb applies;
+// the web-rwkv daemon-first lifecycle leg lives in `./index.ts`.
+
 /** Minimal chat message shape (a subset of the OpenAI request). */
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | string

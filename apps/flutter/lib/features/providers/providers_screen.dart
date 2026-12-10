@@ -6,8 +6,44 @@ import 'package:intl/intl.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../connection/connection_error.dart';
 import '../../ui/loading_placeholder.dart';
+import 'providers_engine.dart';
+import '../speech/speech_engine_status.dart';
 
 final DateFormat _providerUpdatedFormat = DateFormat('MMM d, yyyy HH:mm');
+
+/// Secret-shaped config keys that must never reach the widget tree, even if
+/// a buggy daemon echoed them. The daemon already redacts; this is the
+/// second line of defence asserted by the UI tests.
+bool _isSecretShapedKey(String key) {
+  final normalized = key.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '').toLowerCase();
+  const substrings = <String>[
+    'apikey',
+    'authheader',
+    'authorization',
+    'secret',
+    'password',
+    'credential',
+    'bearer',
+  ];
+  if (substrings.any(normalized.contains)) return true;
+  return normalized.endsWith('token') || normalized.endsWith('key');
+}
+
+List<String> _redactedConfigKeys(Map<String, dynamic> config) =>
+    config.keys.where((k) => !_isSecretShapedKey(k)).toList()..sort();
+
+/// Drop secret-looking tokens from daemon-supplied human text (reasons,
+/// notes) before it reaches the widget tree. Length-bounded so a hostile
+/// or buggy reply cannot grow the tree unboundedly.
+String _sanitizeDaemonText(String text) {
+  final trimmed = text.trim();
+  final bounded =
+      trimmed.length > 280 ? '${trimmed.substring(0, 280)}…' : trimmed;
+  return bounded.replaceAllMapped(
+    RegExp(r'\b(sk-|ghp_|Bearer\s+)\S+', caseSensitive: false),
+    (_) => '[redacted]',
+  );
+}
 
 /// Read-only projection of a provider row. Only allowlisted metadata from
 /// `providers.list` reaches the widget tree: credentials never do.
@@ -128,6 +164,27 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   String? _activeProviderId;
   String? _activeModelId;
   bool _activeSaving = false;
+  // Engine spine (V-01..V-04, V-08), keyed by composite provider:instance.
+  bool _engineLoading = false;
+  String? _engineError;
+  Map<String, ProviderInstance> _instances = const {};
+  Map<String, ProviderValidation> _validations = const {};
+  Map<String, ProviderCapabilities> _capabilities = const {};
+  Map<String, bool> _loaded = const {};
+  Map<String, String> _lifecycleNotes = const {};
+  Map<String, List<ProviderVoice>> _voices = const {};
+  Map<String, List<VoiceDesign>> _designs = const {};
+  bool _catalogLoading = false;
+  String? _catalogError;
+  String? _catalogVersion;
+  Map<String, dynamic> _catalogCounts = const {};
+  List<Object?> _catalogPlatforms = const <Object?>[];
+  List<Object?> _catalogModels = const <Object?>[];
+  bool _catalogExpanded = false;
+  String? _expandedProviderKey;
+
+  String _rowKey(_ProviderRow row) =>
+      row.instanceId.isEmpty ? row.id : '${row.id}:${row.instanceId}';
 
   @override
   void initState() {
@@ -200,6 +257,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     Future<Object?> Function() action,
     void Function(Object? data) onSuccess,
   ) async {
+    // Debounce: a second mutation while one is in flight is dropped, so a
+    // double-tap on Save cannot double-write the same row.
+    if (_busy) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -541,6 +601,449 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     });
   }
 
+  Future<void> _loadEngineDetail(_ProviderRow row) async {
+    final key = _rowKey(row);
+    setState(() {
+      _engineLoading = true;
+      _engineError = null;
+      _expandedProviderKey = key;
+    });
+    try {
+      // Detail, capabilities, voices and designs load together; one failing
+      // leg does not hide the others, and get_instance is the detail source.
+      ProviderInstance? instance;
+      ProviderCapabilities? capabilities;
+      List<ProviderVoice> voices = const <ProviderVoice>[];
+      List<VoiceDesign> designs = const <VoiceDesign>[];
+      try {
+        instance = await widget.client.providersGetInstance(
+          row.id,
+          instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+        );
+      } on DaemonClientException catch (e) {
+        if (mounted) {
+          setState(
+            () => _engineError = userSafeConnectionError(
+              e,
+              context: 'providers.get_instance:',
+            ),
+          );
+        }
+      }
+      try {
+        capabilities = await widget.client.providersCapabilities(row.id);
+      } on DaemonClientException catch (e) {
+        if (mounted) {
+          setState(
+            () => _engineError = userSafeConnectionError(
+              e,
+              context: 'providers.capabilities:',
+            ),
+          );
+        }
+      }
+      try {
+        final (_, v) = await widget.client.providersVoices(row.id);
+        voices = v;
+        designs = await widget.client.providersVoiceDesignsList(row.id);
+      } on DaemonClientException catch (e) {
+        if (mounted) {
+          setState(
+            () => _engineError = userSafeConnectionError(
+              e,
+              context: 'providers.voices:',
+            ),
+          );
+        }
+      }
+      if (mounted) {
+        setState(() {
+          if (instance != null) {
+            _instances = <String, ProviderInstance>{
+              ..._instances,
+              key: instance,
+            };
+          }
+          if (capabilities != null) {
+            _capabilities = <String, ProviderCapabilities>{
+              ..._capabilities,
+              key: capabilities,
+            };
+          }
+          _voices = <String, List<ProviderVoice>>{..._voices, key: voices};
+          _designs = <String, List<VoiceDesign>>{..._designs, key: designs};
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.get_instance:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _engineLoading = false);
+    }
+  }
+
+  Future<void> _validate(_ProviderRow row) async {
+    final key = _rowKey(row);
+    setState(() {
+      _engineLoading = true;
+      _expandedProviderKey = key;
+    });
+    try {
+      final verdict = await widget.client.providersValidate(
+        definitionId: row.id,
+        instanceId: row.instanceId.isEmpty ? null : row.instanceId,
+      );
+      if (mounted) {
+        setState(() {
+          _validations = <String, ProviderValidation>{
+            ..._validations,
+            key: verdict,
+          };
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.validate:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.validate:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _engineLoading = false);
+    }
+  }
+
+  Future<void> _loadLifecycle(_ProviderRow row, bool load) async {
+    final key = _rowKey(row);
+    setState(() {
+      _engineLoading = true;
+      _expandedProviderKey = key;
+    });
+    try {
+      final reply = load
+          ? await widget.client.providersLoadModel(row.id)
+          : await widget.client.providersDisposeInstance(row.id);
+      if (mounted) {
+        setState(() {
+          _loaded = <String, bool>{..._loaded, key: reply.loaded};
+          _lifecycleNotes = <String, String>{
+            ..._lifecycleNotes,
+            key: reply.note,
+          };
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: load
+                ? 'providers.load_model:'
+                : 'providers.dispose_instance:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: load
+                ? 'providers.load_model:'
+                : 'providers.dispose_instance:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _engineLoading = false);
+    }
+  }
+
+  Future<void> _saveVoiceDesign(_ProviderRow row) async {
+    final key = _rowKey(row);
+    final nameController = TextEditingController();
+    final promptController = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('New voice design'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            TextField(
+              controller: nameController,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            TextField(
+              controller: promptController,
+              decoration: const InputDecoration(labelText: 'Design prompt'),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Save design'),
+          ),
+        ],
+      ),
+    );
+    final name = nameController.text.trim();
+    final prompt = promptController.text.trim();
+    // The dialog's exit animation still references the fields; dispose on
+    // the next frame, after they have left the tree.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      nameController.dispose();
+      promptController.dispose();
+    });
+    if (confirmed != true || name.isEmpty || prompt.isEmpty || !mounted) return;
+    setState(() => _engineLoading = true);
+    try {
+      // Daemon persists the record verbatim and requires a content-derived
+      // id; derive a stable one from the prompt bytes (no crypto import).
+      var hash = 0;
+      for (final unit in prompt.codeUnits) {
+        hash = (hash * 31 + unit) & 0x7fffffff;
+      }
+      final id = 'ming-design-${hash.toRadixString(16).padLeft(8, '0')}';
+      final saved = await widget.client.providersVoiceDesignsSave(
+        row.id,
+        <String, dynamic>{'id': id, 'name': name, 'designPrompt': prompt},
+      );
+      if (mounted) {
+        setState(() {
+          final existing = _designs[key] ?? const <VoiceDesign>[];
+          _designs = <String, List<VoiceDesign>>{
+            ..._designs,
+            key: <VoiceDesign>[...existing, saved],
+          };
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.voice_designs.save:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.voice_designs.save:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _engineLoading = false);
+    }
+  }
+
+  Future<void> _deleteVoiceDesign(_ProviderRow row, VoiceDesign design) async {
+    final key = _rowKey(row);
+    setState(() => _engineLoading = true);
+    try {
+      await widget.client.providersVoiceDesignsDelete(row.id, design.id);
+      if (mounted) {
+        setState(() {
+          final existing = _designs[key] ?? const <VoiceDesign>[];
+          _designs = <String, List<VoiceDesign>>{
+            ..._designs,
+            key: existing.where((d) => d.id != design.id).toList(),
+          };
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.voice_designs.delete:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _engineError = userSafeConnectionError(
+            e,
+            context: 'providers.voice_designs.delete:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _engineLoading = false);
+    }
+  }
+
+  Future<void> _loadCatalog() async {
+    setState(() {
+      _catalogLoading = true;
+      _catalogError = null;
+      _catalogExpanded = true;
+    });
+    try {
+      final catalog = await widget.client.providersCatalog();
+      if (mounted) {
+        setState(() {
+          _catalogVersion = catalog.version;
+          _catalogCounts = catalog.counts;
+          _catalogPlatforms = catalog.platforms;
+          _catalogModels = catalog.models;
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _catalogError = userSafeConnectionError(
+            e,
+            context: 'providers.catalog:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _catalogError = userSafeConnectionError(
+            e,
+            context: 'providers.catalog:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _catalogLoading = false);
+    }
+  }
+
+  bool _rowExpanded(_ProviderRow row) => _expandedProviderKey == _rowKey(row);
+
+  Widget _buildEngineDetail(_ProviderRow row, ColorScheme colorScheme) {
+    final key = _rowKey(row);
+    final instance = _instances[key];
+    final validation = _validations[key];
+    final capabilities = _capabilities[key];
+    final voices = _voices[key] ?? const <ProviderVoice>[];
+    final designs = _designs[key] ?? const <VoiceDesign>[];
+    final loaded = _loaded[key];
+    final note = _lifecycleNotes[key];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (instance != null) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text('instance ${instance.compositeId}'),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              '${instance.kind} · ${instance.enabled ? 'enabled' : 'disabled'}'
+              '${instance.isPrimary ? ' · primary' : ''}',
+            ),
+          ),
+          if (_redactedConfigKeys(instance.config).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(
+                'config keys: ${_redactedConfigKeys(instance.config).join(', ')}',
+              ),
+            ),
+        ],
+        if (capabilities != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              'category ${capabilities.category}'
+              '${capabilities.label == null || capabilities.label!.isEmpty ? '' : ' · ${capabilities.label}'}'
+              ' · speech ${capabilities.speechSynthesize ? 'admitted' : 'not admitted'}'
+              '${capabilities.requiresApiKey ? ' · needs API key' : ''}',
+            ),
+          ),
+        if (validation != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              validation.valid
+                  ? 'Validation: valid${validation.cached ? ' (cached)' : ''}'
+                  : 'Validation: invalid — ${_sanitizeDaemonText(validation.reason)}',
+              style: validation.valid
+                  ? null
+                  : TextStyle(color: colorScheme.error),
+            ),
+          ),
+        if (loaded != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              'Engine: ${EngineLifecycleStatus(providerId: row.id, loaded: loaded, note: note ?? '').label}',
+            ),
+          ),
+        if (note != null && note.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(_sanitizeDaemonText(note)),
+          ),
+        for (final voice in voices)
+          ListTile(
+            key: Key('voice-${voice.id}'),
+            title: Text(voice.name.isEmpty ? voice.id : voice.name),
+            subtitle: Text(
+              <String>[
+                voice.id,
+                if (voice.gender != null && voice.gender!.isNotEmpty)
+                  voice.gender!,
+                if (voice.languages.isNotEmpty) voice.languages.join(', '),
+                if (voice.description != null && voice.description!.isNotEmpty)
+                  voice.description!,
+              ].join(' · '),
+            ),
+          ),
+        if (voices.isEmpty && _voices.containsKey(key))
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text('No voices for this provider'),
+          ),
+        for (final design in designs)
+          ListTile(
+            key: Key('design-${design.id}'),
+            title: Text(design.name),
+            subtitle: Text(design.designPrompt),
+            trailing: TextButton(
+              key: Key('delete-design-${design.id}'),
+              onPressed: _engineLoading
+                  ? null
+                  : () => _deleteVoiceDesign(row, design),
+              child: const Text('Delete design'),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -582,6 +1085,19 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                   if (_error != null)
                     Text(_error!, style: TextStyle(color: colorScheme.error)),
                   if (_status != null) Text(_status!),
+                  if (_engineError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        _engineError!,
+                        style: TextStyle(color: colorScheme.error),
+                      ),
+                    ),
+                  if (_engineLoading)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: LinearProgressIndicator(),
+                    ),
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(12),
@@ -838,9 +1354,108 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                     ? null
                                     : Text(model.ownedBy!),
                               ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            child: Wrap(
+                              spacing: 8,
+                              children: <Widget>[
+                                TextButton(
+                                  key: Key('detail-${_rowKey(row)}'),
+                                  onPressed: _engineLoading
+                                      ? null
+                                      : () => _loadEngineDetail(row),
+                                  child: const Text('Details'),
+                                ),
+                                TextButton(
+                                  key: Key('validate-${_rowKey(row)}'),
+                                  onPressed: _engineLoading
+                                      ? null
+                                      : () => _validate(row),
+                                  child: const Text('Validate'),
+                                ),
+                                TextButton(
+                                  key: Key('load-${_rowKey(row)}'),
+                                  onPressed: _engineLoading
+                                      ? null
+                                      : () => _loadLifecycle(row, true),
+                                  child: const Text('Load engine'),
+                                ),
+                                TextButton(
+                                  key: Key('dispose-${_rowKey(row)}'),
+                                  onPressed: _engineLoading
+                                      ? null
+                                      : () => _loadLifecycle(row, false),
+                                  child: const Text('Dispose engine'),
+                                ),
+                                TextButton(
+                                  key: Key('new-design-${_rowKey(row)}'),
+                                  onPressed: _engineLoading
+                                      ? null
+                                      : () => _saveVoiceDesign(row),
+                                  child: const Text('New voice design'),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (_rowExpanded(row)) _buildEngineDetail(row, colorScheme),
                         ],
                       ),
                     ),
+                          // Expandable engine detail lives above the models list; catalog card follows rows.
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const Text(
+                            'Provider catalog',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_catalogVersion != null)
+                            Text('Catalog $_catalogVersion'),
+                          if (_catalogCounts.isNotEmpty)
+                            Text(
+                              'Sections: ${_catalogCounts.entries.map((e) => '${e.key} ${e.value}').join(', ')}',
+                            ),
+                          if (_catalogError != null)
+                            Text(
+                              _catalogError!,
+                              style: TextStyle(color: colorScheme.error),
+                            ),
+                          if (_catalogLoading)
+                            const LinearProgressIndicator(),
+                          OutlinedButton(
+                            onPressed: _catalogLoading ? null : _loadCatalog,
+                            child: const Text('Browse catalog'),
+                          ),
+                          if (_catalogExpanded && _catalogPlatforms.isNotEmpty)
+                            for (final entry in _catalogPlatforms.take(20))
+                              if (entry is Map<String, dynamic>)
+                                ListTile(
+                                  title: Text(
+                                    (entry['name'] ?? entry['id'] ?? '').toString(),
+                                  ),
+                                  subtitle: Text(
+                                    (entry['platform'] ?? entry['id'] ?? '').toString(),
+                                  ),
+                                ),
+                          if (_catalogExpanded && _catalogModels.isNotEmpty)
+                            for (final entry in _catalogModels.take(20))
+                              if (entry is Map<String, dynamic>)
+                                ListTile(
+                                  title: Text(
+                                    (entry['modelId'] ?? entry['id'] ?? entry['name'] ?? '').toString(),
+                                  ),
+                                  subtitle: Text(
+                                    (entry['platform'] ?? entry['provider'] ?? '').toString(),
+                                  ),
+                                ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),

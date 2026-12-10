@@ -1,3 +1,9 @@
+// Residual BLOCKED (daemon chat): no daemon chat-inference verb forwards to
+// a client WebGPU engine, so `createWebRwkvChatProvider` stays client-side.
+// Daemon lifecycle bookkeeping for client engines is wired centrally in
+// `runtime/lifecycle.ts`; no per-engine ping helper ships here.
+// Do not fake daemon chat support here.
+
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 
 import type { WebRwkvGenerateRequest } from '../../../libs/inference/contract'

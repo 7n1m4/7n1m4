@@ -3,6 +3,12 @@ import type { ProviderValidationResult } from './types'
 import { isUrl } from '@proj-anima/stage-shared'
 import { isWebGPUSupported } from '@proj-anima/stage-shared/webgpu'
 
+// MIGRATED-BY-SYNC (note-only): these are pure URL/log/memory projections
+// — no daemon verb applies and no network call exists to repoint. They
+// become daemon-consistent for free once `runtime/instance-store.ts`
+// syncs (`providers.list`/`providers.save`); behavior is identical
+// offline. No code change needed here.
+
 export function logWarn(...args: unknown[]) {
   try {
     if (typeof localStorage !== 'undefined' && localStorage.getItem('airi:debug') === '1') {

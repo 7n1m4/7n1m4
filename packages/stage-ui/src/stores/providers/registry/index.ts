@@ -11,6 +11,10 @@ import { localEngineMetadata } from './local-engines'
 import { createSpeechMetadata } from './speech'
 import { transcriptionMetadata } from './transcription'
 
+// NOTE (fix 4): daemon `providers.registry` rows have no standalone fetch
+// helper — the sync registry below is the production surface and daemon
+// catalog rows merge through the free-ai catalog store path instead.
+
 const isTestRuntime = typeof process !== 'undefined'
   && typeof process.env === 'object'
   && (process.env.VITEST === 'true' || !!process.env.VITEST_WORKER_ID)

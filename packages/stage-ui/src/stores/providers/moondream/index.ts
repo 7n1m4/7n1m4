@@ -1,3 +1,7 @@
+// Residual BLOCKED (daemon vision): no daemon verb forwards vision
+// requests to a client Moondream session, so it stays client-side.
+// Do not fake daemon vision support here.
+
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 
 import { getMoondreamAdapter } from '../../../libs/inference/adapters/moondream'

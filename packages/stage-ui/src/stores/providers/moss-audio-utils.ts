@@ -13,6 +13,11 @@
  * until both paths converge on one.
  */
 
+// BLOCKED (note-only, daemon synthesis): the MOSS adapter below is a
+// client-side engine; `providers.load_model` (V-04) is bookkeeping only
+// and honestly reports `loaded: false` for it. Reference conditioning is
+// pure DSP with no daemon verb. No synthesis is faked here.
+
 let mossAdapter: any = null
 
 /**

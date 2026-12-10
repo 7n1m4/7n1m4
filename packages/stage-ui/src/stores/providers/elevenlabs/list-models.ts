@@ -1,3 +1,47 @@
+import type { DaemonProvidersDeps } from '../runtime/daemon-providers'
+
+import { createDaemonProviders } from '../runtime/daemon-providers'
+
+/**
+ * Daemon-first model catalog (V-02 `providers.models` for
+ * `elevenlabs-native`/`elevenlabs`). The bundled `models` array below
+ * (ElevenLabs API snapshot) stays the offline baseline: daemon rows are
+ * mapped to the same snake_case shape and merged by `model_id`, daemon
+ * winning on shared ids, local rows preserved for ids the daemon lacks.
+ * Any daemon miss returns the bundled array untouched.
+ */
+export interface ElevenLabsModelRow {
+  model_id: string
+  name?: string
+  description?: string
+  [key: string]: unknown
+}
+
+export async function listElevenLabsModelsViaDaemon(deps: DaemonProvidersDeps = {}): Promise<ElevenLabsModelRow[]> {
+  const daemon = createDaemonProviders(deps)
+  if (!daemon.daemonAvailable())
+    return models as ElevenLabsModelRow[]
+  try {
+    const rows = await daemon.listModels({ providerId: 'elevenlabs' })
+    if (!rows || rows.length === 0)
+      return models as ElevenLabsModelRow[]
+    const localById = new Map(models.map(m => [m.model_id, m as ElevenLabsModelRow]))
+    for (const row of rows) {
+      const local = localById.get(row.id)
+      localById.set(row.id, {
+        ...local,
+        model_id: row.id,
+        name: row.name ?? local?.name ?? row.id,
+        description: row.description ?? local?.description ?? '',
+      })
+    }
+    return [...localById.values()]
+  }
+  catch {
+    return models as ElevenLabsModelRow[]
+  }
+}
+
 export const models = [
   {
     model_id: 'eleven_multilingual_v2',

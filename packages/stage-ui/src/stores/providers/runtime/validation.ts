@@ -2,10 +2,12 @@ import type { Ref } from 'vue'
 import type { ComposerTranslation } from 'vue-i18n'
 
 import type { ProviderMetadata, ProviderRuntimeState } from '../types'
+import type { DaemonProvidersDeps } from './daemon-providers'
 
 import { toast } from 'vue-sonner'
 
 import { keylessOrOptionalKey } from '../../../libs/providers/types'
+import { createDaemonProviders, stripSecretConfigKeys } from './daemon-providers'
 
 const SECRET_KEY_PATTERN = /key|secret|token|password|credential|authorization/i
 
@@ -31,6 +33,10 @@ export interface ProviderValidationDeps {
   getDefaultProviderConfig: (providerId: string) => Record<string, unknown>
   isProviderConfigured: (providerId: string) => boolean
   markProviderAdded: (providerId: string) => void
+  /** Injectable daemon transport for the V-02 `providers.validate` leg. */
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  /** Whether a daemon backs this stage. Defaults to `hasDaemon()`. */
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
 }
 
 /**
@@ -53,6 +59,8 @@ export function createProviderValidation(deps: ProviderValidationDeps) {
     isProviderConfigured,
     markProviderAdded,
   } = deps
+
+  const daemon = createDaemonProviders({ daemonRequest: deps.daemonRequest, hasDaemon: deps.hasDaemon })
 
   // Configuration validation functions
   async function validateProvider(providerId: string, options: { force?: boolean } = {}): Promise<boolean> {
@@ -104,7 +112,31 @@ export function createProviderValidation(deps: ProviderValidationDeps) {
         return false
       }
 
-      const validationResult = await metadata.validators.validateProviderConfig(config || {})
+      // Daemon-first (V-02 `providers.validate`): the daemon probes with its
+      // own credential (presence / speech-admission / skip-probe table) and
+      // replies secret-free. The client hash short-circuit and in-flight
+      // dedup above already ran, so this leg only fires on a cache miss.
+      // Any daemon miss/error falls through to the untouched local
+      // `validateProviderConfig` path below (stage-web/offline identical).
+      let validationResult: { errors: unknown[], reason: string, valid: boolean } | undefined
+      if (daemon.daemonAvailable()) {
+        try {
+          const reply = await daemon.validateProvider({
+            definitionId: providerId,
+            ...(config ? { config: stripSecretConfigKeys(config) } : {}),
+            force: options.force === true,
+          })
+          validationResult = {
+            errors: reply.valid ? [] : [new Error(reply.reason || 'Provider validation failed')],
+            reason: reply.reason,
+            valid: reply.valid,
+          }
+        }
+        catch {
+          // Daemon unreachable or definition unknown there: local fallback.
+        }
+      }
+      validationResult ??= await metadata.validators.validateProviderConfig(config || {})
 
       // Suppress logging and toasts for unconfigured providers unless forced
       const isUnconfigured = !validationResult.valid && !isConfigured

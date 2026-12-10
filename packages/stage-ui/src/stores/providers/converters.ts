@@ -9,6 +9,43 @@ import { listModels } from '@xsai/model'
 
 import { isModelProvider } from '../../libs/providers/types'
 import { getValidatorsOfProvider, validateProvider, validateProviderManual } from '../../libs/providers/validators/run'
+import { createDaemonProviders, stripSecretConfigKeys } from './runtime/daemon-providers'
+
+/** Injectable daemon seam for definition-time discovery (V-02 unsaved `providers.models`). */
+export interface ConverterDaemonDeps {
+  daemonRequest?: NonNullable<Parameters<typeof createDaemonProviders>[0]>['daemonRequest']
+  hasDaemon?: NonNullable<Parameters<typeof createDaemonProviders>[0]>['hasDaemon']
+}
+
+// NOTICE: `providers.models` is daemon-first behind the untouched local
+// `listModels` fallback (same contract as `runtime/models.ts`). The daemon
+// reply is id/ownedBy-only today, so daemon rows map via
+// `mapModelsToMetadataModels` with only `id`/`ownedBy` populated. Any
+// daemon miss (unknown definition, gated, unreachable) falls through.
+function withDaemonModels(daemon: ReturnType<typeof createDaemonProviders>, providerId: string, config: Record<string, unknown>, local: () => Promise<unknown[]>): Promise<unknown[]> {
+  if (!daemon.daemonAvailable())
+    return local()
+  return daemon.listModels({ definitionId: providerId, config: stripSecretConfigKeys(config) })
+    .then((daemonModels) => {
+      if (!daemonModels || daemonModels.length === 0)
+        return local()
+      return mapModelsToMetadataModels(providerId, daemonModels.map(m => ({
+        id: m.id,
+        name: m.name ?? undefined,
+        description: m.description ?? undefined,
+        context_length: m.contextLength ?? undefined,
+        capabilities: m.capabilities,
+        ...(m.ownedBy ? { ownedBy: m.ownedBy } : {}),
+      })))
+    })
+    .catch(() => local())
+}
+
+let defaultDaemon: ReturnType<typeof createDaemonProviders> | undefined
+function getDefaultDaemon() {
+  defaultDaemon ??= createDaemonProviders()
+  return defaultDaemon
+}
 
 function getCategoryFromTasks(tasks: string[]): ProviderMetadata['category'] {
   if (tasks.some(task => ['speech-to-text', 'automatic-speech-recognition', 'asr', 'stt'].includes(task.toLowerCase()))) {
@@ -148,8 +185,10 @@ export function convertProviderDefinitionToMetadata(
   t: ComposerTranslation,
   options: {
     fallbackDefaultOptions?: ProviderMetadata['defaultOptions']
+    daemonDeps?: ConverterDaemonDeps
   } = {},
 ): ProviderMetadata {
+  const daemon = options.daemonDeps ? createDaemonProviders(options.daemonDeps) : getDefaultDaemon()
   const keyExtractor = (input: string): string => input
   const category = getCategoryFromTasks(definition.tasks)
   const schemaDefaults = extractSchemaDefaults(definition, t)
@@ -192,45 +231,43 @@ export function convertProviderDefinitionToMetadata(
       return await definition.createProvider(effectiveConfig as any) as any
     },
     capabilities: {
-      listModels: definition.extraMethods?.listModels
-        ? async (config) => {
-          const effectiveConfig = resolveEffectiveConfig(schemaDefaults, options.fallbackDefaultOptions, config)
+      // Daemon-first leg wraps both local branches (see `withDaemonModels`
+      // note above); the local bodies are the untouched fallback.
+      listModels: async (config) => {
+        const effectiveConfig = resolveEffectiveConfig(schemaDefaults, options.fallbackDefaultOptions, config)
+        const local = async (): Promise<any[]> => {
           const provider = await definition.createProvider(effectiveConfig as any)
           try {
-            const models = await definition.extraMethods!.listModels!(effectiveConfig as any, provider)
-            return mapModelsToMetadataModels(definition.id, models as any[])
-          }
-          finally {
-            await (provider as { dispose?: () => Promise<void> | void }).dispose?.()
-          }
-        }
-        : async (config) => {
-          const effectiveConfig = resolveEffectiveConfig(schemaDefaults, options.fallbackDefaultOptions, config)
-          const provider = await definition.createProvider(effectiveConfig as any)
-          try {
+            if (definition.extraMethods?.listModels) {
+              const models = await definition.extraMethods!.listModels!(effectiveConfig as any, provider)
+              return mapModelsToMetadataModels(definition.id, models as any[])
+            }
             if (isModelProvider(provider)) {
               const models = await listModels(provider.model())
               return mapModelsToMetadataModels(definition.id, models as any[])
             }
-
             const baseUrl = typeof effectiveConfig.baseUrl === 'string' ? effectiveConfig.baseUrl.trim() : ''
             const apiKey = typeof effectiveConfig.apiKey === 'string' ? effectiveConfig.apiKey.trim() : ''
             if (!baseUrl)
               return []
-
             const models = await listModels({
               baseURL: baseUrl,
               ...(apiKey ? { apiKey } : {}),
             })
             return mapModelsToMetadataModels(definition.id, models as any[])
           }
-          catch {
+          catch (error) {
+            if (definition.extraMethods?.listModels)
+              throw error
             return []
           }
           finally {
             await (provider as { dispose?: () => Promise<void> | void }).dispose?.()
           }
-        },
+        }
+        const models = await withDaemonModels(daemon, definition.id, effectiveConfig, local)
+        return models as any
+      },
       listVoices: definition.extraMethods?.listVoices
         ? async (config) => {
           const effectiveConfig = resolveEffectiveConfig(schemaDefaults, options.fallbackDefaultOptions, config)

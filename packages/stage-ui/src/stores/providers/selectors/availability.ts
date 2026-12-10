@@ -17,6 +17,11 @@ export interface ProvidersAvailabilitySelectorsState extends ProvidersConfigSele
  * `useI18n()` inside this factory (which is called inside the store setup
  * — that setup is itself inside a reactive component effect, so `t` is
  * scoped to the setup's reactive lifetime).
+ *
+ * MIGRATED-BY-SYNC (note-only): pure computeds over instance-store /
+ * runtime state — no daemon call belongs here. They become
+ * daemon-consistent for free once `runtime/instance-store.ts` syncs and
+ * `runtime/validation.ts` resolves `isConfigured` daemon-first (V-02).
  */
 export function createProvidersAvailabilitySelectors(state: ProvidersAvailabilitySelectorsState) {
   const { t } = useI18n()

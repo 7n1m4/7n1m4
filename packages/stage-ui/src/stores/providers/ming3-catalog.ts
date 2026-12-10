@@ -1,3 +1,38 @@
+import type { DaemonProvidersDeps } from './runtime/daemon-providers'
+
+import { createDaemonProviders } from './runtime/daemon-providers'
+
+/**
+ * Daemon-first design persistence (V-03 `providers.voice_designs.*`).
+ * `list` is ungated; `save`/`delete` are gated. The localforage store
+ * below stays the offline fallback verbatim — daemon rows merge by `id`
+ * (daemon wins on shared ids) and writes mirror best-effort after the
+ * local write, so a daemon miss never loses a design.
+ */
+export type MingDesignDaemonDeps = DaemonProvidersDeps
+
+function mingDaemon() {
+  return createDaemonProviders()
+}
+
+function rowToDesign(row: unknown): MingDesignVoice | null {
+  if (!row || typeof row !== 'object')
+    return null
+  const record = row as Record<string, unknown>
+  const id = typeof record.id === 'string' ? record.id : ''
+  const designPrompt = typeof record.designPrompt === 'string' ? record.designPrompt : ''
+  if (!id || !designPrompt)
+    return null
+  return {
+    id,
+    name: typeof record.name === 'string' ? record.name : id,
+    createdAt: typeof record.createdAt === 'number' ? record.createdAt : 0,
+    designPrompt,
+  } satisfies MingDesignVoice
+}
+
+// (single `MingDesignDaemonDeps` alias declared above)
+
 /**
  * Ming 3.0 TTS catalog: model definition, built-in voices, paralinguistic
  * expression tags, and voice-design persistence.
@@ -146,19 +181,34 @@ async function getDesignsStore() {
 }
 
 export async function listMingDesignVoices(): Promise<MingDesignVoice[]> {
+  let local: MingDesignVoice[] = []
   try {
     const store = await getDesignsStore()
-    const designs: MingDesignVoice[] = []
     await store.iterate((value: unknown) => {
       const v = value as MingDesignVoice
       if (v && typeof v.id === 'string' && typeof v.designPrompt === 'string')
-        designs.push(v)
+        local.push(v)
     })
-    designs.sort((a, b) => b.createdAt - a.createdAt)
-    return designs
+    local.sort((a, b) => b.createdAt - a.createdAt)
   }
   catch {
-    return []
+    local = []
+  }
+  const daemon = mingDaemon()
+  if (!daemon.daemonAvailable())
+    return local
+  try {
+    const rows = await daemon.listVoiceDesigns(MING3_PROVIDER_ID)
+    const byId = new Map(local.map(d => [d.id, d]))
+    for (const row of rows ?? []) {
+      const design = rowToDesign(row)
+      if (design)
+        byId.set(design.id, design)
+    }
+    return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
+  }
+  catch {
+    return local
   }
 }
 
@@ -176,6 +226,15 @@ export async function getMingDesignVoice(id: string): Promise<MingDesignVoice | 
 export async function deleteMingDesignVoice(id: string): Promise<void> {
   const store = await getDesignsStore()
   await store.removeItem(id)
+  const daemon = mingDaemon()
+  if (daemon.daemonAvailable()) {
+    try {
+      await daemon.deleteVoiceDesign(MING3_PROVIDER_ID, id)
+    }
+    catch {
+      // Daemon miss: local removal above stands.
+    }
+  }
 }
 
 export async function saveMingDesignVoice(name: string, designPrompt: string): Promise<MingDesignVoice> {
@@ -191,5 +250,14 @@ export async function saveMingDesignVoice(name: string, designPrompt: string): P
     designPrompt,
   }
   await store.setItem(id, record)
+  const daemon = mingDaemon()
+  if (daemon.daemonAvailable()) {
+    try {
+      await daemon.saveVoiceDesign(MING3_PROVIDER_ID, { id: record.id, name: record.name, designPrompt: record.designPrompt, createdAt: record.createdAt })
+    }
+    catch {
+      // Daemon miss: local record above is authoritative.
+    }
+  }
   return record
 }

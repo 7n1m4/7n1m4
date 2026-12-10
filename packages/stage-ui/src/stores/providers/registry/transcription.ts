@@ -29,6 +29,42 @@ import { buildOpenAICompatibleProvider } from '../openai-compatible-builder'
 import { createWebSpeechAPIProvider } from '../web-speech-api'
 import { createWhisperLocalTranscriptionProvider } from '../whisper-local'
 
+import { createDaemonProviders, stripSecretConfigKeys } from '../runtime/daemon-providers'
+
+/**
+ * Daemon-first transcription model list (V-02 unsaved `providers.models`).
+ * The local bodies below stay the offline fallback verbatim; daemon rows
+ * are id/ownedBy-only today, so name/description keep local values on a
+ * daemon hit when the row omits them. Miss/error/empty → local body.
+ */
+async function withDaemonTranscriptionModels(definitionId: string, config: Record<string, unknown>, local: () => Promise<ModelInfo[]>): Promise<ModelInfo[]> {
+  const daemon = createDaemonProviders()
+  if (!daemon.daemonAvailable())
+    return local()
+  try {
+    const rows = await daemon.listModels({ definitionId, config: stripSecretConfigKeys(config) })
+    if (!rows || rows.length === 0)
+      return local()
+    // Keep the local modality filter on daemon results too — the daemon
+    // lists every model the endpoint exposes, but this entry is STT-only.
+    // An empty post-filter result falls through to the local leg.
+    const filtered = rows.filter(m => !!m.id && /whisper|stt|asr|transcription/i.test(m.id))
+    if (filtered.length === 0)
+      return local()
+    return filtered.map((model): ModelInfo => ({
+      id: model.id,
+      name: model.name ?? model.id,
+      provider: definitionId,
+      description: model.description ?? '',
+      contextLength: model.contextLength ?? 0,
+      deprecated: false,
+    }))
+  }
+  catch {
+    return local()
+  }
+}
+
 const ALIYUN_NLS_REGIONS = [
   'cn-shanghai',
   'cn-shanghai-internal',
@@ -189,45 +225,45 @@ export const transcriptionMetadata = {
     tasks: ['speech-to-text', 'automatic-speech-recognition', 'asr', 'stt'],
     creator: createOpenAI,
     capabilities: {
-      listModels: async (config: Record<string, unknown>) => {
-        const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : ''
-        let baseUrl = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : ''
+      listModels: async (config: Record<string, unknown>) =>
+        withDaemonTranscriptionModels('openai-compatible-audio-transcription', config, async () => {
+          const apiKey = typeof config.apiKey === 'string' ? config.apiKey.trim() : ''
+          let baseUrl = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : ''
 
-        if (!baseUrl.endsWith('/'))
-          baseUrl += '/'
+          if (!baseUrl.endsWith('/'))
+            baseUrl += '/'
 
-        if (!apiKey || !baseUrl) {
-          return []
-        }
+          if (!apiKey || !baseUrl) {
+            return []
+          }
 
-        try {
-          const models = await listModels({
-            apiKey,
-            baseURL: baseUrl,
-          })
-
-          // Filter for transcription models (whisper, stt, asr, transcription)
-          return models
-            .filter((model: any) => {
-              const modelId = model.id.toLowerCase()
-              return modelId.includes('whisper') || modelId.includes('stt') || modelId.includes('asr') || modelId.includes('transcription')
+          try {
+            const models = await listModels({
+              apiKey,
+              baseURL: baseUrl,
             })
-            .map((model: any) => {
-              return {
-                id: model.id,
-                name: model.name || model.display_name || model.id,
-                provider: 'openai-compatible-audio-transcription',
-                description: model.description || '',
-                contextLength: 0,
-                deprecated: false,
-              } satisfies ModelInfo
-            })
-        }
-        catch (e) {
-          logWarn('Failed to list transcription models:', e)
-          return []
-        }
-      },
+
+            return models
+              .filter((model: any) => {
+                const modelId = model.id.toLowerCase()
+                return modelId.includes('whisper') || modelId.includes('stt') || modelId.includes('asr') || modelId.includes('transcription')
+              })
+              .map((model: any) => {
+                return {
+                  id: model.id,
+                  name: model.name || model.display_name || model.id,
+                  provider: 'openai-compatible-audio-transcription',
+                  description: model.description || '',
+                  contextLength: 0,
+                  deprecated: false,
+                } satisfies ModelInfo
+              })
+          }
+          catch (e) {
+            logWarn('Failed to list transcription models:', e)
+            return []
+          }
+        }),
     },
   }),
   'openrouter-audio-transcription': buildOpenAICompatibleProvider({

@@ -6,6 +6,12 @@
  * 44.1 kHz rate is preserved end-to-end and declared on the provider).
  */
 
+// BLOCKED (note-only, daemon synthesis): the fusor WASM adapter below is
+// a client-side engine; the daemon `providers.load_model` leg (V-04,
+// `registry/speech.ts#withDaemonLoad`) is bookkeeping only and honestly
+// reports `loaded: false` for it. WAV encoding / text sanitizing are pure
+// utilities with no daemon verb. No synthesis is faked here.
+
 let ming3Adapter: any = null
 
 /**

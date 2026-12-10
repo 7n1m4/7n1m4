@@ -11,8 +11,10 @@ import type {
 import type { Ref } from 'vue'
 
 import type { ProviderMetadata } from '../types'
+import type { DaemonProvidersDeps } from './daemon-providers'
 
 import { keylessOrOptionalKey } from '../../../libs/providers/types'
+import { createDaemonProviders, isSecretConfigKey } from './daemon-providers'
 
 export interface ProviderInstancesDeps {
   providerInstanceCache: Ref<Record<string, unknown>>
@@ -21,7 +23,12 @@ export interface ProviderInstancesDeps {
   setProviderCredentials: (providerId: string, config: Record<string, unknown>) => void
   getDefaultProviderConfig: (providerId: string) => Record<string, unknown>
   providerInstanceOptions?: (providerId: string, instanceId?: string) => Record<string, unknown> | undefined
+  /** Injectable daemon transport for the V-01 `providers.get_instance` leg. */
+  daemonRequest?: DaemonProvidersDeps['daemonRequest']
+  /** Whether a daemon backs this stage. Defaults to `hasDaemon()`. */
+  hasDaemon?: DaemonProvidersDeps['hasDaemon']
 }
+
 
 /**
  * Provider instance cache lifecycle.
@@ -35,6 +42,8 @@ export interface ProviderInstancesDeps {
  */
 export function createProviderInstances(deps: ProviderInstancesDeps) {
   const { providerInstanceCache, providerMetadata } = deps
+
+  const daemon = createDaemonProviders({ daemonRequest: deps.daemonRequest, hasDaemon: deps.hasDaemon })
 
   /**
    * Drop a redundant `providerId:` prefix so a composite key and its
@@ -101,6 +110,38 @@ export function createProviderInstances(deps: ProviderInstancesDeps) {
 
     let config = deps.providerInstanceOptions?.(providerId, targetInstanceId)
       ?? deps.getProviderCredentials()[providerId]
+
+    // Daemon-first hydrate (V-01 `providers.get_instance`): when the local
+    // row has no usable credential and this provider requires one, pull
+    // the daemon's secret-redacted config once before failing fast. The
+    // daemon drops secret-shaped keys, so a hydrated row can satisfy
+    // baseUrl/model routing but never fabricates a key; local
+    // `getProviderCredentials()` / `providerInstanceOptions()` above stay
+    // authoritative whenever they carry material.
+    if ((!config || Object.keys(config).length === 0) && !noCredentials && daemon.daemonAvailable()) {
+      try {
+        const row = await daemon.getInstance(providerId, targetInstanceId)
+        const hydrated: Record<string, unknown> = {}
+        if (row.config && typeof row.config === 'object' && !Array.isArray(row.config)) {
+          for (const [k, v] of Object.entries(row.config as Record<string, unknown>)) {
+            const mapped = k === 'base_url' ? 'baseUrl' : k === 'api_key' ? 'apiKey' : k
+            // Drop secret-shaped keys unconditionally — a daemon echo can
+            // never plant a credential into the hydrated config.
+            if (isSecretConfigKey(mapped))
+              continue
+            hydrated[mapped] = v
+          }
+        }
+        if (Object.keys(hydrated).length > 0) {
+          config = { ...(config ?? {}), ...hydrated }
+          if (providerId && targetInstanceId === undefined)
+            deps.setProviderCredentials(providerId, config)
+        }
+      }
+      catch {
+        // Daemon miss: fall through to the untouched local fail-fast below.
+      }
+    }
 
     // Key inheritance for Google Gemini Audio Speech from Google Gemini chat provider
     if (!config && providerId === 'google-gemini-audio-speech') {

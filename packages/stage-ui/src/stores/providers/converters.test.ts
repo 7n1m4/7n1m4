@@ -176,4 +176,52 @@ describe('providers converters', () => {
     expect(scoutModel?.capabilities).toContain('vision')
     expect(scoutModel?.capabilities).toContain('chat')
   })
+
+describe('providers converters daemon legs (V-02)', () => {
+  function makeDefinition() {
+    return {
+      id: 'test-provider',
+      tasks: ['chat'],
+      name: 'Test Provider',
+      nameLocalize: ({ t }: { t: (input: string) => string }) => t('name.key'),
+      description: 'test',
+      descriptionLocalize: ({ t }: { t: (input: string) => string }) => t('description.key'),
+      createProviderConfig: () => z.object({
+        apiKey: z.string(),
+        baseUrl: z.string().optional().default('https://example.com/v1/'),
+      }),
+      createProvider: () => ({
+        model: () => ({ baseURL: 'https://example.com/v1/', apiKey: 'k' }),
+      }),
+    } as any
+  }
+
+  it('prefers daemon models in unsaved form and skips local listModels', async () => {
+    const daemonRequest = vi.fn(() => Promise.resolve({ models: [{ id: 'daemon-model', ownedBy: 'daemon' }] }))
+    const metadata = convertProviderDefinitionToMetadata(makeDefinition(), ((key: string) => key) as any, {
+      daemonDeps: { daemonRequest: daemonRequest as any, hasDaemon: () => true },
+    })
+    const models = await metadata.capabilities.listModels?.({ apiKey: 'k', baseUrl: 'https://example.com/v1/' })
+    expect(models?.map(m => m.id)).toEqual(['daemon-model'])
+    expect(daemonRequest).toHaveBeenCalledWith('providers.models', expect.objectContaining({ definitionId: 'test-provider' }))
+  })
+
+  it('falls back to local listModels when daemon returns empty', async () => {
+    const daemonRequest = vi.fn(() => Promise.resolve({ models: [] }))
+    const metadata = convertProviderDefinitionToMetadata(makeDefinition(), ((key: string) => key) as any, {
+      daemonDeps: { daemonRequest: daemonRequest as any, hasDaemon: () => true },
+    })
+    const models = await metadata.capabilities.listModels?.({ apiKey: 'k', baseUrl: 'https://example.com/v1/' })
+    expect(models?.map(m => m.id)).toEqual(['test-model'])
+  })
+
+  it('falls back to local listModels when daemon errors', async () => {
+    const daemonRequest = vi.fn(() => Promise.reject(new Error('down')))
+    const metadata = convertProviderDefinitionToMetadata(makeDefinition(), ((key: string) => key) as any, {
+      daemonDeps: { daemonRequest: daemonRequest as any, hasDaemon: () => true },
+    })
+    const models = await metadata.capabilities.listModels?.({ apiKey: 'k', baseUrl: 'https://example.com/v1/' })
+    expect(models?.map(m => m.id)).toEqual(['test-model'])
+  })
+})
 })
