@@ -30,9 +30,9 @@ describe('settings Topology Model & Validator', () => {
 
     expect(result.valid).toBe(true)
     expect(result.errors).toEqual([])
-    expect(result.nodeCount).toBe(27) // 1 root + 10 areas + 12 modules + 4 system
-    expect(result.edgeCount).toBe(26) // 10 root-area + 12 module children + 4 system children
-    expect(result.leafCount).toBe(24) // 8 leaf areas + 12 module leaves + 4 system leaves
+    expect(result.nodeCount).toBe(24) // 1 root + 10 areas + 9 modules + 4 system
+    expect(result.edgeCount).toBe(23) // 10 root-area + 9 module children + 4 system children
+    expect(result.leafCount).toBe(21) // 8 leaf areas + 9 module leaves + 4 system leaves
     expect(result.maxDepth).toBe(2) // Height of 2
   })
 
@@ -42,10 +42,11 @@ describe('settings Topology Model & Validator', () => {
 
     expect(result.valid).toBe(true)
     expect(result.errors).toEqual([])
-    expect(result.nodeCount).toBeGreaterThanOrEqual(45)
+    expect(result.nodeCount).toBeGreaterThanOrEqual(33) // curated visible catalog (hidden prov-cat-artistry excluded; no dynamic providers in test env)
     expect(result.maxDepth).toBe(3) // Hub -> Providers -> Speech -> Kokoro
-    expect(catalogTopology.nodesById['mod-consciousness']?.glyph).toBe('識')
-    expect(catalogTopology.nodesById['mod-consciousness']?.metadata?.clusterGroup).toBe('PERCEPTION & FACULTIES 感')
+    expect(catalogTopology.nodesById['mod-consciousness']).toBeUndefined() // stripped in catalog sweep (695b3d0b)
+    expect(catalogTopology.nodesById['mod-system-one']?.glyph).toBe('速')
+    expect(catalogTopology.nodesById['mod-system-one']?.metadata?.clusterGroup).toBe('PERCEPTION & FACULTIES 感')
   })
 
   it('validates Live Settings topology projected from search index and alias map', () => {
@@ -54,7 +55,7 @@ describe('settings Topology Model & Validator', () => {
 
     expect(result.valid).toBe(true)
     expect(result.errors).toEqual([])
-    expect(result.nodeCount).toBeGreaterThanOrEqual(35)
+    expect(result.nodeCount).toBeGreaterThanOrEqual(34)
     expect(result.maxDepth).toBeGreaterThanOrEqual(3) // Has deep provider subtrees
   })
 
@@ -431,14 +432,14 @@ describe('astrolabe Canopy Topology Engine', () => {
     const { buildSettingsCatalogTopology } = await import('./settings-catalog')
 
     const topology = buildSettingsCatalogTopology()
-    const result = extractAstrolabeHierarchyFromTopology(topology, ['hub', 'area-card'])
+    const result = extractAstrolabeHierarchyFromTopology(topology, ['hub', 'area-models'])
 
     expect(result.hierarchy.length).toBeGreaterThan(0)
     expect(result.activeIndices).toEqual([0, 0, 0])
 
-    const resultMemory = extractAstrolabeHierarchyFromTopology(topology, ['hub', 'area-memory', 'cat-lifetime'])
+    const resultMemory = extractAstrolabeHierarchyFromTopology(topology, ['hub', 'area-system', 'sys-developer'])
     expect(resultMemory.hierarchy.length).toBeGreaterThan(0)
-    expect(resultMemory.activeIndices[0]).toBe(3) // area-memory is 4th child (index 3)
+    expect(resultMemory.activeIndices[0]).toBe(3) // area-system is 4th hub child (index 3) after models/modules/providers
   })
 
   it('extracts valid 3-layer Odometer combination pose from SettingsTopology', async () => {
@@ -450,11 +451,11 @@ describe('astrolabe Canopy Topology Engine', () => {
     expect(poseHub.angles).toEqual([0, 0, 0])
 
     const poseModules = extractOdometerPoseFromTopology(topology, ['hub', 'area-modules'])
-    expect(poseModules.angles[0]).toBe(4 * 22.5) // area-modules is 5th area (index 4)
+    expect(poseModules.angles[0]).toBe(1 * 22.5) // area-modules is 2nd hub child (index 1)
     expect(poseModules.layers[0].isActive).toBe(true)
 
-    const poseSpeech = extractOdometerPoseFromTopology(topology, ['hub', 'area-modules', 'mod-speech'])
-    expect(poseSpeech.angles[0]).toBe(4 * 22.5) // area-modules stays locked at 90°
+    const poseSpeech = extractOdometerPoseFromTopology(topology, ['hub', 'area-modules', 'mod-text-to-motion'])
+    expect(poseSpeech.angles[0]).toBe(1 * 22.5) // area-modules stays locked at 22.5°
     expect(poseSpeech.layers[0].isLocked).toBe(true)
     expect(poseSpeech.layers[1].isActive).toBe(true)
   })
@@ -489,7 +490,7 @@ describe('astrolabe Canopy Topology Engine', () => {
     // 5. Modules & Memory
     expect(resolveSettingsBackRoute('/settings/modules/text-to-motion')).toBe('/settings/modules')
     expect(resolveSettingsBackRoute('/settings/modules')).toBe('/settings')
-    expect(resolveSettingsBackRoute('/settings/memory/stmm')).toBe('/settings/memory')
+    expect(resolveSettingsBackRoute('/settings/memory/stmm')).toBe('/settings') // area-memory stripped in catalog sweep; falls back to hub route
     expect(resolveSettingsBackRoute('/settings/memory')).toBe('/settings')
   })
 })
