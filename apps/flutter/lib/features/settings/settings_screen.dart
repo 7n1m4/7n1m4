@@ -20,6 +20,10 @@ import 'avatar_model_settings_editor.dart';
 import 'captions_values.dart';
 import 'chat_values.dart';
 import 'memory_signals_screen.dart';
+import '../models/display_models_screen.dart';
+import '../models/model_explore_screen.dart';
+import '../stickers/sticker_manager_screen.dart';
+import 'emotion_calibration_screen.dart';
 import 'settings_catalog.dart';
 import 'settings_search.dart';
 import 'user_profile_values.dart';
@@ -512,6 +516,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _push(CardsScreen(client: widget.client));
       case 'area-models':
         _push(AvatarModelSettingsEditor(client: widget.client));
+      case 'mdl-display-models':
+        _push(DisplayModelsScreen(client: widget.client));
+      case 'mdl-explore':
+        _push(const ModelExploreScreen());
+      case 'mdl-emotions':
+        _push(EmotionCalibrationScreen(client: widget.client));
+      case 'card-stickers':
+        _push(StickerManagerScreen(client: widget.client));
       case 'area-modules':
         _push(ModulesScreen(client: widget.client));
       case 'mod-audio-llm':
@@ -1406,6 +1418,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return Icons.person_outline;
       case 'area-models':
         return Icons.people_alt_outlined;
+      case 'mdl-display-models':
+        return Icons.view_in_ar_outlined;
+      case 'mdl-explore':
+        return Icons.public_outlined;
+      case 'mdl-emotions':
+        return Icons.emoji_emotions_outlined;
+      case 'card-stickers':
+        return Icons.sticky_note_2_outlined;
       case 'area-memory':
         return Icons.psychology_outlined;
       case 'mem-dream-signals':

@@ -194,6 +194,36 @@ class DisplayModelDescriptor {
   final String url;
 }
 
+/// Sticker metadata returned by `stickers.list` / `stickers.put`. Bytes never
+/// cross the wire in list replies; `stickers.get` carries them base64.
+class StickerInfo {
+  const StickerInfo({
+    required this.id,
+    required this.name,
+    required this.size,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+  final String id;
+  final String name;
+  final int size;
+  final int createdAt;
+  final int updatedAt;
+}
+
+/// Payload returned by `stickers.get`: base64 at the boundary only.
+class StickerData {
+  const StickerData({
+    required this.id,
+    required this.name,
+    required this.dataB64,
+  });
+  final String id;
+  final String name;
+  final String dataB64;
+}
+
+
 
 /// Token-free projection of the daemon-local Discord lifecycle
 /// (`discord.status`).
@@ -1055,6 +1085,123 @@ class DaemonClient {
       url: _requiredString(reply, 'url'),
     );
   }
+
+
+  /// List the daemon display-model catalog (`display-model.list`).
+  /// Merge precedence (R-019) is applied by callers: the daemon catalog wins
+  /// on id conflict, client presets fill gaps. Malformed rows are skipped;
+  /// a reply without a `models` array fails closed with a protocol error.
+  Future<List<DisplayModelDescriptor>> displayModelList() async {
+    final reply = await _callOk('display-model.list');
+    final raw = _requiredObjects(reply, 'models');
+    final out = <DisplayModelDescriptor>[];
+    for (final row in raw) {
+      final id = row['id'];
+      final name = row['name'];
+      final format = row['format'];
+      final source = row['source'];
+      final file = row['file'];
+      final url = row['url'];
+      if (id is! String ||
+          id.isEmpty ||
+          name is! String ||
+          format is! String ||
+          source is! String ||
+          file is! String ||
+          url is! String) {
+        continue;
+      }
+      out.add(
+        DisplayModelDescriptor(
+          id: id,
+          name: name,
+          format: format,
+          source: source,
+          file: file,
+          url: url,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// List stickers newest-first (`stickers.list`). Metadata only.
+  /// Malformed rows are skipped rather than failing the whole list.
+  Future<List<StickerInfo>> stickersList() async {
+    final reply = await _callOk('stickers.list');
+    final raw = _objects(reply, 'stickers');
+    final out = <StickerInfo>[];
+    for (final row in raw) {
+      final info = _stickerInfoRow(row);
+      if (info != null) out.add(info);
+    }
+    return out;
+  }
+
+  /// Create or replace a sticker (`stickers.put`). [dataB64] is standard
+  /// base64 at the boundary only; the daemon owns the stored bytes.
+  Future<StickerInfo> stickersPut({
+    required String id,
+    required String name,
+    required String dataB64,
+  }) async {
+    final reply = await _callOk(
+      'stickers.put',
+      payload: <String, dynamic>{'id': id, 'name': name, 'dataB64': dataB64},
+    );
+    final raw = _field(reply, 'sticker');
+    final info = raw is Map<String, dynamic> ? _stickerInfoRow(raw) : null;
+    if (info == null) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid stickers.put reply.',
+      );
+    }
+    return info;
+  }
+
+  /// Fetch one sticker payload (`stickers.get`).
+  Future<StickerData> stickersGet(String id) async {
+    final reply = await _callOk(
+      'stickers.get',
+      payload: <String, dynamic>{'id': id},
+    );
+    return StickerData(
+      id: _requiredString(reply, 'id'),
+      name: _requiredString(reply, 'name'),
+      dataB64: _requiredString(reply, 'dataB64'),
+    );
+  }
+
+  /// Delete one sticker (`stickers.delete`). Returns whether a row was
+  /// removed; a missing id is `false`, not an error.
+  Future<bool> stickersDelete(String id) async {
+    final reply = await _callOk(
+      'stickers.delete',
+      payload: <String, dynamic>{'id': id},
+    );
+    return _requiredBool(reply, 'deleted');
+  }
+
+  static StickerInfo? _stickerInfoRow(Map<String, dynamic> row) {
+    final id = row['id'];
+    final name = row['name'];
+    final size = row['size'];
+    final createdAt = row['createdAt'];
+    final updatedAt = row['updatedAt'];
+    if (id is! String || id.isEmpty || name is! String) return null;
+    if (size is! num || !size.isFinite) return null;
+    if (createdAt is! num || !createdAt.isFinite) return null;
+    if (updatedAt is! num || !updatedAt.isFinite) return null;
+    return StickerInfo(
+      id: id,
+      name: name,
+      size: size.toInt(),
+      createdAt: createdAt.toInt(),
+      updatedAt: updatedAt.toInt(),
+    );
+  }
+
 
   /// Read dating-sim state (`dating_sim.get`).
   Future<String> datingSimGet() async {
