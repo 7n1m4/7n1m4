@@ -3,15 +3,15 @@
  "cluster": [
   "packages/stage-ui/src/components/scenarios/chat/ChatImagesPopover.vue"
  ],
- "cluster_id": 59,
- "evidence_ref": "frozen:756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751#packages/stage-ui/src/components/scenarios/chat/ChatImagesPopover.vue",
+ "cluster_id": 56,
+ "evidence_ref": "frozen:a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca#packages/stage-ui/src/components/scenarios/chat/ChatImagesPopover.vue",
  "file": "packages/stage-ui/src/components/scenarios/chat/ChatImagesPopover.vue",
  "flutter_callers_for_relevant": {
   "chat.cancel": [
    {
     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
     "kind": "wrapper",
-    "line": 876,
+    "line": 906,
     "via": "verb-literal"
    },
    {
@@ -55,7 +55,7 @@
    {
     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
     "kind": "wrapper",
-    "line": 900,
+    "line": 930,
     "via": "verb-literal"
    },
    {
@@ -301,7 +301,7 @@
    {
     "file": "apps/flutter/test/stage_caption_overlay_test.dart",
     "kind": "test",
-    "line": 1131,
+    "line": 1168,
     "via": "verb-literal"
    }
   ],
@@ -692,7 +692,7 @@
    }
   ]
  },
- "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
+ "git_sha": "4652ad53085efc559343196f7f2f2f20839d48d9",
  "importers": {
   "direct": [
    {

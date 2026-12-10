@@ -1,16 +1,33 @@
 {
- "blob_sha256": "756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751",
+ "blob_sha256": "a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca",
  "fixtures": {
   "acp_list_agents_implemented_true": true,
-  "census_counts": "503/503",
+  "census_counts": "484/484",
   "census_importer_keys_eq_targets": true,
-  "display_model_list_still_missing": true,
+  "dating_sim_feature_zero": true,
+  "display_model_list_present": true,
+  "flutter_display_model_list_summary": {
+   "class": "feature",
+   "feature": 1,
+   "methods": [
+    "displayModelList"
+   ],
+   "test": 0,
+   "wrapper": 0
+  },
   "flutter_display_model_resolve_summary": {
    "class": "feature",
    "feature": 1,
    "methods": [
     "displayModelResolve"
    ],
+   "test": 0,
+   "wrapper": 0
+  },
+  "flutter_gaming_ping_summary": {
+   "class": "none",
+   "feature": 0,
+   "methods": [],
    "test": 0,
    "wrapper": 0
   },
@@ -22,23 +39,36 @@
    "wrapper": 0
   },
   "flutter_speech_summary": {
-   "class": "wrapper-only",
-   "feature": 0,
+   "class": "feature",
+   "feature": 1,
    "methods": [
     "speechSynthesize"
    ],
    "test": 0,
    "wrapper": 1
   },
+  "flutter_stickers_list_summary": {
+   "class": "feature",
+   "feature": 2,
+   "methods": [
+    "stickersList"
+   ],
+   "test": 0,
+   "wrapper": 1
+  },
   "flutter_stt_summary": {
-   "class": "wrapper-only",
-   "feature": 0,
+   "class": "feature",
+   "feature": 1,
    "methods": [
     "sttTranscribe"
    ],
    "test": 0,
    "wrapper": 1
   },
+  "gaming_ping_present": true,
+  "multiline_import_catch_display_models": true,
+  "multiline_import_catch_session_store": true,
+  "multiline_import_catch_settings_index": true,
   "providers_gateway_locs": {
    "providers.capabilities": "crates/anima-daemon/src/gateway.rs:1039",
    "providers.catalog": "crates/anima-daemon/src/gateway.rs:1155",
@@ -47,7 +77,7 @@
    "providers.get_instance": "crates/anima-daemon/src/gateway.rs:990",
    "providers.list": "crates/anima-daemon/src/gateway.rs:946",
    "providers.load_model": "crates/anima-daemon/src/gateway.rs:1054",
-   "providers.models": "crates/anima-daemon/src/gateway.rs:3094",
+   "providers.models": "crates/anima-daemon/src/gateway.rs:3188",
    "providers.registry": "crates/anima-daemon/src/gateway.rs:1165",
    "providers.save": "crates/anima-daemon/src/gateway.rs:956",
    "providers.validate": "crates/anima-daemon/src/gateway.rs:1010",
@@ -57,6 +87,8 @@
    "providers.voices": "crates/anima-daemon/src/gateway.rs:1024"
   },
   "providers_get_instance_implemented_true": true,
+  "settings_sections_count": 28,
+  "settings_twitter_factorio_backup_registered": true,
   "speech_allowlist": [
    "airi-audio-server",
    "openai-audio-speech",
@@ -85,9 +117,16 @@
    "ming3-local"
   ],
   "speech_allowlist_is_25_ids": true,
-  "speech_allowlist_source": "crates/anima-daemon/src/core.rs SPEECH_SYNTHESIZE_ALLOWED"
+  "speech_allowlist_source": "crates/anima-daemon/src/core.rs SPEECH_SYNTHESIZE_ALLOWED",
+  "stickers_verbs": {
+   "stickers.delete": true,
+   "stickers.get": true,
+   "stickers.list": true,
+   "stickers.put": true
+  },
+  "zero_prod_importer_count": 62
  },
- "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
- "slices": 503,
- "targets": 503
+ "git_sha": "4652ad53085efc559343196f7f2f2f20839d48d9",
+ "slices": 484,
+ "targets": 484
 }

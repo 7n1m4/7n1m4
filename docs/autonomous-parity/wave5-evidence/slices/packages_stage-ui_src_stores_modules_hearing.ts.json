@@ -59,10 +59,7 @@
   "packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue",
   "packages/stage-pages/src/pages/settings/airi-card/foundry.vue",
   "packages/stage-pages/src/pages/settings/airi-card/guided.vue",
-  "packages/stage-pages/src/pages/settings/airi-card/import-hub.vue",
-  "packages/stage-pages/src/pages/settings/components/SettingsQuickAccess.vue",
   "packages/stage-pages/src/pages/settings/dating-sim.vue",
-  "packages/stage-pages/src/pages/settings/models/emotions.vue",
   "packages/stage-pages/src/pages/settings/modules/agentic-os.vue",
   "packages/stage-pages/src/pages/settings/modules/cloud-sync.vue",
   "packages/stage-pages/src/pages/settings/modules/components/GlobalFacultiesMatrix.vue",
@@ -89,10 +86,7 @@
   "packages/stage-ui/src/components/menu/radio-card-simple.vue",
   "packages/stage-ui/src/components/misc/CharacterAvatar.vue",
   "packages/stage-ui/src/components/misc/profile-switcher-popover.vue",
-  "packages/stage-ui/src/components/modules/GamingFactorio.vue",
-  "packages/stage-ui/src/components/modules/GamingModuleSettings.vue",
   "packages/stage-ui/src/components/modules/MessagingFriends.vue",
-  "packages/stage-ui/src/components/modules/X.vue",
   "packages/stage-ui/src/components/scenarios/acting/EmotionCalibrationStudio.vue",
   "packages/stage-ui/src/components/scenarios/chat/BrainModelFavoriteModal.vue",
   "packages/stage-ui/src/components/scenarios/chat/BrainModelPicker.vue",
@@ -130,7 +124,6 @@
   "packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker.vue",
   "packages/stage-ui/src/components/scenarios/dialogs/cloudflare/CloudflareConnectDialog.vue",
   "packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue",
-  "packages/stage-ui/src/components/scenarios/dialogs/model-assignment/model-assignment-modal.vue",
   "packages/stage-ui/src/components/scenarios/dialogs/model-selector/Live2DReportModal.vue",
   "packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue",
   "packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue",
@@ -186,7 +179,6 @@
   "packages/stage-ui/src/components/scenarios/providers/provider-model-browser.vue",
   "packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.vue",
   "packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue",
-  "packages/stage-ui/src/components/scenarios/providers/speech-playground.vue",
   "packages/stage-ui/src/components/scenarios/providers/speech-provider-settings.vue",
   "packages/stage-ui/src/components/scenarios/providers/speech-streaming-playground.vue",
   "packages/stage-ui/src/components/scenarios/providers/transcription-provider-settings.vue",
@@ -197,16 +189,13 @@
   "packages/stage-ui/src/components/scenarios/settings/model-settings/components/ModelSceneSettings.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/components/WardrobeMeshTreeNode.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/hacker-studio/HackerStudioShell.vue",
-  "packages/stage-ui/src/components/scenarios/settings/model-settings/index.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/mmd.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/spine.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-expressions.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm-vhack/HackerPanel.vue",
   "packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue",
-  "packages/stage-ui/src/components/scenarios/stickers/sticker-manager.vue",
   "packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue",
-  "packages/stage-ui/src/components/scenarios/stickers/sticker-upload-dialog.vue",
   "packages/stage-ui/src/components/scenarios/stickers/sticker-widget.vue",
   "packages/stage-ui/src/components/scenarios/widgets/StageWidgetOverlay.vue",
   "packages/stage-ui/src/components/scenarios/widgets/StageWidgetsContainer.vue",
@@ -214,7 +203,6 @@
   "packages/stage-ui/src/components/scenes/ControlStripHost.vue",
   "packages/stage-ui/src/components/scenes/DatingSimOverlay.vue",
   "packages/stage-ui/src/components/scenes/HeadTetheredCanvas2D.vue",
-  "packages/stage-ui/src/components/scenes/HeadTetheredCaption.vue",
   "packages/stage-ui/src/components/scenes/HeadTetheredRadialMenu.vue",
   "packages/stage-ui/src/components/scenes/ModeSelectorModal.vue",
   "packages/stage-ui/src/components/scenes/RendererStage.vue",
@@ -294,8 +282,6 @@
   "packages/stage-ui/src/stores/modules/cors-proxy-worker-script.ts",
   "packages/stage-ui/src/stores/modules/discord-outbound.ts",
   "packages/stage-ui/src/stores/modules/discord.ts",
-  "packages/stage-ui/src/stores/modules/gaming-factorio.ts",
-  "packages/stage-ui/src/stores/modules/gaming-module-factory.ts",
   "packages/stage-ui/src/stores/modules/gemini-live-seams.ts",
   "packages/stage-ui/src/stores/modules/hearing-speech-input-pipeline.ts",
   "packages/stage-ui/src/stores/modules/hearing-store.ts",
@@ -310,7 +296,6 @@
   "packages/stage-ui/src/stores/modules/text-to-motion.ts",
   "packages/stage-ui/src/stores/modules/tools/motion.ts",
   "packages/stage-ui/src/stores/modules/tools/text-journal.ts",
-  "packages/stage-ui/src/stores/modules/twitter.ts",
   "packages/stage-ui/src/stores/modules/vision.ts",
   "packages/stage-ui/src/stores/modules/vision/orchestrator.ts",
   "packages/stage-ui/src/stores/nap-chat-coordinator.ts",
@@ -383,10 +368,10 @@
   "packages/stage-ui/src/stores/vhack.ts"
  ],
  "cluster_id": 0,
- "evidence_ref": "frozen:756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751#packages/stage-ui/src/stores/modules/hearing.ts",
+ "evidence_ref": "frozen:a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca#packages/stage-ui/src/stores/modules/hearing.ts",
  "file": "packages/stage-ui/src/stores/modules/hearing.ts",
  "flutter_callers_for_relevant": {},
- "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
+ "git_sha": "4652ad53085efc559343196f7f2f2f20839d48d9",
  "importers": {
   "direct": [
    {
@@ -426,12 +411,12 @@
    },
    {
     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
-    "line": 33,
+    "line": 32,
     "spec": "../stores/modules/hearing"
    },
    {
     "file": "packages/stage-ui/src/composables/use-modules-list.ts",
-    "line": 13,
+    "line": 10,
     "spec": "../stores/modules/hearing"
    },
    {
@@ -491,12 +476,12 @@
    },
    {
     "file": "packages/stage-ui/src/composables/use-data-maintenance.ts",
-    "line": 33,
+    "line": 32,
     "spec": "../stores/modules/hearing"
    },
    {
     "file": "packages/stage-ui/src/composables/use-modules-list.ts",
-    "line": 13,
+    "line": 10,
     "spec": "../stores/modules/hearing"
    },
    {
@@ -506,7 +491,7 @@
    },
    {
     "file": "packages/stage-ui/src/stores/modules/index.ts",
-    "line": 6,
+    "line": 5,
     "spec": "./hearing"
    }
   ],
@@ -520,7 +505,7 @@
   "via_barrel": [
    {
     "file": "packages/stage-ui/src/stores/modules/index.ts",
-    "line": 6,
+    "line": 5,
     "spec": "./hearing"
    }
   ]

@@ -4,7 +4,7 @@
   "packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue"
  ],
  "cluster_id": 27,
- "evidence_ref": "frozen:756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751#packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue",
+ "evidence_ref": "frozen:a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca#packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue",
  "file": "packages/stage-pages/src/composables/settings-topology/components/SettingsDynamicClusterList.vue",
  "flutter_callers_for_relevant": {
   "settings.get": [
@@ -24,7 +24,7 @@
    {
     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
     "kind": "wrapper",
-    "line": 948,
+    "line": 978,
     "via": "verb-literal"
    },
    {
@@ -80,23 +80,48 @@
     "via": "settings-section:general"
    },
    {
-    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "file": "apps/flutter/lib/features/models/display_models_screen.dart",
     "kind": "feature",
-    "line": 359,
+    "line": 131,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/models/display_models_screen.dart",
+    "kind": "feature",
+    "line": 176,
     "via": "wrapper:settingsGet"
    },
    {
     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
     "kind": "feature",
-    "line": 1031,
+    "line": 380,
     "via": "wrapper:settingsGet"
    },
    {
     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
     "kind": "feature",
-    "line": 1031,
+    "line": 1112,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1112,
     "section": "discord",
     "via": "settings-section:discord"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1459,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1459,
+    "section": "twitter",
+    "via": "settings-section:twitter"
    },
    {
     "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
@@ -125,7 +150,13 @@
    {
     "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
     "kind": "feature",
-    "line": 89,
+    "line": 96,
+    "via": "wrapper:settingsGet"
+   },
+   {
+    "file": "apps/flutter/lib/features/settings/emotion_calibration_screen.dart",
+    "kind": "feature",
+    "line": 157,
     "via": "wrapper:settingsGet"
    },
    {
@@ -137,7 +168,7 @@
    {
     "file": "apps/flutter/lib/features/settings/settings_screen.dart",
     "kind": "feature",
-    "line": 246,
+    "line": 250,
     "via": "wrapper:settingsGet"
    },
    {
@@ -169,25 +200,25 @@
    {
     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
     "kind": "feature",
-    "line": 38,
+    "line": 39,
     "via": "wrapper:settingsGet"
    },
    {
     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
     "kind": "feature",
-    "line": 494,
+    "line": 495,
     "via": "wrapper:settingsGet"
    },
    {
     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
     "kind": "feature",
-    "line": 506,
+    "line": 507,
     "via": "wrapper:settingsGet"
    },
    {
     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
     "kind": "feature",
-    "line": 506,
+    "line": 507,
     "section": "captions",
     "via": "settings-section:captions"
    },
@@ -719,7 +750,7 @@
    {
     "file": "apps/flutter/test/stage_caption_overlay_test.dart",
     "kind": "test",
-    "line": 1093,
+    "line": 1130,
     "via": "wrapper:settingsGet"
    },
    {
@@ -781,27 +812,46 @@
    {
     "file": "apps/flutter/lib/daemon_client/daemon_client.dart",
     "kind": "wrapper",
-    "line": 973,
+    "line": 1003,
     "via": "verb-literal"
    },
    {
-    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "file": "apps/flutter/lib/features/models/display_models_screen.dart",
     "kind": "feature",
-    "line": 478,
+    "line": 178,
     "via": "wrapper:settingsSet"
    },
    {
     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
     "kind": "feature",
-    "line": 1077,
+    "line": 499,
     "via": "wrapper:settingsSet"
    },
    {
     "file": "apps/flutter/lib/features/modules/modules_screen.dart",
     "kind": "feature",
-    "line": 1077,
+    "line": 1158,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1158,
     "section": "discord",
     "via": "settings-section:discord"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1498,
+    "via": "wrapper:settingsSet"
+   },
+   {
+    "file": "apps/flutter/lib/features/modules/modules_screen.dart",
+    "kind": "feature",
+    "line": 1498,
+    "section": "twitter",
+    "via": "settings-section:twitter"
    },
    {
     "file": "apps/flutter/lib/features/onboarding/draft_store.dart",
@@ -824,13 +874,13 @@
    {
     "file": "apps/flutter/lib/features/settings/avatar_model_settings_editor.dart",
     "kind": "feature",
-    "line": 136,
+    "line": 145,
     "via": "wrapper:settingsSet"
    },
    {
     "file": "apps/flutter/lib/features/settings/settings_screen.dart",
     "kind": "feature",
-    "line": 476,
+    "line": 480,
     "via": "wrapper:settingsSet"
    },
    {
@@ -849,7 +899,7 @@
    {
     "file": "apps/flutter/lib/navigation/navigation_shell.dart",
     "kind": "feature",
-    "line": 495,
+    "line": 496,
     "via": "wrapper:settingsSet"
    },
    {
@@ -970,7 +1020,7 @@
    }
   ]
  },
- "git_sha": "d7bdadeeb647c5425ce79732e4730f37057b60e4",
+ "git_sha": "4652ad53085efc559343196f7f2f2f20839d48d9",
  "importers": {
   "direct": [],
   "dynamic_risk": [],
@@ -983,7 +1033,7 @@
  "relevant_verbs": [
   {
    "class": "feature",
-   "feature": 28,
+   "feature": 33,
    "methods": [
     "settingsGet"
    ],
@@ -993,7 +1043,7 @@
   },
   {
    "class": "feature",
-   "feature": 11,
+   "feature": 14,
    "methods": [
     "settingsSet"
    ],

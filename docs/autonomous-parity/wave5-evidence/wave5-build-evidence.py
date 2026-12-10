@@ -52,7 +52,9 @@ WAVE5_VERBS = [
     "providers.voice_designs.list", "providers.voice_designs.save",
     "providers.voice_designs.delete", "providers.catalog", "providers.registry",
     "providers.models", "speech.synthesize", "stt.transcribe",
-    "display-model.resolve",
+    "display-model.resolve", "display-model.list",
+    "stickers.list", "stickers.put", "stickers.get", "stickers.delete",
+    "gaming.ping",
 ]
 V_MAP = {
     "acp.list_agents": "D1 (implemented Wave-4)",
@@ -67,6 +69,10 @@ V_MAP = {
     "providers.delete": "D2 (existing)", "providers.models": "D2 (existing)",
     "speech.synthesize": "V-05/V-06 (specced)", "stt.transcribe": "V-06/V-07 (specced)",
     "display-model.resolve": "F1 (implemented Wave-4)",
+    "display-model.list": "Wave-6 gap verb (d4f65c24)",
+    "stickers.list": "Wave-6 gap verb (d4f65c24)", "stickers.put": "Wave-6 gap verb (d4f65c24)",
+    "stickers.get": "Wave-6 gap verb (d4f65c24)", "stickers.delete": "Wave-6 gap verb (d4f65c24)",
+    "gaming.ping": "Wave-6 gap verb (d4f65c24)",
 }
 
 # ---------- 1. Verb registry (wave3/wave4 section, verbatim logic) ----------
@@ -298,7 +304,21 @@ fixtures = {}
 prov = {v["verb"]: v for v in verbs}
 fixtures["providers_get_instance_implemented_true"] = prov.get("providers.get_instance", {}).get("implemented") is True
 fixtures["acp_list_agents_implemented_true"] = prov.get("acp.list_agents", {}).get("implemented") is True
-fixtures["display_model_list_still_missing"] = "display-model.list" not in verb_set
+fixtures["display_model_list_present"] = prov.get("display-model.list", {}).get("implemented") is True
+fixtures["stickers_verbs"] = {v: prov.get(v, {}).get("implemented") is True for v in ("stickers.list", "stickers.put", "stickers.get", "stickers.delete")}
+fixtures["gaming_ping_present"] = prov.get("gaming.ping", {}).get("implemented") is True
+fixtures["settings_twitter_factorio_backup_registered"] = all(s in settings_sections for s in ("twitter", "factorio", "backup"))
+fixtures["settings_sections_count"] = len(settings_sections)
+def _has_imp(t, sub):
+    return any(sub in e["file"] for e in importers.get(t, {}).get("prod", []) + importers.get(t, {}).get("test", []))
+fixtures["multiline_import_catch_display_models"] = _has_imp("packages/stage-ui/src/stores/display-models.ts", "CharacterAvatar.vue")
+fixtures["multiline_import_catch_session_store"] = _has_imp("packages/stage-ui/src/stores/chat/session-store.ts", "MessagingFriends.vue")
+fixtures["multiline_import_catch_settings_index"] = _has_imp("packages/stage-ui/src/stores/settings/index.ts", "HeadTetheredCanvas2D.vue")
+fixtures["dating_sim_feature_zero"] = all(summary.get(v, {}).get("feature") == 0 for v in ("dating_sim.get", "dating_sim.set", "dating_sim.evaluate", "dating_sim.generate_choices"))
+fixtures["zero_prod_importer_count"] = sum(1 for t in targets if not importers[t]["prod"])
+fixtures["flutter_display_model_list_summary"] = summary.get("display-model.list")
+fixtures["flutter_gaming_ping_summary"] = summary.get("gaming.ping")
+fixtures["flutter_stickers_list_summary"] = summary.get("stickers.list")
 fixtures["speech_allowlist_is_25_ids"] = len([v for v in verbs if v["verb"] == "speech.synthesize"][0].get("allowlist", [])) == 25
 speech_e = [v for v in verbs if v["verb"] == "speech.synthesize"][0]
 fixtures["speech_allowlist"] = speech_e.get("allowlist")
@@ -324,7 +344,7 @@ blob = {
     "builder": "docs/autonomous-parity/wave5-evidence/wave5-build-evidence.py",
     "adapted_from": "docs/autonomous-parity/wave4-evidence/wave4-build-evidence.py (verb/flutter/importer sections verbatim; scope widened to full purge-candidate universe; allowlist source moved to core.rs)",
     "resolver_version": "multiline-v3 (wave3/wave4 verbatim)",
-    "scope": "FULL purge-candidate universe: non-test TS stores under packages/stage-ui/src/stores/** + all Vue SFCs under apps/+packages/ except apps/stage-tamagotchi/** (reference-only, in universe but not a target); verbs all (85) with wave5 verb detail for providers spine + acp.list_agents + display-model.resolve + speech/stt",
+    "scope": f"FULL purge-candidate universe: non-test TS stores under packages/stage-ui/src/stores/** + all Vue SFCs under apps/+packages/ except apps/stage-tamagotchi/** (reference-only, in universe but not a target); verbs all ({len(verbs)} at build HEAD) with wave5 verb detail for providers spine + acp.list_agents + display-model.resolve/list + speech/stt + Wave-6 gap verbs (stickers.*, gaming.ping)",
     "target_count": len(targets), "ts_target_count": len(ts_targets), "vue_target_count": len(vue_targets),
     "targets": targets,
     "verbs": verbs, "verb_summary": summary, "wrapper_only_verbs": sorted(wrapper_only),

@@ -1,7 +1,7 @@
 # Wave-5 Matrix — FLATTENED mode (6 read-only mapping lanes)
 
-> Wave-6 Phase-0 freeze 2026-12-10 by `wave6-freeze` (evidence-builder only; app code untouched).
-> HEAD `d7bdadeeb647c5425ce79732e4730f37057b60e4` (`git rev-parse HEAD`).
+> Wave-7 Phase-0 re-freeze 2026-12-11 by `wave7-freeze` (evidence-builder only; app code untouched).
+> HEAD `4652ad53085efc559343196f7f2f2f20839d48d9` (`git rev-parse HEAD`).
 > Tree modifications: none outside `docs/autonomous-parity/wave5-evidence/` (builder isolation).
 >
 > **Mode: FLATTENED** (AGENTS.md §11.10 reading for this wave): the coordinator is the
@@ -19,7 +19,7 @@
 >
 > Frozen blob (read-only evidence, pins HEAD above):
 > `docs/autonomous-parity/wave5-evidence/frozen-evidence.json`
-> sha256 `756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751`
+> sha256 `a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca`
 > (+ `.sha256` sidecar, verified with `sha256sum --check` from this dir). Builder:
 > `docs/autonomous-parity/wave5-evidence/wave5-build-evidence.py`
 > (adapted from wave4 builder; verb/flutter/importer sections reused verbatim,
@@ -29,35 +29,34 @@
 
 ## Scope & census (full purge-candidate universe)
 
-- **Targets: 503** = 165 non-test TS stores under
-  `packages/stage-ui/src/stores/**` + 338 Vue SFCs on disk under `apps/`+`packages/` excluding
+- **Targets: 484** = 162 non-test TS stores under
+  `packages/stage-ui/src/stores/**` + 322 Vue SFCs on disk under `apps/`+`packages/` excluding
   `apps/stage-tamagotchi/**` (reference-only: inside the 2,128-file importer
   universe, 0 targets; its prod importer edges into targets are recorded in
   each slice `importers` list). Census gate: resolver keys == targets ==
-  slices = 503/503/503 (N/N). Wave-5 pin was 770 (165 TS + 605 Vue); delta -267 is purge batches v1-v8 deletions now on disk, no new targets.
-- **Verbs: 85 registered, 0 not-implemented** at HEAD. Wave-4 D1/D2
+  slices = 484/484/484 (N/N). Wave-6 pin was 503 (165 TS + 338 Vue); delta -19 is purge batches v9/v10 + Wave-6 TS drops now on disk (3 stores + 16 Vue deleted), no new targets.
+- **Verbs: 91 registered, 0 not-implemented** at HEAD. Wave-4 D1/D2
   verbs are implemented: `acp.list_agents` (gateway.rs:3873) + the full
   `providers.*` spine — `providers.get_instance` (:990), `providers.validate`
   (:1010), `providers.voices` (:1024), `providers.capabilities` (:1039),
   `providers.load_model` (:1054), `providers.dispose_instance` (:1073),
   `providers.voice_designs.list` (:1092), `.save` (:1107), `.delete` (:1132),
   `providers.catalog` (:1155), `providers.registry` (:1165) — plus existing
-  `providers.list/save/delete/models`. V-06/V-07 (speech/stt streaming) remain
-  specced, not implemented as new verbs; `speech.synthesize` (:4072) allowlist
+  `providers.list/save/delete/models`. Wave-6 gap verbs added (`d4f65c24`): `display-model.list` (gateway.rs:1290), `gaming.ping` (:1300), `stickers.list/put/get/delete` (:1317+). `speech.synthesize` (:4072) allowlist
   is 25 ids from `crates/anima-daemon/src/core.rs` `SPEECH_SYNTHESIZE_ALLOWED`
   (builder reads core.rs; gateway inline const no longer exists).
-- **`display-model.list` absent** (no such verb in the registry; new-fixture FAIL-loud check below);
-  `display-model.resolve` (:1265) is implemented. R-019 merge scope stands.
+- **`display-model.list` present** (gateway.rs:1290, implemented; Wave-6 fixture PASS — supersedes the Wave-6 Phase-0 absent pin);
+  `display-model.resolve` (:1265) is implemented. R-019 merge scope stands (daemon owns catalog; binaries client-side).
 - **Flutter callers (blob `verb_summary`):** `providers.get_instance` class
   `feature` (feat2 via `providers_engine.dart` post-4b; wrapper+feature legs
   landed — daemon spine now has a Flutter client leg via providers_engine.dart);
   `display-model.resolve` class `feature` (feature=1, wrapper-method
-  `displayModelResolve`); `speech.synthesize`/`stt.transcribe` still
-  **wrapper-only** (feature=0, R-005 applies); `acp.list_agents` implemented
+  `displayModelResolve`); `display-model.list` class `feature` (feature=1, `displayModelList`); `stickers.*` class `feature` (feature=2 each); `speech.synthesize`/`stt.transcribe` now
+  **feature** (feature=1 each via `speech_playground_screen.dart` `707eee51`; were wrapper-only feature=0 at `d7bdadee` — R-005 flip recorded); `gaming.ping` class `none` (feature=0, no wrapper leg); `acp.list_agents` implemented
   (see blob `wave5_verbs` for per-verb callers).
-- **Settings inventory:** 25 sections in blob `settings_sections` (daemon
-  `core.rs` + Flutter hits).
-- **Lane partition (mechanical, disjoint, exhaustive):** providers-purge 39, speech-purge 21, display-model-purge 1, settings-purge 116, sessions-purge 25, misc-purge 301 = 503. (Wave-5 original census was 39/26/1/233/25/446 = 770; lane counts above are the surviving Owned rows on disk at `d7bdadee` — 6 misc rows deleted by purge batches were already struck from Owned in the Deleted section but counted in the original misc total.) Partition rule
+- **Settings inventory:** 28 sections in blob `settings_sections` (daemon
+  `core.rs` + Flutter hits; +twitter/factorio/backup in Wave-6).
+- **Lane partition (mechanical, disjoint, exhaustive):** providers-purge 39, speech-purge 19, display-model-purge 1, settings-purge 106, sessions-purge 25, misc-purge 300 = 490 Owned rows (484 alive in census + 6 pre-existing misc ghost rows not on disk, see Wave-7 remap). (Wave-5 original census was 39/26/1/233/25/446 = 770; lane counts above are the surviving Owned rows on disk at `4652ad53` — 19 rows deleted by purge batches v9/v10 + Wave-6 drops since the `d7bdadee` pin were struck from Owned in the Deleted section but counted in the original misc total.) Partition rule
   (applied in this order): `stores/providers/**`+`stores/providers.ts` →
   providers-purge; `display-model*` → display-model-purge;
   `stores/settings/**` or path contains `settings` or settings-shaped store
@@ -613,39 +612,64 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
   mapping (writer-count cap §11.6 binds concurrent *editing* lanes only —
   mapping workers write nothing, so this wave is exempt). Coordinator is sole
   committer (§11.7); workers commit nothing.
-- Lane rows are pairwise disjoint and exhaustive over the 503-target census
-  (union check at spawn: surviving Owned rows == set(blob targets), no overlaps; 6 pre-existing misc Owned rows deleted by purge batches are not on disk — see Deleted section).
-- misc-purge (301 surviving) and settings-purge (116 surviving) are large: coordinator should
+- Lane rows are pairwise disjoint and exhaustive over the 484-target census
+  (490 Owned rows = 484 alive + 6 pre-existing misc ghost rows not on disk: ViewControls/Inputs.vue, 2× range story, ui range×2, ui select/option — see Deleted section; deletion lanes strike, this freeze does not).
+- misc-purge (300 owned, 294 alive) and settings-purge (106 owned) are large: coordinator should
   split each into ≤40-file worker slices (2–4 files/worker per §11.10 sizing)
   at spawn without changing lane ownership.
 - Frozen blob HEAD must equal spawn-time HEAD; a HEAD move touching evidence
   surfaces invalidates the freeze — builder re-runs, new hash = new matrix
   version (§11.11).
 
-## Verification gate (Wave-6 Phase-0 re-freeze, all pass, this build)
+## Verification gate (Wave-7 Phase-0 re-freeze, all pass, this build)
 
 1. `providers.get_instance` implemented:true (gateway.rs:990) + full spine
    implemented; `acp.list_agents` implemented:true (gateway.rs:3873);
-   0 not-implemented verbs of 85. ✓ (blob `fixtures`)
+   0 not-implemented verbs of 91. ✓ (blob `fixtures`)
 2. Multiline-import catch: resolver `multiline-v3` — CharacterAvatar.vue →
    `display-models.ts`, MessagingFriends.vue → `session-store.ts`,
-   HeadTetheredCanvas2D.vue → `settings/index.ts` all present in blob importers. ✓
+   HeadTetheredCanvas2D.vue → `settings/index.ts` all present in blob importers
+   (`multiline_import_catch_*` fixtures true). ✓
 3. `dating_sim.*` feature:0 — `dating_sim.get/set/evaluate/generate_choices` all
-   class `wrapper-only`, feature=0 (blob `verb_summary`). ✓
+   class `wrapper-only`, feature=0 (blob `verb_summary`; `dating_sim_feature_zero` true). ✓
 4. `speech.synthesize` allowlist = 25 ids from core.rs
-   `SPEECH_SYNTHESIZE_ALLOWED`; class `wrapper-only` feature=0. ✓
-5. Known zero-consumer shapes: 63 targets with 0 prod importers (e.g. import-hub.vue,
-   beat-sync.vue settings page, cloud-sync.vue, foundry.vue, guided.vue); slices carry
-   empty prod lists. ✓
-6. New fixture: `display-model.list` absent AND `embassy.*` absent (0 verbs) in the
-   rebuilt 85-verb registry at HEAD `d7bdadee` — rebuild ran on current gateway. ✓
-7. Blob sha256 == sidecar: `756f0878af60bd2f394f348d0307d00ef42e0210e95660753a70b7f0a23c2751` (`sha256sum --check` OK). ✓
-8. Census: importer keys == targets == slices = 503/503/503 (165 TS + 338 Vue, delta -267 vs Wave-5 770);
-   blob `git_sha` == `d7bdadeeb647c5425ce79732e4730f37057b60e4`. ✓
+   `SPEECH_SYNTHESIZE_ALLOWED`; class now `feature` feature=1 (speech playground
+   caller `707eee51`). ✓
+5. Known zero-consumer shapes: 62 targets with 0 prod importers (builder
+   `zero_prod_importer_count`); Wave-7 R-002 probe re-ran slice dynamic_risk +
+   `import()` basename sweep + package-alias sweep + template-tag sweep.
+   Alias-miss corrections (live, NOT ready): `InteractiveArea.vue`/`MobileHeader.vue`/
+   `MobileWhisperSheet.vue` via `@proj-anima/stage-layouts` from stage-web
+   `pages/index.vue`. Routed-file correction: stage-pages `pages/**` files are
+   `vue-router/auto-routes` entries (`exclude **/components/**`) — zero slice prod
+   ≠ dead for route roots; components under `pages/.../components/` ARE orphans
+   when zero-ref. ✓
+6. New Wave-6 fixtures: `display-model.list` present+implemented (feature f1),
+   `stickers.*` present+implemented (feature f2 each), `gaming.ping` present
+   (implemented, class none f0), `settings/twitter|factorio|backup` registered
+   (core.rs:458-460; twitter flutter hits 2, factorio/backup 0). ✓
+7. Blob sha256 == sidecar: `a9d4a8d0756becaf79831a496faa6a11a5b6d3351ffd39339a2e995ff952e6ca` (`sha256sum --check` OK). ✓
+8. Census: importer keys == targets == slices = 484/484/484 (162 TS + 322 Vue, delta -19 vs Wave-6 503);
+   blob `git_sha` == `4652ad53085efc559343196f7f2f2f20839d48d9`. ✓
 9. Rulings 42/42 valid JSON, ids R-001..R-041 exactly once (+R-010a within range),
    sha256 `4cd7647e29f16ac504fd5b7e74719fe4c657c91fc52771761e407b8f5004fcee`;
-   `rulings_head: R-041@4cd7647e29f1`. ✓
+   `rulings_head: R-041@4cd7647e29f1`. ✓ (no new ruling needed this freeze)
 10. No repo edits outside `docs/autonomous-parity/wave5-evidence/`. ✓
+
+## Wave-7 remap (2026-12-11, `wave7-freeze`)
+
+> Verdicts vs fresh slices (`a9d4a8d0…`) + disk existence. Order: consumers → verb → caller → dynamic-risk (first failing criterion named). `READY-OUTRIGHT` requires R-034 end-consumer walk ∅ + R-002 probe clean. `NEEDS-REPOINT` names the daemon/Flutter replacement. `tam-scope` = sole prod importers under `apps/stage-tamagotchi/**` (R-031 terminal wave). `ghost` = Owned row not on disk / not in census. Reuse: files whose prod importer sets are unchanged vs the `d7bdadee` blob reuse prior walks; the 19 changed targets (incl. `configurator.ts` parents died, model-settings quartet parents died, `speech-streaming-playground` parent died, onboarding picker repoint) were re-walked fresh. Owned lists below are NOT struck (deletion lanes do that).
+
+- **Totals (490 Owned rows): READY-OUTRIGHT 45, NEEDS-REPOINT 35, BLOCKED 399, tam-scope 5, ghost 6.**
+- providers-purge (39): READY 0, REPOINT 0, BLOCKED 39 (all live-consumers; `providers.*` spine implemented+feature, `providers.registry` none f0).
+- speech-purge (19): READY 2 (`step-1-hearing.vue`, `step-6-speech.vue` — R-036 v2 tree), REPOINT 3 (`speech-streaming-playground.vue` template-dead, `hearing.ts` mic/VAD gap, `speech.ts` 3 named gaps), BLOCKED 14.
+- display-model-purge (1): `display-models.ts` NEEDS-REPOINT → `display-model.list/resolve` + Flutter `display_models_screen.dart` (47 non-tam consumers repoint first).
+- settings-purge (106): READY 16 (topology/header set, card-dialog orphans, model-settings quartet `live2d/mmd/spine/vrm.vue` parents died in v10, `motion/index.vue`), REPOINT 28 (settings section stores → `settings.get/set`, `stickers.ts` leg, explore pair → Flutter explore, routed module pages), BLOCKED 62.
+- sessions-purge (25): READY 0, tam-scope 2 (`chat/maintenance.ts`, `chat/salience.ts` — sole tam importers), BLOCKED 23 (incl. `live-session.ts` R-023 three-leg).
+- misc-purge (300): READY 27 (R-036 v2 tree 13 files + onboarding-dialog, v3 orphans 3, context-flow pair, layouts plain/stage/default, `IndicatorMicVolume.vue`, `MicroAppCatalog.vue`, `configurator.ts`, `markdown-stress.ts`, component-calling index, v2 index), REPOINT 3 (EmotionCalibrationStudio, sticker-stack/widget), tam-scope 3 (`backup.ts`, `plugin-host-debug.ts`, `plugin-host-capabilities.ts`), ghost 6, BLOCKED 261.
+- Top 5 READY-OUTRIGHT purge candidates: (1) onboarding R-036 tree (14 files, atomic with barrel strips `onboarding/index.ts`, `v2/index.ts`); (2) model-settings quartet (`live2d/mmd/spine/vrm.vue`, parents died v10 — verify no router/catalog refs first); (3) topology headers (`SettingsHeaderCombined/Orbital/Track.vue` + `SettingsDynamicClusterList.vue` + `SettingsRecallOverlay.vue`, cluster islands, zero refs); (4) `configurator.ts` + `markdown-stress.ts` (zero prod, parents `gaming-module-factory`/`twitter` deleted in `6b3f26cf`; test co-delete for configurator); (5) v3 orphans (`art-preview-modal.vue`, `comfyui-workflow-modal.vue`, `step-screen.vue`).
+- Top 3 construction gaps by unblock-count: (1) live-consumers/repoint-ends (379 BLOCKED files — consumer migration, not verb construction); (2) Flutter feature-caller missing for `dating_sim.*`/`echo.*`/`event_log.append`/`gaming.ping`/`providers.registry` (wrapper-only/none f0 — unblocks `dating-sim.ts`, `echo-chips.ts`, `event-log.ts` legs); (3) flow-parity for foundry/guided + CardCreationTab set (R-033/R-041, 11 files).
+- Full per-file verdict list: retained in the builder session artifact; lane totals above are canonical. Deletion lanes must still run pre-delete R-002/R-034 re-verification (alias + routed-page checks) before striking any READY row.
 ## Deleted (batches v1+)
 
 > Amendment 2026-12-10 (purge-remap2): files below were deleted by purge batch v1 (`8f252e5a`) and struck from their lane Owned lists. Pins, totals, and blob lines above are unchanged; census drift vs blob `5f41e736…` (770 targets) is expected - the blob predates the deletions. Restored kit leaves (revert `11e76311`) are NOT listed: they exist on disk again.
