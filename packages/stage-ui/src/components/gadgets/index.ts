@@ -2,4 +2,3 @@ export { default as AudioSpectrumVisualizer } from './audio-spectrum-visualizer.
 export { default as AudioSpectrum } from './audio-spectrum.vue'
 export { default as LevelMeter } from './level-meter.vue'
 export { default as TestDummyMarker } from './test-dummy-marker.vue'
-export { default as ThresholdMeter } from './threshold-meter.vue'
