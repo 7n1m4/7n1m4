@@ -46,17 +46,6 @@ const characterWizards = [
     badges: ['✨ 36k Anime Cast', '🤖 Story Prompts', '📖 Trope Suggestions'],
     to: '/settings/airi-card/guided',
   },
-  {
-    id: 'card-hub-importer',
-    name: 'Card Hub Importer',
-    icon: 'i-solar:folder-with-files-bold-duotone',
-    accent: 'text-amber-500 dark:text-amber-400',
-    tag: 'COMMUNITY · CCv2 / CCv3',
-    tagBg: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20',
-    desc: 'Browse Chub.ai / CharacterHub and import SillyTavern CCv2/CCv3 PNG or JSON cards.',
-    badges: ['🎴 SillyTavern V2', '🌐 Chub / Hub Browser', '📦 Drag & Drop'],
-    to: '/settings/airi-card/import-hub',
-  },
 ]
 
 function selectCharacterWizard(wizard: (typeof characterWizards)[number]) {

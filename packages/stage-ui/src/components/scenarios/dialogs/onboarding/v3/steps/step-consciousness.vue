@@ -13,7 +13,7 @@ import { toast } from 'vue-sonner'
 
 // NOTICE: reuses v2's picker because v3 has no copy of its own — keep both
 // onboarding flows aligned rather than moving or duplicating it.
-import ProviderPickerGrid from '../../v2/components/provider-picker-grid.vue'
+import ProviderPickerGrid from '../components/provider-picker-grid.vue'
 
 import { DEFAULT_WEB_LLM_FP32_MODEL, WEB_LLM_MODELS } from '../../../../../../libs/inference/constants'
 import { NativeAI } from '../../../../../../libs/native-ai'
