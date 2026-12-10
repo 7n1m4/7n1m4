@@ -11,7 +11,6 @@ import ProviderSettingsContainer from './provider-settings-container.vue'
     :layout="{ type: 'grid', width: 800 }"
   >
     <template #controls>
-      <ThemeColorsHueControl />
     </template>
 
     <Variant

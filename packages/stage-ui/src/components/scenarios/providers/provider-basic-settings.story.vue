@@ -9,7 +9,6 @@ import ProviderBasicSettings from './provider-basic-settings.vue'
     :layout="{ type: 'grid', width: '100%' }"
   >
     <template #controls>
-      <ThemeColorsHueControl />
     </template>
 
     <Variant
