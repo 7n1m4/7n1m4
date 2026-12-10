@@ -67,10 +67,7 @@ export function createEikiReferenceFixture(): SettingsTopology {
     { id: 'mod-05-artistry', label: 'MODULE 05 · Artistry', shortLabel: 'M05', route: '/settings/modules/artistry', icon: 'i-iconify-heroicons:photo' },
     { id: 'mod-06-text-to-motion', label: 'MODULE 06 · Text to Motion', shortLabel: 'M06', route: '/settings/modules/text-to-motion', icon: 'i-solar:running-round-bold-duotone' },
     { id: 'mod-07-discord', label: 'MODULE 07 · Discord Bot', shortLabel: 'M07', route: '/settings/modules/messaging-discord', icon: 'i-simple-icons:discord' },
-    { id: 'mod-08-twitter', label: 'MODULE 08 · X (Twitter)', shortLabel: 'M08', route: '/settings/modules/x', icon: 'i-simple-icons:x' },
-    { id: 'mod-10-factorio', label: 'MODULE 10 · Factorio', shortLabel: 'M10', route: '/settings/modules/gaming-factorio', icon: 'i-solar:gamepad-bold-duotone' },
     { id: 'mod-11-mcp', label: 'MODULE 11 · MCP Servers', shortLabel: 'M11', route: '/settings/modules/mcp', icon: 'i-solar:server-bold-duotone' },
-    { id: 'mod-12-beat-sync', label: 'MODULE 12 · Beat Sync', shortLabel: 'M12', route: '/settings/modules/beat-sync', icon: 'i-solar:music-notes-bold-duotone' },
     { id: 'mod-14-stmm', label: 'MODULE 14 · Short-Term Memory', shortLabel: 'M14', route: '/settings/modules/memory-short-term', icon: 'i-solar:bookmark-bold-duotone' },
   ]
 
