@@ -10,7 +10,6 @@ import { useModsServerChannelStore } from '@proj-anima/stage-ui/stores/mods/api/
 import { useContextBridgeStore } from '@proj-anima/stage-ui/stores/mods/api/context-bridge'
 import { useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
 import { useConsciousnessStore } from '@proj-anima/stage-ui/stores/modules/consciousness'
-import { useSpeechStore } from '@proj-anima/stage-ui/stores/modules/speech'
 import { useOnboardingStore } from '@proj-anima/stage-ui/stores/onboarding'
 import { useProactivityStore } from '@proj-anima/stage-ui/stores/proactivity'
 import { useProvidersStore } from '@proj-anima/stage-ui/stores/providers'
@@ -46,7 +45,6 @@ const analyticsStore = useSharedAnalyticsStore()
 const proactivityStore = useProactivityStore()
 const providersStore = useProvidersStore()
 const consciousnessStore = useConsciousnessStore()
-const speechStore = useSpeechStore()
 const stageModelStore = useSettingsStageModel()
 
 const primaryColor = computed(() => {
@@ -120,7 +118,6 @@ onMounted(async () => {
   const airi = {
     providers: providersStore,
     consciousness: consciousnessStore,
-    speech: speechStore,
     cards: cardStore,
     models: displayModelsStore,
     stageModel: stageModelStore,

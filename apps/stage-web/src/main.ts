@@ -9,7 +9,6 @@ import { debug, isEnvTruthy, setupWebCorsProxy } from '@proj-anima/stage-shared'
 import { useDisplayModelsStore } from '@proj-anima/stage-ui/stores/display-models'
 import { useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
 import { useConsciousnessStore } from '@proj-anima/stage-ui/stores/modules/consciousness'
-import { useSpeechStore } from '@proj-anima/stage-ui/stores/modules/speech'
 import { useProvidersStore } from '@proj-anima/stage-ui/stores/providers'
 import { useSettingsStageModel } from '@proj-anima/stage-ui/stores/settings/stage-model'
 import { MotionPlugin } from '@vueuse/motion'
@@ -115,7 +114,6 @@ try {
   const airi = {
     providersStore: useProvidersStore(pinia),
     consciousnessStore: useConsciousnessStore(pinia),
-    speechStore: useSpeechStore(pinia),
     cardStore: useAiriCardStore(pinia),
     displayModelsStore: useDisplayModelsStore(pinia),
     stageModelStore: useSettingsStageModel(pinia),
