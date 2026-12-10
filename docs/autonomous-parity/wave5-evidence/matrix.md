@@ -381,7 +381,6 @@ Owned items:
 `packages/stage-ui/src/components/gadgets/level-meter.vue`
 `packages/stage-ui/src/components/gadgets/test-dummy-marker-flat.vue`
 `packages/stage-ui/src/components/gadgets/test-dummy-marker.vue`
-`packages/stage-ui/src/components/gadgets/threshold-meter.vue`
 `packages/stage-ui/src/components/graphics/volumed.vue`
 `packages/stage-ui/src/components/layouts/backgrounds/background-gradient-overlay.vue`
 `packages/stage-ui/src/components/layouts/page-header.vue`
@@ -391,17 +390,13 @@ Owned items:
 `packages/stage-ui/src/components/menu/icon-item.vue`
 `packages/stage-ui/src/components/menu/radio-card-detail.vue`
 `packages/stage-ui/src/components/menu/radio-card-simple.vue`
-`packages/stage-ui/src/components/menu/voice-card.vue`
 `packages/stage-ui/src/components/misc/CharacterAvatar.vue`
 `packages/stage-ui/src/components/misc/ProcessLifecycleCard.vue`
 `packages/stage-ui/src/components/misc/alert.vue`
-`packages/stage-ui/src/components/misc/error-container.vue`
 `packages/stage-ui/src/components/misc/profile-switcher-popover.vue`
 `packages/stage-ui/src/components/modules/GamingFactorio.vue`
-`packages/stage-ui/src/components/modules/MessagingDiscord.vue`
 `packages/stage-ui/src/components/modules/MessagingFriends.vue`
 `packages/stage-ui/src/components/modules/X.vue`
-`packages/stage-ui/src/components/physics/cursor-floating.vue`
 `packages/stage-ui/src/components/physics/cursor-momentum.vue`
 `packages/stage-ui/src/components/scenarios/StageConfigOverlay.vue`
 `packages/stage-ui/src/components/scenarios/about/about-content.vue`
@@ -440,7 +435,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/ExpressionCurationModal.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/UniversePickerModal.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/VoiceCreatorModal.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/about/about-dialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker-dialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/cloudflare/CloudflareConnectDialog.vue`
@@ -495,7 +489,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-welcome.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundDialogPicker.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/validation-details/provider-validation-details-dialog.vue`
 `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-base-url-input.vue`
@@ -520,7 +513,6 @@ Owned items:
 `packages/stage-ui/src/components/scenes/RendererStage.vue`
 `packages/stage-ui/src/components/scenes/StorySelectorModal.vue`
 `packages/stage-ui/src/components/widgets/ColorPalette.vue`
-`packages/stage-ui/src/components/widgets/poppin-text/PoppinText.web.vue`
 `packages/stage-ui/src/stores/agentic-intentions.ts`
 `packages/stage-ui/src/stores/agentic.ts`
 `packages/stage-ui/src/stores/ai/models/vad.ts`
@@ -603,26 +595,19 @@ Owned items:
 `packages/ui-transitions/src/components/SlideTransition.vue`
 `packages/ui-transitions/src/components/SlopeSlideTransition.vue`
 `packages/ui-transitions/src/components/StageTransitionGroup.vue`
-`packages/ui/src/components/animations/animated-height.vue`
 `packages/ui/src/components/animations/transition-bidirectional.vue`
-`packages/ui/src/components/animations/transition-horizontal.vue`
 `packages/ui/src/components/animations/transition-vertical.vue`
 `packages/ui/src/components/form/checkbox/checkbox.vue`
 `packages/ui/src/components/form/combobox/combobox.vue`
 `packages/ui/src/components/form/content-editable/basic-content-editable.vue`
-`packages/ui/src/components/form/field/FieldWithEndcap.vue`
 `packages/ui/src/components/form/field/field-checkbox.vue`
 `packages/ui/src/components/form/field/field-input.vue`
-`packages/ui/src/components/form/field/field-key-values.vue`
 `packages/ui/src/components/form/field/field-range.vue`
 `packages/ui/src/components/form/field/field-select.vue`
 `packages/ui/src/components/form/field/field-text-area.vue`
 `packages/ui/src/components/form/field/field-values.vue`
 `packages/ui/src/components/form/input/basic-input-file.vue`
-`packages/ui/src/components/form/input/input-file.vue`
-`packages/ui/src/components/form/input/input-key-value.vue`
 `packages/ui/src/components/form/input/input.vue`
-`packages/ui/src/components/form/radio/radio.vue`
 `packages/ui/src/components/form/range/color-hue-range.vue`
 `packages/ui/src/components/form/range/range.vue`
 `packages/ui/src/components/form/range/round-range.vue`
@@ -633,7 +618,6 @@ Owned items:
 `packages/ui/src/components/form/textarea/textarea.vue`
 `packages/ui/src/components/layouts/collapsible.vue`
 `packages/ui/src/components/layouts/screen.vue`
-`packages/ui/src/components/layouts/skeleton.vue`
 `packages/ui/src/components/misc/alert.vue`
 `packages/ui/src/components/misc/button.vue`
 `packages/ui/src/components/misc/callout.vue`
@@ -774,3 +758,4 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `b352272c` (4 tag drops, edits not deletions): drop dangling `<ThemeColorsHueControl />` tags from `provider-advanced-settings.story.vue`, `provider-basic-settings.story.vue`, `provider-settings-container.story.vue`, `provider-settings-layout.story.vue` (files remain in Owned lists)
 - `4d48c075` (purge batch v6, 8 files): `packages/stage-pages/src/pages/settings/providers/artistry/comfyui.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/index.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/nanobanana.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/pollinations.vue`, `packages/stage-pages/src/pages/settings/providers/artistry/replicate.vue`, `packages/stage-pages/src/pages/settings/providers/vision/index.vue`, `packages/stage-pages/src/pages/settings/providers/speech/app-local-audio-speech.vue`, `packages/stage-pages/src/pages/settings/providers/transcription/browser-web-speech-api.vue`; 5 holds stay in Owned: `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`, `packages/stage-pages/src/pages/settings/providers/motion/index.vue`, `packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`, `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`, `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
 - `e89fb7ec` (purge batch v7, 34 files struck from lane Owned lists; groups per brief: characters 2, layouts 4, topology 6, airi-card dialogs 6, vault modals 3, settings pages 3 (`settings/index.vue`, `ModelSettingsSkeleton.vue`, `EntityDetailModal.vue`), v2 pair 2, audio-studio 1, provider stories 4, misc 2 (`[...all].vue`, `context-flow-entry-card.vue` — the latter also described as counted in devtools); full list: `git show --stat e89fb7ec`. Discrepancy vs `git show --stat e89fb7ec` (34 files): the brief groups sum to 33 (2+4+6+6+3+3+2+1+4+2); `packages/stage-layouts/src/layouts/home.vue` is in no brief group (layouts 4 + `home.vue` = the 5th layout-ish file), and `context-flow-entry-card.vue` is double-described (misc + devtools). True partition of the 34: characters 2, layouts 5 (incl. `home.vue`), topology 6, airi-card dialogs 6, vault modals 3, settings pages 3, v2 pair 2, audio-studio 1, provider stories 4, misc 1 (`[...all].vue`), devtools 1 (`context-flow-entry-card.vue`) = 34. Not forced.
+- `0194a93f` (purge batch v8, 16 files struck from lane Owned lists; 31 paths total in commit incl. barrel strips/deletions; full list: `git show --stat 0194a93f`): groups — stage-ui 8: gadgets/threshold-meter, menu/voice-card, misc/error-container, modules/MessagingDiscord, physics/cursor-floating, dialogs/about-dialog, validation-details dialog, PoppinText.web; ui 8: animations×2, field×2 (FieldWithEndcap, field-key-values), radio, input-file + input-key-value cluster, skeleton. Note: brief described the split as 7 stage-ui + 9 ui; actual deletions split 8 + 8 (`PoppinText.web.vue` is stage-ui widgets), total 16 either way. Barrel surgery: 10 live-barrel strips (gadgets ThresholdMeter, menu VoiceCard, misc ErrorContainer, modules MessagingDiscord, physics CursorFloating, widgets PoppinText, animations AnimatedHeight/TransitionHorizontal, field FieldKeyValues/FieldWithEndcap, input InputFile/InputKeyValue, layouts Skeleton); 3 emptied barrels deleted + parent strips (scenarios/dialogs/about/index.ts + dir, dialogs/index.ts `export *` removed; scenarios/dialogs/validation-details/index.ts + dir, dialogs/index.ts `export *` removed; ui form/radio/index.ts + dir, form/index.ts `export *` removed); cluster atomic (field-key-values.vue + input-key-value.vue deleted together, sole consumer was the pair itself; input-file.vue deleted, BasicInputFile sibling untouched). Gates: stage-ui 6 pre-existing only; ui 0.

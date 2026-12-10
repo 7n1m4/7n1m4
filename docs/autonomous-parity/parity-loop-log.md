@@ -262,3 +262,7 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Groups (brief): characters 2, layouts 4, topology 6, airi-card dialogs 6, vault modals 3, settings pages 3, v2 pair 2, audio-studio 1, provider stories 4, misc 2; discrepancy noted in matrix.md (brief sums 33; home.vue ungrouped, context-flow-entry-card double-described)
 - Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; stage-pages/stage-web/stage-layouts typecheck pre-existing-only
 - Next: matrix Deleted ledger carries v7 entry and Owned lists struck; no push
+- 2026-12-10 purge batch v8: commit 0194a93f (16 files: 8 stage-ui + 8 ui leaves; misc closure READYs)
+- Groups: gadgets/threshold-meter, menu/voice-card, misc/error-container, modules/MessagingDiscord, physics/cursor-floating, dialogs/about-dialog, validation-details dialog, PoppinText.web; animationsx2, fieldx2 (FieldWithEndcap, field-key-values), radio, input-file + input-key-value cluster, skeleton; brief said 7+9, actual 8+8 (PoppinText.web is stage-ui), total 16
+- Barrel surgery: 10 live-barrel strips; 3 emptied barrels deleted + parent strips (dialogs/about, dialogs/validation-details, ui form/radio); cluster atomic (field-key-values + input-key-value; input-file, BasicInputFile sibling untouched)
+- Gates: stage-ui typecheck 6 pre-existing only; @proj-anima/ui typecheck 0; matrix Deleted ledger carries v8 entry and Owned lists struck; no push
