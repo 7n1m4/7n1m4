@@ -308,3 +308,6 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Pins/blob verified against sidecar; no duplicate header update; no push
 - 2026-12-11 purge v11: `352e4896` feat(parity): purge batch v11 — quartet, topology cascade, configurator, whisper move (18 paths: 13 deletes struck + whisper-loader v2→v3 with 3 import repoints incl. v2 step-1-hearing)
 - Post-v11: v2 tree tam-only (terminal wave); markdown-stress BLOCKED under R-017 (no DROP ruling, coordinator decision); matrix ledger carries freeze-7 + v11; no push
+- 2026-12-11 purge v12: `389cb906` feat(parity): purge batch v12 — orphaned airi-card/devtools leaves (5 deletes: DeleteCardDialog, FieldAiGeneratorModal, TabLoadingPlaceholder, context-flow-preview, context-flow-spark-notify; no strips; brief said 6, enumerated 5 — correction in matrix)
+- Holds (32-walk adjudication): v3 art-preview-modal/comfyui-workflow-modal/step-screen BLOCKED (capability review queued, no DROP ruling); layouts/plain.vue HELD (closureD tam-scope vs closureI ready); IndicatorMicVolume + MicroAppCatalog BLOCKED (prior standing)
+- Gates: stage-ui typecheck 6 pre-existing only; stage-pages pre-existing-only; matrix Deleted ledger carries v12 + holds, pins/blob untouched; no push

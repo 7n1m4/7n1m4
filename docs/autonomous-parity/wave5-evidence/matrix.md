@@ -161,10 +161,7 @@ Owned items:
 `packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CustomCharacterModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/DeleteCardDialog.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/FieldAiGeneratorModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/TabLoadingPlaceholder.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/VoiceCreatorModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabActing.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue`
@@ -323,8 +320,6 @@ Owned items:
 `packages/stage-layouts/src/layouts/default.vue`
 `packages/stage-layouts/src/layouts/plain.vue`
 `packages/stage-layouts/src/layouts/stage.vue`
-`packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-preview.vue`
-`packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-spark-notify.vue`
 `packages/stage-pages/src/pages/knowledge-graph/MindMapExplorer.vue`
 `packages/stage-pages/src/pages/knowledge-graph/components/ChronologicalTimelineView.vue`
 `packages/stage-pages/src/pages/knowledge-graph/components/ConstellationCanvas.vue`
@@ -782,3 +777,5 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `352e4896` feat(parity): purge batch v11 — quartet, topology cascade, configurator, whisper move — 18 paths: 13 deletions struck from Owned (verified `git diff --diff-filter=D --name-only 352e4896^ 352e4896` = 14 paths: the 13 Owned below + `packages/stage-ui/src/stores/configurator.test.ts` test co-delete, never in Owned — mismatch reported, not struck): model-settings quartet 4 (`packages/stage-ui/src/components/scenarios/settings/model-settings/live2d.vue`, `mmd.vue`, `spine.vue`, `vrm.vue`, settings-purge), topology cascade 8 (`packages/stage-pages/src/composables/settings-topology/components/KineticOrbitalMechanism.vue`, `QuantizedOdometerMechanism.vue`, `SettingsDynamicClusterList.vue`, `SettingsHeaderCombined.vue`, `SettingsHeaderOrbital.vue`, `SettingsHeaderTrack.vue`, `SettingsRecallOverlay.vue`, `TopologySvgScene.vue`, settings-purge), `packages/stage-ui/src/stores/configurator.ts` (misc-purge).
 - `352e4896` whisper move (same commit): `onboarding/v2/whisper-loader.ts` -> `onboarding/v3/whisper-loader.ts` (R100) + 3 import repoints — `v2/steps/step-1-hearing.vue` (`../../v3/whisper-loader`, the v2 step-1-hearing consequence repoint), `v3/quick-start.vue` (`./whisper-loader`), `v3/steps/step-hearing.vue` (`../whisper-loader`, type + value). `step-1-hearing.vue` stays in Owned (speech-purge) and now imports from v3 — fine, not struck.
 - Post-v11 state: `onboarding-dialog.vue` + `onboarding/v2/**` now tam-only (17 tracked files under `v2/` after the whisper-loader move out; 18 incl. `onboarding-dialog.vue`) — terminal wave pending. `markdown-stress.ts` stays BLOCKED in Owned (misc-purge) under standing R-017 — no DROP ruling, coordinator decision recorded here (supersedes its wave-7 READY listing above).
+- `389cb906` feat(parity): purge batch v12 — orphaned airi-card/devtools leaves — 5 deletions struck from lane Owned lists, no strips (verified `git show --name-status --diff-filter=D 389cb906` = exactly these 5; no mismatch vs Owned): `packages/stage-pages/src/pages/settings/airi-card/components/DeleteCardDialog.vue` + `FieldAiGeneratorModal.vue` + `TabLoadingPlaceholder.vue` (settings-purge), `packages/stage-pages/src/pages/devtools/context-flow/components/context-flow-preview.vue` + `context-flow-spark-notify.vue` (misc-purge). Correction: the brief said 6 deletions but enumerated only these 5 — no 6th deletion exists in `389cb906` (5 files, 983 deletions). Pins/blob lines above untouched.
+- Coordinator adjudication holds from the 32-walk (all stay in Owned): `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/art-preview-modal.vue` + `comfyui-workflow-modal.vue` + `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-screen.vue` BLOCKED (capability review queued, no DROP ruling); `packages/stage-layouts/src/layouts/plain.vue` HELD (conflicting tamagotchi evidence — closureD tam-scope vs closureI ready); `packages/stage-layouts/src/components/Widgets/IndicatorMicVolume.vue` + `packages/stage-ui/src/components/scenarios/widgets/MicroAppCatalog.vue` BLOCKED (prior standing).
