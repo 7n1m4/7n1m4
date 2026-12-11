@@ -7,11 +7,11 @@ import type { ChatSessionsExport } from '../../types/chat-session'
 import { useChatSessionStore } from './session-store'
 
 /**
- * Wave-11 S1: session-store best-effort daemon mirror. Local IndexedDB
- * (in-memory unstorage in tests) stays authoritative; the daemon
- * transport is an in-memory fake behind the daemon-rpc seam, mirroring
- * the gateway contracts (create mints an id, fork copies the prefix,
- * activate validates, import is LWW-by-revision — here: always applied).
+ * Terminal T3-1b: session custody flip. With hasDaemon(), the daemon
+ * import/delete/universe writes are awaited FIRST inside the persist
+ * task and the IndexedDB save after is the read cache / degraded-mode
+ * write; IDB-only degradation when the daemon is off or failing.
+ * Per-character active stays TS-owned (daemon activate is a hint).
  */
 
 vi.mock('vue-i18n', () => ({
@@ -240,7 +240,11 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
     await waitForMirrors(() => daemonState.rows.has(forkId))
 
     // createSession (inside forkSession) also fires sessions.create.
-    expect(daemonState.calls.map(c => c.action).filter(a => a !== 'sessions.create')).toEqual(['sessions.import', 'sessions.fork', 'sessions.import'])
+    expect(daemonState.calls.map(c => c.action).filter(a => a !== 'sessions.create')).toEqual(['sessions.import', 'sessions.import', 'sessions.fork', 'sessions.import'])
+    // Daemon create+import rode the fork's local create (T3-1b flip):
+    // create persists before forkSession starts mirroring the fork.
+    expect(daemonState.calls.filter(c => c.action === 'sessions.create').length).toBeGreaterThanOrEqual(1)
+    expect(daemonState.calls.filter(c => c.action === 'sessions.import').length).toBe(3)
     expect(daemonState.rows.get(src)?.messages.length).toBe(3)
     expect(daemonState.rows.get(forkId)?.messages.length).toBe(2)
     // Local fork is the hasDaemon-independent artifact that matters.
@@ -447,5 +451,82 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
     expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
     expect(daemonState.rows.get(id)?.messages.length).toBe(1)
     expect(store.getSessionMeta(id)?.title).toBe('Awaited rename')
+  })
+})
+
+describe('session-store custody flip (T3-1b)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetDaemon()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('createSession daemon-first: body present after await, no mirror settling needed', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const sessionId = await store.createSession('card-airi', { messages: [userMsg('custody')] })
+
+    // T3-1b flip: the daemon import is awaited inside
+    // createSession's persist task, so the body is daemon-side
+    // immediately after the await (before it rode persistSession).
+    expect(daemonState.rows.get(sessionId)?.messages.length).toBe(1)
+    expect(store.getSessionMeta(sessionId)?.title).toBeUndefined()
+    // Per-character active stays TS-owned in the local index.
+    expect(store.index?.characters['card-airi']?.activeSessionId).toBe(sessionId)
+  })
+
+  it('daemon-down degraded write: failing import still persists locally, next persist retries daemon-first', async () => {
+    daemonState.enabled = true
+    daemonState.fail = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('degraded')] })
+    expect(store.getSessionMeta(id)).not.toBeNull()
+    expect(store.sessionMessages[id]?.length).toBe(1)
+    // Daemon came back: the next persist imports daemon-first.
+    daemonState.fail = false
+    daemonState.calls.length = 0
+    await store.renameSession(id, 'Recovered')
+    expect(daemonState.rows.get(id)?.messages.length).toBe(1)
+    expect(daemonState.rows.get(id)?.title).toBe('Recovered')
+  })
+
+  it('deleteSession daemon-first: row gone when deleteSession resolves', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    expect(daemonState.rows.has(id)).toBe(true)
+    await store.deleteSession(id)
+    expect(daemonState.rows.has(id)).toBe(false)
+  })
+
+  it('migrateSessionUniverse daemon-first: universe stamped daemon-side on resolve', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    await store.migrateSessionUniverse(id, 'u-flip')
+    expect(daemonState.rows.get(id)?.metadata.universeId).toBe('u-flip')
+  })
+
+  it('rename of unopened timeline goes daemon-first (import before cache save)', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    // Simulate an unopened timeline: index entry stays, memory goes.
+    delete store.sessionMessages[id]
+    delete store.sessionMetas[id]
+    daemonState.calls.length = 0
+    await store.renameSession(id, 'Unopened rename')
+    expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
+    expect(daemonState.rows.get(id)?.title).toBe('Unopened rename')
   })
 })

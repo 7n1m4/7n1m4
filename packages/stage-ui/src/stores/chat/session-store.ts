@@ -91,6 +91,13 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // Reactive flag so external stores (e.g. proactivity) can gate on card-switch completion.
   const isEnsuringSession = ref(false)
 
+  // NOTICE (T3-1b): user scoping deliberately retired. This install
+  // has exactly one user (LOCAL_USER_ID is a compile-time constant)
+  // and the daemon session list is global with no user dimension.
+  // index.userId survives only as the chatSessionsRepo index-key and
+  // sync-tombstone compatibility stamp; loadIndexForUser keeps its
+  // parameter for existing callers and stored keys, not as a
+  // multi-user boundary.
   function getCurrentUserId() {
     return LOCAL_USER_ID
   }
@@ -184,6 +191,15 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       sessionGenerations.value[sessionId] = 0
   }
 
+  // NOTICE (T3-1b HOLD): this full-rebuild scan is deliberately
+  // RETAINED. The daemon body-read leg (sessions.list merge in
+  // mergeDaemonSessionsOnInit + sessions.export hydrate in
+  // loadSession) covers daemon-known orphans, but not degraded-mode
+  // IDB-only sessions (written while the daemon was down/unsigned,
+  // or any stage-web session) whose index entry was lost:
+  // sessions.list cannot see them, and hasDaemon() proves only
+  // !isStageWeb(), not daemon reachability. Retire this path only
+  // once degraded writes replay to the daemon.
   async function reconstructIndexFromIndexedDB(currentUserId: string) {
     try {
       const rawLocalKeys = await storage.getKeys('local')
@@ -327,16 +343,22 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       broadcastStreamEvent({ type: 'index-refreshed', userId: snapshot.userId })
     })
   }
-  // NOTICE: Daemon session mirror (Wave-11 S1). Local IndexedDB stays
-  // authoritative — every helper below fires AFTER the local write it
-  // mirrors, is gated on hasDaemon(), and swallows failures (logged):
-  // a daemon-down/unsigned stage must never fail a local session op.
-  // The per-character active-session index stays TS-owned; the daemon's
-  // single global active session is deliberately NOT mirrored (see
+  // NOTICE: Session custody (terminal T3-1b flip). When hasDaemon(),
+  // the daemon is the write authority: sessions.import is awaited
+  // FIRST inside the persist queue (see persistSession), and the
+  // IndexedDB save that follows is a read cache (the full-fidelity
+  // local copy loadSession and direct repo consumers such as echo
+  // chips and the memory stores read) plus the degraded-mode write.
+  // When hasDaemon() is false (stage-web, unsigned, daemon never
+  // dialed) or the import fails, the IDB write alone is the write
+  // (degraded local-only mode) and the session stays unmarked so
+  // the next persist retries daemon-first.
+  // The per-character active-session index stays TS-owned; the
+  // daemon's single global active session is a hint only (see
   // composables/daemon-sessions.ts). Daemon ids minted by
-  // sessions.create/fork cannot be adopted (no id override), so those
-  // rows are bookkeeping; bodies cross only via sessions.import,
-  // which preserves ids.
+  // sessions.create/fork are bookkeeping rows, never adopted:
+  // local nanoid ids cross only via sessions.import, which
+  // preserves ids.
   const daemonMirroredSessionIds = new Set<string>()
 
   function sessionToDaemonJsonl(meta: ChatSessionMeta, messages: ChatHistoryItem[]): string {
@@ -390,15 +412,17 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     }
   }
 
-  async function mirrorBodyToDaemon(meta: ChatSessionMeta, messages: ChatHistoryItem[]): Promise<void> {
+  async function mirrorBodyToDaemon(meta: ChatSessionMeta, messages: ChatHistoryItem[]): Promise<boolean> {
     if (!hasDaemon())
-      return
+      return false
     try {
       await importDaemonSession(sessionToDaemonJsonl(meta, messages))
       daemonMirroredSessionIds.add(meta.sessionId)
+      return true
     }
     catch (err) {
       console.error('[ChatSessionStore] Failed to mirror session body to daemon:', err)
+      return false
     }
   }
 
@@ -582,19 +606,23 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       messages,
     }
 
-    // NOTICE: Daemon mirror inside the persist queue (T3-1a): the IDB
-    // save and the sessions.import share one enqueuePersist task, so a
-    // later persist can never overtake an earlier mirror and the
-    // daemon import is awaited before this persist resolves.
-    // Crash-loss window: a crash after the IDB save but before the
-    // import lands still loses the daemon copy (local IDB stays
-    // authoritative and re-mirrors on the next persist); a crash
-    // during the import is daemon-side LWW/no-op. Failures are logged
-    // inside the helper and never fail the local persist.
+    // NOTICE: Custody flip (T3-1b): the daemon import goes FIRST and
+    // is awaited inside this persist task, so the persist resolves
+    // only after the daemon holds the body; the IDB save after it is
+    // the read cache / degraded-mode write. Import failure (daemon
+    // down/unsigned) falls back to the cache write alone and unmarks
+    // the session so the next persist retries daemon-first. Crash
+    // after the import but before the cache save loses structured
+    // field fidelity only (text rehydrates via sessions.export on
+    // next load); crash during the import is daemon LWW/no-op with
+    // the previous cache intact.
     await enqueuePersist(async () => {
+      if (hasDaemon()) {
+        const mirrored = await mirrorBodyToDaemon(updatedMeta, messages)
+        if (!mirrored)
+          daemonMirroredSessionIds.delete(sessionId)
+      }
       await chatSessionsRepo.saveSession(sessionId, record)
-      if (hasDaemon())
-        await mirrorBodyToDaemon(updatedMeta, messages)
     })
     await persistIndex()
 
@@ -665,8 +693,15 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       // would snapshot an empty record). Patch the stored record in place
       // when one exists, then flush the renamed index entry.
       const stored = await chatSessionsRepo.getSession(sessionId)
-      if (stored)
-        await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, { meta: updated, messages: stored.messages }))
+      if (stored) {
+        // NOTICE: Custody flip: daemon import first/awaited, IDB save
+        // after as read cache / degraded write (see persistSession).
+        await enqueuePersist(async () => {
+          if (hasDaemon())
+            await mirrorBodyToDaemon(updated, stored.messages)
+          await chatSessionsRepo.saveSession(sessionId, { meta: updated, messages: stored.messages })
+        })
+      }
       await persistIndex()
     }
     return true
@@ -888,13 +923,17 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     index.value.characters[characterId] = characterIndex
 
     const record: ChatSessionRecord = { meta, messages: initialMessages }
-    await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
-    await persistIndex()
-
-    // NOTICE: Daemon create mirror (best-effort, after the local writes
-    // above). The daemon mints its own id — that row is bookkeeping
-    // only; the body mirror rides persistSession/import.
+    // NOTICE: Daemon bookkeeping create fires first (its daemon-minted
+    // row is never adopted); the body custody write is daemon-import
+    // first/awaited inside the persist task, IDB save after as read
+    // cache / degraded-mode write (see persistSession).
     void mirrorCreateToDaemon(meta)
+    await enqueuePersist(async () => {
+      if (hasDaemon())
+        await mirrorBodyToDaemon(meta, initialMessages)
+      await chatSessionsRepo.saveSession(sessionId, record)
+    })
+    await persistIndex()
 
     if (options?.setActive !== false) {
       activeSessionId.value = sessionId
@@ -1364,7 +1403,14 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     delete sessionGenerations.value[sessionId]
     loadedSessions.delete(sessionId)
 
-    await enqueuePersist(() => chatSessionsRepo.deleteSession(sessionId))
+    // NOTICE: Custody flip: daemon delete first/awaited inside the
+    // persist task, IDB cache eviction after; sessions.delete is
+    // idempotent daemon-side and failure degrades to cache-only.
+    await enqueuePersist(async () => {
+      if (hasDaemon())
+        await mirrorDeleteToDaemon(sessionId)
+      await chatSessionsRepo.deleteSession(sessionId)
+    })
 
     const characterIndex = index.value?.characters[characterId]
     if (characterIndex) {
@@ -1381,9 +1427,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       await persistIndex()
     }
 
-    // NOTICE: Daemon delete mirror (best-effort, after the local delete
-    // above). sessions.delete is idempotent daemon-side.
-    void mirrorDeleteToDaemon(sessionId)
 
     broadcastStreamEvent({ type: 'session-deleted', sessionId })
   }
@@ -1480,10 +1523,13 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       sessionMetas.value[sessionId] = record.meta
       sessionMessages.value[sessionId] = record.messages
       ensureGeneration(sessionId)
-      await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
-      // NOTICE: Daemon import mirror (best-effort): bodies cross as
-      // daemon JSONL snapshots; ids are preserved by sessions.import.
-      void mirrorBodyToDaemon(record.meta, record.messages)
+      // NOTICE: Custody flip: daemon import first/awaited per
+      // session, IDB save after as read cache (see persistSession).
+      await enqueuePersist(async () => {
+        if (hasDaemon())
+          await mirrorBodyToDaemon(record.meta, record.messages)
+        await chatSessionsRepo.saveSession(sessionId, record)
+      })
 
       processedCount++
       if (processedCount % 10 === 0 || processedCount === totalSessions) {
@@ -1787,8 +1833,11 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       meta.updatedAt = Date.now()
       const messages = sessionMessages.value[sessionId] ?? []
       const record: ChatSessionRecord = { meta, messages }
+      // NOTICE: Custody flip: daemon universe.set first (helper
+      // no-ops when the daemon is absent and swallows failure),
+      // IDB cache save after as the degraded write.
+      await mirrorUniverseToDaemon(sessionId, newUniverseId)
       await chatSessionsRepo.saveSession(sessionId, record)
-      void mirrorUniverseToDaemon(sessionId, newUniverseId)
     }
 
     const characterId = meta?.characterId || getCurrentCharacterId()
