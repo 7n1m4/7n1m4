@@ -1,4 +1,4 @@
-import { createPinia, setActivePinia } from 'pinia'
+import type { DaemonJournalEntry } from '../../composables/daemon-memory'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -9,33 +9,20 @@ import {
   textJournalParams,
 } from '../modules/tools/text-journal'
 
-// Mock stores
-const mockCreateEntry = vi.fn()
-const mockSearchEntries = vi.fn()
-const mockSearchBlocks = vi.fn()
-const mockLoadLongTerm = vi.fn()
-const mockLoadShortTerm = vi.fn()
-
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (k: string) => k,
-    d: (d: any) => d,
-  }),
+const seams = vi.hoisted(() => ({
+  append: vi.fn(async (_content: string, _kind?: string) => 'entry-1'),
+  searchDaemon: vi.fn(async (_query: string, _limit?: number) => [] as DaemonJournalEntry[]),
+  searchBlocks: vi.fn(() => [] as unknown[]),
+  loadShortTerm: vi.fn(async () => {}),
 }))
+const mockAppend = seams.append
+const mockSearchDaemon = seams.searchDaemon
+const mockSearchBlocks = seams.searchBlocks
+const mockLoadShortTerm = seams.loadShortTerm
 
-vi.mock('../modules/airi-card', () => ({
-  useAiriCardStore: () => ({
-    activeCard: { name: 'Asuka Langley' },
-    activeCardId: 'card-1',
-  }),
-}))
-
-vi.mock('../memory-text-journal', () => ({
-  useTextJournalStore: () => ({
-    load: mockLoadLongTerm,
-    createEntry: mockCreateEntry,
-    searchEntries: mockSearchEntries,
-  }),
+vi.mock('../../composables/daemon-memory', () => ({
+  appendDaemonJournalEntry: seams.append,
+  searchDaemonJournal: seams.searchDaemon,
 }))
 
 vi.mock('../memory-short-term', () => ({
@@ -47,9 +34,10 @@ vi.mock('../memory-short-term', () => ({
 
 describe('text_journal tool (Consumer 3)', () => {
   beforeEach(() => {
-    setActivePinia(createPinia())
     vi.clearAllMocks()
-    mockLoadLongTerm.mockResolvedValue(undefined)
+    mockAppend.mockResolvedValue('entry-1')
+    mockSearchDaemon.mockResolvedValue([])
+    mockSearchBlocks.mockReturnValue([])
     mockLoadShortTerm.mockResolvedValue(undefined)
   })
 
@@ -111,63 +99,51 @@ describe('text_journal tool (Consumer 3)', () => {
 
       const res2 = await executeCreateTextJournalEntry({ content: '   ' })
       expect(res2).toContain('Error: content is required')
-      expect(mockCreateEntry).not.toHaveBeenCalled()
+      expect(mockAppend).not.toHaveBeenCalled()
     })
 
-    it('calls store.createEntry and returns confirmation message', async () => {
-      mockCreateEntry.mockResolvedValueOnce({
-        title: 'EVA Unit 02 Maintenance',
-        characterName: 'Asuka Langley',
-      })
+    it('calls appendDaemonJournalEntry and returns confirmation message', async () => {
+      mockAppend.mockResolvedValueOnce('entry-eva')
 
       const res = await executeCreateTextJournalEntry({
         title: 'EVA Unit 02 Maintenance',
         content: 'Synchronized power couplings.',
       })
 
-      expect(mockCreateEntry).toHaveBeenCalledWith({
-        title: 'EVA Unit 02 Maintenance',
-        content: 'Synchronized power couplings.',
-        source: 'tool',
-      })
-      expect(res).toBe('Saved text journal entry "EVA Unit 02 Maintenance" for Asuka Langley.')
+      expect(mockAppend).toHaveBeenCalledWith('Synchronized power couplings.', 'note')
+      expect(res).toBe('Saved text journal entry "EVA Unit 02 Maintenance" (id: entry-eva).')
     })
 
     it('falls back to title when content is omitted or empty', async () => {
-      mockCreateEntry.mockResolvedValueOnce({
-        title: 'Rick and Richard\'s Dynamic',
-        characterName: 'rick-sanchez',
-      })
+      mockAppend.mockResolvedValueOnce('entry-rick')
 
       const res = await executeCreateTextJournalEntry({
         title: 'Rick and Richard\'s Dynamic',
       })
 
-      expect(mockCreateEntry).toHaveBeenCalledWith({
-        title: 'Rick and Richard\'s Dynamic',
-        content: 'Rick and Richard\'s Dynamic',
-        source: 'tool',
-      })
-      expect(res).toBe('Saved text journal entry "Rick and Richard\'s Dynamic" for rick-sanchez.')
+      expect(mockAppend).toHaveBeenCalledWith('Rick and Richard\'s Dynamic', 'note')
+      expect(res).toBe('Saved text journal entry "Rick and Richard\'s Dynamic" (id: entry-rick).')
     })
 
     it('supports entry and text aliases when content is omitted', async () => {
-      mockCreateEntry.mockResolvedValueOnce({
-        title: 'Portal Gun Coordinates',
-        characterName: 'rick-sanchez',
-      })
+      mockAppend.mockResolvedValueOnce('entry-portal')
 
       const res = await executeCreateTextJournalEntry({
         title: 'Portal Gun Coordinates',
         entry: 'Dimension C-137 calibration values',
       })
 
-      expect(mockCreateEntry).toHaveBeenCalledWith({
+      expect(mockAppend).toHaveBeenCalledWith('Dimension C-137 calibration values', 'note')
+      expect(res).toBe('Saved text journal entry "Portal Gun Coordinates" (id: entry-portal).')
+
+      mockAppend.mockResolvedValueOnce('entry-portal-2')
+      const res2 = await executeCreateTextJournalEntry({
         title: 'Portal Gun Coordinates',
-        content: 'Dimension C-137 calibration values',
-        source: 'tool',
+        text: 'Dimension C-137 calibration values',
       })
-      expect(res).toBe('Saved text journal entry "Portal Gun Coordinates" for rick-sanchez.')
+
+      expect(mockAppend).toHaveBeenLastCalledWith('Dimension C-137 calibration values', 'note')
+      expect(res2).toBe('Saved text journal entry "Portal Gun Coordinates" (id: entry-portal-2).')
     })
   })
 
@@ -175,45 +151,38 @@ describe('text_journal tool (Consumer 3)', () => {
     it('returns error when query is empty or whitespace', async () => {
       const res = await executeSearchTextJournalEntries({ query: '   ' })
       expect(res).toContain('Error: query is required')
-      expect(mockSearchEntries).not.toHaveBeenCalled()
+      expect(mockSearchDaemon).not.toHaveBeenCalled()
     })
 
-    it('maps multi-layer entries into structured Level 1 evidence objects', async () => {
-      mockSearchEntries.mockResolvedValueOnce([
+    it('maps daemon journal entries into structured Level 1 evidence objects', async () => {
+      mockSearchDaemon.mockResolvedValueOnce([
         {
-          id: 'claim-1',
-          kind: 'kg_claim',
-          isKgClaim: true,
-          subject: 'Asuka',
-          predicate: 'pilots',
-          object: 'EVA-02',
-          content: 'Asuka pilots Evangelion Unit-02.',
-          dateInfo: { timestamp: '2026-06-01T12:00:00.000Z' },
-          score: 0.9523,
-        },
-        {
-          id: 'msg-345',
-          kind: 'raw',
-          content: 'The door code for cafeteria storage was 3-3-9-0.',
-          timestamp: '2026-06-05T14:30:00.000Z',
-          title: '[RAW] Memory',
-          score: 0.8876,
+          id: 'journal-8',
+          kind: 'note',
+          content: 'A deep reflection on what happened in Tokyo-3.',
+          createdAt: Date.parse('2026-05-30T10:00:00.000Z'),
+          updatedAt: Date.parse('2026-05-30T10:00:00.000Z'),
         },
         {
           id: 'stmm-2',
-          kind: 'stmm',
+          kind: 'summary',
           content: 'Yesterday we had lunch at the rooftop and planned the prank.',
-          timestamp: '2026-06-04',
-          title: 'Daily Summary',
-          score: 0.7612,
+          createdAt: Date.parse('2026-06-04T00:00:00.000Z'),
+          updatedAt: Date.parse('2026-06-04T00:00:00.000Z'),
         },
         {
-          id: 'journal-8',
-          kind: 'ltmm',
-          content: 'A deep reflection on what happened in Tokyo-3.',
-          createdAt: new Date('2026-05-30T10:00:00.000Z').getTime(),
-          title: 'Private Journal',
-          score: 0.6999,
+          id: 'dream-1',
+          kind: 'dream',
+          content: 'The door code for cafeteria storage was 3-3-9-0.',
+          createdAt: Date.parse('2026-06-05T14:30:00.000Z'),
+          updatedAt: Date.parse('2026-06-05T14:30:00.000Z'),
+        },
+        {
+          id: 'mile-1',
+          kind: 'milestone',
+          content: 'Asuka pilots Evangelion Unit-02.',
+          createdAt: Date.parse('2026-06-01T12:00:00.000Z'),
+          updatedAt: Date.parse('2026-06-01T12:00:00.000Z'),
         },
       ])
 
@@ -222,63 +191,55 @@ describe('text_journal tool (Consumer 3)', () => {
         limit: 5,
       })
 
-      expect(mockLoadLongTerm).toHaveBeenCalled()
-      expect(mockSearchEntries).toHaveBeenCalledWith({
-        query: 'door code EVA Asuka',
-        limit: 5,
-      })
+      expect(mockSearchDaemon).toHaveBeenCalledWith('door code EVA Asuka', 5)
 
       const evidence = JSON.parse(rawResult)
       expect(Array.isArray(evidence)).toBe(true)
       expect(evidence).toHaveLength(4)
 
-      // Knowledge Graph Claim
-      expect(evidence[0]).toEqual({
-        id: 'claim-1',
-        layer: 'knowledge-graph',
-        date: '2026-06-01',
-        subject: 'Asuka',
-        fact: 'Asuka pilots EVA-02',
-        observed_text: 'Asuka pilots Evangelion Unit-02.',
-        relevanceScore: 0.952,
-      })
-
-      // Raw Dialogue Turn
-      expect(evidence[1]).toEqual({
-        id: 'msg-345',
-        layer: 'dialogue',
-        date: '2026-06-05',
-        subject: 'Memory',
-        fact: 'Memory',
-        observed_text: 'The door code for cafeteria storage was 3-3-9-0.',
-        relevanceScore: 0.888,
-      })
-
-      // Short-Term Memory Recap
-      expect(evidence[2]).toEqual({
-        id: 'stmm-2',
-        layer: 'short-term',
-        date: '2026-06-04',
-        subject: 'Daily Summary',
-        fact: 'Daily Summary',
-        observed_text: 'Yesterday we had lunch at the rooftop and planned the prank.',
-        relevanceScore: 0.761,
-      })
-
       // Long-Term Journal Entry
-      expect(evidence[3]).toEqual({
+      expect(evidence[0]).toEqual({
         id: 'journal-8',
         layer: 'long-term',
         date: '2026-05-30',
-        subject: 'Private Journal',
-        fact: 'Private Journal',
+        subject: 'A deep reflection on what happened in To',
+        fact: 'A deep reflection on what happened in To',
         observed_text: 'A deep reflection on what happened in Tokyo-3.',
-        relevanceScore: 0.7,
+      })
+
+      // Summary kind maps to short-term layer
+      expect(evidence[1]).toEqual({
+        id: 'stmm-2',
+        layer: 'short-term',
+        date: '2026-06-04',
+        subject: 'Yesterday we had lunch at the rooftop an',
+        fact: 'Yesterday we had lunch at the rooftop an',
+        observed_text: 'Yesterday we had lunch at the rooftop and planned the prank.',
+      })
+
+      // Dream Entry
+      expect(evidence[2]).toEqual({
+        id: 'dream-1',
+        layer: 'long-term',
+        date: '2026-06-05',
+        subject: 'The door code for cafeteria storage was ',
+        fact: 'The door code for cafeteria storage was ',
+        observed_text: 'The door code for cafeteria storage was 3-3-9-0.',
+      })
+
+      // Milestone Entry
+      expect(evidence[3]).toEqual({
+        id: 'mile-1',
+        layer: 'long-term',
+        date: '2026-06-01',
+        subject: 'Asuka pilots Evangelion Unit-02.',
+        fact: 'Asuka pilots Evangelion Unit-02.',
+        observed_text: 'Asuka pilots Evangelion Unit-02.',
       })
     })
 
-    it('falls back to shortTermStore if layered search returns no items', async () => {
-      mockSearchEntries.mockResolvedValueOnce([])
+    it('falls back to shortTermStore if daemon search returns no items', async () => {
+      mockSearchDaemon.mockResolvedValueOnce([])
       mockSearchBlocks.mockReturnValueOnce([
         {
           id: 'block-9',
@@ -309,8 +270,8 @@ describe('text_journal tool (Consumer 3)', () => {
       })
     })
 
-    it('returns empty array string when both long-term and short-term yield 0 matches', async () => {
-      mockSearchEntries.mockResolvedValueOnce([])
+    it('returns empty array string when both daemon and short-term yield 0 matches', async () => {
+      mockSearchDaemon.mockResolvedValueOnce([])
       mockSearchBlocks.mockReturnValueOnce([])
 
       const rawResult = await executeSearchTextJournalEntries({
@@ -323,10 +284,7 @@ describe('text_journal tool (Consumer 3)', () => {
 
   describe('executeTextJournalAction router', () => {
     it('routes "create" action properly', async () => {
-      mockCreateEntry.mockResolvedValueOnce({
-        title: 'Note',
-        characterName: 'Asuka',
-      })
+      mockAppend.mockResolvedValueOnce('entry-note')
 
       const res = await executeTextJournalAction({
         action: 'create',
@@ -334,11 +292,12 @@ describe('text_journal tool (Consumer 3)', () => {
         content: 'Testing create action router.',
       })
 
+      expect(mockAppend).toHaveBeenCalledWith('Testing create action router.', 'note')
       expect(res).toContain('Saved text journal entry "Note"')
     })
 
     it('routes "search" action properly', async () => {
-      mockSearchEntries.mockResolvedValueOnce([])
+      mockSearchDaemon.mockResolvedValueOnce([])
       mockSearchBlocks.mockReturnValueOnce([])
 
       const res = await executeTextJournalAction({
@@ -358,7 +317,7 @@ describe('text_journal tool (Consumer 3)', () => {
 
 describe('createTextJournalTool factory', () => {
   it('creates an xsai tool named text_journal with parameters and execute function', async () => {
-    mockCreateEntry.mockResolvedValueOnce({ title: 'hello tool', characterName: 'Asuka' })
+    mockAppend.mockResolvedValueOnce('tool-1')
     const toolDef = await createTextJournalTool()
     expect(toolDef.function.name).toBe('text_journal')
     expect(typeof toolDef.execute).toBe('function')
