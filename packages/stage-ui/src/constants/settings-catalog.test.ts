@@ -125,7 +125,7 @@ describe('settings-catalog', () => {
   })
   it('back topology matched node route prefix', () => {
     const topo = buildSettingsCatalogTopology()
-    expect(resolveSettingsBackRoute('/settings/models/explore/extra', { topology: topo })).toBeDefined()
+    expect(resolveSettingsBackRoute('/settings/models/explore/extra', { topology: topo })).toBe('/settings/models')
   })
   it('back topology parent route', () => {
     const topo = buildSettingsCatalogTopology()

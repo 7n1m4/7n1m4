@@ -8,7 +8,6 @@ import {
   defaultLive2DBreathControlOptions,
   useLive2DMotionControl,
 } from '@proj-anima/stage-ui-live2d/stores'
-import { ModelSelectorDialog } from '@proj-anima/stage-ui/components/scenarios/dialogs/model-selector'
 import { Live2DCanvas, Live2DModel } from '@proj-anima/stage-ui/components/scenes'
 import {
   defaultLive2DMotionMagicDataset,
@@ -50,7 +49,6 @@ const displayModelsStore = useDisplayModelsStore()
 const live2dModelRef = ref<Live2DModelExposed>()
 
 const selectedModelId = ref<string>('')
-const modelSelectorOpen = ref(false)
 const modelState = ref<'pending' | 'loading' | 'mounted'>('pending')
 const loadError = ref<string>('')
 
@@ -87,39 +85,6 @@ useIntervalFn(() => {
     dslState.value = live2dModelRef.value.getDslState()
 }, 200)
 
-async function handleModelPick(model: DisplayModel | undefined) {
-  loadError.value = ''
-  if (!model) {
-    selectedModelId.value = ''
-    selectedModelSrc.value = undefined
-    selectedModelFile.value = undefined
-    modelState.value = 'pending'
-    return
-  }
-
-  selectedModelId.value = model.id
-  modelState.value = 'loading'
-
-  try {
-    const fullModel = await displayModelsStore.getDisplayModel(model.id) as any
-    if (fullModel?.file) {
-      selectedModelFile.value = fullModel.file
-      selectedModelSrc.value = fullModel.url || fullModel.file.name
-    }
-    else if (fullModel?.url) {
-      selectedModelFile.value = undefined
-      selectedModelSrc.value = fullModel.url
-    }
-    else {
-      selectedModelFile.value = undefined
-      selectedModelSrc.value = (model as any).url || model.name
-    }
-  }
-  catch (err: any) {
-    loadError.value = err?.message || 'Failed to load model from store'
-    modelState.value = 'pending'
-  }
-}
 
 function handleModelLoaded() {
   modelState.value = 'mounted'
@@ -284,13 +249,6 @@ onBeforeUnmount(() => {
                 Pick a Live2D model from your collection to test DSL motions &amp; intimacy
               </p>
             </div>
-            <button
-              class="flex items-center gap-2 border border-neutral-700 rounded-lg bg-neutral-900 px-4 py-2 text-xs font-semibold hover:border-primary-500 hover:bg-neutral-800"
-              @click="modelSelectorOpen = true"
-            >
-              <div class="i-solar:gallery-send-bold-duotone text-sm text-primary-400" />
-              <span>Select Model from Collection</span>
-            </button>
           </div>
 
           <div
@@ -302,13 +260,6 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="selectedModelSrc" class="absolute bottom-3 left-3 flex items-center gap-2">
-          <button
-            class="flex items-center gap-1.5 border border-neutral-700 rounded-lg bg-neutral-900/90 px-3 py-1.5 text-xs text-neutral-200 backdrop-blur hover:bg-neutral-800"
-            @click="modelSelectorOpen = true"
-          >
-            <div class="i-solar:gallery-send-bold-duotone text-xs text-primary-400" />
-            <span>Change Model ({{ selectedModel?.name }})</span>
-          </button>
           <button
             :class="[
               'flex items-center gap-1.5 border rounded-lg px-3 py-1.5 text-xs backdrop-blur transition-colors',
@@ -682,12 +633,6 @@ onBeforeUnmount(() => {
       </aside>
     </div>
 
-    <!-- Model Selector Dialog Component -->
-    <ModelSelectorDialog
-      v-model:show="modelSelectorOpen"
-      :selected-model="selectedModel"
-      @pick="handleModelPick"
-    />
   </div>
 </template>
 

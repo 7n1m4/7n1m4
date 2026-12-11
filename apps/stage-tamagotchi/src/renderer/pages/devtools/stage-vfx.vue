@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { VRM } from '@pixiv/three-vrm'
-import type { DisplayModel } from '@proj-anima/stage-ui/stores/display-models'
 import type { AnimationAction } from 'three'
 
 import { VRMLoaderPlugin } from '@pixiv/three-vrm'
@@ -10,7 +9,6 @@ import {
   loadVRMAnimation,
   reAnchorRootPositionTrack,
 } from '@proj-anima/stage-ui-three/composables/vrm'
-import { ModelSelectorDialog } from '@proj-anima/stage-ui/components/scenarios/dialogs/model-selector'
 import {
   AuraController,
   frame,
@@ -61,7 +59,6 @@ let currentAction: AnimationAction | null = null
 const idleMotionEnabled = ref(true)
 
 // UI State
-const modelSelectorOpen = ref(false)
 const selectedModelId = ref<string>('')
 const loadingModel = ref(false)
 const modelError = ref('')
@@ -343,27 +340,6 @@ function createProceduralStickAvatar() {
   scene?.add(placeholder)
 }
 
-async function handleModelPick(model: DisplayModel | undefined) {
-  modelSelectorOpen.value = false
-  if (!model)
-    return
-  selectedModelId.value = model.id
-  try {
-    const full = await displayModelsStore.getDisplayModel(model.id)
-    if (full) {
-      if (full.type === 'file' && full.file) {
-        const url = URL.createObjectURL(full.file)
-        await loadVRMFromUrl(url)
-      }
-      else if (full.type === 'url' && full.url) {
-        await loadVRMFromUrl(full.url)
-      }
-    }
-  }
-  catch (err: any) {
-    modelError.value = err?.message || 'Failed to load picked model'
-  }
-}
 
 // Render loop via useRafFn
 useRafFn(() => {
@@ -476,12 +452,6 @@ onUnmounted(() => {
         <span class="text-xs text-neutral-400">
           Model: <span class="text-neutral-200 font-semibold">{{ currentModelName }}</span>
         </span>
-        <button
-          class="border border-neutral-700 rounded-lg bg-neutral-800/80 px-2.5 py-1 text-xs text-neutral-200 transition-colors hover:bg-neutral-700"
-          @click="modelSelectorOpen = true"
-        >
-          Select Avatar
-        </button>
       </div>
     </header>
 
@@ -789,10 +759,5 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- Model Selector Dialog -->
-    <ModelSelectorDialog
-      v-model:show="modelSelectorOpen"
-      @pick="handleModelPick"
-    />
   </div>
 </template>

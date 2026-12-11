@@ -62,7 +62,6 @@ const TRAY_ACTIONS = {
   resetPositions: 'reset-window-positions',
   customizer: 'customizer',
   onboarding: 'onboarding',
-  animadex: 'animadex',
   settings: 'settings',
   about: 'about',
   devtools: 'devtools',
@@ -122,7 +121,6 @@ const setupTrayOnce = once((params: SetupTrayParams) => {
     },
     [TRAY_ACTIONS.customizer]: () => void params.customizerWindow.toggleVisibility(),
     [TRAY_ACTIONS.onboarding]: () => void params.onboardingWindow.openWindow('/onboarding-v3'),
-    [TRAY_ACTIONS.animadex]: () => void params.settingsWindow.openWindow('/settings/airi-card/guided').catch(err => console.error('[Tray] Failed to open AnimaDex wizard:', err)),
     [TRAY_ACTIONS.settings]: () => void params.settingsWindow.openWindow('/settings').catch(err => console.error('[Tray] Failed to open settings window:', err)),
     [TRAY_ACTIONS.about]: () => void params.aboutWindow().then(window => toggleWindowShow(window)),
     [TRAY_ACTIONS.devtools]: () => {
@@ -168,7 +166,6 @@ const setupTrayOnce = once((params: SetupTrayParams) => {
       { type: 'separator' },
       { label: 'Control Strip Settings', action: TRAY_ACTIONS.customizer },
       { label: 'Companion Wizard', action: TRAY_ACTIONS.onboarding },
-      { label: 'AnimaDex Wizard', action: TRAY_ACTIONS.animadex },
       { label: params.i18n.t('tamagotchi.electron.tray.menu.labels.label.settings'), action: TRAY_ACTIONS.settings },
       { label: params.i18n.t('tamagotchi.electron.tray.menu.labels.label.about'), action: TRAY_ACTIONS.about },
       { type: 'separator' },
