@@ -17,7 +17,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 /// Re-exported for callers that write rows inside a shared transaction.
 pub use rusqlite::params;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 /// Current database schema version (user_version).
 /// v2: lane ① (p7-memory-journal) — summaries/journal tables.
@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 /// v8: journal entries gain nullable `character_id`/`universe_id` scoping columns.
 /// v9: additive instance columns on `providers`; `dating_sim_state` + `echo_chips`.
 /// v10: wave-6 `stickers` (daemon-owned sticker bytes).
-const SCHEMA_VERSION: i32 = 10;
+/// v11: summaries gain nullable `character_id`/`universe_id` scoping columns.
+const SCHEMA_VERSION: i32 = 11;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -389,6 +390,31 @@ impl Database {
                 );
                 "#,
             )?;
+        }
+        if current < 11 {
+            // Add nullable character/universe scoping columns to summaries
+            // (journal-v8 precedent, R-047). Existing rows keep NULLs
+            // (legacy/global, readable by every scope). Guarded so a re-run
+            // is safe.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'summaries')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = tx.prepare("pragma table_info(summaries)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+                if !cols.iter().any(|c| c == "character_id") {
+                    tx.execute_batch("alter table summaries add column character_id text;")?;
+                }
+                if !cols.iter().any(|c| c == "universe_id") {
+                    tx.execute_batch("alter table summaries add column universe_id text;")?;
+                }
+            }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
@@ -1431,6 +1457,56 @@ pub struct StoredSummary {
     pub token_estimate: i64,
     /// Created timestamp (ms since epoch).
     pub created_at: i64,
+    /// Owning character id; `None` = legacy/global row readable by every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// Owning universe id; `None` = legacy/global row readable by every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe_id: Option<String>,
+}
+
+/// Scope filter for summary rows (R-047, mirrors [`JournalScope`]).
+///
+/// A `Some` field matches rows whose column equals it **or** is NULL
+/// (legacy/global rows stay readable by every scope). A `None` field
+/// imposes no filter. Unlike journal search (exact match, NULL excluded
+/// under a `Some` filter), summaries treat NULL as global per R-047.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SummaryScope {
+    /// Optional character scope filter.
+    pub character_id: Option<String>,
+    /// Optional universe scope filter.
+    pub universe_id: Option<String>,
+}
+
+impl SummaryScope {
+    /// Both fields `None`: matches every row.
+    pub fn all() -> Self {
+        Self {
+            character_id: None,
+            universe_id: None,
+        }
+    }
+
+    /// True when `row` belongs to this scope: for each `Some` filter the
+    /// row column must be equal or NULL (global).
+    pub fn matches(&self, row: &StoredSummary) -> bool {
+        let char_ok = match &self.character_id {
+            None => true,
+            Some(want) => match &row.character_id {
+                None => true,
+                Some(got) => got == want,
+            },
+        };
+        let uni_ok = match &self.universe_id {
+            None => true,
+            Some(want) => match &row.universe_id {
+                None => true,
+                Some(got) => got == want,
+            },
+        };
+        char_ok && uni_ok
+    }
 }
 
 /// Summary repository (short-term memory daily blocks).
@@ -1451,8 +1527,8 @@ impl SummaryRepo {
     pub fn insert(&self, summary: &StoredSummary) -> Result<()> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at)
-             values (?1, ?2, ?3, ?4, ?5, ?6)",
+            "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 summary.id,
                 summary.day,
@@ -1460,6 +1536,8 @@ impl SummaryRepo {
                 serde_json::to_string(&summary.source_session_ids)?,
                 summary.token_estimate,
                 summary.created_at,
+                summary.character_id,
+                summary.universe_id,
             ],
         )?;
         Ok(())
@@ -1473,11 +1551,12 @@ impl SummaryRepo {
     pub fn upsert(&self, summary: &StoredSummary) -> Result<()> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at)
-             values (?1, ?2, ?3, ?4, ?5, ?6)
+            "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id)
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              on conflict(id) do update set day = excluded.day, content = excluded.content,
              source_session_ids = excluded.source_session_ids,
-             token_estimate = excluded.token_estimate, created_at = excluded.created_at",
+             token_estimate = excluded.token_estimate, created_at = excluded.created_at,
+             character_id = excluded.character_id, universe_id = excluded.universe_id",
             params![
                 summary.id,
                 summary.day,
@@ -1485,6 +1564,8 @@ impl SummaryRepo {
                 serde_json::to_string(&summary.source_session_ids)?,
                 summary.token_estimate,
                 summary.created_at,
+                summary.character_id,
+                summary.universe_id,
             ],
         )?;
         Ok(())
@@ -1494,7 +1575,7 @@ impl SummaryRepo {
     pub fn list_by_day(&self, day: &str) -> Result<Vec<StoredSummary>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, day, content, source_session_ids, token_estimate, created_at
+            "select id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id
              from summaries where day = ?1 order by created_at asc, rowid asc",
         )?;
         let rows = stmt.query_map(params![day], |row| {
@@ -1505,6 +1586,8 @@ impl SummaryRepo {
                 source_session_ids: row.get(3)?,
                 token_estimate: row.get(4)?,
                 created_at: row.get(5)?,
+                character_id: row.get(6)?,
+                universe_id: row.get(7)?,
             })
         })?;
         rows.map(|r| r.map_err(Into::into).and_then(row_to_summary))
@@ -1517,7 +1600,7 @@ impl SummaryRepo {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, day, content, source_session_ids, token_estimate, created_at
+            "select id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id
              from summaries order by day desc, created_at desc, rowid desc limit ?1",
         )?;
         let rows = stmt.query_map(params![limit], |row| {
@@ -1528,10 +1611,42 @@ impl SummaryRepo {
                 source_session_ids: row.get(3)?,
                 token_estimate: row.get(4)?,
                 created_at: row.get(5)?,
+                character_id: row.get(6)?,
+                universe_id: row.get(7)?,
             })
         })?;
         rows.map(|r| r.map_err(Into::into).and_then(row_to_summary))
             .collect()
+    }
+
+    /// List summaries for one day visible under `scope`, oldest first.
+    ///
+    /// Rows with a NULL scope column are global and match every scope
+    /// (R-047); a row with a non-NULL column matches only its own scope.
+    pub fn list_by_day_scoped(
+        &self,
+        day: &str,
+        scope: &SummaryScope,
+    ) -> Result<Vec<StoredSummary>> {
+        Ok(self
+            .list_by_day(day)?
+            .into_iter()
+            .filter(|row| scope.matches(row))
+            .collect())
+    }
+
+    /// List the most recent summaries visible under `scope`, newest day
+    /// first. NULL-scoped (legacy/global) rows match every scope (R-047).
+    pub fn list_recent_scoped(
+        &self,
+        limit: usize,
+        scope: &SummaryScope,
+    ) -> Result<Vec<StoredSummary>> {
+        Ok(self
+            .list_recent(limit)?
+            .into_iter()
+            .filter(|row| scope.matches(row))
+            .collect())
     }
 
     /// Number of stored summaries.
@@ -1586,6 +1701,8 @@ struct SummaryRow {
     source_session_ids: String,
     token_estimate: i64,
     created_at: i64,
+    character_id: Option<String>,
+    universe_id: Option<String>,
 }
 
 fn row_to_summary(row: SummaryRow) -> Result<StoredSummary> {
@@ -1596,6 +1713,8 @@ fn row_to_summary(row: SummaryRow) -> Result<StoredSummary> {
         source_session_ids: serde_json::from_str(&row.source_session_ids).unwrap_or_default(),
         token_estimate: row.token_estimate,
         created_at: row.created_at,
+        character_id: row.character_id,
+        universe_id: row.universe_id,
     })
 }
 
@@ -2477,6 +2596,8 @@ mod tests {
                 source_session_ids: vec!["s1".to_string()],
                 token_estimate: 4,
                 created_at: 10,
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
         assert_eq!(summaries.count().unwrap(), 1);
@@ -2561,6 +2682,8 @@ mod tests {
             source_session_ids: vec!["s-a".to_string(), "s-b".to_string()],
             token_estimate: 42,
             created_at,
+            character_id: None,
+            universe_id: None,
         };
         repo.insert(&summary("a", "2026-11-08", 100)).unwrap();
         repo.insert(&summary("b", "2026-11-09", 200)).unwrap();
@@ -2600,6 +2723,8 @@ mod tests {
                 source_session_ids: vec![],
                 token_estimate: 0,
                 created_at: 1,
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
         }
@@ -2634,6 +2759,8 @@ mod tests {
                 source_session_ids: vec![],
                 token_estimate: 1,
                 created_at: i64::from(i),
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
         }
@@ -2645,6 +2772,8 @@ mod tests {
             source_session_ids: vec![],
             token_estimate: 1,
             created_at: 1000,
+            character_id: None,
+            universe_id: None,
         })
         .unwrap();
         assert_eq!(repo.count().unwrap(), 401);
@@ -2691,11 +2820,10 @@ mod tests {
         assert!(all.iter().all(|e| e.updated_at == e.created_at));
 
         // Far-future window excludes everything.
-        assert!(
-            repo.list_between(i64::MAX - 1, i64::MAX, 10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(repo
+            .list_between(i64::MAX - 1, i64::MAX, 10)
+            .unwrap()
+            .is_empty());
         // Limited windows respect the limit.
         assert_eq!(repo.list_between(0, i64::MAX, 2).unwrap().len(), 2);
     }
@@ -2848,6 +2976,8 @@ mod tests {
                 source_session_ids: vec!["s1".to_string()],
                 token_estimate: 4,
                 created_at: 10,
+                character_id: None,
+                universe_id: None,
             })
             .expect("insert summary");
         let repo = MemoryEmbeddingRepo::new(db);
@@ -2866,11 +2996,10 @@ mod tests {
             })
             .expect("upsert");
         }
-        assert!(
-            repo.list_missing_sources()
-                .expect("missing again")
-                .is_empty()
-        );
+        assert!(repo
+            .list_missing_sources()
+            .expect("missing again")
+            .is_empty());
     }
 
     // Contract: `SummaryRepo::upsert` replaces a same-id block in place, so a
@@ -2886,6 +3015,8 @@ mod tests {
             source_session_ids: vec!["s1".to_string()],
             token_estimate: 4,
             created_at: 10,
+            character_id: None,
+            universe_id: None,
         })
         .expect("first upsert");
         repo.upsert(&StoredSummary {
@@ -2895,6 +3026,8 @@ mod tests {
             source_session_ids: vec![],
             token_estimate: 9,
             created_at: 20,
+            character_id: None,
+            universe_id: None,
         })
         .expect("same-id upsert replaces");
 
@@ -2905,6 +3038,61 @@ mod tests {
         assert_eq!(rows[0].token_estimate, 9);
         assert_eq!(rows[0].created_at, 20);
         assert!(rows[0].source_session_ids.is_empty());
+    }
+
+    // Contract (R-047): a scoped row round-trips its character/universe;
+    // NULL rows (legacy/global) are visible under every scope, while a
+    // non-NULL row is visible only to its own scope.
+    #[test]
+    fn summary_repo_scope_round_trips_and_global_rows_match_all() {
+        let db = test_db();
+        let repo = SummaryRepo::new(db);
+        let mk = |id: &str, character_id: Option<&str>, universe_id: Option<&str>| StoredSummary {
+            id: id.to_string(),
+            day: "2026-11-10".to_string(),
+            content: format!("body {id}"),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+        repo.insert(&mk("global", None, None)).unwrap();
+        repo.insert(&mk("hero-u1", Some("hero"), Some("u1")))
+            .unwrap();
+        repo.insert(&mk("hero-u2", Some("hero"), Some("u2")))
+            .unwrap();
+        repo.insert(&mk("villain-u1", Some("villain"), Some("u1")))
+            .unwrap();
+
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let rows = repo.list_by_day_scoped("2026-11-10", &hero_u1).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["global", "hero-u1"]);
+        assert_eq!(rows[1].character_id.as_deref(), Some("hero"));
+        assert_eq!(rows[1].universe_id.as_deref(), Some("u1"));
+
+        // Round-trip through serde (the stmm.list wire shape): scoped ids
+        // survive, global rows omit the keys entirely.
+        let scoped_json = serde_json::to_value(&rows[1]).unwrap();
+        assert_eq!(scoped_json["character_id"], "hero");
+        assert_eq!(scoped_json["universe_id"], "u1");
+        let global_json = serde_json::to_value(&rows[0]).unwrap();
+        assert!(global_json.get("character_id").is_none());
+        assert!(global_json.get("universe_id").is_none());
+
+        // Unscoped list sees everything; a character-only scope still
+        // admits the global row plus both hero rows.
+        assert_eq!(repo.list_by_day("2026-11-10").unwrap().len(), 4);
+        let hero_only = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: None,
+        };
+        let rows = repo.list_recent_scoped(10, &hero_only).unwrap();
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]
@@ -2923,6 +3111,8 @@ mod tests {
                     source_session_ids: vec![],
                     token_estimate: 4,
                     created_at: 10,
+                    character_id: None,
+                    universe_id: None,
                 })
                 .expect("insert summary");
         }
@@ -3257,12 +3447,10 @@ mod tests {
             })
             .expect("inspect");
         assert_eq!(exists, 1);
-        assert!(
-            CardRepo::new(db.clone())
-                .list_recent(10)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(CardRepo::new(db.clone())
+            .list_recent(10)
+            .unwrap()
+            .is_empty());
         assert!(CardMetadataRepo::new(db).get("c1").unwrap().liked);
     }
 

@@ -583,7 +583,7 @@ pub fn collect_archive(
     if selection.memory {
         let summaries: Vec<StoredSummary> = db.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "select id, day, content, source_session_ids, token_estimate, created_at
+                "select id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id
                  from summaries order by created_at asc",
             )?;
             let rows = stmt
@@ -596,6 +596,8 @@ pub fn collect_archive(
                             .unwrap_or_default(),
                         token_estimate: r.get(4)?,
                         created_at: r.get(5)?,
+                        character_id: r.get(6)?,
+                        universe_id: r.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

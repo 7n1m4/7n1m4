@@ -57,8 +57,8 @@ type RpcHandler =
     Box<dyn Fn(&str, &serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync>;
 
 use anima_channel::{
-    ChannelConfig, ChannelServer, GatewayControlApply, GatewayControlStatus, ServerHandle,
-    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4,
+    get_or_create_certs, load_or_heal, san_domains, uuid::uuid_v4, ChannelConfig, ChannelServer,
+    GatewayControlApply, GatewayControlStatus, ServerHandle,
 };
 
 /// How often the daemon re-tries a failed bind (e.g. while the desktop app
@@ -904,8 +904,7 @@ impl Gateway {
             value: &serde_json::Value,
         ) -> Result<serde_json::Value, String> {
             let req: anima_channel::wire::ProvidersModelsRequest =
-                serde_json::from_value(value.clone())
-                    .map_err(|_| "invalid request".to_string())?;
+                serde_json::from_value(value.clone()).map_err(|_| "invalid request".to_string())?;
             let reply = core.providers_models(&req)?;
             serde_json::to_value(reply).map_err(|e| e.to_string())
         }
@@ -1140,10 +1139,7 @@ impl Gateway {
                             .or_else(|| value.get("provider_id"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
-                        let id = value
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
+                        let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
                         let deleted = core.voice_designs_delete(provider_id, id)?;
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
@@ -1986,10 +1982,13 @@ impl Gateway {
             m.insert(
                 "stmm.list".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
+                    let scope = stmm_scope(value)?;
                     let limit = rpc_limit(value, 50);
                     let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
                     let repo = anima_store::SummaryRepo::new(db);
-                    let summaries = repo.list_recent(limit).map_err(|e| e.to_string())?;
+                    let summaries = repo
+                        .list_recent_scoped(limit, &scope)
+                        .map_err(|e| e.to_string())?;
                     Ok(serde_json::json!({ "summaries": summaries }))
                 }),
             );
@@ -2042,10 +2041,17 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
+                        let scope = stmm_scope(value)?;
                         let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
                         let sessions = anima_store::SessionRepo::new(db.clone())
                             .list()
                             .map_err(|e| e.to_string())?;
+                        let sessions: Vec<anima_store::StoredSession> = sessions
+                            .into_iter()
+                            .filter(|s| {
+                                anima_core::memory::short_term::session_matches_scope(s, &scope)
+                            })
+                            .collect();
                         let messages_repo = anima_store::MessageRepo::new(db.clone());
                         // Bucket sessions by local day via the core helper.
                         let buckets =
@@ -2123,16 +2129,17 @@ impl Gateway {
                             for (day, bucket) in &buckets {
                                 let had_existing = summary_repo
                                     .list_by_day(day)
-                                    .map(|v| !v.is_empty())
+                                    .map(|v| v.iter().any(|row| scope.matches(row)))
                                     .unwrap_or(false);
                                 let day_sessions: Vec<anima_store::StoredSession> =
                                     bucket.iter().map(|b| b.session.clone()).collect();
-                                let result = chat_runtime().block_on(svc.summarize_day(
+                                let result = chat_runtime().block_on(svc.summarize_day_scoped(
                                     day,
                                     &day_sessions,
                                     &provider_id,
                                     resolved_config.clone(),
                                     &model,
+                                    &scope,
                                 ));
                                 match result {
                                     Ok(_) => {
@@ -2535,6 +2542,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
+                        let scope = stmm_scope(value)?;
                         let mut provider_id = value
                             .get("provider_id")
                             .and_then(|v| v.as_str())
@@ -2589,7 +2597,12 @@ impl Gateway {
                             .stmm_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
                         let result = chat_runtime()
-                            .block_on(svc.rebuild_today(&provider_id, resolved_config, &model))
+                            .block_on(svc.rebuild_today_scoped(
+                                &provider_id,
+                                resolved_config,
+                                &model,
+                                &scope,
+                            ))
                             .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({
                             "created": result.created,
@@ -2609,6 +2622,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
+                        let scope = stmm_scope(value)?;
                         let mut provider_id = value
                             .get("provider_id")
                             .and_then(|v| v.as_str())
@@ -2662,10 +2676,11 @@ impl Gateway {
                         let svc = core
                             .stmm_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
-                        let created = chat_runtime().block_on(svc.ensure_yesterday(
+                        let created = chat_runtime().block_on(svc.ensure_yesterday_scoped(
                             &provider_id,
                             resolved_config,
                             &model,
+                            &scope,
                         ));
                         Ok(serde_json::json!({ "created": created }))
                     },
@@ -3533,8 +3548,7 @@ impl Gateway {
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty())
                         {
-                            metadata["characterId"] =
-                                serde_json::Value::String(character_id);
+                            metadata["characterId"] = serde_json::Value::String(character_id);
                         }
                         if let Some(universe_id) = req
                             .universe_id
@@ -3545,8 +3559,7 @@ impl Gateway {
                             if universe_id.chars().count() > 128 {
                                 return Err("invalid universe_id".to_string());
                             }
-                            metadata["universeId"] =
-                                serde_json::Value::String(universe_id);
+                            metadata["universeId"] = serde_json::Value::String(universe_id);
                         }
                         let title = req
                             .title
@@ -4024,9 +4037,7 @@ impl Gateway {
             let core = core.clone();
             m.insert(
                 "acp.list_agents".to_string(),
-                handler(move |_method: &str, _value: &serde_json::Value| {
-                    core.acp_list_agents()
-                }),
+                handler(move |_method: &str, _value: &serde_json::Value| core.acp_list_agents()),
             );
         }
         {
@@ -4680,7 +4691,11 @@ fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
                 out.push((k.clone(), s.to_string()));
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     } else if let Some(arr) = value.get("env").and_then(|v| v.as_array()) {
         let mut out = Vec::new();
         for item in arr {
@@ -4698,7 +4713,11 @@ fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
                 }
             }
         }
-        if out.is_empty() { None } else { Some(out) }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     } else {
         None
     }
@@ -4740,6 +4759,46 @@ fn stmm_clamp_i64(value: Option<&serde_json::Value>) -> i64 {
         }
         None => 0,
     }
+}
+
+/// Hard cap on one scope id (`character_id`/`universe_id`) from a client.
+const STMM_SCOPE_MAX_CHARS: usize = 128;
+
+/// One optional scope dimension from an RPC value (both spellings, trimmed;
+/// `None` when absent/empty). Mirrors `sessions.universe.set`.
+fn stmm_scope_field(value: &serde_json::Value, snake: &str, camel: &str) -> Option<String> {
+    value
+        .get(snake)
+        .or_else(|| value.get(camel))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Parse the optional `character_id`/`universe_id` scope on `stmm.list`,
+/// `stmm.rebuild`, `stmm.rebuild_today`, and `stmm.ensure_yesterday`
+/// (R-047). Absent = all-`None` scope (legacy/global). Scope ids are
+/// capped at [`STMM_SCOPE_MAX_CHARS`] chars, matching `set_session_universe`.
+fn stmm_scope(value: &serde_json::Value) -> Result<anima_store::SummaryScope, String> {
+    let scope = anima_store::SummaryScope {
+        character_id: stmm_scope_field(value, "character_id", "characterId"),
+        universe_id: stmm_scope_field(value, "universe_id", "universeId"),
+    };
+    if scope
+        .character_id
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > STMM_SCOPE_MAX_CHARS)
+    {
+        return Err("invalid character_id".to_string());
+    }
+    if scope
+        .universe_id
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > STMM_SCOPE_MAX_CHARS)
+    {
+        return Err("invalid universe_id".to_string());
+    }
+    Ok(scope)
 }
 /// Opaque settings objects that Vue keeps as `{}` rather than `null`.
 /// Kept here so `settings.rs` stays owned by the provider-selection lane.
@@ -4784,11 +4843,12 @@ fn with_summary_transaction(
         let tx = conn.unchecked_transaction()?;
         for summary in summaries {
             conn.execute(
-                "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at)
-                 values (?1, ?2, ?3, ?4, ?5, ?6)
+                "insert into summaries (id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  on conflict(id) do update set day = excluded.day, content = excluded.content,
                  source_session_ids = excluded.source_session_ids,
-                 token_estimate = excluded.token_estimate, created_at = excluded.created_at",
+                 token_estimate = excluded.token_estimate, created_at = excluded.created_at,
+                 character_id = excluded.character_id, universe_id = excluded.universe_id",
                 anima_store::params![
                     summary.id,
                     summary.day,
@@ -4796,6 +4856,8 @@ fn with_summary_transaction(
                     serde_json::to_string(&summary.source_session_ids)?,
                     summary.token_estimate,
                     summary.created_at,
+                    summary.character_id,
+                    summary.universe_id,
                 ],
             )?;
         }
@@ -4909,6 +4971,23 @@ fn stmm_upsert_block(value: &serde_json::Value) -> Result<anima_store::StoredSum
 
     let created_at = stmm_clamp_i64(value.get("createdAt"));
 
+    // R-047: per-block scope (both spellings, trimmed). Absent = NULL
+    // (legacy/global). Over-long ids are rejected like the other bounds.
+    let character_id = stmm_scope_field(value, "character_id", "characterId");
+    if character_id
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > STMM_SCOPE_MAX_CHARS)
+    {
+        return Err("invalid character_id".to_string());
+    }
+    let universe_id = stmm_scope_field(value, "universe_id", "universeId");
+    if universe_id
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > STMM_SCOPE_MAX_CHARS)
+    {
+        return Err("invalid universe_id".to_string());
+    }
+
     Ok(anima_store::StoredSummary {
         id,
         day,
@@ -4916,6 +4995,8 @@ fn stmm_upsert_block(value: &serde_json::Value) -> Result<anima_store::StoredSum
         token_estimate,
         source_session_ids,
         created_at,
+        character_id,
+        universe_id,
     })
 }
 
@@ -5562,8 +5643,8 @@ mod tests {
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
 
         /// First `CHAT_MAX_CONCURRENT_TURNS` streams park on `gate`; the
         /// arrivals channel records when `stream()` is actually entered.
@@ -5660,8 +5741,8 @@ mod tests {
 
     #[test]
     fn chat_send_pumps_only_forward_their_own_session() {
-        use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use std::time::Duration;
 
         struct GatedMock {
@@ -6077,7 +6158,7 @@ mod tests {
 
     #[test]
     fn chat_send_gen_ui_capability_routes_to_a2ui_only_when_requested() {
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
 
         struct RecordingMock {
             systems: mpsc::Sender<Option<String>>,
@@ -7186,7 +7267,7 @@ mod tests {
 
     #[test]
     fn chat_send_uses_stored_provider_and_model() {
-        use std::sync::{Arc, mpsc};
+        use std::sync::{mpsc, Arc};
 
         struct SelectionCapture {
             seen: mpsc::Sender<(String, String)>,
@@ -7422,20 +7503,16 @@ mod tests {
                 "example check for {key}"
             );
         }
-        assert!(
-            reply["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true)
-        );
-        assert!(
-            reply["examples"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true)
-        );
+        assert!(reply["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "X-New-Token" && e["is_secret"] == true));
+        assert!(reply["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["key"] == "settings/mcp/config" && e["is_secret"] == true));
     }
 
     #[test]
@@ -7717,8 +7794,7 @@ mod tests {
         let h = handlers.get("acp.list_agents").expect("registered");
         // Read-only verb: callable without the actions opt-in, and a
         // missing registry reads as an empty list rather than an error.
-        let reply = h("acp.list_agents", &serde_json::json!({}))
-            .expect("empty registry read");
+        let reply = h("acp.list_agents", &serde_json::json!({})).expect("empty registry read");
         assert_eq!(reply, serde_json::json!({ "agents": [] }));
     }
 

@@ -837,7 +837,7 @@ mod tests {
                     created_at integer not null
                 );
                 insert into journal_entries values ('j1', 'note', 'The user''s cat is named Miso', null, 1, 1, null, null);
-                insert into summaries values ('s1', '2026-11-09', 'Discussed the cat Miso at length', '[]', 10, 2);
+                insert into summaries (id, day, content, source_session_ids, token_estimate, created_at) values ('s1', '2026-11-09', 'Discussed the cat Miso at length', '[]', 10, 2);
                 "#,
             )?;
             Ok(())

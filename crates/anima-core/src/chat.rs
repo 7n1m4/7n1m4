@@ -58,6 +58,8 @@ use crate::compaction::{
 use crate::grounding::{assemble, GroundingBlock, GroundingBudget, SemanticMemoryItem};
 use crate::memory::embedding::{Embedder, EmbeddingClient};
 use crate::memory::retrieval::MemoryRetrieval;
+use crate::memory::short_term::session_scope;
+use crate::memory::EchoService;
 use crate::memory::ShortTermMemoryService;
 use crate::recent_topics::{score_recent_topics, RecentTopicsInput};
 #[cfg(feature = "local-llm")]
@@ -1112,11 +1114,44 @@ impl ChatService {
                     }
                 }
             }
-            // shortcut: no Rust echo-chip store exists yet, so chips stay empty.
+            // Echo chips (R-047 §4): the daemon store exists, so feed the
+            // session's character chips into recent-topics. Phrases come
+            // from each chip's `content` field when present (the TS shape),
+            // else the raw payload; failures degrade to no chips.
+            let echo_chips = {
+                let character_id = self
+                    .sessions
+                    .get(session_id)
+                    .ok()
+                    .flatten()
+                    .map(|s| session_scope(&s))
+                    .and_then(|scope| scope.character_id)
+                    .unwrap_or_default();
+                if character_id.is_empty() {
+                    Vec::new()
+                } else {
+                    EchoService::new(self.db.clone())
+                        .list(&character_id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|chip| {
+                            serde_json::from_str::<serde_json::Value>(&chip.chip_json)
+                                .ok()
+                                .and_then(|v| {
+                                    v.get("content")
+                                        .and_then(|c| c.as_str())
+                                        .map(str::to_string)
+                                })
+                                .or_else(|| Some(chip.chip_json.clone()))
+                        })
+                        .filter(|phrase| !phrase.trim().is_empty())
+                        .collect()
+                }
+            };
             let topics = score_recent_topics(&RecentTopicsInput {
                 turns,
                 summaries: summary_texts,
-                echo_chips: Vec::new(),
+                echo_chips,
             });
             if !topics.is_empty() {
                 blocks.push(GroundingBlock::RecentTopics { topics });
@@ -2617,6 +2652,8 @@ mod tests {
                     source_session_ids: vec![],
                     token_estimate: 9,
                     created_at: now_ms(),
+                    character_id: None,
+                    universe_id: None,
                 })
                 .unwrap();
         }
@@ -2696,6 +2733,8 @@ mod tests {
                 source_session_ids: vec![],
                 token_estimate: 6,
                 created_at: now_ms(),
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
 
@@ -2778,6 +2817,41 @@ mod tests {
         assert!(with_flag.contains("[RECENT TOPICS]"));
     }
 
+    // R-047 §4: chips stored for the session's character feed recent-topics
+    // (content field of chip_json, triple weight) at zero verb cost.
+    #[tokio::test]
+    async fn build_system_prompt_feeds_echo_chips_into_recent_topics() {
+        let (_dir, db) = test_db();
+        enable_grounding_topics(&db);
+        let session = ChatService::new(db.clone())
+            .new_session_with_title("Echo topics")
+            .unwrap();
+        SessionRepo::new(db.clone())
+            .update(
+                &session.id,
+                None,
+                Some(&serde_json::json!({ "characterId": "hero" })),
+            )
+            .unwrap();
+        EchoService::new(db.clone())
+            .upsert(&crate::memory::EchoChip {
+                id: "chip-1".to_string(),
+                character_id: "hero".to_string(),
+                chip_json: serde_json::json!({ "content": "orchard lanterns" }).to_string(),
+            })
+            .unwrap();
+        let service = ChatService::new(db.clone());
+        let prompt = service
+            .build_system_prompt(&session.id, "anything", false)
+            .await
+            .unwrap()
+            .expect("echo chips must emit topics");
+        assert!(
+            prompt.contains("orchard lanterns (weight: 4.50)"),
+            "prompt: {prompt}"
+        );
+    }
+
     #[tokio::test]
     async fn continuity_read_is_best_effort_when_summary_store_fails() {
         let (_dir, db) = test_db();
@@ -2791,6 +2865,8 @@ mod tests {
                 source_session_ids: vec![],
                 token_estimate: 4,
                 created_at: now_ms(),
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
         // Simulate the locked/busy summary DB that previously aborted 13 chat

@@ -1234,6 +1234,10 @@ export type StmmSummary = {
 	token_estimate: number,
 	/**  Created timestamp. */
 	created_at: number,
+	/**  Owning character id (R-047); omitted for legacy/global rows. */
+	character_id?: string | null,
+	/**  Owning universe id (R-047); omitted for legacy/global rows. */
+	universe_id?: string | null,
 };
 
 /**  Stream cursor for daemon-authoritative gap detection. */

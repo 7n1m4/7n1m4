@@ -37,6 +37,7 @@ pub mod short_term;
 pub use echo::{EchoChip, EchoService};
 pub use journal::{JournalKind, TextJournalService};
 pub use short_term::{
-    DayKey, SessionBucket, bucket_sessions_by_day, format_local_day_key, local_day_key,
+    bucket_sessions_by_day, format_local_day_key, local_day_key, session_matches_scope,
+    session_scope, DayKey, SessionBucket,
 };
 pub use short_term::{RebuildResult, ShortTermMemoryConfig, ShortTermMemoryService};

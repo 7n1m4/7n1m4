@@ -31,8 +31,9 @@ use std::sync::{Arc, Mutex};
 use anima_llm::{ChatMessage, ChatProvider, ChatRequest, ProviderConfig, ProviderRegistry, Role};
 use anima_store::{
     Database, MessageRepo, SessionRepo, StoredMessage, StoredSession, StoredSummary, SummaryRepo,
+    SummaryScope,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{bail, Context, Result};
 
 use crate::chat::collect_completion;
 use crate::{new_id, now_ms};
@@ -254,6 +255,40 @@ pub fn bucket_sessions_by_day(
     result
 }
 
+/// The `characterId`/`universeId` scope stamped on a session's metadata by
+/// `sessions.create` (import preserves them, fork copies verbatim).
+/// Absent/empty/non-string keys read as `None` (unscoped session).
+pub fn session_scope(session: &StoredSession) -> SummaryScope {
+    let pick = |key: &str| {
+        session
+            .metadata
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    SummaryScope {
+        character_id: pick("characterId"),
+        universe_id: pick("universeId"),
+    }
+}
+
+/// True when `session`'s own metadata scope agrees with `scope`: for each
+/// dimension the session carries, it must equal the filter's value. An
+/// unscoped session (no stamps) matches only the all-`None` scope — its
+/// legacy counterpart, since scoped rebuilds must not sweep unscoped
+/// sessions into a character's summary.
+pub fn session_matches_scope(session: &StoredSession, scope: &SummaryScope) -> bool {
+    let own = session_scope(session);
+    let dim_ok = |own: &Option<String>, want: &Option<String>| match (own, want) {
+        (Some(o), Some(w)) => o == w,
+        (None, None) => true,
+        _ => false,
+    };
+    dim_ok(&own.character_id, &scope.character_id) && dim_ok(&own.universe_id, &scope.universe_id)
+}
+
 extern "C" {
     fn tzset();
 }
@@ -348,6 +383,29 @@ impl ShortTermMemoryService {
         config: ProviderConfig,
         model: &str,
     ) -> Result<StoredSummary> {
+        self.summarize_day_scoped(
+            day,
+            sessions,
+            provider_id,
+            config,
+            model,
+            &SummaryScope::all(),
+        )
+        .await
+    }
+
+    /// [`Self::summarize_day`] writing the row under `scope` (R-047): the
+    /// persisted block carries `scope.character_id`/`scope.universe_id`
+    /// verbatim (`None` stays NULL = legacy/global).
+    pub async fn summarize_day_scoped(
+        &self,
+        day: &str,
+        sessions: &[StoredSession],
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        scope: &SummaryScope,
+    ) -> Result<StoredSummary> {
         validate_day(day)?;
 
         let mut lines = Vec::new();
@@ -416,6 +474,8 @@ impl ShortTermMemoryService {
             source_session_ids: session_ids,
             token_estimate: i64::try_from(estimate).unwrap_or(i64::MAX),
             created_at: now_ms(),
+            character_id: scope.character_id.clone(),
+            universe_id: scope.universe_id.clone(),
         };
         self.summaries.insert(&record)?;
         Ok(record)
@@ -473,7 +533,25 @@ impl ShortTermMemoryService {
         config: ProviderConfig,
         model: &str,
     ) -> Result<RebuildResult> {
+        self.rebuild_today_scoped(provider_id, config, model, &SummaryScope::all())
+            .await
+    }
+
+    /// [`Self::rebuild_today`] restricted to one scope (R-047): only
+    /// sessions whose metadata scope matches `scope` are summarized, and
+    /// the written row carries that scope.
+    pub async fn rebuild_today_scoped(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        scope: &SummaryScope,
+    ) -> Result<RebuildResult> {
         let sessions = self.sessions.list().unwrap_or_default();
+        let sessions: Vec<StoredSession> = sessions
+            .into_iter()
+            .filter(|s| session_matches_scope(s, scope))
+            .collect();
         let messages_repo = &self.messages;
         let buckets = crate::memory::bucket_sessions_by_day(&sessions, &|id| {
             messages_repo.list(id).unwrap_or_default()
@@ -495,12 +573,19 @@ impl ShortTermMemoryService {
                 let had_existing = self
                     .summaries
                     .list_by_day(day)
-                    .map(|v| !v.is_empty())
+                    .map(|v| v.iter().any(|row| scope.matches(row)))
                     .unwrap_or(false);
                 let day_sessions: Vec<StoredSession> =
                     bucket.iter().map(|b| b.session.clone()).collect();
                 let result = self
-                    .summarize_day(day, &day_sessions, provider_id, config.clone(), model)
+                    .summarize_day_scoped(
+                        day,
+                        &day_sessions,
+                        provider_id,
+                        config.clone(),
+                        model,
+                        scope,
+                    )
                     .await;
                 match result {
                     Ok(_) => {
@@ -533,11 +618,23 @@ impl ShortTermMemoryService {
         config: ProviderConfig,
         model: &str,
     ) -> bool {
+        self.ensure_yesterday_scoped(provider_id, config, model, &SummaryScope::all())
+            .await
+    }
+
+    /// [`Self::ensure_yesterday`] restricted to one scope (R-047).
+    pub async fn ensure_yesterday_scoped(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        scope: &SummaryScope,
+    ) -> bool {
         let yesterday = format_local_day_key(now_ms() - 24 * 60 * 60 * 1000);
         let existing = self
             .summaries
             .list_by_day(&yesterday)
-            .map(|v| !v.is_empty())
+            .map(|v| v.iter().any(|row| scope.matches(row)))
             .unwrap_or(false);
         if existing {
             return false;
@@ -546,6 +643,10 @@ impl ShortTermMemoryService {
             return false;
         }
         let sessions = self.sessions.list().unwrap_or_default();
+        let sessions: Vec<StoredSession> = sessions
+            .into_iter()
+            .filter(|s| session_matches_scope(s, scope))
+            .collect();
         let messages_repo = &self.messages;
         let buckets = crate::memory::bucket_sessions_by_day(&sessions, &|id| {
             messages_repo.list(id).unwrap_or_default()
@@ -555,7 +656,7 @@ impl ShortTermMemoryService {
             return false;
         };
         let day_sessions: Vec<StoredSession> = bucket.iter().map(|b| b.session.clone()).collect();
-        self.summarize_day(&yesterday, &day_sessions, provider_id, config, model)
+        self.summarize_day_scoped(&yesterday, &day_sessions, provider_id, config, model, scope)
             .await
             .is_ok()
     }
@@ -667,6 +768,55 @@ mod tests {
         assert!(validate_day("20261110").is_err());
     }
 
+    // R-047: a scoped summary persists its character/universe; an unscoped
+    // session matches only the all-None scope.
+    #[tokio::test]
+    async fn summarize_day_scoped_stamps_scope_and_session_matching() {
+        let (_dir, db) = test_db();
+        let mut session = seed_session(
+            &db,
+            "s1",
+            "Scoped",
+            &[("user", "scoped conversation about orchards")],
+        );
+        session.metadata = serde_json::json!({ "characterId": "hero", "universeId": "u1" });
+        SessionRepo::new(db.clone())
+            .update(&session.id, None, Some(&session.metadata))
+            .unwrap();
+
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        assert!(session_matches_scope(&session, &hero_u1));
+        assert!(!session_matches_scope(&session, &SummaryScope::all()));
+
+        let svc = ShortTermMemoryService::new(db.clone());
+        svc.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["- orchard notes"])),
+        );
+        let summary = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &hero_u1,
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.character_id.as_deref(), Some("hero"));
+        assert_eq!(summary.universe_id.as_deref(), Some("u1"));
+
+        let stored = SummaryRepo::new(db)
+            .list_by_day_scoped("2026-11-10", &hero_u1)
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, summary.id);
+    }
+
     #[tokio::test]
     async fn summarize_day_generates_persists_and_feeds_context() {
         let (_dir, db) = test_db();
@@ -763,8 +913,8 @@ mod tests {
         let (_dir, db) = test_db();
         let session = seed_session(&db, "s", "t", &[("user", "hi")]);
         let svc = ShortTermMemoryService::new(db.clone());
-        assert!(
-            svc.summarize_day(
+        assert!(svc
+            .summarize_day(
                 "11-10",
                 std::slice::from_ref(&session),
                 "mock",
@@ -772,8 +922,7 @@ mod tests {
                 "m"
             )
             .await
-            .is_err()
-        );
+            .is_err());
 
         let session2 = seed_session(&db, "s2", "t", &[("user", "hi")]);
         let err = svc
@@ -858,6 +1007,8 @@ mod tests {
                 source_session_ids: vec![],
                 token_estimate: 1,
                 created_at: i64::from(i),
+                character_id: None,
+                universe_id: None,
             })
             .unwrap();
         }

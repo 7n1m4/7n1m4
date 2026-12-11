@@ -94,6 +94,8 @@ fn stmm_and_journal_daemon_store_appends() {
             source_session_ids: vec![],
             token_estimate: 4,
             created_at: 10,
+            character_id: None,
+            universe_id: None,
         })
         .unwrap();
     assert_eq!(summaries.count().unwrap(), 1);
@@ -204,6 +206,8 @@ fn stmm_and_journal_services_daemon_owned() {
             source_session_ids: vec![],
             token_estimate: 2,
             created_at: 11,
+            character_id: None,
+            universe_id: None,
         })
         .unwrap();
     let ctx = stmm.build_context(&["2026-11-21".to_string()]).unwrap();

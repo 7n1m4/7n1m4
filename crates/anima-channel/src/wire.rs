@@ -991,6 +991,12 @@ pub struct StmmSummary {
     /// Created timestamp.
     #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
+    /// Owning character id (R-047); omitted for legacy/global rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// Owning universe id (R-047); omitted for legacy/global rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe_id: Option<String>,
 }
 
 /// A stored journal entry surfaced to thin clients.
