@@ -176,8 +176,12 @@ extension ProvidersEngineClient on DaemonClient {
     return ProviderCatalog.fromJson(_dataMap(reply, 'providers.catalog'));
   }
 
-  // (providers.registry has no client surface here — the sync registry in
-  // the stage-ui store is authoritative; no dead fetch helper ships.)
+  /// `providers.registry` (V-08). Live-read per call on the daemon; the
+  /// add-instance picker fetches it on demand, never on boot.
+  Future<ProviderRegistry> providersRegistry() async {
+    final reply = await engineCallOk('providers.registry');
+    return ProviderRegistry.fromJson(_dataMap(reply, 'providers.registry'));
+  }
 }
 
 /// One `providers.get_instance` reply (wire shape in wire.rs).
@@ -422,4 +426,107 @@ class ProviderCatalog {
   final Map<String, dynamic> counts;
   final List<Object?> platforms;
   final List<Object?> models;
+}
+
+/// One `providers.registry` reply (V-08). The daemon merges LLM definitions,
+/// speech definitions and transcription ids into one untyped array; entries
+/// keep only the fields the add-instance picker consumes, and absent fields
+/// (per category) stay null/empty instead of being fabricated.
+class ProviderRegistry {
+  const ProviderRegistry({
+    required this.version,
+    this.providers = const <ProviderRegistryEntry>[],
+  });
+
+  factory ProviderRegistry.fromJson(Map<String, dynamic> json) {
+    final raw = json['providers'];
+    final version = json['version'];
+    return ProviderRegistry(
+      version: version is num ? version.toInt() : 0,
+      providers: raw is List
+          ? raw
+                .whereType<Map<String, dynamic>>()
+                .map(ProviderRegistryEntry.fromJson)
+                .toList(growable: false)
+          : const <ProviderRegistryEntry>[],
+    );
+  }
+
+  final int version;
+  final List<ProviderRegistryEntry> providers;
+}
+
+/// One merged `providers.registry` row.
+class ProviderRegistryEntry {
+  const ProviderRegistryEntry({
+    required this.id,
+    required this.label,
+    required this.category,
+    this.kind = '',
+    this.baseUrl,
+    this.defaultModel,
+    this.requiresApiKey = false,
+    this.credentials = const <ProviderCredentialField>[],
+    this.compatNote,
+  });
+
+  factory ProviderRegistryEntry.fromJson(Map<String, dynamic> json) {
+    final compat = json['compat'];
+    final credentials = json['credentials'];
+    return ProviderRegistryEntry(
+      id: (json['id'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      category: (json['category'] ?? '').toString(),
+      kind: (json['kind'] ?? '').toString(),
+      baseUrl: json['baseUrl']?.toString(),
+      defaultModel: json['defaultModel']?.toString(),
+      requiresApiKey: json['requiresApiKey'] == true,
+      credentials: credentials is List
+          ? credentials
+                .whereType<Map<String, dynamic>>()
+                .map(ProviderCredentialField.fromJson)
+                .toList(growable: false)
+          : const <ProviderCredentialField>[],
+      compatNote: compat is Map<String, dynamic>
+          ? compat['note']?.toString()
+          : null,
+    );
+  }
+
+  final String id;
+  final String label;
+
+  /// `chat`, `speech` or `transcription` (daemon-merged category).
+  final String category;
+
+  /// Save kind for chat definitions; the speech family name for speech rows.
+  final String kind;
+  final String? baseUrl;
+  final String? defaultModel;
+  final bool requiresApiKey;
+  final List<ProviderCredentialField> credentials;
+  final String? compatNote;
+}
+
+/// One credential field a `providers.registry` chat definition declares.
+class ProviderCredentialField {
+  const ProviderCredentialField({
+    required this.key,
+    required this.label,
+    this.secret = false,
+    this.required = false,
+  });
+
+  factory ProviderCredentialField.fromJson(Map<String, dynamic> json) =>
+      ProviderCredentialField(
+        key: (json['key'] ?? '').toString(),
+        label: (json['label'] ?? '').toString(),
+        secret: json['secret'] == true,
+        required: json['required'] == true,
+      );
+
+  final String key;
+  final String label;
+  final bool secret;
+  final bool required;
 }

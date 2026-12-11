@@ -37,8 +37,9 @@ List<String> _redactedConfigKeys(Map<String, dynamic> config) =>
 /// or buggy reply cannot grow the tree unboundedly.
 String _sanitizeDaemonText(String text) {
   final trimmed = text.trim();
-  final bounded =
-      trimmed.length > 280 ? '${trimmed.substring(0, 280)}…' : trimmed;
+  final bounded = trimmed.length > 280
+      ? '${trimmed.substring(0, 280)}…'
+      : trimmed;
   return bounded.replaceAllMapped(
     RegExp(r'\b(sk-|ghp_|Bearer\s+)\S+', caseSensitive: false),
     (_) => '[redacted]',
@@ -112,15 +113,6 @@ class _ProviderModel {
   final String? ownedBy;
 }
 
-// Mirrors `anima_store::ProviderKind`, which rejects any other tag.
-const List<String> _providerKinds = <String>[
-  'open-ai-compatible',
-  'anthropic',
-  'google-gemini',
-  'aws-bedrock',
-  'local-server',
-];
-
 class ProvidersScreen extends StatefulWidget {
   const ProvidersScreen({
     super.key,
@@ -138,7 +130,7 @@ class ProvidersScreen extends StatefulWidget {
 }
 
 class _ProvidersScreenState extends State<ProvidersScreen> {
-  String _kind = _providerKinds.first;
+  String _kind = '';
   final TextEditingController _id = TextEditingController();
   final TextEditingController _model = TextEditingController();
   final TextEditingController _baseUrl = TextEditingController();
@@ -181,10 +173,27 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   List<Object?> _catalogPlatforms = const <Object?>[];
   List<Object?> _catalogModels = const <Object?>[];
   bool _catalogExpanded = false;
+  bool _registryLoading = false;
+  String? _registryError;
+  List<ProviderRegistryEntry> _registryDefinitions =
+      const <ProviderRegistryEntry>[];
+  ProviderRegistryEntry? _selectedDefinition;
   String? _expandedProviderKey;
 
   String _rowKey(_ProviderRow row) =>
       row.instanceId.isEmpty ? row.id : '${row.id}:${row.instanceId}';
+
+  /// Required credential labels for the picked definition, shown as a hint
+  /// above the form fields. The form collects the single write-only API key;
+  /// definitions needing more credentials surface what they need here.
+  String? get _selectedCredentialsHint {
+    final selected = _selectedDefinition;
+    if (selected == null || selected.credentials.isEmpty) return null;
+    final labels = selected.credentials
+        .map((field) => field.label.isEmpty ? field.key : field.label)
+        .join(', ');
+    return _sanitizeDaemonText('Credentials: $labels');
+  }
 
   @override
   void initState() {
@@ -367,7 +376,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         'setPrimary': true,
       }),
       (_) {
-        _status = 'Set primary instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
+        _status =
+            'Set primary instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
       },
     );
   }
@@ -401,7 +411,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         instanceId: row.instanceId.isEmpty ? null : row.instanceId,
       ),
       (_) {
-        _status = 'Deleted instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
+        _status =
+            'Deleted instance ${row.instanceId.isEmpty ? row.id : row.instanceId}';
       },
     );
   }
@@ -579,7 +590,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   void _clearForm() {
     _id.clear();
-    _kind = _providerKinds.first;
+    _kind = '';
+    _selectedDefinition = null;
     _model.clear();
     _baseUrl.clear();
     _apiKey.clear();
@@ -589,9 +601,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   void _edit(_ProviderRow row) {
     setState(() {
       _id.text = row.id;
-      _kind = _providerKinds.contains(row.kind)
-          ? row.kind
-          : _providerKinds.first;
+      _kind = row.kind;
+      _selectedDefinition = null;
       _model.text = row.model;
       _baseUrl.text = row.baseUrl;
       _apiKey.clear();
@@ -939,6 +950,73 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     }
   }
 
+  /// Fetch the daemon's provider definitions for the add-instance picker.
+  /// Runs only when the user opens the picker — never on boot (a boot fetch
+  /// would have no consumer until the form is used).
+  Future<void> _loadRegistry() async {
+    setState(() {
+      _registryLoading = true;
+      _registryError = null;
+    });
+    try {
+      final registry = await widget.client.providersRegistry();
+      if (mounted) {
+        setState(() {
+          // Only chat definitions create instances through this form; the
+          // merged speech/transcription rows are configured on their own
+          // surfaces and cannot be saved as provider instances here.
+          final definitions = registry.providers
+              .where((entry) => entry.category == 'chat')
+              .toList(growable: false);
+          _registryDefinitions = definitions;
+          if (_selectedDefinition != null &&
+              !definitions.any(
+                (entry) => entry.id == _selectedDefinition!.id,
+              )) {
+            _selectedDefinition = null;
+          }
+          if (definitions.isEmpty) {
+            _registryError = 'No provider definitions available.';
+          }
+        });
+      }
+    } on DaemonClientException catch (e) {
+      if (mounted) {
+        setState(
+          () => _registryError = userSafeConnectionError(
+            e,
+            context: 'providers.registry:',
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => _registryError = userSafeConnectionError(
+            e,
+            context: 'providers.registry:',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _registryLoading = false);
+    }
+  }
+
+  /// Populate the form from a picked definition: id, save kind and base URL
+  /// follow the definition; the credential fields stay below for the user.
+  void _applyDefinition(ProviderRegistryEntry definition) {
+    setState(() {
+      _selectedDefinition = definition;
+      _kind = definition.kind;
+      // Prefill the id from the definition, but never clobber an id the
+      // user already typed; the base URL is a definition default and is
+      // re-applied on every pick.
+      if (_id.text.trim().isEmpty) _id.text = definition.id;
+      _baseUrl.text = definition.baseUrl ?? '';
+    });
+  }
+
   bool _rowExpanded(_ProviderRow row) => _expandedProviderKey == _rowKey(row);
 
   Widget _buildEngineDetail(_ProviderRow row, ColorScheme colorScheme) {
@@ -1110,22 +1188,63 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               labelText: 'Provider ID',
                             ),
                           ),
-                          DropdownButtonFormField<String>(
-                            value: _kind,
-                            decoration: const InputDecoration(
-                              labelText: 'Kind',
-                            ),
-                            items: <DropdownMenuItem<String>>[
-                              for (final kind in _providerKinds)
-                                DropdownMenuItem<String>(
-                                  value: kind,
-                                  child: Text(kind),
-                                ),
-                            ],
-                            onChanged: (value) => setState(
-                              () => _kind = value ?? _providerKinds.first,
-                            ),
+                          OutlinedButton(
+                            onPressed: _registryLoading ? null : _loadRegistry,
+                            child: const Text('Browse definitions'),
                           ),
+                          if (_registryLoading)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 8),
+                              child: LinearProgressIndicator(),
+                            ),
+                          if (_registryError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(
+                                _registryError!,
+                                style: TextStyle(color: colorScheme.error),
+                              ),
+                            ),
+                          if (_registryDefinitions.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 8),
+                            DropdownButtonFormField<String>(
+                              value: _selectedDefinition?.id,
+                              decoration: const InputDecoration(
+                                labelText: 'Definition',
+                              ),
+                              hint: const Text('Choose a definition'),
+                              items: <DropdownMenuItem<String>>[
+                                for (final definition in _registryDefinitions)
+                                  DropdownMenuItem<String>(
+                                    value: definition.id,
+                                    child: Text(
+                                      _sanitizeDaemonText(
+                                        definition.label.isEmpty
+                                            ? definition.id
+                                            : definition.label,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                              onChanged: _busy
+                                  ? null
+                                  : (value) {
+                                      if (value == null) return;
+                                      for (final definition
+                                          in _registryDefinitions) {
+                                        if (definition.id == value) {
+                                          _applyDefinition(definition);
+                                          break;
+                                        }
+                                      }
+                                    },
+                            ),
+                          ],
+                          if (_selectedCredentialsHint != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(_selectedCredentialsHint!),
+                            ),
                           TextField(
                             controller: _model,
                             decoration: const InputDecoration(
@@ -1287,9 +1406,13 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               '${row.updatedAt == null ? '' : ' · updated ${_providerUpdatedFormat.format(row.updatedAt!)}'}',
                             ),
                           ),
-                          if (row.instanceId.isNotEmpty || row.label.isNotEmpty || row.isPrimary)
+                          if (row.instanceId.isNotEmpty ||
+                              row.label.isNotEmpty ||
+                              row.isPrimary)
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                              ),
                               child: Text(
                                 'instance: ${row.instanceId.isEmpty ? row.id : row.instanceId}'
                                 '${row.label.isEmpty ? '' : ' · ${row.label}'}'
@@ -1310,18 +1433,30 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               ),
                               if (!row.isPrimary)
                                 TextButton(
-                                  key: Key('set-primary-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
-                                  onPressed: _busy ? null : () => _setPrimary(row),
+                                  key: Key(
+                                    'set-primary-${row.instanceId.isEmpty ? row.id : row.instanceId}',
+                                  ),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _setPrimary(row),
                                   child: const Text('Set primary'),
                                 ),
                               TextButton(
-                                key: Key('delete-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
-                                onPressed: _busy ? null : () => _deleteInstance(row),
+                                key: Key(
+                                  'delete-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}',
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => _deleteInstance(row),
                                 child: const Text('Delete instance'),
                               ),
                               TextButton(
-                                key: Key('add-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}'),
-                                onPressed: _busy ? null : () => _addInstance(row),
+                                key: Key(
+                                  'add-instance-${row.instanceId.isEmpty ? row.id : row.instanceId}',
+                                ),
+                                onPressed: _busy
+                                    ? null
+                                    : () => _addInstance(row),
                                 child: const Text('Add instance'),
                               ),
                             ],
@@ -1397,11 +1532,12 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               ],
                             ),
                           ),
-                          if (_rowExpanded(row)) _buildEngineDetail(row, colorScheme),
+                          if (_rowExpanded(row))
+                            _buildEngineDetail(row, colorScheme),
                         ],
                       ),
                     ),
-                          // Expandable engine detail lives above the models list; catalog card follows rows.
+                  // Expandable engine detail lives above the models list; catalog card follows rows.
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(12),
@@ -1424,8 +1560,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               _catalogError!,
                               style: TextStyle(color: colorScheme.error),
                             ),
-                          if (_catalogLoading)
-                            const LinearProgressIndicator(),
+                          if (_catalogLoading) const LinearProgressIndicator(),
                           OutlinedButton(
                             onPressed: _catalogLoading ? null : _loadCatalog,
                             child: const Text('Browse catalog'),
@@ -1435,10 +1570,12 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               if (entry is Map<String, dynamic>)
                                 ListTile(
                                   title: Text(
-                                    (entry['name'] ?? entry['id'] ?? '').toString(),
+                                    (entry['name'] ?? entry['id'] ?? '')
+                                        .toString(),
                                   ),
                                   subtitle: Text(
-                                    (entry['platform'] ?? entry['id'] ?? '').toString(),
+                                    (entry['platform'] ?? entry['id'] ?? '')
+                                        .toString(),
                                   ),
                                 ),
                           if (_catalogExpanded && _catalogModels.isNotEmpty)
@@ -1446,10 +1583,17 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                               if (entry is Map<String, dynamic>)
                                 ListTile(
                                   title: Text(
-                                    (entry['modelId'] ?? entry['id'] ?? entry['name'] ?? '').toString(),
+                                    (entry['modelId'] ??
+                                            entry['id'] ??
+                                            entry['name'] ??
+                                            '')
+                                        .toString(),
                                   ),
                                   subtitle: Text(
-                                    (entry['platform'] ?? entry['provider'] ?? '').toString(),
+                                    (entry['platform'] ??
+                                            entry['provider'] ??
+                                            '')
+                                        .toString(),
                                   ),
                                 ),
                         ],

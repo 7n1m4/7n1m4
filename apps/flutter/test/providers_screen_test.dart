@@ -37,6 +37,94 @@ RpcReply _err(String action, String message) => RpcReply(
   error: RpcError(code: 'rpc_bad_payload', message: message),
 );
 
+/// Merged `providers.registry` rows for the picker: four chat definitions
+/// covering four of the five save kinds, one speech row and one
+/// transcription row (both must be filtered out of the picker).
+List<Map<String, dynamic>> _registryProviders() => <Map<String, dynamic>>[
+  <String, dynamic>{
+    'id': 'openai',
+    'label': 'OpenAI',
+    'category': 'chat',
+    'kind': 'open-ai-compatible',
+    'baseUrl': 'https://api.openai.com/v1',
+    'compat': <String, dynamic>{'chat': true},
+    'credentials': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'key': 'api_key',
+        'label': 'API Key',
+        'secret': true,
+        'required': true,
+      },
+    ],
+  },
+  <String, dynamic>{
+    'id': 'anthropic-def',
+    'label': 'Anthropic',
+    'category': 'chat',
+    'kind': 'anthropic',
+    'baseUrl': 'https://api.anthropic.com/v1',
+    'compat': <String, dynamic>{'chat': true},
+    'credentials': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'key': 'api_key',
+        'label': 'API Key',
+        'secret': true,
+        'required': true,
+      },
+    ],
+  },
+  <String, dynamic>{
+    'id': 'google-def',
+    'label': 'Google Gemini',
+    'category': 'chat',
+    'kind': 'google-gemini',
+    'baseUrl': 'https://generativelanguage.googleapis.com/v1beta',
+    'compat': <String, dynamic>{'chat': true},
+    'credentials': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'key': 'api_key',
+        'label': 'Gemini API Key',
+        'secret': true,
+        'required': true,
+      },
+    ],
+  },
+  <String, dynamic>{
+    'id': 'bedrock-def',
+    'label': 'Amazon Bedrock',
+    'category': 'chat',
+    'kind': 'aws-bedrock',
+    'baseUrl': null,
+    'compat': <String, dynamic>{'chat': false},
+    'credentials': <Map<String, dynamic>>[
+      <String, dynamic>{
+        'key': 'region',
+        'label': 'AWS Region',
+        'secret': false,
+        'required': true,
+      },
+      <String, dynamic>{
+        'key': 'aws_access_key_id',
+        'label': 'AWS Access Key ID',
+        'secret': true,
+        'required': true,
+      },
+    ],
+  },
+  <String, dynamic>{
+    'id': 'elevenlabs-speech',
+    'label': 'ElevenLabs Speech',
+    'category': 'speech',
+    'kind': 'ElevenLabsNative',
+    'requiresApiKey': true,
+  },
+  <String, dynamic>{
+    'id': 'whisper-local',
+    'label': 'Whisper',
+    'category': 'transcription',
+  },
+];
+
 Map<String, dynamic> _seededProvider() => <String, dynamic>{
   'id': 'p-openai',
   'kind': 'open-ai-compatible',
@@ -64,6 +152,12 @@ Future<_RecordingProviderClient> _pump(
         'models': <Map<String, dynamic>>[],
       });
     }
+    if (action == 'providers.registry') {
+      return _ok(action, <String, dynamic>{
+        'version': 1,
+        'providers': _registryProviders(),
+      });
+    }
     return _ok(action, <String, dynamic>{'ok': true, 'id': 'p1'});
   };
   await tester.pumpWidget(
@@ -75,14 +169,25 @@ Future<_RecordingProviderClient> _pump(
   return client;
 }
 
-Future<void> selectKind(WidgetTester tester, String value) async {
-  final kind = find.widgetWithText(DropdownButtonFormField<String>, 'Kind');
-  await reveal(tester, kind, dragOffset: const Offset(0, 400));
-  await tester.ensureVisible(kind);
+/// Drive the add flow the way a user does: open the definitions picker
+/// (which fetches `providers.registry` on tap) and choose [label].
+Future<void> selectKind(WidgetTester tester, String definitionLabel) async {
+  final browse = find.widgetWithText(OutlinedButton, 'Browse definitions');
+  await reveal(tester, browse, dragOffset: const Offset(0, 400));
+  await tester.ensureVisible(browse);
   await tester.pumpAndSettle();
-  await tester.tap(kind);
+  await tester.tap(browse);
   await tester.pumpAndSettle();
-  await tester.tap(find.text(value).last);
+  final picker = find.widgetWithText(
+    DropdownButtonFormField<String>,
+    'Definition',
+  );
+  await reveal(tester, picker, dragOffset: const Offset(0, 400));
+  await tester.ensureVisible(picker);
+  await tester.pumpAndSettle();
+  await tester.tap(picker);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(definitionLabel).last);
   await tester.pumpAndSettle();
 }
 
@@ -115,7 +220,7 @@ void main() {
       find.widgetWithText(TextField, 'Provider ID'),
       'p-new',
     );
-    await selectKind(tester, 'anthropic');
+    await selectKind(tester, 'Anthropic');
     await tester.enterText(find.widgetWithText(TextField, 'Model'), 'qwen');
     await tester.enterText(
       find.widgetWithText(TextField, 'Base URL'),
@@ -181,6 +286,12 @@ void main() {
           'providers': <Map<String, dynamic>>[],
         });
       }
+      if (action == 'providers.registry') {
+        return _ok(action, <String, dynamic>{
+          'version': 1,
+          'providers': _registryProviders(),
+        });
+      }
       return _err(
         action,
         'failed to POST https://api.openai.com/v1 (key sk-LEAKED)',
@@ -188,7 +299,7 @@ void main() {
     };
 
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'google-gemini');
+    await selectKind(tester, 'Google Gemini');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -351,7 +462,7 @@ void main() {
     // A save reports only what the daemon answered ({ok, id}) — the screen
     // adds no validation verdict of its own.
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'google-gemini');
+    await selectKind(tester, 'Google Gemini');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -394,7 +505,7 @@ void main() {
 
     // The same absence of an invented verdict must hold after a save.
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p1');
-    await selectKind(tester, 'google-gemini');
+    await selectKind(tester, 'Google Gemini');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -448,6 +559,10 @@ void main() {
     final client = await _pump(tester);
 
     await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p2');
+    await selectKind(tester, 'OpenAI');
+    // The picked definition's base URL default is applied; clear it so this
+    // test asserts only that omitting the key omits the rotation opt-in.
+    await tester.enterText(find.widgetWithText(TextField, 'Base URL'), '');
     tester
         .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
         .onPressed!();
@@ -467,40 +582,70 @@ void main() {
     expect(saveCall.payload!.containsKey('rotateSecrets'), isFalse);
   });
 
-  testWidgets('only daemon-supported provider kinds can be selected', (
-    tester,
-  ) async {
-    final client = await _pump(tester);
+  testWidgets(
+    'definitions picker is fetched on demand and only chat rows set the kind',
+    (tester) async {
+      final client = await _pump(tester);
 
-    await tester.tap(
-      find.widgetWithText(DropdownButtonFormField<String>, 'Kind'),
-    );
-    await tester.pumpAndSettle();
-    for (final label in <String>[
-      'open-ai-compatible',
-      'anthropic',
-      'google-gemini',
-      'aws-bedrock',
-      'local-server',
-    ]) {
-      // The closed dropdown shows the current value while the open menu lists every supported kind.
-      expect(find.text(label), findsWidgets);
-    }
-    expect(find.text('llama-cpp'), findsNothing);
-    await tester.tap(find.text('aws-bedrock').last);
-    await tester.pumpAndSettle();
+      // No registry fetch on boot: the picker runs only when opened.
+      expect(
+        client.calls.any((c) => c.action == 'providers.registry'),
+        isFalse,
+      );
 
-    await tester.enterText(find.widgetWithText(TextField, 'Provider ID'), 'p3');
-    tester
-        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
-        .onPressed!();
-    await tester.pumpAndSettle();
+      final browse = find.widgetWithText(OutlinedButton, 'Browse definitions');
+      await reveal(tester, browse, dragOffset: const Offset(0, 400));
+      await tester.ensureVisible(browse);
+      await tester.pumpAndSettle();
+      await tester.tap(browse);
+      await tester.pumpAndSettle();
+      expect(client.calls.any((c) => c.action == 'providers.registry'), isTrue);
 
-    final saveCall = client.calls.firstWhere(
-      (c) => c.action == 'providers.save',
-    );
-    expect(saveCall.payload!['kind'], 'aws-bedrock');
-  });
+      final picker = find.widgetWithText(
+        DropdownButtonFormField<String>,
+        'Definition',
+      );
+      await reveal(tester, picker, dragOffset: const Offset(0, 400));
+      await tester.ensureVisible(picker);
+      await tester.pumpAndSettle();
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      for (final label in <String>[
+        'OpenAI',
+        'Anthropic',
+        'Google Gemini',
+        'Amazon Bedrock',
+      ]) {
+        expect(find.text(label), findsWidgets);
+      }
+      // Speech and transcription rows never become add-instance definitions.
+      expect(find.text('ElevenLabs Speech'), findsNothing);
+      expect(find.text('Whisper'), findsNothing);
+      await tester.tap(find.text('Amazon Bedrock').last);
+      await tester.pumpAndSettle();
+
+      // A pick prefills the definition id when the id field is still empty.
+      expect(
+        tester
+            .widget<TextField>(find.widgetWithText(TextField, 'Provider ID'))
+            .controller!
+            .text,
+        'bedrock-def',
+      );
+      final saveCall = <String, dynamic>{};
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Provider ID'),
+        'p3',
+      );
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+          .onPressed!();
+      await tester.pumpAndSettle();
+      final call = client.calls.firstWhere((c) => c.action == 'providers.save');
+      saveCall.addAll(call.payload ?? <String, dynamic>{});
+      expect(saveCall['kind'], 'aws-bedrock');
+    },
+  );
 
   testWidgets('save does not report success when model validation fails', (
     tester,
@@ -513,13 +658,18 @@ void main() {
         return _err(action, 'provider model discovery failed');
       if (action == 'providers.list')
         return _ok(action, <String, dynamic>{'providers': <dynamic>[]});
+      if (action == 'providers.registry')
+        return _ok(action, <String, dynamic>{
+          'version': 1,
+          'providers': _registryProviders(),
+        });
       return _ok(action, <String, dynamic>{});
     };
     await tester.enterText(
       find.widgetWithText(TextField, 'Provider ID'),
       'p-invalid',
     );
-    await selectKind(tester, 'anthropic');
+    await selectKind(tester, 'Anthropic');
     await tester.enterText(
       find.widgetWithText(TextField, 'Model'),
       'bad-model',
@@ -560,27 +710,41 @@ void main() {
     expect(tile, findsOneWidget);
   });
 
-  testWidgets('set primary calls providers.save with setPrimary', (tester) async {
+  testWidgets('set primary calls providers.save with setPrimary', (
+    tester,
+  ) async {
     final client = await _pump(
       tester,
       providers: <Map<String, dynamic>>[
-        <String, dynamic>{..._seededProvider(), 'instanceId': 'inst-1', 'isPrimary': false},
+        <String, dynamic>{
+          ..._seededProvider(),
+          'instanceId': 'inst-1',
+          'isPrimary': false,
+        },
       ],
     );
     final btn = find.byKey(const Key('set-primary-inst-1'));
     await reveal(tester, btn);
     tester.widget<TextButton>(btn).onPressed!();
     await tester.pumpAndSettle();
-    final saveCall = client.calls.firstWhere((c) => c.action == 'providers.save');
+    final saveCall = client.calls.firstWhere(
+      (c) => c.action == 'providers.save',
+    );
     expect(saveCall.payload!['setPrimary'], isTrue);
     expect(saveCall.payload!['instanceId'], 'inst-1');
   });
 
-  testWidgets('delete instance calls providers.delete with instanceId', (tester) async {
+  testWidgets('delete instance calls providers.delete with instanceId', (
+    tester,
+  ) async {
     final client = await _pump(
       tester,
       providers: <Map<String, dynamic>>[
-        <String, dynamic>{..._seededProvider(), 'instanceId': 'inst-2', 'label': 'Second'},
+        <String, dynamic>{
+          ..._seededProvider(),
+          'instanceId': 'inst-2',
+          'label': 'Second',
+        },
       ],
     );
     final btn = find.byKey(const Key('delete-instance-inst-2'));
@@ -590,7 +754,12 @@ void main() {
     // confirm dialog
     await tester.tap(find.text('Delete').last);
     await tester.pumpAndSettle();
-    final deleteCall = client.calls.firstWhere((c) => c.action == 'providers.delete');
-    expect(deleteCall.payload, <String, dynamic>{'id': 'p-openai', 'instanceId': 'inst-2'});
+    final deleteCall = client.calls.firstWhere(
+      (c) => c.action == 'providers.delete',
+    );
+    expect(deleteCall.payload, <String, dynamic>{
+      'id': 'p-openai',
+      'instanceId': 'inst-2',
+    });
   });
 }

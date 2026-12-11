@@ -149,6 +149,45 @@ RpcReply _engineOk(String action) {
         'searchEngines': <dynamic>[],
         'decisionModels': <dynamic>[],
       });
+    case 'providers.registry':
+      return _ok(action, <String, dynamic>{
+        'version': 1,
+        'providers': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'openai',
+            'label': 'OpenAI',
+            'category': 'chat',
+            'kind': 'open-ai-compatible',
+            'baseUrl': 'https://api.openai.com/v1',
+            'compat': <String, dynamic>{'chat': true, 'note': 'standard wire'},
+            'credentials': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'key': 'api_key',
+                'label': 'API Key',
+                'secret': true,
+                'required': true,
+              },
+            ],
+          },
+          <String, dynamic>{
+            'id': 'elevenlabs',
+            'label': 'ElevenLabs',
+            'category': 'speech',
+            'kind': 'ElevenLabsNative',
+            'baseUrl': 'https://api.elevenlabs.io/v1/',
+            'defaultModel': 'eleven_multilingual_v2',
+            'requiresApiKey': true,
+            'compat': <String, dynamic>{'chat': false},
+          },
+          <String, dynamic>{
+            'id': 'whisper-local',
+            'label': 'Whisper (Local)',
+            'category': 'transcription',
+            'baseUrl': null,
+            'compat': <String, dynamic>{'chat': false},
+          },
+        ],
+      });
     default:
       return _ok(action, <String, dynamic>{'ok': true, 'id': 'p1'});
   }
@@ -356,5 +395,101 @@ void main() {
     expect(find.text('Catalog 2026.11.07'), findsWidgets);
     expect(find.text('OpenAI'), findsWidgets);
     expect(find.text('gpt-x'), findsWidgets);
+  });
+
+  testWidgets('registry picker fetches on demand and prefills the form', (
+    tester,
+  ) async {
+    final client = await _pumpEngine(tester);
+
+    // No registry fetch on boot and nothing fabricated before the picker runs.
+    expect(client.calls.any((c) => c.action == 'providers.registry'), isFalse);
+    expect(find.text('Choose a definition'), findsNothing);
+
+    final browse = find.widgetWithText(OutlinedButton, 'Browse definitions');
+    await reveal(tester, browse);
+    await tester.ensureVisible(browse);
+    await tester.pumpAndSettle();
+    await tester.tap(browse);
+    await tester.pumpAndSettle();
+    expect(client.calls.any((c) => c.action == 'providers.registry'), isTrue);
+
+    final picker = find.widgetWithText(
+      DropdownButtonFormField<String>,
+      'Definition',
+    );
+    await reveal(tester, picker);
+    await tester.ensureVisible(picker);
+    await tester.pumpAndSettle();
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.text('OpenAI'), findsWidgets);
+    // Speech and transcription rows are not add-instance definitions.
+    expect(find.text('ElevenLabs'), findsNothing);
+    expect(find.text('Whisper (Local)'), findsNothing);
+    await tester.tap(find.text('OpenAI').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Credentials: API Key'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Provider ID'))
+          .controller!
+          .text,
+      'openai',
+    );
+    expect(
+      tester
+          .widget<TextField>(find.widgetWithText(TextField, 'Base URL'))
+          .controller!
+          .text,
+      'https://api.openai.com/v1',
+    );
+
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    final saveCall = client.calls.firstWhere(
+      (c) => c.action == 'providers.save',
+    );
+    expect(saveCall.payload!['kind'], 'open-ai-compatible');
+    expect(saveCall.payload!['id'], 'openai');
+  });
+
+  testWidgets('registry picker surfaces a sanitized error and recovers', (
+    tester,
+  ) async {
+    final client = await _pumpEngine(tester);
+    client.handler = (action, _) => action == 'providers.registry'
+        ? _err(action, 'registry failed key sk-LEAKED at /etc/anima.toml')
+        : _engineOk(action);
+
+    final browse = find.widgetWithText(OutlinedButton, 'Browse definitions');
+    await reveal(tester, browse);
+    await tester.ensureVisible(browse);
+    await tester.pumpAndSettle();
+    await tester.tap(browse);
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('sk-LEAKED'), findsNothing);
+    expect(find.textContaining('/etc/anima'), findsNothing);
+    final error = find.text('The daemon could not complete the request.');
+    await reveal(tester, error, dragOffset: const Offset(0, 400));
+    expect(error, findsOneWidget);
+    expect(find.text('Choose a definition'), findsNothing);
+
+    // A later fetch recovers the picker with the daemon's definitions.
+    client.handler = (action, _) => _engineOk(action);
+    await tester.ensureVisible(browse);
+    await tester.pumpAndSettle();
+    await tester.tap(browse);
+    await tester.pumpAndSettle();
+    final picker = find.widgetWithText(
+      DropdownButtonFormField<String>,
+      'Definition',
+    );
+    await reveal(tester, picker);
+    expect(picker, findsOneWidget);
   });
 }
