@@ -323,4 +323,76 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     expect(userMessages).toHaveLength(1)
     expect(messages.find(m => m.role === 'assistant')?.content).toContain('Recovered locally')
   })
+
+  it('triggerOnly turn routes daemon-side with empty content and inserts no user row (regenerate)', async () => {
+    daemonState.enabled = true
+    const chatStore = useChatOrchestratorStore(pinia)
+    const chatSession = useChatSessionStore(pinia)
+    const llmStore = useLLM(pinia)
+    llmStore.stream = vi.fn(async () => {
+      throw new Error('local stream must not run on a triggerOnly daemon turn')
+    })
+
+    const sessionId = 'test-session-triggeronly'
+    chatSession.activeSessionId = sessionId
+    chatSession.setSessionMessages(sessionId, [
+      { role: 'system', content: 'persona', id: 's1', createdAt: 0 } as any,
+      { role: 'user', content: 'Original question to regenerate', id: 'u1', createdAt: 1 } as any,
+      { role: 'assistant', content: '', id: 'a1', createdAt: 2 } as any,
+    ])
+
+    const ingestPromise = chatStore.ingest('', { triggerOnly: true })
+    await vi.waitFor(() => expect(daemonState.sockets.length).toBeGreaterThan(0))
+    const socket: any = daemonState.sockets[daemonState.sockets.length - 1]
+    socket.open()
+    await waitForSend(socket)
+
+    const payload = socket.rpc('chat.send').payload as Record<string, any>
+    expect(payload.triggerOnly).toBe(true)
+    expect(payload.content).toBe('')
+    expect(payload.sessionId).toBe(sessionId)
+
+    ackSend(socket, sessionId)
+    emitDelta(socket, sessionId, 'msg-daemon-1', 'Regenerated reply, long enough to stream through the parser.')
+    emitDelta(socket, sessionId, 'msg-daemon-1', '', { final: true, reason: 'complete', index: 1, seq: 2 })
+    await ingestPromise
+
+    expect(chatStore.sending).toBe(false)
+    const messages = chatSession.getSessionMessages(sessionId)
+    expect(messages.filter(m => m.role === 'user')).toHaveLength(1)
+    expect(messages.filter(m => m.role === 'assistant').some(m => String(m.content).includes('Regenerated reply'))).toBe(true)
+  })
+
+  it('first-greeting sentinel routes daemon-side as triggerOnly with empty content', async () => {
+    daemonState.enabled = true
+    const chatStore = useChatOrchestratorStore(pinia)
+    const chatSession = useChatSessionStore(pinia)
+    useLLM(pinia).stream = vi.fn(async () => {
+      throw new Error('local stream must not run on the first-greeting daemon turn')
+    })
+
+    const sessionId = 'test-session-first-greeting'
+    chatSession.activeSessionId = sessionId
+    chatSession.setSessionMessages(sessionId, [])
+
+    const ingestPromise = chatStore.ingest('INVOKE_CHARACTER_FIRST', { triggerOnly: true })
+    await vi.waitFor(() => expect(daemonState.sockets.length).toBeGreaterThan(0))
+    const socket: any = daemonState.sockets[daemonState.sockets.length - 1]
+    socket.open()
+    await waitForSend(socket)
+
+    const payload = socket.rpc('chat.send').payload as Record<string, any>
+    expect(payload.triggerOnly).toBe(true)
+    expect(payload.content).toBe('')
+
+    ackSend(socket, sessionId)
+    emitDelta(socket, sessionId, 'msg-daemon-1', 'First greeting reply, long enough to stream through the parser.')
+    emitDelta(socket, sessionId, 'msg-daemon-1', '', { final: true, reason: 'complete', index: 1, seq: 2 })
+    await ingestPromise
+
+    expect(chatStore.sending).toBe(false)
+    const messages = chatSession.getSessionMessages(sessionId)
+    expect(messages.filter(m => m.role === 'user')).toHaveLength(0)
+    expect(messages.filter(m => m.role === 'assistant').some(m => String(m.content).includes('First greeting reply'))).toBe(true)
+  })
 })
