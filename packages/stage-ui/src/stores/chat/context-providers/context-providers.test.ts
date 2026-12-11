@@ -10,6 +10,7 @@ import { createStickersContext } from './stickers'
 
 const mockStickersStore = {
   currentLibrary: [] as Array<{ label: string }>,
+  refreshDaemonLibrary: vi.fn(async () => {}),
 }
 
 const mockActiveCardRef = ref<any>({
@@ -53,14 +54,14 @@ describe('chat context providers contracts', () => {
   })
 
   describe('createStickersContext', () => {
-    it('returns null when stickers library is empty', () => {
+    it('returns null when stickers library is empty', async () => {
       mockStickersStore.currentLibrary = []
-      expect(createStickersContext()).toBeNull()
+      expect(await createStickersContext()).toBeNull()
     })
 
-    it('returns formatted context with source="stickers" when stickers exist', () => {
+    it('returns formatted context with source="stickers" when stickers exist', async () => {
       mockStickersStore.currentLibrary = [{ label: 'sparkle' }, { label: 'heart' }]
-      const ctx = createStickersContext()
+      const ctx = await createStickersContext()
       expect(ctx).not.toBeNull()
       expect(ctx?.source).toBe('stickers')
       expect(ctx?.contextId).toBe('stickers')

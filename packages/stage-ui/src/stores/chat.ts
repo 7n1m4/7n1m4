@@ -640,7 +640,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       }
     }
 
-    const stickersContext = createStickersContext()
+    const stickersContext = await createStickersContext()
     if (stickersContext) {
       chatContext.ingestContextMessage(stickersContext)
     }

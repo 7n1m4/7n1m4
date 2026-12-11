@@ -8,8 +8,14 @@ import { useStickersStore } from '../../stickers'
 /**
  * Creates context about the available stickers that the assistant can use.
  */
-export function createStickersContext(): ContextMessage | null {
+export async function createStickersContext(): Promise<ContextMessage | null> {
   const stickersStore = useStickersStore()
+  // Daemon-first: adopt daemon-only stickers (`stickers.list`) before
+  // reading the library; the local library stays the fallback.
+  try {
+    await stickersStore.refreshDaemonLibrary?.()
+  }
+  catch {}
   const availableStickers = stickersStore.currentLibrary.map((s: any) => s.label).join(', ')
 
   if (!availableStickers) {

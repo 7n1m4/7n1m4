@@ -53,6 +53,19 @@ vi.mock('../composables/daemon-rpc', () => ({
       })
       return { ok: true, sticker: { id: payload.id } }
     }
+    if (action === 'stickers.list') {
+      return {
+        stickers: [...daemonState.rows.entries()].map(([id, row]) => ({
+          id,
+          name: row.name,
+          label: row.label ?? null,
+          characterId: row.characterId ?? null,
+          mimeType: row.mimeType ?? null,
+          createdAt: 1000,
+          updatedAt: 2000,
+        })),
+      }
+    }
     if (action === 'stickers.get') {
       const row = daemonState.rows.get(String(payload.id))
       if (!row)
@@ -418,5 +431,76 @@ describe('useStickersStore - daemon mirror', () => {
 
     expect(await store.getStickerUrl('nowhere')).toBeUndefined()
     expect(daemonState.calls.map(c => c.action)).toEqual(['stickers.get'])
+  })
+
+  it('refreshDaemonLibrary adopts daemon-only rows with persisted label/character/mime', async () => {
+    daemonState.enabled = true
+    daemonState.rows.set('remote-1', {
+      name: 'Remote',
+      dataB64: 'eA==',
+      label: 'Remote Cat',
+      characterId: 'default',
+      mimeType: 'image/webp',
+    })
+    const store = useStickersStore()
+
+    await store.refreshDaemonLibrary()
+
+    const adopted = store.libraryMetadata.find(m => m.id === 'remote-1')
+    expect(adopted).toMatchObject({ label: 'Remote Cat', characterId: 'default', mimeType: 'image/webp', addedAt: 2000 })
+    expect(store.currentLibrary.map(m => m.id)).toContain('remote-1')
+    expect(store.resolveStickerId('Remote Cat')).toBe('remote-1')
+    expect(daemonState.calls.map(c => c.action)).toContain('stickers.list')
+  })
+
+  it('refreshDaemonLibrary keeps the local row on id clash (local wins)', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+    store.libraryMetadata.push({
+      id: 'clash-1',
+      label: 'Local',
+      addedAt: 1,
+      originalName: 'local.png',
+      mimeType: 'image/png',
+      characterId: 'default',
+    })
+    daemonState.rows.set('clash-1', {
+      name: 'Remote',
+      dataB64: 'eA==',
+      label: 'Remote',
+      characterId: 'other',
+      mimeType: 'image/gif',
+    })
+
+    await store.refreshDaemonLibrary()
+
+    expect(store.libraryMetadata.filter(m => m.id === 'clash-1')).toHaveLength(1)
+    expect(store.libraryMetadata.find(m => m.id === 'clash-1')).toMatchObject({ label: 'Local', characterId: 'default', mimeType: 'image/png' })
+  })
+
+  it('refreshDaemonLibrary keeps local rows when stickers.list fails', async () => {
+    daemonState.enabled = true
+    vi.mocked(daemonRequest).mockRejectedValueOnce(new Error('daemon down'))
+    const store = useStickersStore()
+    store.libraryMetadata.push({
+      id: 'keep-1',
+      label: 'Keep',
+      addedAt: 1,
+      originalName: 'keep.png',
+      mimeType: 'image/png',
+    })
+
+    await store.refreshDaemonLibrary()
+
+    expect(store.libraryMetadata.map(m => m.id)).toEqual(['keep-1'])
+  })
+
+  it('refreshDaemonLibrary is a no-op when no daemon backs the stage', async () => {
+    const store = useStickersStore()
+
+    await store.refreshDaemonLibrary()
+
+    expect(store.libraryMetadata).toEqual([])
+    expect(daemonState.calls).toHaveLength(0)
   })
 })

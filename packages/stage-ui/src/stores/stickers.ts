@@ -93,10 +93,9 @@ function base64ToBlob(dataB64: string, mimeType?: string): Blob {
  * renderer must keep working stage-web and daemon-down); when a daemon backs
  * this stage the same bytes + label/characterId/mimeType also go through
  * `stickers.put` so daemon-native clients (Flutter) see the sticker.
- * `stickers.put` echoes the metadata fields back, but the daemon store lane
- * does not persist them yet (`stickers.list` still returns None for
- * label/character_id/mime_type), so local `libraryMetadata` remains the
- * source for label/character filtering until that lane lands. A daemon
+ * `stickers.put` persists label/character_id/mime_type (store v12) and
+ * `refreshDaemonLibrary` merges `stickers.list` rows back by id (local
+ * wins), so daemon-native stickers join the local library. A daemon
  * failure is logged and swallowed: it must never fail the local upload.
  */
 async function mirrorStickerToDaemon(input: {
@@ -152,6 +151,61 @@ async function deleteStickerFromDaemon(id: string): Promise<void> {
   }
 }
 
+/** `data` payload of a `stickers.list` reply (metadata only, no bytes). */
+interface StickerListReply {
+  stickers?: unknown
+}
+
+interface StickerListRow {
+  id?: unknown
+  name?: unknown
+  label?: unknown
+  characterId?: unknown
+  mimeType?: unknown
+  createdAt?: unknown
+  updatedAt?: unknown
+}
+
+/**
+ * Fetch the daemon sticker catalog (`stickers.list`) as library metadata.
+ *
+ * Daemon-first, local-fallback (echo/session precedent): `stickers.list`
+ * returns persisted label/character_id/mime_type (store v12), so daemon
+ * rows are usable for label/character filtering. Legacy rows carry no
+ * metadata: label falls back to `name`, mime to `image/png`, and an unset
+ * character stays global (visible to every character, matching the local
+ * `currentLibrary` rule). Never throws — [] on any miss leaves the local
+ * IndexedDB/localStorage copy authoritative and untouched.
+ */
+async function fetchStickerListFromDaemon(): Promise<StickerMetadata[]> {
+  if (!hasDaemon())
+    return []
+  try {
+    const reply = await daemonRequest<StickerListReply>('stickers.list')
+    if (!Array.isArray(reply?.stickers))
+      return []
+    const out: StickerMetadata[] = []
+    for (const row of reply.stickers as StickerListRow[]) {
+      if (typeof row?.id !== 'string' || !row.id)
+        continue
+      const name = typeof row.name === 'string' && row.name ? row.name : row.id
+      out.push({
+        id: row.id,
+        label: typeof row.label === 'string' && row.label ? row.label : name,
+        addedAt: typeof row.updatedAt === 'number' ? row.updatedAt : typeof row.createdAt === 'number' ? row.createdAt : Date.now(),
+        originalName: name,
+        mimeType: typeof row.mimeType === 'string' && row.mimeType ? row.mimeType : 'image/png',
+        ...(typeof row.characterId === 'string' && row.characterId ? { characterId: row.characterId } : {}),
+      })
+    }
+    return out
+  }
+  catch (err) {
+    console.error('[StickersStore] Failed to list stickers from daemon:', err)
+    return []
+  }
+}
+
 export const useStickersStore = Pinia.defineStore('stickers', () => {
   // Persisted metadata list
   const libraryMetadata = useLocalStorage<StickerMetadata[]>('stickers/library-v2', [])
@@ -163,6 +217,42 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
     const airiCardStore = useAiriCardStore()
     return libraryMetadata.value.filter(s => !s.characterId || s.characterId === airiCardStore.activeCardId)
   })
+
+  /**
+   * Daemon-first library refresh (`stickers.list`).
+   *
+   * Merges daemon-only rows into `libraryMetadata` by id (local wins on
+   * clash, echo/session precedent); adopted rows carry the persisted
+   * label/characterId/mimeType, so `currentLibrary` filtering and
+   * `resolveStickerId` see daemon-native stickers with no local write.
+   * Local rows are never removed or overwritten here — the local
+   * IndexedDB/localStorage copy stays authoritative, and a daemon miss
+   * is a no-op. Concurrent calls share one in-flight list; kicked once
+   * at store creation and awaited by the stickers context provider.
+   */
+  let daemonListPromise: Promise<void> | null = null
+  async function refreshDaemonLibrary(): Promise<void> {
+    if (!daemonListPromise) {
+      daemonListPromise = (async () => {
+        try {
+          const daemonRows = await fetchStickerListFromDaemon()
+          if (daemonRows.length === 0)
+            return
+          const localIds = new Set(libraryMetadata.value.map(m => m.id))
+          const adopted = daemonRows.filter(m => !localIds.has(m.id))
+          if (adopted.length)
+            libraryMetadata.value = [...libraryMetadata.value, ...adopted]
+        }
+        finally {
+          daemonListPromise = null
+        }
+      })()
+    }
+    return daemonListPromise
+  }
+
+  // Daemon-first kick: adopt daemon-only stickers on first store use.
+  void refreshDaemonLibrary()
 
   // Reactive state for active instances on screen
   const activePlacements = ref<StickerPlacement[]>([])
@@ -763,6 +853,7 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
     activePlacements,
     resolveStickerId,
     getStickerUrl,
+    refreshDaemonLibrary,
     addSticker,
     updateSticker,
     deleteSticker,
