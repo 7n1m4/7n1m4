@@ -266,10 +266,8 @@ Owned items:
 `packages/stage-ui/src/stores/chat/input-bridge.ts`
 `packages/stage-ui/src/stores/chat/intrusion-staging.ts`
 `packages/stage-ui/src/stores/chat/intrusions.ts`
-`packages/stage-ui/src/stores/chat/maintenance.ts`
 `packages/stage-ui/src/stores/chat/message-sanitizer.ts`
 `packages/stage-ui/src/stores/chat/recent-topics.ts`
-`packages/stage-ui/src/stores/chat/salience.ts`
 `packages/stage-ui/src/stores/chat/session-message-merge.ts`
 `packages/stage-ui/src/stores/chat/session-store.ts`
 `packages/stage-ui/src/stores/chat/stream-store.ts`
@@ -460,7 +458,6 @@ Owned items:
 `packages/stage-ui/src/stores/ai/models/vad.ts`
 `packages/stage-ui/src/stores/analytics/index.ts`
 `packages/stage-ui/src/stores/animadex-wizard.ts`
-`packages/stage-ui/src/stores/backup.ts`
 `packages/stage-ui/src/stores/character/index.ts`
 `packages/stage-ui/src/stores/character/notebook.ts`
 `packages/stage-ui/src/stores/character/orchestrator/agents/event-handler-spark-notify/index.ts`
@@ -469,7 +466,6 @@ Owned items:
 `packages/stage-ui/src/stores/characters.ts`
 `packages/stage-ui/src/stores/companion.ts`
 `packages/stage-ui/src/stores/dating-sim.ts`
-`packages/stage-ui/src/stores/devtools/plugin-host-debug.ts`
 `packages/stage-ui/src/stores/devtools/websocket-inspector.ts`
 `packages/stage-ui/src/stores/echo-chips.ts`
 `packages/stage-ui/src/stores/embassy-inbox.ts`
@@ -516,7 +512,6 @@ Owned items:
 `packages/stage-ui/src/stores/onboarding.ts`
 `packages/stage-ui/src/stores/peers.ts`
 `packages/stage-ui/src/stores/perf-tracer-bridge.ts`
-`packages/stage-ui/src/stores/plugin-host-capabilities.ts`
 `packages/stage-ui/src/stores/presence.ts`
 `packages/stage-ui/src/stores/proactivity-telemetry.ts`
 `packages/stage-ui/src/stores/proactivity.ts`
@@ -805,3 +800,4 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - `ce32514a71` feat(parity): providers metadata-row ends — 3 paths (verified `git show --stat ce32514a71`, +46/−3): REAL FIX — lane 1 discarded the merged copy (`void applyDaemonRegistryFeed(...).catch(...)` with no write-back) so no reader ever saw daemon rows; `registry/index.ts` now writes the overlay result back into the same `resolvedMetadata` record (daemon-down leaves sync rows untouched, daemon wins name/category, local factory/caps kept, daemon-only ids skipped). `converters.ts`: `convertRegistryRowToMetadata` maps daemon deployment/pricing only when closed-enum valid (no new registry fields per R-053; unknown dropped, local kept), overlay applies when present. Cluster-(a) ends repointed via the overlaid record, no per-end edits: `SettingsSearchBar` `allProvidersMetadata`, `VoiceInputHoverCard` `getProviderMetadata` label, `companion.ts:593` deployment/pricing gate (fail-closed narrowing unchanged). `BrainModelFavoriteModal` write path HELD — its `getModelsForProvider` read is runtime-cache-only and the neighboring `loadModelsForProvider`/`fetchModels` write/config path stays local per R-053 (daemon-first models leg already in `runtime/models.ts`), not expanded; daemon rows carry neither deployment nor pricing today, so local values win and no fields were invented. Gates (per landing): 6 files / 66 tests green (converters.registry + registry/index + metadata-contract + runtime/models + companion + nap-chat); typecheck 6-pre-existing only.
 - Providers chain CLOSED (above 3 commits `560c0f9fa7`/`b862548e`/`ce32514a71`): metadata-row ends daemon-first via the overlaid record; secret/config/instance/write ends local permanently under R-053. Remaining exceptions only: T3 tabs (R-050) + shells last + `providers.ts` dies last, L/XL product calls, and shelved list-models. Lesson (lane-1 discard): an unawaited `void async` merged copy is a silent no-op — always wire the result back into the shared record, or test the reader (not just the merge function).
 - `debce14186` feat(parity)!: terminal T1 onboarding V2 drop — 21 paths (+0/−5730, verified `git show --stat debce14186`): 20 deletions + 1 barrel strip. 16 census strikes from lane Owned lists (verified `git show --name-status --diff-filter=D debce14186`): speech-purge 2 (`packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-1-hearing.vue`, `step-6-speech.vue`), misc-purge 14 (`onboarding-dialog.vue`, `step-start-choice.vue` co-delete — sole importer dying `onboarding-v2.vue:8`, v2 components ×4 (`companion-bubble.vue`, `lock-key-picker.vue`, `provider-picker-grid.vue`, `stt-test-box.vue`), `onboarding-v2.vue`, v2 steps ×7 (`step-0-welcome.vue`, `step-2-consciousness.vue`, `step-3-user-profile.vue`, `step-4-persona.vue`, `step-5-vessel.vue`, `step-7-calibration.vue`, `step-cloud-restore.vue`)). 4 further deletions never census targets (mismatch noted, not struck): `apps/stage-tamagotchi/src/renderer/pages/onboarding.vue` (63 lines, sole live root — R-031 terminal begins here), `v2/draft-store.ts`, `v2/gate.ts`, `v2/index.ts` (barrel). R-036 drop executed (18 files = onboarding-dialog + v2 tree: orchestrator, draft-store, gate, barrel, 4 components, 9 steps); supersedes the v9/v10 tam-only HOLDs, the v11 post-state line, and the v14 no-commit HOLD above (root now dead). Strip: `onboarding/index.ts` lines 1+3 (`OnboardingDialog` + `export * from './v2'`); lines 2+4 survive (types + v3); `dialogs/index.ts:6` unchanged. Probe at `a2e08e70`: zero live ends outside tam page chain + onboarding-dialog (sole live root); dynamic-import hit is tam `windows/onboarding` main module (untouched, loads `/onboarding-v3`); no package-alias, template-tag, storage-key, or YAML-route ends. STAYS verified: `types.ts`, `step-provider-configuration.vue` (live via v3 `step-hearing.vue:20`), whole v3 tree, `onboarding-v3.vue` page, `stores/onboarding.ts` — none struck. Gates (per landing): stage-ui typecheck 6 pre-existing only, zero in touched files; tam `tsc` direct-run 8 pre-existing module-resolution only, zero naming touched files; post-delete grep zero `OnboardingV2|OnboardingDialog|onboarding/v2` in apps+packages; diff-check clean. TERMINAL WAVE OPENED (T1 done): next T2 (5 tam-scope stores + 2 co-tests + `App.vue`/`InteractiveArea` strips).
+- `ea785594` feat(parity)!: terminal T2 tam-scope stores — 11 paths (+11/−905, verified `git show --stat ea785594`): 7 deletes, 4 strips. 5 census strikes from lane Owned lists (verified `git show --name-status --diff-filter=D ea785594`): sessions-purge 2 (`packages/stage-ui/src/stores/chat/maintenance.ts`, `chat/salience.ts` — tam-scope per Wave-5 census), misc-purge 3 (`stores/backup.ts`, `stores/devtools/plugin-host-debug.ts`, `stores/plugin-host-capabilities.ts` — census tam-scope 3). 2 co-test deletions never census targets (mismatch noted, not struck): `stores/backup.test.ts`, `stores/plugin-host-capabilities.test.ts`. Strips: tam `App.vue` (backup/plugin inspector/provider-list handler/publish gate/auto-backup + orphaned electronPlugin imports + plugin invoke bindings swept as dead-with-store; context + Discord auto-start restored after typecheck caught collateral), tam `InteractiveArea.vue` (imports + salience badge); prompt-suite mock strips (`prompt-contracts.test.ts`, `prompt-hierarchy-invariants.test.ts` — c1 R-048 RED unchanged, no-wider kept). DEVIATION (accepted): maintenance's five atoms inlined as local `cleanupMessages()` in `InteractiveArea.vue`, preserving trash-clear semantics until tam dies T3-5a — behavior preserved, dies with tree. Gates (per landing): stage-ui typecheck 6 pre-existing only, zero in touched files; tam `typecheck:web` zero naming touched files; prompt suites 1/20 identical (c1 R-048 RED unchanged, no-wider kept); post-delete grep zero; diff-check clean. TERMINAL T2 DONE: next T3-1a (session-store body-read leg + awaited mirror).
