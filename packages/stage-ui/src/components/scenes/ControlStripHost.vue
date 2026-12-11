@@ -28,6 +28,7 @@ import ControlStrip from '../scenarios/layout/ControlStrip.vue'
 import RendererStage from './RendererStage.vue'
 
 import { applyVoiceProfileEffects } from '../../composables/audio/audio-effects'
+import { synthesizeViaDaemon } from '../../composables/daemon-speech'
 import { parseActor, useSpecialTokenQueue } from '../../composables/queues'
 import { categorizeResponse } from '../../composables/response-categoriser'
 import { containsExplicitActToken, normalizeStrideText, useAutonomousCues } from '../../composables/use-autonomous-cues'
@@ -1052,11 +1053,24 @@ async function synthesizePacingAudio(text: string, signal: AbortSignal): Promise
     ? speechStore.generateSSML(transformedText, targetVoice, { ...targetProviderConfig, pitch: pitch.value })
     : transformedText
 
-  const res = await generateSpeech({
-    ...provider.speech(model, targetProviderConfig),
+  // Daemon-first: helper throws/skips when unavailable or aborted; never fall
+  // through to local synthesis on an aborted signal (would double-synthesize).
+  const res = await synthesizeViaDaemon({
+    providerId: targetProviderId,
+    model,
     input,
     voice: voiceId,
-    abortSignal: signal,
+    config: targetProviderConfig,
+    signal,
+  }).catch(async () => {
+    if (signal.aborted)
+      throw new Error('Pacing synthesis aborted')
+    return await generateSpeech({
+      ...provider.speech(model, targetProviderConfig),
+      input,
+      voice: voiceId,
+      abortSignal: signal,
+    })
   })
 
   if (signal.aborted || !res || res.byteLength === 0)
@@ -1274,10 +1288,23 @@ async function generateSpeechBuffered(request: TtsRequest, signal: AbortSignal):
     : transformedText
 
   try {
-    const res = await generateSpeech({
-      ...provider.speech(model, targetProviderConfig),
+    // Daemon-first: helper throws/skips when unavailable; local generateSpeech
+    // is the fallback inside the same try/catch→null contract.
+    const res = await synthesizeViaDaemon({
+      providerId: targetProviderId,
+      model,
       input,
       voice: voice.id,
+      config: targetProviderConfig,
+      signal,
+    }).catch(async () => {
+      if (signal.aborted)
+        throw new Error('TTS synthesis aborted')
+      return await generateSpeech({
+        ...provider.speech(model, targetProviderConfig),
+        input,
+        voice: voice.id,
+      })
     })
 
     if (signal.aborted || !res || res.byteLength === 0)
