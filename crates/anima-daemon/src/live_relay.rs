@@ -260,14 +260,23 @@ async fn close_writer(writer: &Arc<Mutex<UpstreamWriter>>, inlet: &Arc<Notify>) 
 /// key in the URL query, and tungstenite errors can embed the URL.
 fn scrub_key(text: &str) -> String {
     let mut out = text.to_string();
+    // NOTICE: scan left-to-right with a cursor. Re-scanning from the start
+    // after `key=` -> `key=***` loops forever (the marker survives its own
+    // redaction), which the core sanitizer avoids by advancing past each
+    // replacement.
     for marker in ["key=", "apikey=", "api_key=", "token=", "access_token="] {
-        while let Some(pos) = out.find(marker) {
-            let start = pos + marker.len();
+        let mut from = 0;
+        while from < out.len() {
+            let Some(pos) = out[from..].find(marker) else {
+                break;
+            };
+            let start = from + pos + marker.len();
             let end = out[start..]
                 .find(|c: char| c.is_whitespace() || c == '&' || c == '"' || c == '\'')
                 .map(|i| start + i)
                 .unwrap_or(out.len());
             out.replace_range(start..end, "***");
+            from = start + 3;
         }
     }
     out.chars().take(512).collect()
