@@ -321,3 +321,6 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - 2026-12-11 transport seam: `60e61d4d` feat(parity): daemon speech transport seam (daemon-rpc timeout/signal + daemon-speech helper + speech() branch; 5 paths, 13 new tests; 0 new verbs by design)
 - Speech seam END-TO-END (transport+host+STT): speech.ts + ~33 BLOCKED-B → EVALUABLE (not deletable yet, per-file verify-by-read pending; remote/OpenAI-compatible ~15 eligible pending walks, local-WASM ~12 stay BLOCKED, speech.ts retained thin client)
 - Gates: scoped suites 59/59 green; stage-ui typecheck 6 pre-existing only; no push
+- 2026-12-11 repoint slice: `3493a825` — elevenlabs native extra/SSML forwarding + MiniMax daemon-first/SSE fallback LANDED (no tradeoff lost); elevenlabs list-models snapshot HELD-closed (coordinator ruling: permanent offline baseline)
+- closureJ: 14 remote-family → 0 READY / 3 repointed-or-held / 11 BLOCKED named gaps; no Owned strikes, pins/blob untouched
+- Gates: scoped tests 36 green; stage-ui typecheck 6 pre-existing only; no push
