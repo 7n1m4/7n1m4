@@ -34,6 +34,11 @@ export interface DaemonSummary {
   tokenEstimate: number
   /** Created timestamp, ms since epoch. */
   createdAt: number
+  /** Scope columns (daemon may send snake_case or camelCase); absent on legacy/global rows. */
+  characterId?: string
+  character_id?: string
+  universeId?: string
+  universe_id?: string
 }
 
 /** One `journal_entries` row as `journal.search` serializes it. */
@@ -104,9 +109,35 @@ function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
 }
 
+/** Optional STMM scope filter (R-047); either spelling is accepted on the wire. */
+export interface DaemonStmmScope {
+  characterId?: string
+  character_id?: string
+  universeId?: string
+  universe_id?: string
+}
+
+/**
+ * Add the optional scope to an `stmm.*` payload. The gateway accepts both
+ * `character_id`/`characterId` and `universe_id`/`universeId`; snake_case goes
+ * on the wire like the journal helpers. `'global'` is the store's sentinel for
+ * the unscoped universe bucket and is omitted: daemon-side an absent filter
+ * matches the NULL-scope (legacy/global) rows and unstamped sessions.
+ */
+function addStmmScope(payload: Record<string, unknown>, scope?: DaemonStmmScope): void {
+  const characterId = (scope?.characterId ?? scope?.character_id ?? '').trim()
+  if (characterId)
+    payload.character_id = characterId
+  const universeId = (scope?.universeId ?? scope?.universe_id ?? '').trim()
+  if (universeId && universeId !== 'global')
+    payload.universe_id = universeId
+}
+
 /** Normalize one `stmm.list` row, tolerating both snake_case and camelCase keys. */
 function normalizeSummary(value: unknown): DaemonSummary {
   const row = asRecord(value)
+  const characterId = typeof (row.character_id ?? row.characterId) === 'string' ? (row.character_id ?? row.characterId) as string : undefined
+  const universeId = typeof (row.universe_id ?? row.universeId) === 'string' ? (row.universe_id ?? row.universeId) as string : undefined
   return {
     id: typeof row.id === 'string' ? row.id : '',
     day: typeof row.day === 'string' ? row.day : typeof row.date === 'string' ? row.date : '',
@@ -114,6 +145,10 @@ function normalizeSummary(value: unknown): DaemonSummary {
     sourceSessionIds: asStringArray(row.source_session_ids ?? row.sourceSessionIds),
     tokenEstimate: typeof row.token_estimate === 'number' && Number.isFinite(row.token_estimate) ? row.token_estimate : typeof row.tokenEstimate === 'number' && Number.isFinite(row.tokenEstimate) ? row.tokenEstimate : 0,
     createdAt: asTimestamp(row.created_at ?? row.createdAt, Date.now()),
+    characterId,
+    character_id: characterId,
+    universeId,
+    universe_id: universeId,
   }
 }
 
@@ -146,11 +181,12 @@ export function hasDaemonMemory(): boolean {
   return hasDaemon()
 }
 
-/** Read the most recent daily summary blocks, newest first. */
-export async function listDaemonSummaries(limit?: number): Promise<DaemonSummary[]> {
+/** Read the most recent daily summary blocks, newest first. An absent scope reads every row (legacy/global included). */
+export async function listDaemonSummaries(limit?: number, scope?: DaemonStmmScope): Promise<DaemonSummary[]> {
   const payload: Record<string, unknown> = {}
   if (limit !== undefined)
     payload.limit = limit
+  addStmmScope(payload, scope)
 
   const reply = await daemonRequest<StmmListReply>('stmm.list', payload)
   const summaries = asRecord(reply).summaries
@@ -160,9 +196,9 @@ export async function listDaemonSummaries(limit?: number): Promise<DaemonSummary
   return summaries.map(normalizeSummary)
 }
 
-/** Prune stale summary blocks; the daemon owns the rebuild policy. */
+/** Prune stale summary blocks; the daemon owns the rebuild policy. The optional scope buckets sessions per character/universe (R-047). */
 export async function rebuildDaemonShortTermMemory(
-  options?: string | { providerId?: string, provider_id?: string, model?: string },
+  options?: string | { providerId?: string, provider_id?: string, model?: string, characterId?: string, character_id?: string, universeId?: string, universe_id?: string },
   modelArg?: string,
 ): Promise<{ ok: boolean, created: number, updated: number, skipped: number, pruned: number }> {
   const opts = typeof options === 'string' ? { providerId: options } : (options ?? {})
@@ -173,6 +209,7 @@ export async function rebuildDaemonShortTermMemory(
     payload.provider_id = providerId
   if (model)
     payload.model = model
+  addStmmScope(payload, opts)
   const reply = asRecord(await daemonRequest<StmmRebuildReply>('stmm.rebuild', payload))
   const asCount = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
   return {
@@ -200,28 +237,42 @@ interface DaemonSummaryUpsertBlock {
   tokenEstimate: number
   sourceSessionIds: string[]
   createdAt: number
+  /** Owning character (R-047); omitted = legacy/global row. */
+  characterId?: string
+  /** Owning universe (R-047); omitted = legacy/global row. */
+  universeId?: string
 }
 
 /**
  * Persist store blocks through the daemon-owned summary store.
  *
- * The daemon row has no user/character/universe column, so scoping stays
- * Vue-side; only the fields the store actually persists go on the wire. Blocks
- * are sent in chunks of {@link STMM_UPSERT_CHUNK_SIZE} because the daemon
+ * Each block stamps its character/universe scope (R-047) so scoped
+ * `stmm.list` reads round-trip without the local cache; the store's
+ * `'global'` universe sentinel is omitted (NULL = global row). Blocks are
+ * sent in chunks of {@link STMM_UPSERT_CHUNK_SIZE} because the daemon
  * rejects larger batches, and an empty batch is never sent.
  */
 export async function upsertDaemonSummaries(blocks: ShortTermMemoryBlock[]): Promise<number> {
   let upserted = 0
 
   for (let offset = 0; offset < blocks.length; offset += STMM_UPSERT_CHUNK_SIZE) {
-    const chunk: DaemonSummaryUpsertBlock[] = blocks.slice(offset, offset + STMM_UPSERT_CHUNK_SIZE).map(block => ({
-      id: block.id,
-      day: block.date,
-      content: block.summary,
-      tokenEstimate: block.estimatedTokens,
-      sourceSessionIds: block.sessionId ? [block.sessionId] : [],
-      createdAt: block.createdAt,
-    }))
+    const chunk: DaemonSummaryUpsertBlock[] = blocks.slice(offset, offset + STMM_UPSERT_CHUNK_SIZE).map((block) => {
+      const wire: DaemonSummaryUpsertBlock = {
+        id: block.id,
+        day: block.date,
+        content: block.summary,
+        tokenEstimate: block.estimatedTokens,
+        sourceSessionIds: block.sessionId ? [block.sessionId] : [],
+        createdAt: block.createdAt,
+      }
+      const characterId = block.characterId?.trim()
+      if (characterId)
+        wire.characterId = characterId
+      const universeId = block.universeId?.trim()
+      if (universeId && universeId !== 'global')
+        wire.universeId = universeId
+      return wire
+    })
     const reply = asRecord(await daemonRequest<StmmUpsertReply>('stmm.upsert', { blocks: chunk }))
     if (typeof reply.upserted === 'number' && Number.isFinite(reply.upserted))
       upserted += reply.upserted
@@ -330,9 +381,10 @@ export async function getDaemonRetrievalStatus(): Promise<boolean> {
 /**
  * Project a daemon summary onto the store's block shape.
  *
- * The daemon row carries no user/character/scope, so those come from
- * `overrides` (universe/session included); anything unset falls back to the
- * local-only defaults the store already uses.
+ * Rows carry character/universe scope since R-047; `overrides` still win when
+ * present (the store's merge-by-id heal passes its local scope so the cache
+ * stays authoritative), and anything unset falls back to the local-only
+ * defaults.
  *
  * @param overrides Partial overrides; fields omitted keep their derived value.
  */
@@ -345,7 +397,7 @@ export function toShortTermMemoryBlock(
   const block = {
     id: summary.id,
     userId: LOCAL_USER_ID,
-    characterId: '',
+    characterId: summary.characterId ?? summary.character_id ?? '',
     characterName: '',
     date: summary.day,
     source: 'rebuilt',
@@ -355,6 +407,7 @@ export function toShortTermMemoryBlock(
     sessionCount: summary.sourceSessionIds.length,
     createdAt,
     updatedAt: createdAt,
+    universeId: summary.universeId ?? summary.universe_id,
     ...overrides,
   } as ShortTermMemoryBlock // `overrides` is partial: the derived fields below fill what it omits
 
@@ -363,6 +416,8 @@ export function toShortTermMemoryBlock(
   // which would otherwise erase the derived value.
   block.createdAt = overrides.createdAt ?? createdAt
   block.updatedAt = overrides.updatedAt ?? createdAt
+  block.characterId = overrides.characterId ?? summary.characterId ?? summary.character_id ?? ''
+  block.universeId = overrides.universeId ?? summary.universeId ?? summary.universe_id
   // A single source session identifies the block's session; an explicit
   // override still wins.
   block.sessionId = overrides.sessionId ?? (summary.sourceSessionIds.length === 1 ? summary.sourceSessionIds[0] : undefined)

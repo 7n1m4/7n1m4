@@ -26,6 +26,9 @@ const h = vi.hoisted(() => ({
   listCalls: 0,
   upsertCalls: [] as Array<Record<string, unknown>>,
   rebuildCalls: 0,
+  rebuildPayload: null as Record<string, unknown> | null,
+  rebuildTodayCalls: [] as Array<Record<string, unknown>>,
+  ensureCalls: [] as Array<Record<string, unknown>>,
   deleteCalls: [] as Array<Record<string, unknown>>,
   deleteFails: false,
   cached: [] as ShortTermMemoryBlock[],
@@ -44,7 +47,7 @@ vi.mock('../composables/daemon-rpc', () => ({
       h.upsertCalls.push(payload)
       for (const block of blocks) {
         const index = h.summaries.findIndex(row => row.id === block.id)
-        const row = {
+        const row: Record<string, unknown> = {
           id: block.id,
           day: block.day,
           content: block.content,
@@ -52,6 +55,10 @@ vi.mock('../composables/daemon-rpc', () => ({
           token_estimate: block.tokenEstimate ?? 0,
           created_at: block.createdAt ?? 0,
         }
+        if (block.characterId !== undefined)
+          row.character_id = block.characterId
+        if (block.universeId !== undefined)
+          row.universe_id = block.universeId
         if (index >= 0)
           h.summaries.splice(index, 1, row)
         else
@@ -70,7 +77,16 @@ vi.mock('../composables/daemon-rpc', () => ({
     }
     if (action === 'stmm.rebuild') {
       h.rebuildCalls += 1
+      h.rebuildPayload = payload
       return { created: 1, updated: 0, skipped: 0, pruned: 0 }
+    }
+    if (action === 'stmm.rebuild_today') {
+      h.rebuildTodayCalls.push(payload)
+      return { created: 1, updated: 0, skipped: 0, pruned: 0 }
+    }
+    if (action === 'stmm.ensure_yesterday') {
+      h.ensureCalls.push(payload)
+      return { created: false }
     }
     throw new Error(`unexpected daemon action: ${action}`)
   }),
@@ -87,7 +103,7 @@ vi.mock('../database/repos/short-term-memory.repo', () => ({
 }))
 
 // The cast keeps the real module's exports while replacing the broadcast channel.
-vi.mock('@vueuse/core', async (importOriginal) => ({ ...(await importOriginal() as object), useBroadcastChannel: () => ({ data: ref(0), post: vi.fn() }) }))
+vi.mock('@vueuse/core', async importOriginal => ({ ...(await importOriginal() as object), useBroadcastChannel: () => ({ data: ref(0), post: vi.fn() }) }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -97,7 +113,7 @@ vi.mock('vue-i18n', () => ({
 // needs their refs, so they are stubbed at the seam.
 vi.mock('./modules/airi-card', () => ({
   useAiriCardStore: () => ({
-    cards: ref(new Map<string, never>()),
+    cards: ref(new Map([['card-1', { id: 'card-1', name: 'Airi' }]])),
     activeCardId: ref('card-1'),
   }),
 }))
@@ -105,13 +121,13 @@ vi.mock('./modules/airi-card', () => ({
 vi.mock('./chat/session-store', () => ({
   useChatSessionStore: () => ({
     activeSessionId: 'session-1',
-    getCharacterIndex: () => null,
-    getSessionMeta: () => null,
+    getCharacterIndex: () => ({ activeSessionId: 'session-1' }),
+    getSessionMeta: () => ({ universeId: 'global' }),
   }),
 }))
 
 vi.mock('./modules/consciousness', () => ({
-  useConsciousnessStore: () => ({ activeProvider: 'p', activeModel: 'm' }),
+  useConsciousnessStore: () => ({ activeProvider: ref('p'), activeModel: ref('m') }),
 }))
 
 vi.mock('./providers', () => ({
@@ -145,7 +161,7 @@ function block(overrides: Partial<ShortTermMemoryBlock> = {}): ShortTermMemoryBl
   }
 }
 
-function daemonRow(id: string, day: string, content: string) {
+function daemonRow(id: string, day: string, content: string, scope?: { characterId?: string, universeId?: string }) {
   return {
     id,
     day,
@@ -153,6 +169,8 @@ function daemonRow(id: string, day: string, content: string) {
     source_session_ids: ['session-1'],
     token_estimate: 3,
     created_at: 2_000,
+    ...(scope?.characterId ? { character_id: scope.characterId } : {}),
+    ...(scope?.universeId ? { universe_id: scope.universeId } : {}),
   }
 }
 
@@ -162,6 +180,9 @@ beforeEach(() => {
   h.listCalls = 0
   h.upsertCalls = []
   h.rebuildCalls = 0
+  h.rebuildPayload = null
+  h.rebuildTodayCalls = []
+  h.ensureCalls = []
   h.deleteCalls = []
   h.deleteFails = false
   h.cached = []
@@ -210,6 +231,7 @@ describe('short-term memory store daemon authority', () => {
       // 250 distinct days: normalizeBlocks dedupes by (user, card, date, universe), so the fixture must not share a day.
       date: `2026-11-${String(index + 1).padStart(2, '0')}`,
       sessionId: `session-${index}`,
+      universeId: 'uni-1',
     }))
 
     await store.persist(many)
@@ -223,7 +245,54 @@ describe('short-term memory store daemon authority', () => {
       tokenEstimate: 6,
       sourceSessionIds: ['session-0'],
       createdAt: 1_000,
+      characterId: CARD_ID,
+      universeId: 'uni-1',
     })
+  })
+
+  it('round-trips block scope through the daemon upsert/list cycle (R-047)', async () => {
+    const store = useShortTermMemoryStore()
+    // `sortedBlocks` is scoped to the session-meta universe ('global' in the
+    // stub), so persist a global-universe block to read it back through load;
+    // its character scope must still stamp on the wire.
+    await store.persist([block({ id: 'sum-scoped', universeId: 'global' })])
+
+    expect(h.summaries).toHaveLength(1)
+    expect(h.summaries[0]).toMatchObject({ character_id: CARD_ID })
+    expect(h.summaries[0]).not.toHaveProperty('universe_id')
+
+    const fresh = useShortTermMemoryStore()
+    await fresh.load(true)
+    expect(fresh.blocks).toHaveLength(1)
+    expect(fresh.blocks[0].characterId).toBe(CARD_ID)
+    expect(fresh.blocks[0].universeId).toBe('global')
+    expect(fresh.blocks[0].summary).toBe('we talked about the rain')
+  })
+
+  it('passes character/universe scope on daemon rebuild calls (R-047)', async () => {
+    const store = useShortTermMemoryStore()
+    await expect(store.rebuildToday(CARD_ID)).resolves.toBe(true)
+    expect(h.rebuildTodayCalls).toEqual([expect.objectContaining({ character_id: CARD_ID })])
+    expect(h.rebuildTodayCalls[0]).not.toHaveProperty('universe_id')
+
+    await expect(store.rebuildFromHistory(CARD_ID, { universeId: 'uni-9' })).resolves.toMatchObject({ created: 1 })
+    expect(h.rebuildPayload).toMatchObject({ character_id: CARD_ID, universe_id: 'uni-9' })
+
+    await expect(store.ensureYesterdayBlock(CARD_ID)).resolves.toBe(false)
+    expect(h.ensureCalls).toEqual([expect.objectContaining({ character_id: CARD_ID })])
+  })
+
+  it('keeps cache scope authoritative over scoped daemon rows on heal', async () => {
+    h.cached = [block({ universeId: 'global' })]
+    h.summaries = [daemonRow('sum-1', '2026-11-20', 'scoped body', { characterId: 'card-foreign', universeId: 'uni-foreign' })]
+    const store = useShortTermMemoryStore()
+
+    await store.load(true)
+
+    expect(store.blocks).toHaveLength(1)
+    expect(store.blocks[0].summary).toBe('scoped body')
+    expect(store.blocks[0].characterId).toBe(CARD_ID)
+    expect(store.blocks[0].universeId).toBe('global')
   })
 
   it('keeps the local snapshot when the daemon upsert fails', async () => {

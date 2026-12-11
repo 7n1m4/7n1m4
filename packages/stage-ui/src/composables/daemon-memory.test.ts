@@ -83,6 +83,10 @@ describe('listDaemonSummaries', () => {
       sourceSessionIds: ['s-1', 's-2'],
       tokenEstimate: 42,
       createdAt: 1_700_000_000_000,
+      characterId: undefined,
+      character_id: undefined,
+      universeId: undefined,
+      universe_id: undefined,
     }])
     expect(h.requests).toEqual([{ action: 'stmm.list', payload: {} }])
   })
@@ -101,7 +105,32 @@ describe('listDaemonSummaries', () => {
       sourceSessionIds: ['s-1'],
       tokenEstimate: 0,
       createdAt: 5,
+      characterId: undefined,
+      character_id: undefined,
+      universeId: undefined,
+      universe_id: undefined,
     })
+  })
+
+  it('forwards scope in snake_case and normalizes row scope (both spellings)', async () => {
+    h.reply.mockResolvedValue({
+      summaries: [
+        { id: 'sum-scoped', day: '2026-11-26', content: 'scoped', source_session_ids: [], token_estimate: 1, created_at: 6, character_id: 'char-9', universe_id: 'uni-9' },
+        { id: 'sum-camel', day: '2026-11-26', content: 'camel', source_session_ids: [], token_estimate: 1, created_at: 7, characterId: 'char-8', universeId: 'uni-8' },
+      ],
+    })
+
+    const [scoped, camel] = await mod.listDaemonSummaries(10, { characterId: 'char-9', universeId: 'uni-9' })
+    expect(h.requests).toEqual([{ action: 'stmm.list', payload: { limit: 10, character_id: 'char-9', universe_id: 'uni-9' } }])
+    expect(scoped.characterId).toBe('char-9')
+    expect(scoped.character_id).toBe('char-9')
+    expect(scoped.universeId).toBe('uni-9')
+    expect(camel.characterId).toBe('char-8')
+    expect(camel.universe_id).toBe('uni-8')
+
+    h.reply.mockResolvedValue({ summaries: [] })
+    await mod.listDaemonSummaries(undefined, { character_id: 'char-9', universe_id: 'global' })
+    expect(h.requests.at(-1)).toEqual({ action: 'stmm.list', payload: { character_id: 'char-9' } })
   })
 
   it('defaults missing fields and tolerates a reply without summaries', async () => {
@@ -126,13 +155,23 @@ describe('listDaemonSummaries', () => {
 describe('rebuildDaemonShortTermMemory', () => {
   it('reports what the daemon pruned', async () => {
     h.reply.mockResolvedValue({ ok: true, pruned: 3 })
-    await expect(mod.rebuildDaemonShortTermMemory()).resolves.toEqual({ ok: true, pruned: 3 })
+    await expect(mod.rebuildDaemonShortTermMemory()).resolves.toEqual({ ok: true, pruned: 3, created: 0, updated: 0, skipped: 0 })
     expect(h.requests).toEqual([{ action: 'stmm.rebuild', payload: {} }])
   })
 
   it('defaults a malformed reply to nothing done', async () => {
-    h.reply.mockResolvedValue({ pruned: 'many' })
-    await expect(mod.rebuildDaemonShortTermMemory()).resolves.toEqual({ ok: false, pruned: 0 })
+    h.reply.mockResolvedValue({})
+    await expect(mod.rebuildDaemonShortTermMemory()).resolves.toEqual({ ok: false, pruned: 0, created: 0, updated: 0, skipped: 0 })
+  })
+
+  it('forwards scope (snake_case on the wire, global sentinel omitted)', async () => {
+    h.reply.mockResolvedValue({ ok: true, created: 1 })
+    await mod.rebuildDaemonShortTermMemory({ providerId: 'p-1', model: 'm-1', characterId: 'char-1', universeId: 'uni-1' })
+    expect(h.requests).toEqual([{ action: 'stmm.rebuild', payload: { provider_id: 'p-1', model: 'm-1', character_id: 'char-1', universe_id: 'uni-1' } }])
+
+    h.requests.length = 0
+    await mod.rebuildDaemonShortTermMemory({ providerId: 'p-1', character_id: 'char-2', universeId: 'global' })
+    expect(h.requests).toEqual([{ action: 'stmm.rebuild', payload: { provider_id: 'p-1', character_id: 'char-2' } }])
   })
 })
 describe('upsertDaemonSummaries', () => {
@@ -165,9 +204,19 @@ describe('upsertDaemonSummaries', () => {
           tokenEstimate: 42,
           sourceSessionIds: ['s-1'],
           createdAt: 1_700_000_000_000,
+          characterId: 'char-1',
         }],
       },
     }])
+  })
+
+  it('stamps per-block character and universe scope, omitting the global sentinel', async () => {
+    h.reply.mockResolvedValue({ upserted: 2 })
+    await mod.upsertDaemonSummaries([{ ...block, universeId: 'uni-7' }, { ...block, id: 'sum-2', characterId: 'char-2', universeId: 'global' }])
+    const sent = h.requests[0].payload.blocks as Array<Record<string, unknown>>
+    expect(sent[0]).toMatchObject({ characterId: 'char-1', universeId: 'uni-7' })
+    expect(sent[1]).not.toHaveProperty('universeId')
+    expect(sent[1].characterId).toBe('char-2')
   })
 
   it('sends nothing for an empty batch', async () => {
@@ -187,6 +236,22 @@ describe('upsertDaemonSummaries', () => {
     h.reply.mockResolvedValue({ upserted: 1 })
     await mod.upsertDaemonSummaries([{ ...block, sessionId: undefined }])
     expect((h.requests[0].payload.blocks as Array<Record<string, unknown>>)[0].sourceSessionIds).toEqual([])
+  })
+})
+
+describe('toShortTermMemoryBlock scope', () => {
+  it('adopts row scope when no override is given and keeps overrides winning', () => {
+    const summary = {
+      id: 'sum-1',
+      day: '2026-11-24',
+      content: 'Shipped the daemon transport.',
+      sourceSessionIds: ['s-1'],
+      tokenEstimate: 42,
+      createdAt: 1_700_000_000_000,
+    }
+    expect(mod.toShortTermMemoryBlock({ ...summary, characterId: 'char-9', universeId: 'uni-9' })).toMatchObject({ characterId: 'char-9', universeId: 'uni-9' })
+    expect(mod.toShortTermMemoryBlock({ ...summary, characterId: 'char-9', universeId: 'uni-9' }, { characterId: 'char-local', universeId: 'uni-local' })).toMatchObject({ characterId: 'char-local', universeId: 'uni-local' })
+    expect(mod.toShortTermMemoryBlock({ ...summary, character_id: 'char-snake', universe_id: 'uni-snake' })).toMatchObject({ characterId: 'char-snake', universeId: 'uni-snake' })
   })
 })
 

@@ -233,11 +233,11 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
   /**
    * Merge one page of daemon-owned rows into the locally known blocks.
    *
-   * The daemon row has no character/universe columns, so a row only describes
-   * a block the local cache already knows (matched by id) or is dropped: the
-   * daemon is the authority for the *content* of a block, never for which card
-   * or universe it belongs to. That keeps per-card budgets and universe
-   * scoping Vue-owned while `stmm.list` heals stale or foreign-edited bodies.
+   * R-047 rows carry character/universe scope, but the local cache stays
+   * authoritative while scoped rows round-trip: a row only describes a block
+   * the cache already knows (matched by id) or is dropped, and scope always
+   * comes from the local block — the daemon is the authority for the
+   * *content* of a block, never for which card or universe it belongs to.
    */
   function mergeDaemonSummaries(local: ShortTermMemoryBlock[], summaries: DaemonSummary[]) {
     if (summaries.length === 0)
@@ -477,7 +477,10 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       error.value = null
       rebuildProgress.value = 'Rebuilding short-term memory...'
       try {
-        const result = await rebuildDaemonShortTermMemory({ providerId: providerId, model: modelId })
+        // Scope stamps (R-047): daemon buckets sessions per character/universe.
+        const scopedStore = useChatSessionStore()
+        const scopedUniverseId = options?.universeId !== undefined ? options.universeId : (scopedStore.getSessionMeta(scopedStore.getCharacterIndex(characterId)?.activeSessionId || scopedStore.activeSessionId)?.universeId || 'global')
+        const result = await rebuildDaemonShortTermMemory({ providerId, model: modelId, characterId, universeId: scopedUniverseId })
         await load(true)
         return { created: result.created, updated: result.updated, skipped: result.skipped, pruned: result.pruned } satisfies RebuildResult
       }
@@ -572,7 +575,10 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       error.value = null
       rebuildProgress.value = 'Rebuilding short-term memory...'
       try {
-        await daemonRequest<{ created?: unknown, updated?: unknown, skipped?: unknown, pruned?: unknown }>('stmm.rebuild_today', { provider_id: providerId, model: modelId })
+        // Scope stamps (R-047): daemon buckets sessions per character/universe.
+        const scopedStore = useChatSessionStore()
+        const scopedUniverseId = options?.universeId !== undefined ? options.universeId : (scopedStore.getSessionMeta(scopedStore.getCharacterIndex(characterId)?.activeSessionId || scopedStore.activeSessionId)?.universeId || 'global')
+        await daemonRequest<{ created?: unknown, updated?: unknown, skipped?: unknown, pruned?: unknown }>('stmm.rebuild_today', { provider_id: providerId, model: modelId, character_id: characterId, ...(scopedUniverseId && scopedUniverseId !== 'global' ? { universe_id: scopedUniverseId } : {}) })
         await load(true)
         return true
       }
@@ -670,7 +676,8 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
 
       if (hasDaemonMemory()) {
         try {
-          const reply = await daemonRequest<{ created?: unknown }>('stmm.ensure_yesterday', { provider_id: providerId, model: modelId })
+          // Scope stamps (R-047): daemon buckets sessions per character/universe.
+          const reply = await daemonRequest<{ created?: unknown }>('stmm.ensure_yesterday', { provider_id: providerId, model: modelId, character_id: characterId, ...(currentUniverseId !== 'global' ? { universe_id: currentUniverseId } : {}) })
           await load(true)
           return reply?.created === true
         }
