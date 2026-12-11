@@ -5,6 +5,7 @@ import { ref } from 'vue'
 import type { ChatHistoryItem } from '../../types/chat'
 import type { ChatSessionsExport } from '../../types/chat-session'
 import { useChatSessionStore } from './session-store'
+import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
 
 /**
  * Terminal T3-1b: session custody flip. With hasDaemon(), the daemon
@@ -528,5 +529,92 @@ describe('session-store custody flip (T3-1b)', () => {
     await store.renameSession(id, 'Unopened rename')
     expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
     expect(daemonState.rows.get(id)?.title).toBe('Unopened rename')
+  })
+})
+
+describe('session-store degraded replay sweep (T-final)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetDaemon()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  const localMeta = (sessionId: string) => ({
+    sessionId,
+    userId: 'local-user',
+    characterId: 'card-airi',
+    title: 'Degraded write',
+    createdAt: 5,
+    updatedAt: 6,
+  })
+
+  it('IDB-only index session absent from daemon list is mirrored on init', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    // Written while the daemon was down: index entry + IDB record only.
+    await chatSessionsRepo.saveSession('degraded-1', {
+      meta: localMeta('degraded-1'),
+      messages: [userMsg('degraded body')],
+    })
+    store.index = { userId: 'local-user', characters: { 'card-airi': { activeSessionId: 'degraded-1', sessions: { 'degraded-1': localMeta('degraded-1') } } } }
+
+    await store.refreshDaemonSessions()
+
+    expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
+    expect(daemonState.rows.get('degraded-1')?.messages.length).toBe(1)
+    expect(daemonState.rows.get('degraded-1')?.title).toBe('Degraded write')
+  })
+
+  it('mirror failure on replay does not throw; session stays readable from IDB', async () => {
+    daemonState.enabled = true
+    daemonState.fail = true
+    const store = useChatSessionStore()
+    await chatSessionsRepo.saveSession('degraded-2', {
+      meta: localMeta('degraded-2'),
+      messages: [userMsg('still local')],
+    })
+    store.index = { userId: 'local-user', characters: { 'card-airi': { activeSessionId: 'degraded-2', sessions: { 'degraded-2': localMeta('degraded-2') } } } }
+
+    // Daemon still down: init resolves (fails soft), zero rows land.
+    await expect(store.refreshDaemonSessions()).resolves.toBe(0)
+    expect(daemonState.rows.has('degraded-2')).toBe(false)
+
+    // Cache-only read path unaffected.
+    await store.loadSession('degraded-2')
+    expect(store.sessionMessages['degraded-2']?.map(m => m.content)).toEqual(['still local'])
+  })
+
+  it('session already in daemon list is not re-mirrored by the pass', async () => {
+    daemonState.enabled = true
+    daemonState.rows.set('known-1', {
+      id: 'known-1',
+      title: 'Daemon title',
+      metadata: { characterId: 'card-airi' },
+      messages: [],
+    })
+    const store = useChatSessionStore()
+    await chatSessionsRepo.saveSession('known-1', {
+      meta: localMeta('known-1'),
+      messages: [userMsg('daemon already has it')],
+    })
+    store.index = { userId: 'local-user', characters: { 'card-airi': { activeSessionId: 'known-1', sessions: { 'known-1': localMeta('known-1') } } } }
+
+    daemonState.calls.length = 0
+    await store.refreshDaemonSessions()
+
+    expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(false)
+  })
+
+  it('hasDaemon false (stage-web shape): zero import calls', async () => {
+    const store = useChatSessionStore()
+    await chatSessionsRepo.saveSession('web-1', {
+      meta: localMeta('web-1'),
+      messages: [userMsg('web only')],
+    })
+    store.index = { userId: 'local-user', characters: { 'card-airi': { activeSessionId: 'web-1', sessions: { 'web-1': localMeta('web-1') } } } }
+
+    await store.refreshDaemonSessions()
+
+    expect(daemonState.calls.length).toBe(0)
   })
 })

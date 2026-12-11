@@ -191,15 +191,19 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       sessionGenerations.value[sessionId] = 0
   }
 
-  // NOTICE (T3-1b HOLD): this full-rebuild scan is deliberately
-  // RETAINED. The daemon body-read leg (sessions.list merge in
-  // mergeDaemonSessionsOnInit + sessions.export hydrate in
-  // loadSession) covers daemon-known orphans, but not degraded-mode
-  // IDB-only sessions (written while the daemon was down/unsigned,
-  // or any stage-web session) whose index entry was lost:
-  // sessions.list cannot see them, and hasDaemon() proves only
-  // !isStageWeb(), not daemon reachability. Retire this path only
-  // once degraded writes replay to the daemon.
+  // NOTICE (T-final degraded replay): index-known IDB-only sessions
+  // (written while the daemon was down/unsigned) now replay to the
+  // daemon on init — mergeDaemonSessionsOnInit re-imports every index
+  // session absent from its sessions.list result (see
+  // replayDegradedSessionsOnInit), so degraded writes reach daemon
+  // custody without a user visit to that timeline. This full-rebuild
+  // scan is STILL RETAINED for the residual the replay cannot see:
+  // IDB orphans whose index entry was lost. The replay iterates the
+  // index, so a record with no index entry is never offered to it;
+  // this scan finds those records by key and re-indexes them first
+  // (loadIndexForUser calls it before the merge/replay tail).
+  // Retire this path only once degraded writes are guaranteed an
+  // index entry (or a daemon-side scan covers lost-index records).
   async function reconstructIndexFromIndexedDB(currentUserId: string) {
     try {
       const rawLocalKeys = await storage.getKeys('local')
@@ -525,13 +529,43 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     }
   }
 
+  // NOTICE (T-final degraded replay): sessions written while the
+  // daemon was down/unsigned exist only in the IDB cache. After the
+  // merge below, every index session the daemon's list did not name
+  // is re-imported from its IDB record (daemon-first, same pattern
+  // as persistSession), so degraded writes reach daemon custody on
+  // the next daemon-reachable init instead of stranding cache-only.
+  // Per-session failures leave the session cache-only and unmarked;
+  // the next init retries. Covers index-known sessions only —
+  // lost-index IDB orphans are re-indexed by
+  // reconstructIndexFromIndexedDB before this runs (see its NOTICE).
+  async function replayDegradedSessionsOnInit(daemonSessionIds: Set<string>): Promise<void> {
+    if (!hasDaemon() || !index.value)
+      return
+    for (const charIndex of Object.values(index.value.characters)) {
+      for (const meta of Object.values(charIndex.sessions)) {
+        if (!meta?.sessionId || daemonSessionIds.has(meta.sessionId) || daemonMirroredSessionIds.has(meta.sessionId))
+          continue
+        try {
+          const record = await chatSessionsRepo.getSession(meta.sessionId)
+          if (!record?.meta)
+            continue
+          // NOTICE: import is LWW by header updated_at, so a stale
+          // cache record cannot clobber a newer daemon body.
+          await mirrorBodyToDaemon(record.meta, record.messages ?? [])
+        }
+        catch (err) {
+          console.error('[ChatSessionStore] Failed to replay degraded session to daemon:', meta.sessionId, err)
+        }
+      }
+    }
+  }
+
   async function mergeDaemonSessionsOnInit(): Promise<void> {
     if (!hasDaemon() || !index.value)
       return
     try {
       const { sessions } = await listDaemonSessions({ limit: 200 })
-      if (sessions.length === 0)
-        return
       // Merge by id, local meta wins: a row whose id already exists
       // locally keeps every local field (title/timestamps/character);
       // only daemon-only rows are adopted, into the character bucket
@@ -563,6 +597,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       }
       if (changed)
         await persistIndex()
+      await replayDegradedSessionsOnInit(new Set(sessions.map(row => row.id)))
     }
     catch (err) {
       console.error('[ChatSessionStore] Failed to merge daemon sessions:', err)
