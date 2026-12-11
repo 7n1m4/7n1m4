@@ -36,11 +36,6 @@ vi.mock('@proj-anima/electron-vueuse', () => ({
 const mockGetSessionMessages = vi.fn().mockReturnValue([])
 
 vi.mock('@proj-anima/stage-ui/stores', () => ({
-  resolveArtistryConfigFromStore: vi.fn().mockReturnValue({
-    provider: 'pollinations',
-    model: '',
-    promptPrefix: '',
-  }),
   stageArtistryIntrusion: vi.fn(),
   useAiriCardStore: () => ({
     activeCard: {
@@ -57,10 +52,6 @@ vi.mock('@proj-anima/stage-ui/stores', () => ({
     activeCardId: 'card-test-1',
     cards: new Map(),
     updateCard: vi.fn(),
-  }),
-  useArtistryStore: () => ({
-    activeProvider: 'pollinations',
-    configured: true,
   }),
   useBackgroundStore: () => ({
     entries: new Map([

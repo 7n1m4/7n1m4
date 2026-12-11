@@ -69,7 +69,6 @@ import { useEventLogStore } from './event-log'
 import { useLLM } from './llm'
 import { useTextJournalStore } from './memory-text-journal'
 import { buildPersonaPrompt, buildSystemPrompt, useAiriCardStore } from './modules/airi-card'
-import { useAutonomousArtistryStore } from './modules/artistry-autonomous'
 import { useConsciousnessStore } from './modules/consciousness'
 import { useLiveSessionStore } from './modules/live-session'
 import { useNan0Store } from './modules/nan0'
@@ -187,7 +186,6 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
   const consciousnessStore = useConsciousnessStore()
   const visionStore = useVisionStore()
   const airiCardStore = useAiriCardStore()
-  const artistryAutonomousStore = useAutonomousArtistryStore()
   const eventLogStore = useEventLogStore()
   const settingsChat = useSettingsChat()
   const { activeProvider, activeModel } = storeToRefs(consciousnessStore)
@@ -792,14 +790,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
         return
       }
 
-      // --- AUTONOMOUS ARTISTRY HOOK ---
-      // Trigger now only if in user-centric mode. Assistant-centric runs after response is complete.
-      const autonomousTarget = activeCard.value?.extensions?.airi?.artistry?.autonomousTarget || 'user'
-      if (autonomousTarget === 'user' && !options.triggerOnly) {
-        const sessionMessagesForSend = chatSession.getSessionMessages(sessionId)
-        void artistryAutonomousStore.runArtistTask(sendingMessage, sessionMessagesForSend as any)
-      }
-      // --------------------------------
+
 
       const inferenceUserMessage = options.triggerOnly
         ? null
@@ -2238,12 +2229,7 @@ Format your output as a raw thought log.`
         toolCalls: sessionMessagesForSend.filter(msg => msg.role === 'tool') as ToolMessage[],
       }, streamingMessageContext)
 
-      // --- AUTONOMOUS ARTISTRY HOOK (ASSISTANT-CENTRIC) ---
-      const artistry = activeCard.value?.extensions?.airi?.artistry
-      if (artistry?.autonomousEnabled && artistry?.autonomousTarget === 'assistant') {
-        void artistryAutonomousStore.runArtistTask(fullText, sessionMessagesForSend as any)
-      }
-      // ---------------------------------------------------
+
 
       if (isForegroundSession()) {
         streamingMessage.value = { role: 'assistant', content: '', slices: [], tool_results: [], categorization: { speech: '', reasoning: '' } }

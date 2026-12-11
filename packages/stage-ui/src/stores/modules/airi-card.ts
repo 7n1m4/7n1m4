@@ -10,7 +10,7 @@ import { useSpine } from '@proj-anima/stage-ui-spine'
 import { useModelStore } from '@proj-anima/stage-ui-three'
 import { until, useBroadcastChannel } from '@vueuse/core'
 import { nanoid } from 'nanoid'
-import { defineStore, getActivePinia, storeToRefs } from 'pinia'
+import { defineStore, storeToRefs } from 'pinia'
 import { safeParse } from 'valibot'
 import { toast } from 'vue-sonner'
 import { computed, ref, watch } from 'vue'
@@ -42,7 +42,6 @@ import { useShortTermMemoryStore } from '../memory-short-term'
 import { useSettingsStageModel } from '../settings/stage-model'
 import { useStickersStore } from '../stickers'
 import { useSyncEngineStore } from '../sync-engine'
-import { useArtistryStore } from './artistry'
 import { useConsciousnessStore } from './consciousness'
 import { useSpeechStore } from './speech'
 
@@ -2077,17 +2076,9 @@ export function buildSystemPrompt(card: AiriCard | undefined): string {
     // Ignore store initialization exceptions outside of Pinia
   }
 
-  let globalArtistryConfigured = false
-  try {
-    if (getActivePinia()) {
-      const artistryStore = useArtistryStore()
-      globalArtistryConfigured = Boolean(artistryStore.configured && artistryStore.activeProvider && artistryStore.activeProvider !== 'none')
-    }
-  }
-  catch {}
 
   return joinPersonaPrompt(buildPersonaPrompt(card, {
     datingSim: datingSimGate,
-    artistryConfigured: globalArtistryConfigured,
+    artistryConfigured: false,
   }))
 }

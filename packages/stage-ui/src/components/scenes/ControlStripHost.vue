@@ -39,10 +39,9 @@ import { getSpeechBusContext, speechSegmentPlaybackEvent } from '../../services/
 import { useAudioContext, useSpeakingStore } from '../../stores/audio'
 import { useChatOrchestratorStore } from '../../stores/chat'
 import { useChatSessionStore } from '../../stores/chat/session-store'
-import { DisplayModelFormat, useDisplayModelsStore } from '../../stores/display-models'
+import { useDisplayModelsStore } from '../../stores/display-models'
 import { useModsServerChannelStore } from '../../stores/mods/api/channel-server'
 import { useAiriCardStore } from '../../stores/modules'
-import { useAutonomousArtistryStore } from '../../stores/modules/artistry-autonomous'
 import { useConsciousnessStore } from '../../stores/modules/consciousness'
 import { useDiscordStore } from '../../stores/modules/discord'
 import { useSpeechStore } from '../../stores/modules/speech'
@@ -200,7 +199,6 @@ const { activeProvider: activeChatProvider } = storeToRefs(consciousnessStore)
 const activeCardId = computed(() => activeCard.value?.name ?? 'default')
 const speechRuntimeStore = useSpeechRuntimeStore()
 const discordStore = useDiscordStore()
-const artistryAutonomousStore = useAutonomousArtistryStore()
 const displayModelsStore = useDisplayModelsStore()
 
 const resizeStateEventName = useElectronWindowResizeStateEvent()
@@ -725,19 +723,7 @@ async function playFunction(item: Parameters<Parameters<typeof createPlaybackMan
 
       playbackActorId.value = actorId
 
-      // Trigger concept activation
-      void artistryAutonomousStore.activateConcept(actorId)
 
-      // Update the global speechStore settings so voice indicators, pitch, rate, etc. update precisely on speaking start
-      const resolvedSpeech = artistryAutonomousStore.resolveSpeechConfigForActor(actorId)
-      if (resolvedSpeech) {
-        if (resolvedSpeech.provider)
-          speechStore.activeSpeechProvider = resolvedSpeech.provider
-        if (resolvedSpeech.model)
-          speechStore.activeSpeechModel = resolvedSpeech.model
-        if (resolvedSpeech.voiceId)
-          speechStore.activeSpeechVoiceId = resolvedSpeech.voiceId
-      }
     }
   }
 
@@ -774,27 +760,7 @@ async function playFunction(item: Parameters<Parameters<typeof createPlaybackMan
   const pitchVal = speechStore.pitch
   const rateVal = speechStore.rate
 
-  if (item.actorId) {
-    const resolvedSpeech = artistryAutonomousStore.resolveSpeechConfigForActor(item.actorId)
-    if (resolvedSpeech) {
-      provider = resolvedSpeech.provider || provider
-      if (resolvedSpeech.voiceId) {
-        const baseVoices = speechStore.getVoicesForProvider(provider)
-        const found = baseVoices.find(v => v.id === resolvedSpeech.voiceId)
-        if (found) {
-          voice = found
-        }
-        else {
-          voice = {
-            id: resolvedSpeech.voiceId,
-            name: resolvedSpeech.voiceId,
-            provider,
-            languages: [{ code: 'en', title: 'English' }],
-          }
-        }
-      }
-    }
-  }
+
 
   if (provider === 'virtual-audio-studio' && voice) {
     const profile = speechStore.savedVoiceProfiles.find(p => p.id === voice.id || p.name === voice.id)
@@ -1126,15 +1092,7 @@ async function generateSpeechBuffered(request: TtsRequest, signal: AbortSignal):
     const actorId = parseActor(request.special)
     if (actorId) {
       debug('[Stage:TTS] Actor swap detected — prefetching model/voice in background', actorId)
-      const resolved = artistryAutonomousStore.resolveSpeechConfigForActor(actorId)
-      if (resolved && resolved.modelId) {
-        debug('[Stage:TTS] Warming model cache for displayModelId:', resolved.modelId)
-        void displayModelsStore.getDisplayModel(resolved.modelId).then(async (model) => {
-          if (model && (model.format === DisplayModelFormat.PMXZip || model.format === DisplayModelFormat.PMD)) {
-            void displayModelsStore.getDisplayModelTextures(model.id).catch(() => {})
-          }
-        }).catch(() => {})
-      }
+
       return null
     }
   }
@@ -1149,30 +1107,7 @@ async function generateSpeechBuffered(request: TtsRequest, signal: AbortSignal):
   let targetModel = activeSpeechModel.value
   let targetVoice = activeSpeechVoice.value
 
-  if (request.actorId) {
-    const resolved = artistryAutonomousStore.resolveSpeechConfigForActor(request.actorId)
-    if (resolved) {
-      targetProviderId = resolved.provider || targetProviderId
-      targetModel = resolved.model || targetModel
-
-      if (resolved.voiceId) {
-        const baseVoices = speechStore.getVoicesForProvider(targetProviderId)
-        const resolvedVoice = baseVoices.find(v => v.id === resolved.voiceId)
-        if (resolvedVoice) {
-          targetVoice = resolvedVoice
-        }
-        else {
-          targetVoice = {
-            id: resolved.voiceId,
-            name: resolved.voiceId,
-            provider: targetProviderId,
-            languages: [{ code: 'en', title: 'English' }],
-          }
-        }
-      }
-    }
-  }
-  else {
+  if (!request.actorId) {
     // Narrator/undefined block fallback to user's voice profile if in multi-actor mode
     const cardStore = useAiriCardStore()
     const isMultiActor = cardStore.systemPrompt?.includes('<|ACTOR') || false
@@ -1400,12 +1335,7 @@ const speechPipeline = createSpeechPipeline<AudioBuffer>({
       return
 
     let targetVoiceId = activeSpeechVoice.value?.id
-    if (request.actorId) {
-      const resolved = artistryAutonomousStore.resolveSpeechConfigForActor(request.actorId)
-      if (resolved?.voiceId) {
-        targetVoiceId = resolved.voiceId
-      }
-    }
+
     if (!targetVoiceId) {
       const providerConfig = providersStore.getProviderConfig(activeSpeechProvider.value) as Record<string, any>
       targetVoiceId = (providerConfig?.voice as string) || (activeSpeechVoiceId.value as string) || 'alloy'

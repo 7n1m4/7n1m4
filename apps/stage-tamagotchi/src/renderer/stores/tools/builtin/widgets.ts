@@ -4,7 +4,7 @@ import z from 'zod'
 
 import { defineInvoke } from '@moeru/eventa'
 import { getElectronEventaContext } from '@proj-anima/electron-vueuse'
-import { artistryGenerationDisabledError, artistryGenerationEnabled, useArtistryStore } from '@proj-anima/stage-ui/stores/modules/artistry'
+const ARTISTRY_GENERATION_DISABLED_MESSAGE = 'Image generation is deprecated and disabled. Existing generated images remain available in the image journal; use image_journal.apply to switch to one. Future image control will target an external SAI integration.'
 import { tool } from '@xsai/tool'
 
 import { widgetsAdd, widgetsClear, widgetsOpenWindow, widgetsPrepareWindow, widgetsRemove, widgetsUpdate } from '../../../../shared/eventa'
@@ -115,35 +115,14 @@ export function normalizeComponentProps(raw?: string | Record<string, any>) {
 }
 
 function getArtistryConfig() {
-  try {
-    const store = useArtistryStore()
-    const config = {
-      provider: store.activeProvider,
-      model: store.activeModel,
-      promptPrefix: store.defaultPromptPrefix,
-      options: store.providerOptions,
-      Globals: {
-        comfyuiServerUrl: store.comfyuiServerUrl,
-        comfyuiSavedWorkflows: store.comfyuiSavedWorkflows,
-        comfyuiActiveWorkflow: store.comfyuiActiveWorkflow,
-        replicateApiKey: store.replicateApiKey,
-        replicateDefaultModel: store.replicateDefaultModel,
-        replicateAspectRatio: store.replicateAspectRatio,
-        replicateInferenceSteps: store.replicateInferenceSteps,
-      },
-    }
-    return JSON.parse(JSON.stringify(config))
-  }
-  catch {
-    return {}
-  }
+  return {}
 }
 
 export async function executeWidgetAction(input: WidgetActionInput, deps?: { invokers?: WidgetInvokers }) {
   // Artistry/comfy widgets drive image generation, which is deprecated. Reject
   // those spawns/updates before any invoker runs; other widget actions are fine.
-  if (!artistryGenerationEnabled() && input.componentName === 'artistry') {
-    throw new Error(artistryGenerationDisabledError())
+  if (input.componentName === 'artistry') {
+    throw new Error(ARTISTRY_GENERATION_DISABLED_MESSAGE)
   }
   const invokers = resolveInvokers(deps?.invokers)
   const normalizedId = input.id?.trim() || undefined
@@ -153,8 +132,8 @@ export async function executeWidgetAction(input: WidgetActionInput, deps?: { inv
       if (!input.componentName?.trim())
         throw new Error('componentName is required to spawn a widget.')
 
-      if (!artistryGenerationEnabled() && input.componentName === 'comfy')
-        throw new Error(artistryGenerationDisabledError())
+      if (input.componentName === 'comfy')
+        throw new Error(ARTISTRY_GENERATION_DISABLED_MESSAGE)
 
       const rawProps = normalizeComponentProps(input.componentProps)
       if ((input.componentName === 'comfy' || input.componentName === 'artistry') && !rawProps.status) {

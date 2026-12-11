@@ -8,7 +8,6 @@ import { ARTISTRY_PRESET_GROUPS, artistryGenerateHeadless, REPLICATE_IMAGEEDIT_P
 import { Button } from '@proj-anima/ui'
 import { computed, nextTick, ref, watch } from 'vue'
 
-import { useArtistryStore } from '../../../../../stores/modules/artistry'
 import { withUvGuidance } from './domain/generation-guidance'
 import { buildUploadNotices, inferImageMime } from './domain/upload-validation'
 
@@ -47,7 +46,6 @@ const {
   setUploadError,
 } = studio
 
-const artistryStore = useArtistryStore()
 const generateInvoke = useElectronEventaInvoke(artistryGenerateHeadless)
 
 const activeTab = ref<'texture' | 'material' | 'tree'>('texture')
@@ -67,6 +65,10 @@ const aiReplicateModelId = ref('black-forest-labs/flux-schnell')
 const aiReplicateParams = ref('{}')
 const selectedReplicatePreset = ref('')
 const aiComfyParams = ref('{}')
+const aiProvider = ref('nanobanana')
+const aiNanobananaModel = ref('gemini-3.1-flash-image-preview')
+const aiNanobananaResolution = ref('1K')
+const aiComfyWorkflow = ref('')
 const selectedCategory = ref<string | null>('fabrics')
 const showAllPresets = ref(false)
 const showAiSettings = ref(false)
@@ -162,22 +164,6 @@ watch(selectedReplicatePreset, (presetId) => {
   }
 })
 
-watch(() => artistryStore.comfyuiActiveWorkflow, (workflowId) => {
-  if (!workflowId)
-    return
-  const workflow = artistryStore.comfyuiSavedWorkflows.find(item => item.id === workflowId)
-  if (!workflow)
-    return
-  const example: Record<string, any> = {}
-  for (const [nodeTitle, fields] of Object.entries(workflow.exposedFields)) {
-    example[nodeTitle] = {}
-    for (const field of fields) {
-      const nodeId = Object.keys(workflow.workflow).find(id => (workflow.workflow[id]._meta?.title || workflow.workflow[id].class_type) === nodeTitle)
-      example[nodeTitle][field] = nodeId ? workflow.workflow[nodeId].inputs[field] : '...'
-    }
-  }
-  aiComfyParams.value = JSON.stringify(example, null, 2)
-})
 
 function injectPreset(text: string) {
   aiPrompt.value = text
@@ -412,30 +398,29 @@ async function generateReplacement() {
     let options: Record<string, any> = {}
     let model: string | undefined
     const globals = {
-      ...JSON.parse(JSON.stringify(artistryStore.$state)),
       image: base64Data,
     }
-    if (artistryStore.activeProvider === 'nanobanana') {
-      options = { resolution: artistryStore.nanobananaResolution, model: artistryStore.nanobananaModel }
+    if (aiProvider.value === 'nanobanana') {
+      options = { resolution: aiNanobananaResolution.value, model: aiNanobananaModel.value }
     }
-    else if (artistryStore.activeProvider === 'replicate') {
+    else if (aiProvider.value === 'replicate') {
       options = JSON.parse(aiReplicateParams.value || '{}')
       model = aiReplicateModelId.value
     }
-    else if (artistryStore.activeProvider === 'comfyui') {
+    else if (aiProvider.value === 'comfyui') {
       try {
         options = JSON.parse(aiComfyParams.value || '{}')
       }
       catch {
         options = {}
       }
-      model = artistryStore.comfyuiActiveWorkflow
+      model = aiComfyWorkflow.value
     }
 
     setGenerationProgress(30, 'Generating')
     const result = await generateInvoke({
       prompt: withUvGuidance(aiPrompt.value),
-      provider: artistryStore.activeProvider,
+      provider: aiProvider.value,
       options,
       globals,
       model,
@@ -916,12 +901,12 @@ const selectedMaterialControls = computed(() => adapter.materialControls?.value 
             </div>
             <div v-if="showAiSettings" class="border border-primary-500/20 rounded-xl bg-primary-500/5 p-3 space-y-3">
               <div class="grid grid-cols-3 gap-1">
-                <button v-for="provider in availableProviders" :key="provider.id" type="button" :class="['flex flex-col items-center gap-1 border rounded-lg p-2 text-[8px] font-bold uppercase', artistryStore.activeProvider === provider.id ? 'bg-primary-600 text-white' : 'bg-neutral-100 dark:bg-white/5']" @click="artistryStore.activeProvider = provider.id as any">
+                <button v-for="provider in availableProviders" :key="provider.id" type="button" :class="['flex flex-col items-center gap-1 border rounded-lg p-2 text-[8px] font-bold uppercase', aiProvider === provider.id ? 'bg-primary-600 text-white' : 'bg-neutral-100 dark:bg-white/5']" @click="aiProvider = provider.id as any">
                   <div :class="[provider.icon, 'text-sm']" />{{ provider.name }}
                 </button>
               </div>
-              <div v-if="artistryStore.activeProvider === 'nanobanana'" class="space-y-1">
-                <select v-model="artistryStore.nanobananaModel" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
+              <div v-if="aiProvider === 'nanobanana'" class="space-y-1">
+                <select v-model="aiNanobananaModel" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
                   <option value="gemini-3.1-flash-image-preview">
                     Nano Banana 2
                   </option>
@@ -932,7 +917,7 @@ const selectedMaterialControls = computed(() => adapter.materialControls?.value 
                     Nano Banana
                   </option>
                 </select>
-                <select v-model="artistryStore.nanobananaResolution" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
+                <select v-model="aiNanobananaResolution" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
                   <option value="1K">
                     1,024
                   </option><option value="2K">
@@ -942,7 +927,7 @@ const selectedMaterialControls = computed(() => adapter.materialControls?.value 
                   </option>
                 </select>
               </div>
-              <div v-else-if="artistryStore.activeProvider === 'replicate'" class="space-y-1">
+              <div v-else-if="aiProvider === 'replicate'" class="space-y-1">
                 <select v-model="selectedReplicatePreset" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
                   <option value="">
                     Manual Config
@@ -954,13 +939,10 @@ const selectedMaterialControls = computed(() => adapter.materialControls?.value 
                 <input v-model="aiReplicateModelId" placeholder="owner/model-name..." class="w-full border rounded-md bg-white p-2 text-[10px] dark:border-neutral-700 dark:bg-neutral-900">
                 <textarea v-model="aiReplicateParams" class="h-16 w-full resize-none border rounded-md p-2 text-[8px] font-mono dark:border-neutral-700 dark:bg-neutral-900" />
               </div>
-              <div v-else-if="artistryStore.activeProvider === 'comfyui'" class="space-y-1">
-                <select v-model="artistryStore.comfyuiActiveWorkflow" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
+              <div v-else-if="aiProvider === 'comfyui'" class="space-y-1">
+                <select v-model="aiComfyWorkflow" class="w-full border rounded-md bg-white p-1 text-[8px] dark:border-neutral-700 dark:bg-neutral-900">
                   <option value="">
                     Default Bridge
-                  </option>
-                  <option v-for="workflow in artistryStore.comfyuiSavedWorkflows" :key="workflow.id" :value="workflow.id">
-                    {{ workflow.name }}
                   </option>
                 </select>
                 <textarea v-model="aiComfyParams" class="h-16 w-full resize-none border rounded-md p-2 text-[8px] font-mono dark:border-neutral-700 dark:bg-neutral-900" />

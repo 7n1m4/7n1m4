@@ -4,7 +4,6 @@ import { getBeatSyncState, listenBeatSyncStateChange } from '@proj-anima/stage-s
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useArtistryStore } from '../stores/modules/artistry'
 import { useConsciousnessStore } from '../stores/modules/consciousness'
 import { useDiscordStore } from '../stores/modules/discord'
 import { useHearingStore } from '../stores/modules/hearing'
@@ -34,7 +33,6 @@ export function useModulesList() {
   const speechStore = useSpeechStore()
   const hearingStore = useHearingStore()
   const discordStore = useDiscordStore()
-  const artistryStore = useArtistryStore()
   const visionStore = useVisionStore()
   const syncEngineStore = useSyncEngineStore()
   const beatSyncState = ref<BeatSyncDetectorState>()
@@ -73,7 +71,7 @@ export function useModulesList() {
       description: t('settings.pages.modules.artistry.description'),
       icon: 'i-iconify-heroicons:photo',
       to: '/settings/modules/artistry',
-      configured: artistryStore.configured,
+      configured: false,
       category: 'essential',
     },
     {

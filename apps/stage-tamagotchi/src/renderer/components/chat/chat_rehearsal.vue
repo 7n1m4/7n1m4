@@ -21,7 +21,6 @@ import { useChatOrchestratorStore } from '@proj-anima/stage-ui/stores/chat'
 import { DisplayModelFormat, useDisplayModelsStore } from '@proj-anima/stage-ui/stores/display-models'
 import { useLLM } from '@proj-anima/stage-ui/stores/llm'
 import { useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
-import { useAutonomousArtistryStore } from '@proj-anima/stage-ui/stores/modules/artistry-autonomous'
 import { useConsciousnessStore } from '@proj-anima/stage-ui/stores/modules/consciousness'
 import { useSystemOneStore } from '@proj-anima/stage-ui/stores/modules/system-one'
 import { useTextToMotionStore } from '@proj-anima/stage-ui/stores/modules/text-to-motion'
@@ -42,7 +41,6 @@ const openSettings = useElectronEventaInvoke(electronOpenSettings)
 const airiCardStore = useAiriCardStore()
 const displayModelsStore = useDisplayModelsStore()
 const wizardStore = useAnimaDexWizardStore()
-const autonomousArtistryStore = useAutonomousArtistryStore()
 const llmStore = useLLM()
 const consciousnessStore = useConsciousnessStore()
 const providersStore = useProvidersStore()
@@ -1000,7 +998,6 @@ function selectModel(m: typeof onSetModels.value[0]) {
   selectedKey.value = m.key
   if (!m.isFallback) {
     // Case A (Multi-Actor Concepts): Activate the concept on stage via concept stack
-    void autonomousArtistryStore.activateConcept(m.key)
   }
   else if (activeCard.value && activeCardId.value) {
     // Case B (Single-Actor Fallback): Manually sync card's top-level displayModelId

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { ChatAssistantMessage, ChatHistoryItem, ContextMessage } from '../../../types/chat'
-import type { DirectorNote } from '../../../types/director'
 
 import { useAutoAnimate } from '@formkit/auto-animate/vue'
 import { storeToRefs } from 'pinia'
@@ -8,15 +7,12 @@ import { computed, nextTick, onMounted, onUnmounted, provide, ref, watch } from 
 import { useI18n } from 'vue-i18n'
 
 import ChatAssistantItem from './assistant-item.vue'
-import DirectorNoteBubble from './DirectorNoteBubble.vue'
 import ChatErrorItem from './error-item.vue'
 import ProducerChoiceBubble from './ProducerChoiceBubble.vue'
 import ChatUserItem from './user-item.vue'
 
 import { useChatSessionStore } from '../../../stores/chat/session-store'
 import { useAiriCardStore } from '../../../stores/modules/airi-card'
-import { useAutonomousArtistryStore } from '../../../stores/modules/artistry-autonomous'
-import { useSettingsChat } from '../../../stores/settings'
 import { chatScrollContainerKey } from './constants'
 
 const props = withDefaults(defineProps<{
@@ -39,8 +35,6 @@ const emit = defineEmits<{
   (e: 'settled'): void
 }>()
 
-const chatSettings = useSettingsChat()
-const artistryStore = useAutonomousArtistryStore()
 const cardStore = useAiriCardStore()
 const chatSessionStore = useChatSessionStore()
 const { activeSessionId } = storeToRefs(chatSessionStore)
@@ -64,11 +58,8 @@ function shouldShowPlaceholder(message: ChatHistoryItem) {
   return message.context?.createdAt === ts || message.createdAt === ts
 }
 
-const renderMessages = computed<(ChatHistoryItem | DirectorNote)[]>(() => {
-  const monitorEnabled = (cardStore.activeCard?.extensions?.airi?.artistry as any)?.autonomousMonitorEnabled ?? true
-  const directorNotes = (monitorEnabled && chatSettings.showDirectorNotes) ? (artistryStore.directorNotes || []).filter(n => !n.isArchived) : []
-
-  let baseMessages: (ChatHistoryItem | DirectorNote)[] = props.messages
+const renderMessages = computed<ChatHistoryItem[]>(() => {
+  let baseMessages: ChatHistoryItem[] = props.messages
 
   const streamTs = streamingTs.value
   if (props.sending && streamTs) {
@@ -78,8 +69,8 @@ const renderMessages = computed<(ChatHistoryItem | DirectorNote)[]>(() => {
     }
   }
 
-  // Merge and sort
-  const merged = [...baseMessages, ...directorNotes]
+  // Sort
+  const merged = [...baseMessages]
   return merged.sort((a, b) => {
     const timeA = a.createdAt || 0
     const timeB = b.createdAt || 0
@@ -111,7 +102,7 @@ let isInitialScrollSettled = false
 
 const hasMore = computed(() => renderMessages.value.length > visibleCount.value)
 
-const displayedMessages = computed<(ChatHistoryItem | DirectorNote)[]>(() => {
+const displayedMessages = computed<ChatHistoryItem[]>(() => {
   if (!hasMore.value) {
     return renderMessages.value
   }
@@ -312,11 +303,8 @@ watch(() => props.sending, (val) => {
     </div>
 
     <template v-for="(message, index) in displayedMessages" :key="'id' in message && message.id ? message.id : ('createdAt' in message && message.createdAt ? `ts-${message.createdAt}` : `idx-${index}`)">
-      <div v-if="'type' in message && message.type === 'director-note'">
-        <DirectorNoteBubble :note="message" />
-      </div>
 
-      <div v-else-if="'type' in message && (message as any).type === 'producer-suggestion'">
+      <div v-if="'type' in message && (message as any).type === 'producer-suggestion'">
         <ProducerChoiceBubble
           :message="message as any"
           @choose="(choice, isPlaybackOnly) => emit('choose', choice, isPlaybackOnly)"

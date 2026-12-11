@@ -26,7 +26,6 @@ import { useJournalPreviewStore } from '@proj-anima/stage-ui/stores/journal-prev
 import { useShortTermMemoryStore } from '@proj-anima/stage-ui/stores/memory-short-term'
 import { useTextJournalStore } from '@proj-anima/stage-ui/stores/memory-text-journal'
 import { buildSystemPrompt, useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
-import { useAutonomousArtistryStore } from '@proj-anima/stage-ui/stores/modules/artistry-autonomous'
 import { useConsciousnessStore } from '@proj-anima/stage-ui/stores/modules/consciousness'
 import { useVisionStore } from '@proj-anima/stage-ui/stores/modules/vision'
 import { useProactivityStore } from '@proj-anima/stage-ui/stores/proactivity'
@@ -73,7 +72,6 @@ function cleanupMessages(sessionId = chatSession.activeSessionId) {
   resetContexts()
   chatOrchestrator.cancelPendingSends(sessionId)
   chatStream.resetStream()
-  void useAutonomousArtistryStore().archiveSessionNotes(sessionId)
 }
 const { ingest, onAfterMessageComposed, stopCurrentGeneration } = chatOrchestrator
 const { messages, activeSessionId } = storeToRefs(chatSession)
@@ -163,15 +161,13 @@ async function handleJournalSubmit(data: { scope: 'all' | 'turns', turns?: numbe
   showJournalModal.value = false
 }
 
-const artistryStore = useAutonomousArtistryStore()
-
 function handleImagineSubmit() {
   if (!imaginePrompt.value.trim())
     return
   showImagineDialog.value = false
 
   toast.promise(
-    artistryStore.runArtistTask(imaginePrompt.value.trim(), chatSession.messages as any, 'assistant'),
+    Promise.resolve('Image generation is deprecated and disabled.'),
     {
       loading: 'Generating background image scene...',
       success: 'Scene added to Media Gallery!',
@@ -196,13 +192,7 @@ watch(
   { immediate: true },
 )
 
-const latestDirectorScratchpad = computed(() => {
-  if (!artistryStore.directorNotes || artistryStore.directorNotes.length === 0)
-    return ''
-  const sortedNotes = [...artistryStore.directorNotes].sort((a, b) => b.createdAt - a.createdAt)
-  const lastNoteWithScratchpad = sortedNotes.find(n => !!n.scratchpad)
-  return lastNoteWithScratchpad?.scratchpad || ''
-})
+const latestDirectorScratchpad = computed(() => '')
 
 const groundedMemories = ref<any[]>([])
 

@@ -19,7 +19,6 @@ import { useChatSessionStore } from '../chat/session-store'
 import { useProactivityStore } from '../proactivity'
 import { useProvidersStore } from '../providers'
 import { useAiriCardStore } from './airi-card'
-import { useAutonomousArtistryStore } from './artistry-autonomous'
 import { useDiscordStore } from './discord'
 import {
   buildLiveSetupMessage,
@@ -89,7 +88,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
   const chatContext = useChatContextStore()
   const proactivityStore = useProactivityStore()
   const airiCard = useAiriCardStore()
-  const artistryAutonomousStore = useAutonomousArtistryStore()
 
   const audioCtxStore = useAudioContext()
 
@@ -584,12 +582,7 @@ export const useLiveSessionStore = defineStore('live-session', () => {
               await chatOrchestrator.emitStreamEndHooks(currentStreamContext)
               await chatOrchestrator.emitAssistantResponseEndHooks(fullText, currentStreamContext)
 
-              // --- AUTONOMOUS ARTISTRY HOOK (ASSISTANT-CENTRIC) ---
-              const artistry = airiCard.activeCard?.extensions?.airi?.artistry
-              if (artistry?.autonomousEnabled && artistry?.autonomousTarget === 'assistant') {
-                void artistryAutonomousStore.runArtistTask(fullText, chatSession.messages as any)
-              }
-              // ---------------------------------------------------
+
 
               // If the turn was initiated from Discord, notify the main process
               // that the Gemini response is complete so it can finalize the AudioPlayer stream.
@@ -757,14 +750,7 @@ export const useLiveSessionStore = defineStore('live-session', () => {
       tool_results: [],
     } as any)
 
-    // --- AUTONOMOUS ARTISTRY HOOK ---
-    // Trigger the parallel artist task for Gemini Live text inputs.
-    // We use chatSession.messages to provide history for context.
-    const autonomousTarget = airiCard.activeCard?.extensions?.airi?.artistry?.autonomousTarget || 'user'
-    if (autonomousTarget === 'user') {
-      void artistryAutonomousStore.runArtistTask(text, chatSession.messages as any)
-    }
-    // --------------------------------
+
   }
 
   function sendRealtimeAudio(base64Pcm: string, source: 'local' | 'discord' = 'local') {

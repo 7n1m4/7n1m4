@@ -12,7 +12,6 @@ import { appendDraftText } from '../stores/chat/composer-draft-bridge'
 import { useChatSessionStore } from '../stores/chat/session-store'
 import { useShortTermMemoryStore } from '../stores/memory-short-term'
 import { useAiriCardStore } from '../stores/modules/airi-card'
-import { useAutonomousArtistryStore } from '../stores/modules/artistry-autonomous'
 import { useConsciousnessStore } from '../stores/modules/consciousness'
 import { useHearingSpeechInputPipeline, useHearingStore } from '../stores/modules/hearing'
 import { useProvidersStore } from '../stores/providers'
@@ -447,8 +446,6 @@ export function useChatComposer(options: ChatComposerOptions = {}) {
     }
 
     if (isImagineMode.value) {
-      const artistryStore = useAutonomousArtistryStore()
-      void artistryStore.runArtistTask(textToSend, chatSession.messages as any, 'assistant')
       options.onSendSuccess?.()
       return
     }

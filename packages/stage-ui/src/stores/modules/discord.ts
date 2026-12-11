@@ -31,8 +31,6 @@ import { useChatOrchestratorStore } from '../chat'
 import { useChatSessionStore } from '../chat/session-store'
 import { useSettings } from '../settings'
 import { useAiriCardStore } from './airi-card'
-import { useArtistryStore } from './artistry'
-import { useAutonomousArtistryStore } from './artistry-autonomous'
 import { useConsciousnessStore } from './consciousness'
 import {
   formatDiscordInboundMessage,
@@ -248,8 +246,6 @@ export const useDiscordStore = defineStore('discord', () => {
   const chatSession = useChatSessionStore()
   const chatOrchestrator = useChatOrchestratorStore()
   const airiCard = useAiriCardStore()
-  const artistryStore = useArtistryStore()
-  const artistryAutonomousStore = useAutonomousArtistryStore()
   const consciousnessStore = useConsciousnessStore()
   const liveSessionStore = useLiveSessionStore()
   const speechStore = useSpeechStore()
@@ -1373,15 +1369,9 @@ export const useDiscordStore = defineStore('discord', () => {
           const ttsVoice = speechStore.activeSpeechVoiceId || 'Unknown'
 
           const artistryExt = airiCard.activeCard?.extensions?.airi?.artistry
-          const artProvider = artistryExt?.provider || artistryStore.activeProvider || 'Unknown'
+          const artProvider = artistryExt?.provider || 'Unknown'
           const artModelId = artistryExt?.model || 'Unknown'
-          let artModelName = artModelId
-
-          if (artProvider === 'comfyui') {
-            const wf = artistryStore.comfyuiSavedWorkflows?.find((w: any) => w.id === artModelId)
-            if (wf)
-              artModelName = wf.name
-          }
+          const artModelName = artModelId
 
           const sessionId = chatSession.activeSessionId
           const sessionMeta = chatSession.getSessionMeta(sessionId)
@@ -1482,15 +1472,9 @@ export const useDiscordStore = defineStore('discord', () => {
           const ttsVoice = speechStore.activeSpeechVoiceId || 'Unknown'
 
           const artistryExt = airiCard.activeCard?.extensions?.airi?.artistry
-          const artProvider = artistryExt?.provider || artistryStore.activeProvider || 'Unknown'
+          const artProvider = artistryExt?.provider || 'Unknown'
           const artModelId = artistryExt?.model || 'Unknown'
-          let artModelName = artModelId
-
-          if (artProvider === 'comfyui') {
-            const wf = artistryStore.comfyuiSavedWorkflows?.find((w: any) => w.id === artModelId)
-            if (wf)
-              artModelName = wf.name
-          }
+          const artModelName = artModelId
 
           const sessionId = chatSession.activeSessionId
           const sessionMeta = chatSession.getSessionMeta(sessionId)
@@ -1670,15 +1654,9 @@ export const useDiscordStore = defineStore('discord', () => {
           const ttsVoice = speechStore.activeSpeechVoiceId || 'Unknown'
 
           const artistryExt = airiCard.activeCard?.extensions?.airi?.artistry
-          const artProvider = artistryExt?.provider || artistryStore.activeProvider || 'Unknown'
+          const artProvider = artistryExt?.provider || 'Unknown'
           const artModelId = artistryExt?.model || 'Unknown'
-          let artModelName = artModelId
-
-          if (artProvider === 'comfyui') {
-            const wf = artistryStore.comfyuiSavedWorkflows?.find((w: any) => w.id === artModelId)
-            if (wf)
-              artModelName = wf.name
-          }
+          const artModelName = artModelId
 
           const sessionId = chatSession.activeSessionId
           const sessionMeta = chatSession.getSessionMeta(sessionId)
@@ -1918,9 +1896,6 @@ export const useDiscordStore = defineStore('discord', () => {
           interactionId: payload.interactionId,
           content: `🎨 Directing the Artistry pipeline to visualize: *"${prompt}"*...`,
         })
-
-        // Fire autonomous task with assistant target to force display
-        await artistryAutonomousStore.runArtistTask(prompt, chatSession.messages as any, 'assistant')
       }
       else if (payload.commandName === 'journalmoment') {
         const prompt = payload.options.prompt?.toString().trim()
@@ -2187,16 +2162,7 @@ export const useDiscordStore = defineStore('discord', () => {
         reader.readAsDataURL(entry.blob)
         const base64 = await base64Promise
 
-        // Fetch the Director's reasoning to include in the caption (if enabled)
-        const artistryStore = useAutonomousArtistryStore()
-        const cardStore = useAiriCardStore()
-        const monitorDiscordEnabled = (cardStore.activeCard?.extensions?.airi?.artistry as any)?.autonomousMonitorDiscordEnabled ?? false
-        const recentNote = [...artistryStore.directorNotes].reverse().find(n => n.title === entry.title || n.prompt === entry.prompt)
-
         let caption = `🎨 **New Visual Manifestation: ${entry.title}**`
-        if (monitorDiscordEnabled && recentNote && recentNote.content) {
-          caption += `\n\n🎬 **Director's Note (${recentNote.intensity}/100):** *${recentNote.content}*`
-        }
 
         await sendImageToDiscord(targetChannelId, base64, caption)
       }

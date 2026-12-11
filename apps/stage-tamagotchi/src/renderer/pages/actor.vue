@@ -12,7 +12,6 @@ import { useBackgroundStore } from '@proj-anima/stage-ui/stores'
 import { useSpeakingStore } from '@proj-anima/stage-ui/stores/audio'
 import { useChatSessionStore } from '@proj-anima/stage-ui/stores/chat/session-store'
 import { useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
-import { useAutonomousArtistryStore } from '@proj-anima/stage-ui/stores/modules/artistry-autonomous'
 import { useSettings } from '@proj-anima/stage-ui/stores/settings'
 import { useSettingsControlStrip } from '@proj-anima/stage-ui/stores/settings/control-strip'
 import { useSettingsControlsIsland } from '@proj-anima/stage-ui/stores/settings/controls-island'
@@ -363,31 +362,6 @@ const cardStore = useAiriCardStore()
 const chatSessionStore = useChatSessionStore()
 const userProfileStore = useSettingsUserProfile()
 
-const artistryAutonomousStore = useAutonomousArtistryStore()
-const { isProcessing: isArtistryProcessing } = storeToRefs(artistryAutonomousStore)
-
-const drawingStartedAt = ref<number>(0)
-const drawingElapsed = ref<number>(0)
-const showFinished = ref(false)
-const finishedTimeout = ref<ReturnType<typeof setTimeout> | null>(null)
-
-watch(isArtistryProcessing, (now, was) => {
-  if (now && !was) {
-    drawingStartedAt.value = Date.now()
-    showFinished.value = false
-    if (finishedTimeout.value) {
-      clearTimeout(finishedTimeout.value)
-      finishedTimeout.value = null
-    }
-  }
-  else if (!now && was) {
-    drawingElapsed.value = (Date.now() - drawingStartedAt.value) / 1000
-    showFinished.value = true
-    finishedTimeout.value = setTimeout(() => {
-      showFinished.value = false
-    }, 30_000)
-  }
-})
 
 const { generateSuggestions } = useProducer()
 const { play: playSpeech, stop: stopSpeech } = useSpeechCaptionPlayer()

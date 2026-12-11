@@ -1,4 +1,3 @@
-import type { ResolvedArtistryConfig } from '@proj-anima/stage-ui/stores'
 import type { Tool } from '@xsai/shared-chat'
 
 import z from 'zod'
@@ -6,26 +5,19 @@ import z from 'zod'
 import { defineInvoke } from '@moeru/eventa'
 import { getElectronEventaContext } from '@proj-anima/electron-vueuse'
 import {
-  resolveArtistryConfigFromStore,
   stageArtistryIntrusion,
   useAiriCardStore,
-  useArtistryStore,
   useBackgroundStore,
   useChatSessionStore,
 } from '@proj-anima/stage-ui/stores'
 import { tool } from '@xsai/tool'
-import { artistryGenerationDisabledError, artistryGenerationEnabled } from '@proj-anima/stage-ui/stores/modules/artistry'
+const ARTISTRY_GENERATION_DISABLED_MESSAGE = 'Image generation is deprecated and disabled. Existing generated images remain available in the image journal; use image_journal.apply to switch to one. Future image control will target an external SAI integration.'
 
 import { artistryGenerateHeadless, widgetsAdd } from '../../../../shared/eventa'
 import { notImplemented } from '../../../utils/port-error'
 
-export function getArtistryConfig(): ResolvedArtistryConfig {
-  try {
-    return resolveArtistryConfigFromStore(useArtistryStore())
-  }
-  catch {
-    return {}
-  }
+export function getArtistryConfig(): Record<string, unknown> {
+  return {}
 }
 
 // The renderer entry installs this shared context before the app graph evaluates;
@@ -78,9 +70,9 @@ export async function executeCreateImageJournalEntry(params: {
   title?: string
   mode?: 'inline' | 'widget' | 'bg' | 'bg_widget'
 }) {
-  if (!artistryGenerationEnabled()) {
+  {
     console.warn('[ImageJournalTool] image_journal.create blocked: image generation is deprecated.')
-    return `Error: ${artistryGenerationDisabledError()}`
+    return `Error: ${ARTISTRY_GENERATION_DISABLED_MESSAGE}`
   }
   try {
     let prompt = params.prompt?.trim()

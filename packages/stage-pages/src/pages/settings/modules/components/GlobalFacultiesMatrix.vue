@@ -5,7 +5,6 @@ import { isStageTamagotchi, POLLINATIONS_DEFAULT_MODELS, REPLICATE_IMAGEGEN_PRES
 import { WHISPER_MODELS } from '@proj-anima/stage-ui/libs/inference/constants'
 import { useFacultyDefaultsStore } from '@proj-anima/stage-ui/stores'
 import { useAiriCardStore } from '@proj-anima/stage-ui/stores/modules/airi-card'
-import { useArtistryStore } from '@proj-anima/stage-ui/stores/modules/artistry'
 import { useSpeechStore } from '@proj-anima/stage-ui/stores/modules/speech'
 import { useProvidersStore } from '@proj-anima/stage-ui/stores/providers'
 import { useSettingsUserProfile } from '@proj-anima/stage-ui/stores/settings/user-profile'
@@ -18,7 +17,6 @@ import { toast } from 'vue-sonner'
 const facultyDefaultsStore = useFacultyDefaultsStore()
 const providersStore = useProvidersStore()
 const airiCardStore = useAiriCardStore()
-const artistryStore = useArtistryStore()
 const speechStore = useSpeechStore()
 const userProfileStore = useSettingsUserProfile()
 
@@ -41,10 +39,6 @@ const {
   allVisionProvidersMetadata,
 } = storeToRefs(providersStore)
 
-const {
-  pollinationsCachedModels,
-  comfyuiSavedWorkflows,
-} = storeToRefs(artistryStore)
 
 const activeDrawerFaculty = ref<FacultyName | null>(null)
 const tempPrimaryProvider = ref('')
@@ -341,9 +335,7 @@ function resolveModelsForFacultyProvider(faculty: FacultyName | null, provider: 
 
   if (faculty === 'artistry') {
     if (provider === 'pollinations') {
-      const list = pollinationsCachedModels.value.length > 0
-        ? pollinationsCachedModels.value
-        : POLLINATIONS_DEFAULT_MODELS
+      const list = POLLINATIONS_DEFAULT_MODELS
       return list.map(m => ({
         id: m.id,
         name: m.id === ''
@@ -365,13 +357,7 @@ function resolveModelsForFacultyProvider(faculty: FacultyName | null, provider: 
       }))
     }
     if (provider === 'comfyui') {
-      if (!comfyuiSavedWorkflows.value || comfyuiSavedWorkflows.value.length === 0) {
-        return [{ id: '', name: 'Default Workflow (or configure in Settings)' }]
-      }
-      return comfyuiSavedWorkflows.value.map(wf => ({
-        id: wf.id,
-        name: `${wf.name} (${Object.values(wf.exposedFields || {}).reduce((n, arr) => n + (arr?.length || 0), 0)} exposed fields)`,
-      }))
+      return [{ id: '', name: 'Default Workflow (or configure in Settings)' }]
     }
     if (provider === 'none') {
       return [{ id: 'none', name: 'None (Disabled)' }]
@@ -636,9 +622,6 @@ watch(tempPrimaryProvider, async (p) => {
     if (activeDrawerFaculty.value === 'consciousness' || activeDrawerFaculty.value === 'vision' || activeDrawerFaculty.value === 'hearing') {
       await providersStore.fetchModelsForProvider(p)
     }
-    else if (activeDrawerFaculty.value === 'artistry' && p === 'pollinations') {
-      await artistryStore.fetchPollinationsModels()
-    }
     else if (activeDrawerFaculty.value === 'speech') {
       await speechStore.loadVoicesForProvider(p)
       if (p === 'kokoro-local' && (!tempPrimaryVoiceId.value || tempPrimaryVoiceId.value === 'alloy' || tempPrimaryVoiceId.value === 'anna')) {
@@ -655,9 +638,6 @@ watch(tempFallbackProvider, async (p) => {
   if (p) {
     if (activeDrawerFaculty.value === 'consciousness' || activeDrawerFaculty.value === 'vision' || activeDrawerFaculty.value === 'hearing') {
       await providersStore.fetchModelsForProvider(p)
-    }
-    else if (activeDrawerFaculty.value === 'artistry' && p === 'pollinations') {
-      await artistryStore.fetchPollinationsModels()
     }
   }
 })
@@ -713,9 +693,6 @@ function openDrawer(faculty: FacultyName) {
       providersStore.fetchModelsForProvider(primaryProv)
     if (fallbackProv)
       providersStore.fetchModelsForProvider(fallbackProv)
-  }
-  else if (faculty === 'artistry') {
-    artistryStore.fetchPollinationsModels()
   }
   else if (faculty === 'speech') {
     if (conf.primaryProvider)

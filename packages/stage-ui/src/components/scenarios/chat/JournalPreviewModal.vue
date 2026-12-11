@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { useBackgroundStore } from '../../../stores/background'
@@ -8,7 +8,6 @@ import { useEchoesStore } from '../../../stores/echo-chips'
 import { useJournalPreviewStore } from '../../../stores/journal-preview'
 import { useShortTermMemoryStore } from '../../../stores/memory-short-term'
 import { useTextJournalStore } from '../../../stores/memory-text-journal'
-import { useAutonomousArtistryStore } from '../../../stores/modules/artistry-autonomous'
 import { MarkdownRenderer } from '../../markdown'
 
 defineEmits(['attach'])
@@ -99,14 +98,7 @@ async function handleDelete() {
   }
 }
 
-const autonomousStore = useAutonomousArtistryStore()
-const viewMode = ref<'image' | 'prompt' | 'note'>('image')
-
-const directorNote = computed(() => {
-  if (previewModal.value?.type !== 'image')
-    return null
-  return autonomousStore.findNoteForImage(previewModal.value.title, previewModal.value.prompt)
-})
+const viewMode = ref<'image' | 'prompt'>('image')
 </script>
 
 <template>
@@ -153,17 +145,6 @@ const directorNote = computed(() => {
                   @click="viewMode = 'prompt'"
                 >
                   <div i-solar:document-text-bold-duotone class="text-lg" />
-                </button>
-                <button
-                  v-if="directorNote"
-                  :class="[
-                    'rounded-full p-1 transition-colors',
-                    viewMode === 'note' ? 'text-primary-500 bg-primary-50 dark:bg-primary-900/30' : 'text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800',
-                  ]"
-                  title="View Director's reasoning"
-                  @click="viewMode = 'note'"
-                >
-                  <div i-solar:clapperboard-play-bold-duotone class="text-lg" />
                 </button>
 
                 <div class="mx-1 h-4 w-px bg-neutral-200 dark:bg-neutral-700" />
@@ -354,33 +335,6 @@ const directorNote = computed(() => {
                 <p class="whitespace-pre-wrap text-neutral-600 italic dark:text-neutral-400">
                   {{ previewModal.prompt }}
                 </p>
-              </div>
-            </div>
-            <div v-else-if="viewMode === 'note' && directorNote" class="px-4 py-3">
-              <div class="mb-2 flex items-center gap-1.5 text-[10px] text-primary-500 font-bold tracking-wider uppercase">
-                <div i-solar:clapperboard-play-bold-duotone />
-                Director's Reasoning
-              </div>
-              <div class="rounded-lg bg-primary-50/30 p-3 text-xs leading-relaxed dark:bg-primary-900/10">
-                <div class="mb-2 flex items-center gap-2">
-                  <span class="rounded bg-primary-100 px-1.5 py-0.5 text-[10px] text-primary-600 font-bold dark:bg-primary-900/50 dark:text-primary-400">
-                    Intensity: {{ directorNote.intensity }}/100
-                  </span>
-                </div>
-                <p class="text-neutral-700 dark:text-neutral-300">
-                  {{ directorNote.content }}
-                </p>
-              </div>
-
-              <!-- Visual State Scratchpad Section -->
-              <div v-if="directorNote.scratchpad" class="mt-3">
-                <div class="mb-2 flex items-center gap-1.5 text-[10px] text-primary-500 font-bold tracking-wider uppercase">
-                  <div i-solar:database-bold-duotone />
-                  Visual State Board (Scratchpad)
-                </div>
-                <div class="rounded-lg bg-neutral-50 p-3 text-xs leading-relaxed dark:bg-neutral-800/50">
-                  <pre class="whitespace-pre-wrap text-[11px] text-neutral-600 leading-relaxed font-mono dark:text-neutral-400">{{ directorNote.scratchpad }}</pre>
-                </div>
               </div>
             </div>
           </div>
