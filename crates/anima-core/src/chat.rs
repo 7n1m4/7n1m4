@@ -50,7 +50,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::cards::{parse_card_json, AiriExtension};
+use crate::cards::{parse_card_json, AiriEternalRecord, AiriExtension};
 use crate::compaction::{
     cap_winnow_survivors_to_budget, estimate_message_list_tokens, extract_compaction_message_text,
     CompactionMessage, MessageContent, WINNOW_TARGET_BUDGET_RATIO,
@@ -1016,17 +1016,20 @@ impl ChatService {
     }
 
     /// Assemble the turn's system prompt: the A2UI instruction when requested,
-    /// followed by stored continuity, opt-in semantic memories, and recent
-    /// topics routed through the grounding formatter. `query` is the current
-    /// user turn, used for retrieval. With no grounding at all the prompt shape
-    /// is unchanged (`None` for ordinary turns).
+    /// the current datetime, and grounding (stored continuity, the card's
+    /// eternal record, opt-in semantic memories, and recent topics).
+    /// `query` is the current user turn, used for retrieval. Datetime is
+    /// unconditional (TS `createDatetimeContext`), so ordinary turns now
+    /// always carry a prompt; persona still precedes it (see
+    /// `build_system_prompt_with_persona`).
     async fn build_system_prompt(
         &self,
         session_id: &str,
         query: &str,
         a2ui: bool,
     ) -> Result<Option<String>> {
-        let days = recent_utc_day_keys(now_ms() / 1000);
+        let now_ms = now_ms();
+        let days = recent_utc_day_keys(now_ms / 1000);
         // Continuity is best-effort: a locked/busy summary store must never
         // abort a turn or discard the user's message.
         let context = ShortTermMemoryService::new(self.db.clone())
@@ -1038,6 +1041,18 @@ impl ChatService {
         let mut blocks = Vec::new();
         if !context.is_empty() {
             blocks.push(GroundingBlock::short_term_memory(context));
+        }
+
+        // Eternal record (TS `createEternalRecordContext`): the active
+        // card's milestones/lore, formatted by the lifetime formatter and
+        // used verbatim. No record or empty sections push nothing.
+        if let Some(record) = self
+            .active_airi_extension()
+            .and_then(|airi| airi.eternal_record)
+        {
+            if let Some(text) = format_eternal_record_block(&record) {
+                blocks.push(GroundingBlock::LifetimeMemory { context: text });
+            }
         }
 
         // TS injects retrieved memories only for cards that opt in
@@ -1172,9 +1187,11 @@ impl ChatService {
                 },
             )
         };
-        if grounding.is_empty() {
-            return Ok(a2ui.then(|| A2UI_SYSTEM_PROMPT.to_string()));
-        }
+        // Datetime mirrors TS `createDatetimeContext` (unconditional,
+        // 24-line provider): ISO-8601 UTC plus the locale rendering as
+        // `YYYY-MM-DD HH:MM:SS UTC`. Sits after the A2UI instruction and
+        // before grounding, so persona → A2UI → grounding order is kept.
+        let datetime = format_datetime_block(now_ms);
         let mut system = if a2ui {
             A2UI_SYSTEM_PROMPT.to_string()
         } else {
@@ -1183,7 +1200,11 @@ impl ChatService {
         if !system.is_empty() {
             system.push_str("\n\n");
         }
-        system.push_str(&grounding);
+        system.push_str(&datetime);
+        if !grounding.is_empty() {
+            system.push_str("\n\n");
+            system.push_str(&grounding);
+        }
         Ok(Some(system))
     }
 
@@ -1859,6 +1880,63 @@ fn join_system_sections(persona: &str, tail: Option<&str>) -> Option<String> {
     } else {
         Some(system)
     }
+}
+
+/// Render the TS datetime context block (`createDatetimeContext`):
+/// `Current datetime: <ISO-8601 UTC> (<YYYY-MM-DD HH:MM:SS UTC>)`.
+/// Pure std-only formatting via the same civil-date helpers as
+/// [`recent_utc_day_keys`]; the parenthesised half mirrors JS
+/// `toLocaleString()` in the daemon's UTC frame.
+fn format_datetime_block(epoch_ms: i64) -> String {
+    let secs = epoch_ms.div_euclid(1000);
+    let millis = epoch_ms.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let tod = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let (hour, minute, second) = (tod / 3600, (tod % 3600) / 60, tod % 60);
+    format!(
+        "Current datetime: {year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z ({year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC)"
+    )
+}
+
+/// Render the TS eternal-record context (`createEternalRecordContext`):
+/// `[ETERNAL RECORD]` plus optional milestone/lore sections. `None` when
+/// both sections are absent or empty, matching the TS null return.
+fn format_eternal_record_block(record: &AiriEternalRecord) -> Option<String> {
+    let milestones: Vec<&str> = record
+        .relational_milestones
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|m| !m.is_empty())
+        .collect();
+    let lore: Vec<&str> = record
+        .lore_bits
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if milestones.is_empty() && lore.is_empty() {
+        return None;
+    }
+    let mut text = String::from("[ETERNAL RECORD]\n");
+    if !milestones.is_empty() {
+        text.push_str("Relational Milestones:\n");
+        for milestone in milestones {
+            text.push_str(&format!("- {milestone}\n"));
+        }
+    }
+    if !lore.is_empty() {
+        text.push_str("Lore Bits:\n");
+        for bit in lore {
+            text.push_str(&format!("- {bit}\n"));
+        }
+    }
+    // TS returns `text.trim()`; the lifetime formatter is verbatim.
+    Some(crate::grounding::format_lifetime_memory_block(text.trim()))
 }
 
 /// Resolve the semantic-memory relevance floor with the TypeScript precedence
@@ -2743,7 +2821,8 @@ mod tests {
             .await
             .unwrap()
             .expect("continuity and topics must produce a system prompt");
-        assert!(plain.starts_with("[PAST CONTINUITY / DAILY SUMMARIES]"));
+        assert!(plain.starts_with("Current datetime: "));
+        assert!(plain.contains("\n\n[PAST CONTINUITY / DAILY SUMMARIES]"));
         assert!(plain.contains("Daily note: assemble via grounding"));
         assert!(plain.contains("[RECENT TOPICS]\n"));
         // One turn at distance 0 gives bigrams their full 1.5 weight.
@@ -2761,23 +2840,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_system_prompt_with_empty_session_keeps_shape_unchanged() {
+    async fn build_system_prompt_with_empty_session_carries_only_datetime() {
         let (_dir, db) = test_db();
         let service = ChatService::new(db);
-        assert_eq!(
-            service
-                .build_system_prompt("", "anything", false)
-                .await
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            service
-                .build_system_prompt("", "anything", true)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some(A2UI_SYSTEM_PROMPT)
+        let plain = service
+            .build_system_prompt("", "anything", false)
+            .await
+            .unwrap()
+            .expect("datetime is unconditional");
+        assert!(plain.starts_with("Current datetime: "), "{plain}");
+        assert!(!plain.contains("[PAST CONTINUITY"), "{plain}");
+        let a2ui = service
+            .build_system_prompt("", "anything", true)
+            .await
+            .unwrap()
+            .expect("A2UI turn must keep its instruction");
+        assert!(a2ui.starts_with(A2UI_SYSTEM_PROMPT), "{a2ui}");
+        assert!(
+            a2ui.contains("\n\nCurrent datetime: "),
+            "datetime follows A2UI: {a2ui}"
         );
     }
 
@@ -2815,6 +2896,68 @@ mod tests {
             .unwrap()
             .expect("opted-in card must emit topics");
         assert!(with_flag.contains("[RECENT TOPICS]"));
+    }
+
+    #[tokio::test]
+    async fn build_system_prompt_includes_active_card_eternal_record() {
+        let (_dir, db) = test_db();
+        set_active_airi(
+            &db,
+            AiriExtension {
+                eternal_record: Some(crate::cards::AiriEternalRecord {
+                    relational_milestones: Some(vec!["met at the cafe".to_string()]),
+                    lore_bits: Some(vec!["likes tea".to_string()]),
+                }),
+                ..Default::default()
+            },
+        );
+        let service = ChatService::new(db);
+        let plain = service
+            .build_system_prompt("", "anything", false)
+            .await
+            .unwrap()
+            .expect("eternal record must produce a system prompt");
+        assert!(plain.contains("[ETERNAL RECORD]"), "{plain}");
+        assert!(plain.contains("Relational Milestones:\n- met at the cafe"), "{plain}");
+        assert!(plain.contains("Lore Bits:\n- likes tea"), "{plain}");
+        // Datetime precedes grounding; eternal rides inside grounding.
+        let dt_at = plain.find("Current datetime: ").expect("datetime block");
+        let eternal_at = plain.find("[ETERNAL RECORD]").expect("eternal block");
+        assert!(dt_at < eternal_at, "datetime must precede grounding: {plain}");
+    }
+
+    #[tokio::test]
+    async fn build_system_prompt_omits_empty_eternal_record() {
+        let (_dir, db) = test_db();
+        set_active_airi(
+            &db,
+            AiriExtension {
+                eternal_record: Some(crate::cards::AiriEternalRecord::default()),
+                ..Default::default()
+            },
+        );
+        let service = ChatService::new(db);
+        let plain = service
+            .build_system_prompt("", "anything", false)
+            .await
+            .unwrap()
+            .expect("datetime is unconditional");
+        assert!(!plain.contains("[ETERNAL RECORD]"), "{plain}");
+        assert!(!plain.contains("Relational Milestones:"), "{plain}");
+    }
+
+    #[test]
+    fn datetime_block_formats_iso_and_locale_halves() {
+        // 2026-12-11T10:05:03.042Z
+        let epoch_ms = 1_796_983_503_042;
+        assert_eq!(
+            format_datetime_block(epoch_ms),
+            "Current datetime: 2026-12-11T10:05:03.042Z (2026-12-11 10:05:03 UTC)"
+        );
+        assert_eq!(
+            format_datetime_block(0),
+            "Current datetime: 1970-01-01T00:00:00.000Z (1970-01-01 00:00:00 UTC)"
+        );
     }
 
     // R-047 §4: chips stored for the session's character feed recent-topics
@@ -2874,13 +3017,14 @@ mod tests {
         db.with_connection(|conn| Ok(conn.execute_batch("DROP TABLE summaries")?))
             .unwrap();
 
-        assert_eq!(
-            service
-                .build_system_prompt("", "anything", false)
-                .await
-                .unwrap(),
-            None,
-            "a failed continuity read must degrade to no extra system prompt"
+        let degraded = service
+            .build_system_prompt("", "anything", false)
+            .await
+            .unwrap()
+            .expect("datetime still rides along");
+        assert!(
+            degraded.starts_with("Current datetime: ") && !degraded.contains("PAST CONTINUITY"),
+            "a failed continuity read must degrade to datetime only: {degraded}"
         );
 
         let (client, _requests) = MockChatClient::recording(&["reply"]);
@@ -3004,20 +3148,25 @@ mod tests {
         let mut service = ChatService::new(db);
         service.set_retrieval_embedder(Arc::new(ConstantEmbedder));
 
-        assert_eq!(
-            service
-                .build_system_prompt("", "what is my cat's name", false)
-                .await
-                .unwrap(),
-            None
+        let no_hits = service
+            .build_system_prompt("", "what is my cat's name", false)
+            .await
+            .unwrap()
+            .expect("datetime still rides along");
+        assert!(
+            no_hits.starts_with("Current datetime: ")
+                && !no_hits.contains("[GROUNDED LONG-TERM MEMORIES]"),
+            "no retrieval hits must leave datetime only: {no_hits}"
         );
-        assert_eq!(
-            service
-                .build_system_prompt("", "what is my cat's name", true)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some(A2UI_SYSTEM_PROMPT)
+        let no_hits_a2ui = service
+            .build_system_prompt("", "what is my cat's name", true)
+            .await
+            .unwrap()
+            .expect("A2UI turn must keep its instruction");
+        assert!(
+            no_hits_a2ui.starts_with(A2UI_SYSTEM_PROMPT)
+                && no_hits_a2ui.contains("\n\nCurrent datetime: "),
+            "no retrieval hits must leave A2UI + datetime: {no_hits_a2ui}"
         );
     }
 
@@ -3212,8 +3361,9 @@ mod tests {
             .build_system_prompt("", "quartz notebook", false)
             .await
             .unwrap();
+        let prompt = prompt.expect("datetime still rides along");
         assert!(
-            prompt.is_none(),
+            !prompt.contains("[GROUNDED LONG-TERM MEMORIES]") && !prompt.contains("Miso"),
             "zero-score hits must never become grounding: {prompt:?}"
         );
     }
