@@ -177,7 +177,6 @@ export default defineConfig({
     Layouts({
       layoutsDirs: [
         resolve(import.meta.dirname, 'src', 'layouts'),
-        resolve(import.meta.dirname, '..', '..', 'packages', 'stage-layouts', 'src', 'layouts'),
       ],
     }),
 
