@@ -14,7 +14,6 @@ import { ref, toRaw, watch } from 'vue'
 import { categorizeResponse } from '../../../composables/response-categoriser'
 import { useChatOrchestratorStore } from '../../chat'
 import { CHAT_STREAM_CHANNEL_NAME, CONTEXT_CHANNEL_NAME } from '../../chat/constants'
-import { useChatContextStore } from '../../chat/context-store'
 import { useChatSessionStore } from '../../chat/session-store'
 import { useChatStreamStore } from '../../chat/stream-store'
 import { useConsciousnessStore } from '../../modules/consciousness'
@@ -39,13 +38,12 @@ export const useContextBridgeStore = defineStore('mods:api:context-bridge', () =
   const chatOrchestrator = useChatOrchestratorStore()
   const chatSession = useChatSessionStore()
   const chatStream = useChatStreamStore()
-  const chatContext = useChatContextStore()
   const serverChannelStore = useModsServerChannelStore()
   const consciousnessStore = useConsciousnessStore()
   const providersStore = useProvidersStore()
   const { activeProvider, activeModel } = storeToRefs(consciousnessStore)
 
-  const { post: broadcastContext, data: incomingContext } = useBroadcastChannel<ContextMessage, ContextMessage>({ name: CONTEXT_CHANNEL_NAME })
+  const { post: broadcastContext } = useBroadcastChannel<ContextMessage, ContextMessage>({ name: CONTEXT_CHANNEL_NAME })
   const { post: broadcastStreamEvent, data: incomingStreamEvent } = useBroadcastChannel<ChatStreamEvent, ChatStreamEvent>({ name: CHAT_STREAM_CHANNEL_NAME })
   const { post: broadcastDedupeEventId, data: incomingDedupeEventId } = useBroadcastChannel<{ eventId: string }, { eventId: string }>({ name: 'airi:context-bridge-dedupe' })
 
@@ -110,18 +108,6 @@ export const useContextBridgeStore = defineStore('mods:api:context-bridge', () =
     try {
       let isProcessingRemoteStream = false
 
-      const { stop } = watch(incomingContext, (event) => {
-        if (event) {
-          try {
-            chatContext.ingestContextMessage(event)
-          }
-          catch (error) {
-            console.error('[Context Bridge] [store-ingest-rejected] Failed to ingest broadcast context message:', errorMessageFrom(error), { event })
-          }
-        }
-      })
-      disposeHookFns.value.push(stop)
-
       disposeHookFns.value.push(serverChannelStore.onContextUpdate((event) => {
         try {
           const contextMessage: ContextMessage = {
@@ -129,7 +115,6 @@ export const useContextBridgeStore = defineStore('mods:api:context-bridge', () =
             metadata: event.metadata,
             createdAt: Date.now(),
           }
-          chatContext.ingestContextMessage(contextMessage)
           broadcastContext(toRaw(contextMessage))
         }
         catch (error) {
@@ -167,22 +152,6 @@ export const useContextBridgeStore = defineStore('mods:api:context-bridge', () =
             contextId,
           }
         })
-
-        if (normalizedContextUpdates?.length) {
-          const createdAt = Date.now()
-          for (const update of normalizedContextUpdates) {
-            try {
-              chatContext.ingestContextMessage({
-                ...update,
-                metadata: event.metadata,
-                createdAt,
-              })
-            }
-            catch (error) {
-              console.error('[Context Bridge] [store-ingest-rejected] Failed to ingest normalized context update during input:text:', errorMessageFrom(error), { update })
-            }
-          }
-        }
 
         if (activeProvider.value && activeModel.value) {
           let chatProvider: ChatProvider

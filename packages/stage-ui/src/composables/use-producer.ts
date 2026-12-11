@@ -8,7 +8,6 @@ import { computed, ref } from 'vue'
 
 import * as v from 'valibot'
 
-import { useChatContextStore } from '../stores/chat/context-store'
 import { useLLM } from '../stores/llm'
 import { useAiriCardStore } from '../stores/modules/airi-card'
 import { useConsciousnessStore } from '../stores/modules/consciousness'
@@ -161,7 +160,6 @@ export function useProducer() {
       let inputMessages: any[] = []
 
       if (cacheAligned.value) {
-        const chatContext = useChatContextStore()
         const proactivityStore = useProactivityStore()
         const cardStore = useAiriCardStore()
 
@@ -189,23 +187,10 @@ export function useProducer() {
           }
         })
 
-        // Replicate the chat.ts context injections
-        const contextsSnapshot = chatContext.getContextsSnapshot()
         const groundingEnabled = cardStore.activeCard?.extensions?.airi?.groundingEnabled
         const sensorPayload = groundingEnabled ? proactivityStore.sensorPayload : ''
 
-        const validModuleEntries = Object.entries(contextsSnapshot).map(([key, messages]) => {
-          const messageTexts = (Array.isArray(messages) ? messages : [messages])
-            .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
-            .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
-          return [key, messageTexts] as const
-        }).filter(([_, texts]) => texts.length > 0)
-
         let contextContent = ''
-        if (validModuleEntries.length > 0) {
-          contextContent += 'These are the contextual information retrieved or on-demand updated from other modules:\n'
-            + `${validModuleEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(t => `- ${t}`).join('\n')}`).join('\n')}\n`
-        }
 
         if (sensorPayload) {
           contextContent += `${contextContent ? '\n---\n' : ''

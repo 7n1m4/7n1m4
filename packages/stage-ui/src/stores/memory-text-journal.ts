@@ -1572,30 +1572,17 @@ export const useTextJournalStore = defineStore('text-journal', () => {
       throw new Error(`Provider not found: ${input.providerId}`)
     }
 
-    // Resolve system prompt and context snapshot
-    const chatContext = (await import('./chat/context-store')).useChatContextStore()
+    // Resolve system prompt
     const proactivityStore = (await import('./proactivity')).useProactivityStore()
     const { buildSystemPrompt } = await import('./modules/airi-card')
 
     const baseSystemPrompt = buildSystemPrompt(activeCard.value)
 
     // Environmental/Grounding context
-    const contextsSnapshot = chatContext.getContextsSnapshot()
     const groundingEnabled = activeCard.value?.extensions?.airi?.groundingEnabled
     const sensorPayload = groundingEnabled ? proactivityStore.sensorPayload : ''
 
-    const validModuleEntries = Object.entries(contextsSnapshot).map(([key, messages]) => {
-      const messageTexts = (Array.isArray(messages) ? messages : [messages])
-        .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
-        .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
-      return [key, messageTexts] as const
-    }).filter(([_, texts]) => texts.length > 0)
-
     let contextContent = ''
-    if (validModuleEntries.length > 0) {
-      contextContent += 'These are the contextual information retrieved or on-demand updated from other modules:\n'
-        + `${validModuleEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(t => `- ${t}`).join('\n')}`).join('\n')}\n`
-    }
 
     if (sensorPayload) {
       contextContent += `${contextContent ? '\n---\n' : ''

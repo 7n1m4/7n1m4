@@ -293,9 +293,9 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     const sessionId = 'test-session-local-fallback'
     chatSession.activeSessionId = sessionId
     chatSession.setSessionMessages(sessionId, [])
-    // Seed the library so createStickersContext yields the gated
-    // envelope the fallback re-ingest must carry (global row: no
-    // characterId, visible to every character's currentLibrary).
+    // Seed the library so the fallback composition carries the gated
+    // sticker labels (global row: no characterId, visible to every
+    // character's currentLibrary).
     useStickersStore(pinia).libraryMetadata.push({
       id: 'test-sparkle',
       label: 'sparkle',
@@ -309,8 +309,8 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     expect(llmStore.stream).toHaveBeenCalled()
     const messages = chatSession.getSessionMessages(sessionId)
     expect(messages.find(m => m.role === 'assistant')?.content).toContain('Local fallback reply')
-    // T3-2a: the local fallback turn must still carry the stickers
-    // context block (gated ingest re-ingests exactly once pre-ack).
+    // T3-2b: the local fallback turn must still carry the stickers
+    // block (composed directly on pre-ack fallback).
     expect(fallbackStreamMessages.some(m => String(m.content ?? '').includes('Kawaii Sticker System'))).toBe(true)
   })
 
@@ -351,8 +351,8 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     const userMessages = messages.filter(m => m.role === 'user')
     expect(userMessages).toHaveLength(1)
     expect(messages.find(m => m.role === 'assistant')?.content).toContain('Recovered locally')
-    // T3-2a: pre-ack RPC refusal re-ingests the gated stickers envelope
-    // exactly once into the local fallback turn.
+    // T3-2b: pre-ack RPC refusal composes the gated stickers block
+    // directly into the local fallback turn.
     expect(rpcFallbackStreamMessages.some(m => String(m.content ?? '').includes('Kawaii Sticker System'))).toBe(true)
   })
 

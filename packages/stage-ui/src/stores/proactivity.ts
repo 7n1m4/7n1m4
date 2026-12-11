@@ -25,7 +25,6 @@ import { LOCAL_USER_ID } from '../local-user'
 import { logMemoryProbe } from '../utils/memory-sentinel'
 import { useBackgroundStore } from './background'
 import { useChatOrchestratorStore } from './chat'
-import { useChatContextStore } from './chat/context-store'
 import { extractMessageContent, mergeLoadedSessionMessages } from './chat/session-message-merge'
 import { useChatSessionStore } from './chat/session-store'
 import { useEchoesStore } from './echo-chips'
@@ -58,7 +57,6 @@ export const useProactivityStore = defineStore('proactivity', () => {
   const { activeCard, activeCardId } = storeToRefs(airiCardStore)
   const chatSession = useChatSessionStore()
   const chatOrchestrator = useChatOrchestratorStore()
-  const chatContext = useChatContextStore()
   const llmStore = useLLM()
   const textJournalStore = useTextJournalStore()
   const consciousnessStore = useConsciousnessStore()
@@ -645,21 +643,6 @@ export const useProactivityStore = defineStore('proactivity', () => {
         })
       }
 
-      const contextsSnapshot = chatContext.getContextsSnapshot()
-      const validModuleEntries = Object.entries(contextsSnapshot).map(([key, messages]) => {
-        const messageTexts = (Array.isArray(messages) ? messages : [messages])
-          .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
-          .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
-        return [key, messageTexts] as const
-      }).filter(([_, texts]) => texts.length > 0)
-
-      if (validModuleEntries.length > 0) {
-        messages.push({
-          role: 'system',
-          content: `These are the contextual information retrieved or on-demand updated from other modules:\n${validModuleEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(t => `- ${t}`).join('\n')}`).join('\n')}`,
-        })
-      }
-
       const sessionId = chatSession.activeSessionId
       const sessionMessages = chatSession.sessionMessages[sessionId] || []
 
@@ -786,7 +769,7 @@ export const useProactivityStore = defineStore('proactivity', () => {
 
       const rawStreamingContext: ChatStreamEventContext = {
         message: { role: 'user', content: '[Heartbeat Check]', createdAt: Date.now(), id: nanoid() },
-        contexts: toRaw(chatContext.getContextsSnapshot()),
+        contexts: {},
         composedMessage: composedMessageSnapshot as any,
       }
 

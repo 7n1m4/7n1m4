@@ -14,7 +14,6 @@ import { useLlmmarkerParser } from '../../composables/llm-marker-parser'
 import { createStreamingCategorizer } from '../../composables/response-categoriser'
 import { useAudioContext } from '../audio'
 import { useChatOrchestratorStore } from '../chat'
-import { useChatContextStore } from '../chat/context-store'
 import { useChatSessionStore } from '../chat/session-store'
 import { useProactivityStore } from '../proactivity'
 import { useProvidersStore } from '../providers'
@@ -85,7 +84,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
   const providersStore = useProvidersStore()
   const chatSession = useChatSessionStore()
   const chatOrchestrator = useChatOrchestratorStore()
-  const chatContext = useChatContextStore()
   const proactivityStore = useProactivityStore()
   const airiCard = useAiriCardStore()
 
@@ -405,11 +403,11 @@ export const useLiveSessionStore = defineStore('live-session', () => {
               id,
             }) as StreamingAssistantMessage
 
-            // Fake a context snapshot so standard chat hooks don't break
+            // Empty contexts so standard chat hooks don't break (T3-2b).
             currentStreamContext = {
               message: currentStreamingMessage,
               input: { type: 'input:text', data: { text: '' } },
-              contexts: chatContext.getContextsSnapshot(),
+              contexts: {},
               composedMessage: [],
             }
 

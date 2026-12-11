@@ -8,7 +8,6 @@ import { defineStore, storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 
 import { useChatOrchestratorStore } from './chat'
-import { useChatContextStore } from './chat/context-store'
 import { useChatSessionStore } from './chat/session-store'
 import { useEventLogStore } from './event-log'
 import { useTextJournalStore } from './memory-text-journal'
@@ -417,8 +416,6 @@ export const useNapChatStore = defineStore('nap-chat', () => {
     if (!sessionId)
       return
 
-    const chatContextStore = useChatContextStore()
-
     const now = Date.now()
     const rawContext: ChatStreamEventContext = {
       message: {
@@ -427,7 +424,7 @@ export const useNapChatStore = defineStore('nap-chat', () => {
         createdAt: now,
         id: nanoid(),
       },
-      contexts: chatContextStore.getContextsSnapshot(),
+      contexts: {},
       composedMessage: [],
     }
     // Deep clone: the hook consumers forward this context over IPC, and a

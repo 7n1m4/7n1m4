@@ -3,12 +3,11 @@ import type { WebSocketEventInputs } from '@proj-anima/server-sdk'
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 import type { CommonContentPart, CompletionToolCall, Message, ToolMessage } from '@xsai/shared-chat'
 
-import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatStreamEventContext, ContextMessage } from '../types/chat'
+import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatStreamEventContext } from '../types/chat'
 import type { PacingMetrics } from '../types/pacing'
 import type { ChatInputBridgePayload } from './chat/input-bridge'
 import type { StreamEvent, StreamOptions } from './llm'
 
-import { ContextUpdateStrategy } from '@proj-anima/server-sdk'
 import { debug, healMozibake, isStageTamagotchi } from '@proj-anima/stage-shared'
 import { createQueue } from '@proj-anima/stream-kit'
 import { useBroadcastChannel } from '@vueuse/core'
@@ -23,20 +22,8 @@ import { categorizeResponse, createStreamingCategorizer } from '../composables/r
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
 import { useCompactionStore } from './chat/compaction'
-import { createScenesContext, createStickersContext } from './chat/context-providers'
 import { createScenesHint } from './chat/context-providers/scenes'
-import { useChatContextStore } from './chat/context-store'
 import { formatChatError } from './chat/error-formatter'
-import {
-  budgetGroundingMessages,
-  formatDirectorScratchpadBlock,
-  formatEnvironmentalBlock,
-  formatLifetimeMemoryBlock,
-  formatRecentTopicsBlock,
-  formatSemanticMemoriesBlock,
-  formatShortTermMemoryBlock,
-  formatVlmBlock,
-} from './chat/grounding-assembler'
 import { createChatHooks } from './chat/hooks'
 import {
   buildBridgeMessagePayload,
@@ -194,7 +181,6 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
 
   const chatSession = useChatSessionStore()
   const chatStream = useChatStreamStore()
-  const chatContext = useChatContextStore()
   const { activeSessionId } = storeToRefs(chatSession)
   const { streamingMessage } = storeToRefs(chatStream)
 
@@ -495,7 +481,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
     // Initialize streaming message context early so hooks can fire immediately
     const streamingMessageContext: ChatStreamEventContext = {
       message: { role: 'user', content: sendingMessage, createdAt: sendingCreatedAt, id: userMessageId, ...options.metadata },
-      contexts: chatContext.getContextsSnapshot(),
+      contexts: {},
       composedMessage: [],
       input: options.input,
     }
@@ -587,18 +573,13 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       }
     }
 
-    // NOTICE (S4): datetime + eternal-record are daemon-owned context blocks
-    // (b37bbe6e: daemon `build_system_prompt` emits both per turn, and the
-    // daemon payload at sendDaemonChatTurn carries only text/persona/
-    // attachments). Ingesting them here would double-include on daemon
-    // turns, so gate on the same predicate the daemon branch checks at
-    // send time, evaluated pre-VLM: `hasDaemon()` alone would also skip
-    // every local fallback turn the daemon cannot carry (tools/VLM/
-    // cognition/triggerOnly/invalid attachments), and pre-ack fallback
-    // (unsigned/RPC-refused) still lands locally below — so the check must
-    // predict the daemon turn, not the mere presence of a daemon. When the
-    // daemon attempt fails pre-ack the loop re-ingests once before the
-    // local stream (see the daemonTurn fallback block).
+    // NOTICE (S4/T3-2b): datetime + eternal-record are daemon-owned
+    // context blocks (daemon `build_system_prompt` emits both per turn).
+    // Local-fallback turns compose the same texts directly below (no
+    // context store since T3-2b); daemon turns never carry them locally.
+    // The predicate predicts the daemon turn (not mere daemon presence):
+    // tools/VLM/cognition/triggerOnly/invalid attachments and pre-ack
+    // failures still land locally and need the blocks.
     const daemonTurnEligibleNow = hasDaemon()
       && !(options.tools || toolsResolver.value)
       && !visionStore.activeProvider
@@ -607,16 +588,24 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
         || activeCard.value?.extensions?.airi?.firstHopProcessor)
       && finalAttachments.length <= 4
       && finalAttachments.every(a => a.type === 'image' && a.mimeType.startsWith('image/') && a.data.length <= 180_000)
+
+    // T3-2b: sticker library refresh stays on every turn (daemon-first
+    // adoption behind `spawnSticker` resolution); only the label block
+    // composition is local-fallback-only, built directly at stream time.
+    try {
+      await useStickersStore().refreshDaemonLibrary?.()
+    }
+    catch {}
+    const stickerLabels = useStickersStore().currentLibrary.map((s: any) => s.label).join(', ')
+    const stickersBlock = stickerLabels
+      ? `CRITICAL: You have access to a "Kawaii Sticker System". You can ONLY spawn stickers with the following labels: ${stickerLabels}. Do not attempt to use any other labels as they do not exist in your library. Use the spawn_sticker tool with exactly one of these labels.`
+      : null
+
+    const localDatetimeText = daemonTurnEligibleNow
+      ? null
+      : `Current datetime: ${new Date().toISOString()} (${new Date().toLocaleString()})`
+    let localEternalText: string | null = null
     if (!daemonTurnEligibleNow) {
-      const now = new Date()
-      chatContext.ingestContextMessage({
-        id: nanoid(),
-        contextId: 'system:datetime',
-        source: 'datetime',
-        strategy: ContextUpdateStrategy.ReplaceSelf,
-        text: `Current datetime: ${now.toISOString()} (${now.toLocaleString()})`,
-        createdAt: Date.now(),
-      } satisfies ContextMessage)
       const eternalRecord = activeCard.value?.extensions?.airi?.eternal_record
       if (eternalRecord) {
         let text = '[ETERNAL RECORD]\n'
@@ -627,42 +616,13 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
           text += `Lore Bits:\n${eternalRecord.lore_bits.map(l => `- ${l}`).join('\n')}\n`
         }
         if (text !== '[ETERNAL RECORD]\n') {
-          chatContext.ingestContextMessage({
-            id: nanoid(),
-            contextId: 'character:eternal-record',
-            strategy: ContextUpdateStrategy.ReplaceSelf,
-            text: text.trim(),
-            createdAt: Date.now(),
-          } satisfies ContextMessage)
+          localEternalText = text.trim()
         }
       }
     }
 
-    // NOTICE (T3-2a): stickers ingest is gated on the same
-    // daemon-turn predicate as datetime/eternal/scenes above. The daemon
-    // payload carries no sticker context (no `createStickersContext`
-    // equivalent server-side), so on a daemon turn the local ingest would
-    // only leak a stale `stickers` snapshot into later ambient reads
-    // (producer/proactivity/text-journal) and, on pre-ack fallback, back
-    // into the local turn — double-including the block. The provider call
-    // itself still runs on every turn: `createStickersContext` awaits
-    // `stickersStore.refreshDaemonLibrary()` first (daemon-first list
-    // adoption), and that side effect must not be skipped on daemon turns
-    // or the library behind `spawnSticker` resolution would go stale.
-    // Only the ingest is gated; the pre-ack fallback block re-ingests the
-    // captured envelope exactly once before composing `newMessages`.
-    const stickersContext = await createStickersContext()
-    if (stickersContext && !daemonTurnEligibleNow) {
-      chatContext.ingestContextMessage(stickersContext)
-    }
-
     const scenesHint = daemonTurnEligibleNow ? createScenesHint() : null
-    if (!daemonTurnEligibleNow) {
-      const scenesContext = createScenesContext()
-      if (scenesContext) {
-        chatContext.ingestContextMessage(scenesContext)
-      }
-    }
+    const localScenesText = daemonTurnEligibleNow ? null : createScenesHint()
 
     const isStaleGeneration = () => chatSession.getSessionGeneration(sessionId) !== generation
     const shouldAbort = () => isStaleGeneration() || sendEpoch !== chatEpoch
@@ -808,7 +768,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       // This keeps the analysis out of the user's chat bubble (sendingMessage is untouched)
       // while still giving the primary LLM full visual context for its response.
       if (vlmImageAnalysis) {
-        groundingMessages.push(formatVlmBlock(vlmImageAnalysis))
+        groundingMessages.push({ role: 'system', content: `[IMAGE ANALYSIS]\nThe user attached an image. The following is an objective visual description generated by a vision model to inform your response. React naturally as the character — do not narrate or reference this block directly:\n---\n${vlmImageAnalysis}` })
         chatLog('[Vision] VLM image analysis injected into grounding context.')
       }
 
@@ -818,19 +778,19 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
         await proactivityStore.updateSensors()
 
         const sensorPayload = proactivityStore.sensorPayload
-        groundingMessages.push(formatEnvironmentalBlock(sensorPayload))
+        groundingMessages.push({ role: 'system', content: `[ENVIRONMENTAL AWARENESS]\nThe following telemetry describes your current environmental context. Use it to stay grounded in the user's reality and inform your response. You may reference specific values (like time or active applications) if relevant to the conversation, but avoid a dry, technical recitation of the data.\n---\n${sensorPayload}` })
       }
 
       // 1.5. Short-Term Memory (STMM Daily Continuity)
       const shortTermContext = chatSession.buildShortTermMemoryContext(activeCardId.value)
       if (shortTermContext) {
-        groundingMessages.push(formatShortTermMemoryBlock(shortTermContext))
+        groundingMessages.push({ role: 'system', content: shortTermContext })
       }
 
       // 1.6. Lifetime Memory Artifact
       const lifetimeContext = chatSession.buildLifetimeMemoryContext(activeCardId.value)
       if (lifetimeContext) {
-        groundingMessages.push(formatLifetimeMemoryBlock(lifetimeContext))
+        groundingMessages.push({ role: 'system', content: lifetimeContext })
       }
 
       // 2. RAG Universe Memory Injection
@@ -876,7 +836,50 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
           const filteredResults = results.filter(r => (r.score === undefined || r.score >= minScore))
           if (filteredResults && filteredResults.length > 0) {
             retrievedSemanticMemories = filteredResults
-            groundingMessages.push(formatSemanticMemoriesBlock(filteredResults))
+            {
+              const kgClaims = filteredResults.filter((r: any) => r.isKgClaim || r.kind === 'kg_claim')
+              const episodicMemories = filteredResults.filter((r: any) => !r.isKgClaim && r.kind !== 'kg_claim')
+              const sections: string[] = []
+              if (kgClaims.length > 0) {
+                const claimsFormatted = kgClaims.map((c: any) => {
+                  const dateStr = c.dateInfo?.formatted_label ? ` [${c.dateInfo.formatted_label}]` : (c.timestamp ? ` [${String(c.timestamp).split('T')[0]}]` : '')
+                  if (c.subject && c.predicate && c.object) {
+                    return `• ${c.subject} ➔ ${c.predicate} ➔ ${c.object}${dateStr}`
+                  }
+                  return `• ${c.content}`
+                }).join('\n')
+                sections.push(`[CONFIRMED KNOWLEDGE GRAPH FACTS]\n${claimsFormatted}`)
+              }
+              if (episodicMemories.length > 0) {
+                const hasDialogue = episodicMemories.some((r: any) => r.kind === 'raw' || r.kind === 'user_turn' || r.kind === 'assistant_turn')
+                const hasKg = kgClaims.length > 0
+                const sectionHeader = hasKg
+                  ? (hasDialogue ? '[VERBATIM DIALOGUE MEMORIES]\n' : '[EPISODIC & JOURNAL MEMORIES]\n')
+                  : ''
+                const itemsFormatted = episodicMemories.map((r: any) => {
+                  const kindTag = (r.kind || 'Journal').toUpperCase()
+                  const titleTag = r.title || 'Memory'
+                  let metaStr = ''
+                  const rawDate = r.timestamp || r.createdAt
+                  if (rawDate) {
+                    try {
+                      const d = (typeof rawDate === 'string' && rawDate.includes('T')) ? new Date(rawDate) : new Date(Number(rawDate) || rawDate)
+                      if (!Number.isNaN(d.getTime())) {
+                        metaStr += ` [${d.toISOString().replace('T', ' ').substring(0, 16)}]`
+                      }
+                    }
+                    catch {}
+                  }
+                  if (r.subGoal) {
+                    metaStr += ` (Sub-goal: "${r.subGoal}")`
+                  }
+                  return `[${kindTag}] ${titleTag}${metaStr}\n${r.content}`
+                }).join('\n\n')
+                sections.push(`${sectionHeader}${itemsFormatted}`)
+              }
+              const semanticContent = sections.join('\n\n---\n\n')
+              groundingMessages.push({ role: 'system', content: `[GROUNDED LONG-TERM MEMORIES]\nThe following long-term memory records from your history were retrieved based on the user's latest query. Use these memories to inform your response and maintain context continuity. Keep references to them natural and contextual:\n---\n${semanticContent}` })
+            }
             chatLog('Grounding Memory payload injected into inference step.')
           }
         }
@@ -887,7 +890,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
 
       // 3. Grounding Recent Topics Injection
       if (activeCard.value?.extensions?.airi?.groundingTopicsEnabled && activeCard.value?.extensions?.airi?.recentTopics?.length) {
-        groundingMessages.push(formatRecentTopicsBlock(activeCard.value.extensions.airi.recentTopics))
+        groundingMessages.push({ role: 'system', content: `[RECENT TOPICS]\nYou have the following topics and conceptual threads active in your recent memory. Use them to maintain awareness of what has been discussed lately:\n---\n${activeCard.value.extensions.airi.recentTopics.map((t: any) => `${t.topic} (weight: ${Number(t.weight).toFixed(2)})`).join(', ')}` })
       }
 
       // 4. Grounding Visual Scene State (Director's Scratchpad) Injection
@@ -899,7 +902,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
             const sortedNotes = [...notes].sort((a, b) => b.createdAt - a.createdAt)
             const lastNoteWithScratchpad = sortedNotes.find(n => !!n.scratchpad)
             if (lastNoteWithScratchpad && lastNoteWithScratchpad.scratchpad) {
-              groundingMessages.push(formatDirectorScratchpadBlock(lastNoteWithScratchpad.scratchpad))
+              groundingMessages.push({ role: 'system', content: `[VISUAL STATE BOARD]\nThe following telemetry describes your current visual and spatial context, managed by the Director. Use this description to remain verbally aligned with your current surroundings, outfit, or held items. Keep references natural and contextual:\n---\n${lastNoteWithScratchpad.scratchpad}` })
               chatLog('Grounding Director Scratchpad injected into inference step.')
             }
           }
@@ -913,7 +916,28 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       // const salienceText = ... (disabled)
 
       // Splice them into the message list!
-      const budgetedGroundingMessages = budgetGroundingMessages(groundingMessages, 7000, 2500)
+      const budgetedGroundingMessages = (() => {
+        let remainingBudget = 7000
+        const budgeted: any[] = []
+        for (const msg of groundingMessages) {
+          if (remainingBudget <= 0)
+            break
+          let content = msg.content
+          if (content.length > 2500) {
+            content = `${content.slice(0, 2500)}\n[...truncated to fit budget]`
+          }
+          if (content.length > remainingBudget) {
+            if (remainingBudget > 200) {
+              content = `${content.slice(0, remainingBudget)}\n[...truncated to fit total budget]`
+              budgeted.push({ role: msg.role, content })
+            }
+            break
+          }
+          budgeted.push({ role: msg.role, content })
+          remainingBudget -= content.length
+        }
+        return budgeted
+      })()
       if (budgetedGroundingMessages.length > 0) {
         if (options.triggerOnly) {
           const nextInferenceMessages = [...sessionMessagesForSend]
@@ -1366,7 +1390,15 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
           }
         }
 
-        const contextsSnapshot = chatContext.getContextsSnapshot()
+        const contextsSnapshot: Record<string, string[]> = {}
+        if (localDatetimeText)
+          contextsSnapshot.datetime = [localDatetimeText]
+        if (localEternalText)
+          contextsSnapshot['character:eternal-record'] = [localEternalText]
+        if (stickersBlock)
+          contextsSnapshot.stickers = [stickersBlock]
+        if (localScenesText)
+          contextsSnapshot.scenes = [localScenesText]
         const groundingEnabled = activeCard.value?.extensions?.airi?.groundingEnabled
         const sensorPayload = groundingEnabled ? proactivityStore.sensorPayload : ''
 
@@ -1451,12 +1483,9 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
         })
 
         // Build module contexts, filtering out empty modules and meaningless placeholders
-        const validModuleEntries = Object.entries(contextsSnapshot).map(([key, messages]) => {
-          const messageTexts = messages
-            .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
-            .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
-          return [key, messageTexts] as const
-        }).filter(([_, texts]) => texts.length > 0)
+        const validModuleEntries = Object.entries(contextsSnapshot)
+          .map(([key, messages]) => [key, messages.filter(tx => tx.trim() && !tx.includes('No special expressions or props currently active') && !tx.includes('No stickers are currently available') && !tx.includes('Current Scene: Unknown Location'))] as const)
+          .filter(([_, texts]) => texts.length > 0)
 
         let contextContent = ''
         if (validModuleEntries.length > 0) {
@@ -1828,85 +1857,50 @@ Format your output as a raw thought log.`
           activeSendHandles.get(sessionId)!.daemonMessageId = undefined
         }
         else {
-        // Pre-ack daemon failure: the gated ingest above skipped the
-        // daemon-owned blocks, so re-ingest them once before the local
-        // stream composes from contextContent. `newMessages` for this
-        // loop iteration was already built without the module-context
-        // block (zero-prompt / daemon-eligible), so insert it here only
-        // when the daemon attempt was eligible but failed pre-ack.
+        // Pre-ack daemon failure: local blocks were held back for the
+        // daemon attempt, so compose them directly here (T3-2b, no
+        // context store) before the local stream. Datetime recomputes
+        // at fallback time; scenes/stickers reuse the captured texts.
         if (daemonTurnEligibleNow) {
-          const now = new Date()
-          chatContext.ingestContextMessage({
-            id: nanoid(),
-            contextId: 'system:datetime',
-            source: 'datetime',
-            strategy: ContextUpdateStrategy.ReplaceSelf,
-            text: `Current datetime: ${now.toISOString()} (${now.toLocaleString()})`,
-            createdAt: Date.now(),
-          } satisfies ContextMessage)
-          const eternalRecord = activeCard.value?.extensions?.airi?.eternal_record
-          if (eternalRecord) {
-            let text = '[ETERNAL RECORD]\n'
-            if (eternalRecord.relational_milestones?.length) {
-              text += `Relational Milestones:\n${eternalRecord.relational_milestones.map(m => `- ${m}`).join('\n')}\n`
+          const fbNow = new Date()
+          const fallbackEntries: Array<readonly [string, string[]]> = [
+            ['datetime', [`Current datetime: ${fbNow.toISOString()} (${fbNow.toLocaleString()})`]],
+          ]
+          const eternalRecordFb = activeCard.value?.extensions?.airi?.eternal_record
+          if (eternalRecordFb) {
+            let fbText = '[ETERNAL RECORD]\n'
+            if (eternalRecordFb.relational_milestones?.length) {
+              fbText += `Relational Milestones:\n${eternalRecordFb.relational_milestones.map((m: string) => `- ${m}`).join('\n')}\n`
             }
-            if (eternalRecord.lore_bits?.length) {
-              text += `Lore Bits:\n${eternalRecord.lore_bits.map(l => `- ${l}`).join('\n')}\n`
+            if (eternalRecordFb.lore_bits?.length) {
+              fbText += `Lore Bits:\n${eternalRecordFb.lore_bits.map((l: string) => `- ${l}`).join('\n')}\n`
             }
-            if (text !== '[ETERNAL RECORD]\n') {
-              chatContext.ingestContextMessage({
-                id: nanoid(),
-                contextId: 'character:eternal-record',
-                strategy: ContextUpdateStrategy.ReplaceSelf,
-                text: text.trim(),
-                createdAt: Date.now(),
-              } satisfies ContextMessage)
+            if (fbText !== '[ETERNAL RECORD]\n') {
+              fallbackEntries.push(['character:eternal-record', [fbText.trim()]])
             }
+          }
+          if (stickersBlock) {
+            fallbackEntries.push(['stickers', [stickersBlock]])
           }
           if (scenesHint) {
-            chatContext.ingestContextMessage({
-              id: nanoid(),
-              contextId: 'system:scenes',
-              source: 'scenes',
-              strategy: ContextUpdateStrategy.ReplaceSelf,
-              text: scenesHint,
-              createdAt: Date.now(),
-            } satisfies ContextMessage)
+            fallbackEntries.push(['scenes', [scenesHint]])
           }
-          // Sticker envelope captured at ingest time above was gated
-          // off on this daemon-eligible turn (T3-2a); re-ingest it
-          // exactly once so the local fallback turn sees the same
-          // labels the gated ingest would have provided. ReplaceSelf
-          // strategy on the `stickers` contextId makes this idempotent
-          // even if a stale snapshot already sits in the store.
-          if (stickersContext) {
-            chatContext.ingestContextMessage(stickersContext)
-          }
-          const fallbackSnapshot = chatContext.getContextsSnapshot()
-          const fallbackEntries = Object.entries(fallbackSnapshot).map(([key, messages]) => {
-            const messageTexts = messages
-              .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
-              .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
-            return [key, messageTexts] as const
-          }).filter(([_, texts]) => texts.length > 0)
-          if (fallbackEntries.length > 0) {
-            const fallbackContent = 'These are the contextual information retrieved or on-demand updated from other modules:\n'
-              + `${fallbackEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(t => `- ${t}`).join('\n')}`).join('\n')}\n`
-            const personaIdx = newMessages.findIndex((m) => {
-              if (m.role !== 'system')
-                return false
-              const content = getMsgStringContent(m.content)
-              return !content.startsWith('These are the contextual information retrieved')
-                && !content.startsWith('[ENVIRONMENTAL AWARENESS]')
-                && !content.includes('[CONTEXT_AWARENESS]')
-            })
-            const insertIdx = personaIdx >= 0 ? personaIdx + 1 : 0
-            newMessages.splice(insertIdx, 0, {
-              role: 'system',
-              content: fallbackContent.trim(),
-            })
-            streamingMessageContext.composedMessage = newMessages as Message[]
-          }
+          const fallbackContent = 'These are the contextual information retrieved or on-demand updated from other modules:\n'
+            + `${fallbackEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(tx => `- ${tx}`).join('\n')}`).join('\n')}\n`
+          const personaIdx = newMessages.findIndex((m: any) => {
+            if (m.role !== 'system')
+              return false
+            const content = getMsgStringContent(m.content)
+            return !content.startsWith('These are the contextual information retrieved')
+              && !content.startsWith('[ENVIRONMENTAL AWARENESS]')
+              && !content.includes('[CONTEXT_AWARENESS]')
+          })
+          const insertIdx = personaIdx >= 0 ? personaIdx + 1 : 0
+          newMessages.splice(insertIdx, 0, {
+            role: 'system',
+            content: fallbackContent.trim(),
+          })
+          streamingMessageContext.composedMessage = newMessages as Message[]
         }
         await llmStore.stream(effectiveModel, effectiveProvider, newMessages as Message[], {
           headers,

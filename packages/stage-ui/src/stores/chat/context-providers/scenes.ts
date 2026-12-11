@@ -1,13 +1,7 @@
-import type { ContextMessage } from '../../../types/chat'
-
-import { ContextUpdateStrategy } from '@proj-anima/server-sdk'
-import { nanoid } from 'nanoid'
 import { unref } from 'vue'
 
 import { useBackgroundStore } from '../../background'
 import { useAiriCardStore } from '../../modules/airi-card'
-
-const SCENES_CONTEXT_ID = 'system:scenes'
 
 interface SceneCardShape {
   extensions?: {
@@ -47,29 +41,8 @@ function readSceneText(): string | null {
 /**
  * Raw scene text for the `chat.send` `sceneHint` (daemon renders it
  * verbatim as a grounding block; the daemon owns no background store).
- * Null when no valid scene background is active, mirroring
- * `createScenesContext`.
+ * Null when no valid scene background is active.
  */
 export function createScenesHint(): string | null {
   return readSceneText()
-}
-
-/**
- * Creates a context message containing the current background/scene information.
- * This allows the LLM to be aware of its visual environment.
- */
-export function createScenesContext(): ContextMessage | null {
-  const text = readSceneText()
-  if (!text) {
-    return null
-  }
-
-  return {
-    id: nanoid(),
-    contextId: SCENES_CONTEXT_ID,
-    source: 'scenes',
-    strategy: ContextUpdateStrategy.ReplaceSelf,
-    text,
-    createdAt: Date.now(),
-  }
 }
