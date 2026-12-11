@@ -22,6 +22,8 @@ import '../../daemon_client/daemon_client.dart';
 import '../../speech/lip_sync_rms_data.dart';
 import '../../ui/app_snackbar.dart';
 import '../../ui/model_stage.dart';
+import '../stickers/sticker_overlay.dart';
+import '../stickers/sticker_placement.dart';
 import 'method_channel_backend.dart';
 import 'model_asset_resolver.dart';
 import 'model_backend.dart';
@@ -116,6 +118,8 @@ class _StageScreenState extends State<StageScreen> {
   StageRenderStateBinding? _binding;
   StreamSubscription<LipSyncRmsData>? _frameSubscription;
   late ModelStageStatus _resourceStatus;
+  late final StickerPlacementStore _stickers;
+  Size _stickerViewport = const Size(1000, 1000);
 
   @override
   void initState() {
@@ -160,6 +164,7 @@ class _StageScreenState extends State<StageScreen> {
     _render.addListener(_onRenderChanged);
     _resourceStatus = widget.resourceStatus;
     _strip = widget.stripState ?? StageControlStripState();
+    _stickers = StickerPlacementStore();
     _boundRender = _render;
     _binding = StageRenderStateBinding(
       client: widget.client,
@@ -268,6 +273,24 @@ class _StageScreenState extends State<StageScreen> {
     setState(() => _resourceStatus = status);
   }
 
+  // Sticker placements are ephemeral client state (see sticker_overlay.dart);
+  // the overlay sweeps expired ones itself, these callbacks only mirror
+  // spawns, drags and removals into the stage tree.
+  void _spawnSticker(String stickerId, Duration? duration) {
+    _stickers.spawn(stickerId, duration: duration, viewport: _stickerViewport);
+    if (mounted) setState(() {});
+  }
+
+  void _moveSticker(StickerPlacement placement) {
+    _stickers.move(placement.instanceId, placement.x, placement.y);
+    if (mounted) setState(() {});
+  }
+
+  void _removeSticker(String instanceId) {
+    _stickers.remove(instanceId);
+    if (mounted) setState(() {});
+  }
+
   void _onStripAction(StageStripAction action) {
     switch (action.buttonId) {
       case '__expand':
@@ -366,6 +389,22 @@ class _StageScreenState extends State<StageScreen> {
             onStatus: _onModelStatus,
           ),
         ),
+        // Sticker stack above the model/captions but below the chips; the
+        // LayoutBuilder only feeds spawn scatter its viewport. The overlay
+        // never persists placements and its 2s sweep owns expiry.
+        Positioned.fill(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              _stickerViewport = constraints.biggest;
+              return StickerOverlay(
+                store: _stickers,
+                client: widget.client,
+                onMoved: _moveSticker,
+                onRemoved: _removeSticker,
+              );
+            },
+          ),
+        ),
         // Top-left picker; the presence chip owns the top-right and the cue
         // badge the bottom-left of this stack.
         Positioned(
@@ -387,6 +426,14 @@ class _StageScreenState extends State<StageScreen> {
           child: PresenceStatusChip(client: widget.client),
         ),
         ResourceStatusIsland(status: _resourceStatus),
+        Positioned(
+          right: 12,
+          bottom: 12,
+          child: StickerSpawnButton(
+            client: widget.client,
+            onSpawn: _spawnSticker,
+          ),
+        ),
       ],
     );
   }
