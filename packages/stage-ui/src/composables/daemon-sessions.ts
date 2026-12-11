@@ -1,0 +1,331 @@
+import type { SessionCreateReply, SessionDeleteReply, SessionImportReply } from '../../../server-shared/src/types/generated/anima-channel'
+
+import { daemonRequest, hasDaemon } from './daemon-rpc'
+
+/**
+ * Daemon chat-session seam (`sessions.*`).
+ *
+ * The daemon owns session rows in its SQLite store (`crates/anima-daemon`
+ * + `anima-core::sessions`); the Vue session store keeps IndexedDB
+ * authoritative during the migration, so this module is the wire layer
+ * only: it puts the right frame on the wire and normalizes replies into
+ * plain TS shapes. Write callers are best-effort mirrors (local write
+ * first, daemon second — see `session-store.ts`); every export here
+ * throws on transport/gate failure so the caller decides the fallback.
+ * `hasDaemon()` is the cheap pre-check: stage-web never dials.
+ *
+ * Id rule: the daemon mints ids for `sessions.create`/`sessions.fork` and
+ * the verbs expose no id-override, so a mirrored local session can never
+ * be re-keyed to the daemon id — the local session id travels as the
+ * `localSessionId` metadata stamp, and the create/fork rows are
+ * bookkeeping rows the session store does not adopt. Only
+ * `sessions.import` preserves ids (it stores the snapshot's own id),
+ * which is why the store mirrors bodies through import and reserves
+ * create/fork for metadata-stamped rows.
+ */
+
+export type { SessionCreateReply, SessionDeleteReply, SessionImportReply }
+
+/** One `sessions` row as `sessions.list` serializes it (snake_case, straight from the store). */
+export interface DaemonSessionRow {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  metadata: Record<string, unknown>
+}
+
+/** `data` payload of a `sessions.list` reply. */
+interface SessionsListReply {
+  sessions?: unknown
+  truncated?: unknown
+  cursor?: unknown
+}
+
+/** `data` payload of a raw-Value verb reply (`sessions.fork` etc.). */
+interface SessionIdReply {
+  session_id?: unknown
+  sessionId?: unknown
+}
+
+/** `data` payload of a `sessions.auto_title` reply. */
+interface SessionAutoTitleReply {
+  ok?: unknown
+  session_id?: unknown
+  title?: unknown
+}
+
+/** Injectable transport for tests; defaults to the real `daemonRequest`. */
+export type DaemonSessionsTransport = <T>(action: string, payload?: Record<string, unknown>, options?: { timeoutMs?: number, signal?: AbortSignal }) => Promise<T>
+
+export interface DaemonSessionsOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  /** Injectable transport for tests; defaults to the real `daemonRequest`. */
+  daemonRequest?: DaemonSessionsTransport
+  /** Whether a daemon backs this stage. Defaults to `hasDaemon()`. */
+  hasDaemon?: () => boolean
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {}
+}
+
+function asNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function asString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function abortError(): DOMException {
+  return new DOMException('Aborted', 'AbortError')
+}
+
+function resolveTransport(options: DaemonSessionsOptions) {
+  return {
+    request: options.daemonRequest ?? daemonRequest,
+    available: options.hasDaemon ?? hasDaemon,
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+  }
+}
+
+function assertAvailable(signal: AbortSignal | undefined, available: () => boolean): void {
+  if (signal?.aborted)
+    throw abortError()
+  if (!available())
+    throw new Error('daemon unavailable')
+}
+
+/** Normalize one `sessions.list` row, tolerating both snake_case and camelCase keys. */
+function normalizeSessionRow(value: unknown): DaemonSessionRow {
+  const row = asRecord(value)
+  return {
+    id: asString(row.id, ''),
+    title: asString(row.title, ''),
+    createdAt: asNumber(row.createdAt ?? row.created_at, 0),
+    updatedAt: asNumber(row.updatedAt ?? row.updated_at, 0),
+    metadata: asRecord(row.metadata),
+  }
+}
+
+/**
+ * Create a daemon session row (`sessions.create`, gated write verb).
+ *
+ * Optional `characterId`/`universeId` are stamped into the row metadata
+ * (the stamps win over caller-supplied metadata keys). The daemon mints
+ * the session id — see the module header for why the store does not
+ * adopt it. Throws when the daemon is absent, the signal aborts, or the
+ * reply carries no id.
+ */
+export async function createDaemonSession(input: {
+  title?: string
+  characterId?: string
+  universeId?: string
+  metadata?: Record<string, unknown>
+}, options: DaemonSessionsOptions = {}): Promise<SessionCreateReply> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const payload: Record<string, unknown> = {}
+  const title = input.title?.trim()
+  if (title)
+    payload.title = title
+  const characterId = input.characterId?.trim()
+  if (characterId)
+    payload.characterId = characterId
+  const universeId = input.universeId?.trim()
+  if (universeId)
+    payload.universeId = universeId
+  if (input.metadata && Object.keys(input.metadata).length > 0)
+    payload.metadata = input.metadata
+
+  const reply = await request<SessionCreateReply>('sessions.create', payload, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const row = asRecord(reply)
+  const sessionId = asString(row.sessionId ?? row.session_id, '')
+  if (!sessionId)
+    throw new Error('daemon sessions.create returned no session id')
+  return {
+    sessionId,
+    title: asString(row.title, ''),
+    createdAt: asNumber(row.createdAt ?? row.created_at, 0),
+    updatedAt: asNumber(row.updatedAt ?? row.updated_at, 0),
+    metadata: row.metadata ?? {},
+  }
+}
+
+/**
+ * Page one window of daemon sessions (`sessions.list`, read verb).
+ *
+ * Keyset cursor: pass the previous reply's `cursor` back unchanged to
+ * continue; `truncated` reports that more rows exist. Rows arrive
+ * newest-updated first. Throws when the daemon is absent or aborted.
+ */
+export async function listDaemonSessions(input: {
+  limit?: number
+  cursor?: unknown
+} = {}, options: DaemonSessionsOptions = {}): Promise<{ sessions: DaemonSessionRow[], truncated: boolean, cursor?: unknown }> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const payload: Record<string, unknown> = {}
+  if (input.limit !== undefined)
+    payload.limit = input.limit
+  if (input.cursor !== undefined)
+    payload.cursor = input.cursor
+
+  const reply = await request<SessionsListReply>('sessions.list', payload, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const rows = asRecord(reply).sessions
+  return {
+    sessions: Array.isArray(rows) ? rows.map(normalizeSessionRow).filter(row => row.id !== '') : [],
+    truncated: asRecord(reply).truncated === true,
+    ...(asRecord(reply).cursor !== undefined ? { cursor: asRecord(reply).cursor } : {}),
+  }
+}
+
+/**
+ * Export one session's JSONL snapshot (`sessions.export`, bounded read).
+ *
+ * The snapshot is the daemon's own format: a `session` header line plus
+ * one `message` line per stored message. Oversized sessions are an
+ * explicit error, never a partial payload. Throws when the daemon is
+ * absent, the signal aborts, or the reply carries no snapshot.
+ */
+export async function exportDaemonSession(sessionId: string, options: DaemonSessionsOptions = {}): Promise<string> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const reply = await request<{ jsonl?: unknown }>('sessions.export', { session_id: sessionId }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const jsonl = asRecord(reply).jsonl
+  if (typeof jsonl !== 'string' || !jsonl)
+    throw new Error('daemon sessions.export returned empty snapshot')
+  return jsonl
+}
+
+/**
+ * Import one JSONL snapshot (`sessions.import`, gated write verb).
+ *
+ * LWW by header `updated_at`: a newer snapshot replaces the daemon row
+ * and its messages atomically; an equal/older/divergent snapshot is a
+ * no-op reported by `status`, never an error. This is the only verb
+ * that preserves the caller's session id, which is what makes it the
+ * store's body-mirror path. Throws on transport/gate failure only.
+ */
+export async function importDaemonSession(jsonl: string, options: DaemonSessionsOptions = {}): Promise<SessionImportReply> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const reply = await request<SessionImportReply>('sessions.import', { jsonl }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  return reply
+}
+
+/** Delete a daemon session row and its messages (`sessions.delete`, gated, idempotent). */
+export async function deleteDaemonSession(sessionId: string, options: DaemonSessionsOptions = {}): Promise<SessionDeleteReply> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const reply = await request<SessionDeleteReply>('sessions.delete', { sessionId }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  return reply
+}
+
+/**
+ * Fork a daemon session (`sessions.fork`, gated write verb).
+ *
+ * Copies the message prefix up to `atIndex` (whole history when absent)
+ * into a fresh-id row carrying the source title + metadata. With
+ * `universeId`, the new row's metadata universe is re-stamped through
+ * `sessions.universe.set` after the fork. Returns the new daemon id.
+ * Throws on transport/gate failure or an empty reply.
+ */
+export async function forkDaemonSession(input: {
+  sessionId: string
+  atIndex?: number
+  universeId?: string
+}, options: DaemonSessionsOptions = {}): Promise<string> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const payload: Record<string, unknown> = { sessionId: input.sessionId }
+  if (input.atIndex !== undefined)
+    payload.atIndex = input.atIndex
+
+  const reply = await request<SessionIdReply>('sessions.fork', payload, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const row = asRecord(reply)
+  const newId = asString(row.session_id ?? row.sessionId, '')
+  if (!newId)
+    throw new Error('daemon sessions.fork returned no session id')
+
+  const universeId = input.universeId?.trim()
+  if (universeId)
+    await setDaemonSessionUniverse(newId, universeId, options)
+
+  return newId
+}
+
+/**
+ * Mark a daemon session active (`sessions.activate`, gated write verb).
+ *
+ * WARNING: the daemon has exactly ONE global active session; mirroring
+ * the per-character active index here would clobber Flutter's choice.
+ * The session store therefore never calls this — it exists for parity
+ * with the daemon surface. With no id the daemon heals/keeps its own
+ * stored choice. Throws on transport/gate failure or an unknown id.
+ */
+export async function activateDaemonSession(sessionId?: string, options: DaemonSessionsOptions = {}): Promise<string> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const payload: Record<string, unknown> = {}
+  if (sessionId)
+    payload.sessionId = sessionId
+
+  const reply = await request<SessionIdReply>('sessions.activate', payload, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const row = asRecord(reply)
+  return asString(row.session_id ?? row.sessionId, sessionId ?? '')
+}
+
+/** Re-stamp a daemon session's universe (`sessions.universe.set`, gated; touches only `metadata.universeId`). */
+export async function setDaemonSessionUniverse(sessionId: string, universeId: string, options: DaemonSessionsOptions = {}): Promise<void> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  await request('sessions.universe.set', { sessionId, universeId }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+}
+
+/**
+ * Derive a daemon session title from its first messages
+ * (`sessions.auto_title`, gated write verb — heuristic, not an LLM).
+ *
+ * Returns the title the daemon stored. Throws on transport/gate
+ * failure, an unknown session, or an empty reply.
+ */
+export async function autoTitleDaemonSession(sessionId: string, options: DaemonSessionsOptions = {}): Promise<string> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  const reply = await request<SessionAutoTitleReply>('sessions.auto_title', { sessionId }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+  const title = asRecord(reply).title
+  if (typeof title !== 'string' || !title)
+    throw new Error('daemon sessions.auto_title returned no title')
+  return title
+}

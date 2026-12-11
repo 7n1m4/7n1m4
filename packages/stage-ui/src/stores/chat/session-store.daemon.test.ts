@@ -1,0 +1,385 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+
+import type { ChatHistoryItem } from '../../types/chat'
+import type { ChatSessionsExport } from '../../types/chat-session'
+import { useChatSessionStore } from './session-store'
+
+/**
+ * Wave-11 S1: session-store best-effort daemon mirror. Local IndexedDB
+ * (in-memory unstorage in tests) stays authoritative; the daemon
+ * transport is an in-memory fake behind the daemon-rpc seam, mirroring
+ * the gateway contracts (create mints an id, fork copies the prefix,
+ * activate validates, import is LWW-by-revision — here: always applied).
+ */
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({
+    t: (key: string) => key,
+  }),
+}))
+
+const card = {
+  name: 'Airi',
+  extensions: { airi: {} },
+}
+vi.mock('../modules/airi-card', () => ({
+  buildSystemPrompt: (c: { systemPrompt?: string } | null | undefined) => c?.systemPrompt || '',
+  useAiriCardStore: () => ({
+    activeCard: ref(card),
+    activeCardId: ref('card-airi'),
+    systemPrompt: ref(''),
+    isModelSyncPrevented: false,
+    getCard: vi.fn(() => card),
+    updateCard: vi.fn(),
+    initialize: vi.fn(async () => {}),
+  }),
+}))
+
+vi.mock('../memory-short-term', () => ({
+  useShortTermMemoryStore: () => ({
+    load: vi.fn(async () => {}),
+    getCharacterBlocks: vi.fn(() => []),
+  }),
+}))
+
+vi.mock('../memory-lifetime', () => ({
+  useMemoryLifetimeStore: () => ({
+    loadForCharacter: vi.fn(async () => {}),
+    getArtifact: vi.fn(() => undefined),
+  }),
+}))
+
+vi.mock('../sync-tombstones', () => ({
+  markSyncTombstone: vi.fn(async () => {}),
+}))
+
+const daemonState = vi.hoisted(() => ({
+  enabled: false,
+  fail: false,
+  calls: [] as Array<{ action: string, payload: Record<string, unknown> }>,
+  rows: new Map<string, { id: string, title: string, metadata: Record<string, unknown>, messages: unknown[] }>(),
+  counter: 0,
+}))
+
+vi.mock('../../composables/daemon-rpc', () => ({
+  hasDaemon: () => daemonState.enabled,
+  daemonRequest: vi.fn(async (action: string, payload: Record<string, unknown> = {}) => {
+    daemonState.calls.push({ action, payload })
+    if (daemonState.fail)
+      throw new Error('daemon down')
+    if (action === 'sessions.create') {
+      const id = `daemon-created-${++daemonState.counter}`
+      daemonState.rows.set(id, {
+        id,
+        title: String(payload.title ?? 'New chat'),
+        metadata: (payload.metadata as Record<string, unknown> | undefined) ?? {},
+        messages: [],
+      })
+      return { sessionId: id, title: payload.title ?? 'New chat', createdAt: 1, updatedAt: 1, metadata: payload.metadata ?? {} }
+    }
+    if (action === 'sessions.list') {
+      return {
+        sessions: [...daemonState.rows.values()].map(row => ({
+          id: row.id,
+          title: row.title,
+          createdAt: 1,
+          updatedAt: 2,
+          metadata: row.metadata,
+        })),
+        truncated: false,
+      }
+    }
+    if (action === 'sessions.import') {
+      const [headerLine, ...messageLines] = String(payload.jsonl).trim().split('\n')
+      const header = JSON.parse(headerLine) as { session: { id: string, title: string, updated_at: number, metadata: Record<string, unknown> } }
+      daemonState.rows.set(header.session.id, {
+        id: header.session.id,
+        title: header.session.title,
+        metadata: header.session.metadata,
+        messages: messageLines.map(line => (JSON.parse(line) as { message: unknown }).message),
+      })
+      return { status: 'applied', revision: header.session.updated_at }
+    }
+    if (action === 'sessions.fork') {
+      const sourceId = String(payload.sessionId ?? '')
+      const source = daemonState.rows.get(sourceId)
+      if (!source)
+        throw new Error(`unknown session: ${sourceId}`)
+      const id = `daemon-fork-${++daemonState.counter}`
+      const atIndex = typeof payload.atIndex === 'number' ? payload.atIndex : source.messages.length
+      daemonState.rows.set(id, { ...source, id, messages: source.messages.slice(0, atIndex) })
+      return { session_id: id }
+    }
+    if (action === 'sessions.activate') {
+      const id = payload.sessionId ? String(payload.sessionId) : ''
+      if (id && !daemonState.rows.has(id))
+        throw new Error(`unknown session: ${id}`)
+      return { ok: true, session_id: id || [...daemonState.rows.keys()][0] || '' }
+    }
+    if (action === 'sessions.universe.set') {
+      const row = daemonState.rows.get(String(payload.sessionId))
+      if (!row)
+        throw new Error(`unknown session: ${String(payload.sessionId)}`)
+      row.metadata = { ...row.metadata, universeId: payload.universeId }
+      return { ok: true, session_id: row.id, universe_id: payload.universeId }
+    }
+    if (action === 'sessions.auto_title') {
+      const row = daemonState.rows.get(String(payload.sessionId))
+      if (!row)
+        throw new Error(`unknown session: ${String(payload.sessionId)}`)
+      const first = row.messages[0]
+      const firstContent = first && typeof first === 'object' && 'content' in first && typeof first.content === 'string'
+        ? first.content
+        : ''
+      row.title = firstContent.slice(0, 40) || row.title
+      return { ok: true, session_id: row.id, title: row.title }
+    }
+    if (action === 'sessions.delete') {
+      return { deleted: daemonState.rows.delete(String(payload.sessionId)) }
+    }
+    throw new Error(`unexpected daemon action ${action}`)
+  }),
+}))
+
+function resetDaemon() {
+  daemonState.enabled = false
+  daemonState.fail = false
+  daemonState.calls.length = 0
+  daemonState.rows.clear()
+  daemonState.counter = 0
+}
+
+const userMsg = (content: string): ChatHistoryItem => ({ role: 'user', content })
+const assistantMsg = (content: string): ChatHistoryItem => ({ role: 'assistant', content, slices: [{ type: 'text', text: content }], tool_results: [] })
+
+/** Mirrors are fire-and-forget; wait on the observable daemon effect, not a duration. */
+async function waitForMirrors(predicate: () => boolean) {
+  await vi.waitFor(() => expect(predicate()).toBe(true))
+}
+
+describe('session-store daemon mirror (Wave-11 S1)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetDaemon()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('createSession mirrors create+activate and keeps the local id', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const sessionId = await store.createSession('card-airi', { title: 'Hello', universeId: 'u1', messages: [userMsg('hi there friend')] })
+    await waitForMirrors(() => daemonState.calls.some(c => c.action === 'sessions.activate'))
+
+    expect(store.sessionMetas[sessionId]?.title).toBe('Hello')
+    expect(daemonState.calls.find(c => c.action === 'sessions.create')?.payload).toMatchObject({
+      title: 'Hello',
+      characterId: 'card-airi',
+      universeId: 'u1',
+      metadata: { localSessionId: sessionId },
+    })
+    // Body mirror rides persistSession; inscribe/persist brings it in.
+    await store.persistSessionMessages(sessionId)
+    await waitForMirrors(() => (daemonState.rows.get(sessionId)?.messages.length ?? 0) > 0)
+  })
+
+  it('daemon-off: zero RPC, local create/fork/delete still work', async () => {
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const a = await store.createSession('card-airi', { messages: [userMsg('one')] })
+    const b = await store.forkSession({ fromSessionId: a, atIndex: 1 })
+    await store.deleteSession(b)
+
+    expect(daemonState.calls).toHaveLength(0)
+    expect(store.getSessionMeta(a)).not.toBeNull()
+  })
+
+  it('daemon failure never fails local create/fork/delete', async () => {
+    daemonState.enabled = true
+    daemonState.fail = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const a = await store.createSession('card-airi', { messages: [userMsg('one')] })
+    const b = await store.forkSession({ fromSessionId: a, atIndex: 1 })
+    await store.deleteSession(b)
+
+    expect(a).toBeTruthy()
+    expect(b).toBeTruthy()
+    expect(store.sessionMetas[b]).toBeUndefined()
+  })
+
+  it('forkSession mirrors import(source)+fork+import(fork) after the local fork', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const src = await store.createSession('card-airi', {
+      messages: [userMsg('m0'), assistantMsg('m1'), userMsg('m2')],
+    })
+    await waitForMirrors(() => daemonState.calls.some(c => c.action === 'sessions.create'))
+    daemonState.calls.length = 0
+
+    const forkId = await store.forkSession({ fromSessionId: src, atIndex: 2 })
+    await waitForMirrors(() => daemonState.rows.has(forkId))
+
+    // createSession (inside forkSession) also fires sessions.create.
+    expect(daemonState.calls.map(c => c.action).filter(a => a !== 'sessions.create')).toEqual(['sessions.import', 'sessions.fork', 'sessions.import'])
+    expect(daemonState.rows.get(src)?.messages.length).toBe(3)
+    expect(daemonState.rows.get(forkId)?.messages.length).toBe(2)
+    // Local fork is the hasDaemon-independent artifact that matters.
+    expect(store.getSessionMessages(forkId).length).toBe(2)
+  })
+
+  it('deleteSession mirrors sessions.delete', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    await store.persistSessionMessages(id)
+    await waitForMirrors(() => daemonState.rows.has(id))
+
+    daemonState.calls.length = 0
+    await store.deleteSession(id)
+    await waitForMirrors(() => !daemonState.rows.has(id))
+
+    expect(daemonState.calls.map(c => c.action)).toContain('sessions.delete')
+  })
+
+  it('renames survive a daemon outage (local title wins, no RPC needed)', async () => {
+    daemonState.enabled = true
+    daemonState.fail = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    await store.renameSession(id, 'Renamed locally')
+
+    expect(store.getSessionMeta(id)?.title).toBe('Renamed locally')
+  })
+
+  it('importSessions mirrors each body via sessions.import', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+
+    const payload: ChatSessionsExport = {
+      format: 'chat-sessions-index:v1',
+      index: {
+        userId: 'local-user',
+        characters: {
+          'card-airi': {
+            activeSessionId: 'imp-1',
+            sessions: {
+              'imp-1': {
+                sessionId: 'imp-1',
+                userId: 'local-user',
+                characterId: 'card-airi',
+                title: 'Imported',
+                createdAt: 10,
+                updatedAt: 20,
+              },
+            },
+          },
+        },
+      },
+      sessions: {
+        'imp-1': {
+          meta: {
+            sessionId: 'imp-1',
+            userId: 'local-user',
+            characterId: 'card-airi',
+            title: 'Imported',
+            createdAt: 10,
+            updatedAt: 20,
+          },
+          messages: [{ ...userMsg('imported hi'), id: 'm-imp' }],
+        },
+      },
+    }
+    await store.importSessions(payload)
+    await waitForMirrors(() => daemonState.rows.has('imp-1'))
+
+    expect(daemonState.rows.get('imp-1')?.messages.length).toBe(1)
+    expect(daemonState.calls.filter(c => c.action === 'sessions.import').length).toBeGreaterThan(0)
+  })
+
+  it('migrateSessionUniverse mirrors universe.set', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('x')] })
+    await store.persistSessionMessages(id)
+    await waitForMirrors(() => daemonState.rows.has(id))
+    daemonState.calls.length = 0
+
+    await store.migrateSessionUniverse(id, 'u-new')
+    await waitForMirrors(() => daemonState.rows.get(id)?.metadata.universeId === 'u-new')
+
+    expect(daemonState.calls.map(c => c.action)).toContain('sessions.universe.set')
+    expect(store.getSessionMeta(id)?.universeId).toBe('u-new')
+  })
+
+  it('list merge adopts daemon-only rows, local meta wins by id', async () => {
+    daemonState.enabled = true
+    daemonState.rows.set('daemon-only-1', {
+      id: 'daemon-only-1',
+      title: 'From Flutter',
+      metadata: { characterId: 'card-airi', universeId: 'u9' },
+      messages: [],
+    })
+
+    const store = useChatSessionStore()
+    store.index = {
+      userId: 'local-user',
+      characters: {
+        'card-airi': {
+          activeSessionId: 'local-1',
+          sessions: {
+            'local-1': {
+              sessionId: 'local-1',
+              userId: 'local-user',
+              characterId: 'card-airi',
+              title: 'Local title',
+              createdAt: 5,
+              updatedAt: 6,
+            },
+          },
+        },
+      },
+    }
+    // A daemon row colliding with the local id must not clobber local meta.
+    daemonState.rows.set('local-1', {
+      id: 'local-1',
+      title: 'Daemon title',
+      metadata: { characterId: 'card-airi', universeId: 'uX' },
+      messages: [],
+    })
+
+    const adopted = await store.refreshDaemonSessions()
+
+    expect(adopted).toBe(1)
+    expect(store.getSessionMeta('daemon-only-1')?.title).toBe('From Flutter')
+    expect(store.getSessionMeta('daemon-only-1')?.universeId).toBe('u9')
+    expect(store.getSessionMeta('local-1')?.title).toBe('Local title')
+  })
+
+  it('autoTitleSession applies the daemon title locally', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('hello there world this is long')] })
+    await waitForMirrors(() => daemonState.calls.some(c => c.action === 'sessions.activate'))
+
+    const title = await store.autoTitleSession(id)
+
+    expect(title).toBe('hello there world this is long')
+    expect(store.getSessionMeta(id)?.title).toBe('hello there world this is long')
+  })
+})

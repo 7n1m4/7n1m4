@@ -7,6 +7,17 @@ import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import { hasDaemon } from '../../composables/daemon-rpc'
+import {
+  activateDaemonSession,
+  autoTitleDaemonSession,
+  createDaemonSession,
+  deleteDaemonSession,
+  forkDaemonSession,
+  importDaemonSession,
+  listDaemonSessions,
+  setDaemonSessionUniverse,
+} from '../../composables/daemon-sessions'
 
 import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
 import { echoChipsRepo } from '../../database/repos/echo-chips.repo'
@@ -314,6 +325,232 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       broadcastStreamEvent({ type: 'index-refreshed', userId: snapshot.userId })
     })
   }
+  // NOTICE: Daemon session mirror (Wave-11 S1). Local IndexedDB stays
+  // authoritative — every helper below fires AFTER the local write it
+  // mirrors, is gated on hasDaemon(), and swallows failures (logged):
+  // a daemon-down/unsigned stage must never fail a local session op.
+  // The per-character active-session index stays TS-owned; the daemon's
+  // single global active session is deliberately NOT mirrored (see
+  // composables/daemon-sessions.ts). Daemon ids minted by
+  // sessions.create/fork cannot be adopted (no id override), so those
+  // rows are bookkeeping; bodies cross only via sessions.import,
+  // which preserves ids.
+  const daemonMirroredSessionIds = new Set<string>()
+
+  function sessionToDaemonJsonl(meta: ChatSessionMeta, messages: ChatHistoryItem[]): string {
+    const header = {
+      type: 'session',
+      session: {
+        id: meta.sessionId,
+        title: meta.title || 'New chat',
+        created_at: meta.createdAt,
+        updated_at: meta.updatedAt,
+        metadata: {
+          characterId: meta.characterId,
+          universeId: meta.universeId || 'global',
+          ...(meta.napPeerId ? { napPeerId: meta.napPeerId } : {}),
+          localSessionId: meta.sessionId,
+        },
+      },
+    }
+    const lines = messages.map((message) => {
+      const role = typeof message.role === 'string' && message.role ? message.role : 'user'
+      const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '')
+      return JSON.stringify({
+        type: 'message',
+        message: {
+          id: message.id || nanoid(),
+          session_id: meta.sessionId,
+          role,
+          content,
+          created_at: message.createdAt ?? meta.createdAt,
+          metadata: {},
+        },
+      })
+    })
+    return [JSON.stringify(header), ...lines].join('\n') + '\n'
+  }
+
+  async function mirrorCreateToDaemon(meta: ChatSessionMeta): Promise<void> {
+    if (!hasDaemon() || daemonMirroredSessionIds.has(meta.sessionId))
+      return
+    try {
+      await createDaemonSession({
+        title: meta.title,
+        characterId: meta.characterId,
+        universeId: meta.universeId === 'global' ? undefined : meta.universeId,
+        metadata: { localSessionId: meta.sessionId, ...(meta.napPeerId ? { napPeerId: meta.napPeerId } : {}) },
+      })
+      daemonMirroredSessionIds.add(meta.sessionId)
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session create to daemon:', err)
+    }
+  }
+
+  async function mirrorBodyToDaemon(meta: ChatSessionMeta, messages: ChatHistoryItem[]): Promise<void> {
+    if (!hasDaemon())
+      return
+    try {
+      await importDaemonSession(sessionToDaemonJsonl(meta, messages))
+      daemonMirroredSessionIds.add(meta.sessionId)
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session body to daemon:', err)
+    }
+  }
+
+  async function mirrorForkToDaemon(input: { fromSessionId: string, atIndex: number, universeId: string, localSessionId: string }): Promise<void> {
+    if (!hasDaemon())
+      return
+    try {
+      // The daemon fork mints its own id and copies the daemon-side
+      // source — which has no row until the source body was imported.
+      // Import the source body first, then fork at the same index,
+      // then import the local fork body so both ids exist daemon-side.
+      const sourceMeta = getSessionMeta(input.fromSessionId)
+      if (sourceMeta) {
+        const sourceMessages = sessionMessages.value[input.fromSessionId] ?? []
+        await importDaemonSession(sessionToDaemonJsonl(sourceMeta, sourceMessages))
+      }
+      await forkDaemonSession({
+        sessionId: input.fromSessionId,
+        atIndex: input.atIndex,
+        universeId: input.universeId === 'global' ? undefined : input.universeId,
+      })
+      const forkMeta = getSessionMeta(input.localSessionId)
+      if (forkMeta) {
+        const forkMessages = sessionMessages.value[input.localSessionId] ?? []
+        await importDaemonSession(sessionToDaemonJsonl(forkMeta, forkMessages))
+      }
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session fork to daemon:', err)
+    }
+  }
+
+  async function mirrorDeleteToDaemon(sessionId: string): Promise<void> {
+    daemonMirroredSessionIds.delete(sessionId)
+    if (!hasDaemon())
+      return
+    try {
+      await deleteDaemonSession(sessionId)
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session delete to daemon:', err)
+    }
+  }
+
+  async function mirrorActivateToDaemon(sessionId: string): Promise<void> {
+    if (!hasDaemon() || !sessionId)
+      return
+    try {
+      // Import-then-activate: sessions.activate rejects unknown daemon
+      // ids, and a local-only session has no daemon row yet. The import
+      // is LWW (equal/older = no-op), so this never clobbers a newer
+      // daemon body. The daemon's GLOBAL active choice gets this
+      // stage's current session as a hint only — per-character active
+      // stays TS-owned in the local index.
+      const meta = getSessionMeta(sessionId)
+      if (meta)
+        await importDaemonSession(sessionToDaemonJsonl(meta, sessionMessages.value[sessionId] ?? []))
+      await activateDaemonSession(sessionId)
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session activate to daemon:', err)
+    }
+  }
+
+  async function mirrorUniverseToDaemon(sessionId: string, universeId: string): Promise<void> {
+    if (!hasDaemon() || !universeId || universeId === 'global')
+      return
+    try {
+      await setDaemonSessionUniverse(sessionId, universeId)
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to mirror session universe to daemon:', err)
+    }
+  }
+
+  async function autoTitleSession(sessionId: string): Promise<string | null> {
+    const meta = getSessionMeta(sessionId)
+    if (!hasDaemon() || !meta)
+      return null
+    try {
+      // The daemon derives the title from its own message rows, so the
+      // body must be there first (same import-then-touch order as
+      // activate).
+      await importDaemonSession(sessionToDaemonJsonl(meta, sessionMessages.value[sessionId] ?? []))
+      const title = await autoTitleDaemonSession(sessionId)
+      if (title && title !== meta.title) {
+        meta.title = title
+        meta.updatedAt = Date.now()
+        sessionMetas.value[sessionId] = meta
+        const characterIndex = index.value?.characters[meta.characterId]
+        if (characterIndex?.sessions[sessionId])
+          characterIndex.sessions[sessionId] = meta
+        void persistIndex()
+      }
+      return title
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to auto-title session on daemon:', err)
+      return null
+    }
+  }
+
+  async function mergeDaemonSessionsOnInit(): Promise<void> {
+    if (!hasDaemon() || !index.value)
+      return
+    try {
+      const { sessions } = await listDaemonSessions({ limit: 200 })
+      if (sessions.length === 0)
+        return
+      // Merge by id, local meta wins: a row whose id already exists
+      // locally keeps every local field (title/timestamps/character);
+      // only daemon-only rows are adopted, into the character bucket
+      // their metadata names (defaulting to the current character).
+      // Adopted rows land in the index only — no message payload is
+      // fetched, so an adopted session loads its body lazily through
+      // the normal local path (empty until a daemon history leg).
+      let changed = false
+      for (const row of sessions) {
+        const knownLocally = Boolean(sessionMetas.value[row.id])
+          || Object.values(index.value?.characters ?? {}).some(charIndex => Boolean(charIndex.sessions[row.id]))
+        if (daemonMirroredSessionIds.has(row.id) || knownLocally)
+          continue
+        const characterId = typeof row.metadata.characterId === 'string' && row.metadata.characterId
+          ? row.metadata.characterId
+          : getCurrentCharacterId()
+        const characterIndex = index.value.characters[characterId] ?? { activeSessionId: '', sessions: {} }
+        characterIndex.sessions[row.id] = {
+          sessionId: row.id,
+          userId: getCurrentUserId(),
+          characterId,
+          title: row.title || undefined,
+          universeId: typeof row.metadata.universeId === 'string' && row.metadata.universeId ? row.metadata.universeId : 'global',
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        }
+        index.value.characters[characterId] = characterIndex
+        changed = true
+      }
+      if (changed)
+        await persistIndex()
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to merge daemon sessions:', err)
+    }
+  }
+
+  async function refreshDaemonSessions(): Promise<number> {
+    if (!hasDaemon())
+      return 0
+    const before = index.value ? Object.values(index.value.characters).reduce((n, c) => n + Object.keys(c.sessions).length, 0) : 0
+    await mergeDaemonSessionsOnInit()
+    const after = index.value ? Object.values(index.value.characters).reduce((n, c) => n + Object.keys(c.sessions).length, 0) : 0
+    return Math.max(0, after - before)
+  }
 
   async function persistSession(sessionId: string) {
     const meta = sessionMetas.value[sessionId]
@@ -346,6 +583,12 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
     await persistIndex()
 
+    // NOTICE: Daemon mirror (best-effort): import the just-persisted
+    // snapshot so Flutter/daemon clients see the same body. Local IDB
+    // already wrote above; failures are logged inside the helper.
+    if (hasDaemon())
+      void mirrorBodyToDaemon(updatedMeta, messages)
+
     // Trigger Recent Topics background computation if enabled
     const cardStore = useAiriCardStore()
     const card = cardStore.getCard(updatedMeta.characterId)
@@ -363,6 +606,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       })
     }
   }
+
 
   function getSessionMeta(sessionId: string): ChatSessionMeta | null {
     if (!sessionId)
@@ -606,9 +850,15 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
     await persistIndex()
 
+    // NOTICE: Daemon create mirror (best-effort, after the local writes
+    // above). The daemon mints its own id — that row is bookkeeping
+    // only; the body mirror rides persistSession/import.
+    void mirrorCreateToDaemon(meta)
+
     if (options?.setActive !== false) {
       activeSessionId.value = sessionId
       broadcastStreamEvent({ type: 'session-activated', sessionId, characterId })
+      void mirrorActivateToDaemon(sessionId)
     }
 
     return sessionId
@@ -634,6 +884,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
 
       if (!index.value || index.value.userId !== currentUserId)
         await loadIndexForUser(currentUserId)
+
+      // NOTICE: Daemon session list merge (best-effort, local meta
+      // wins by id) so daemon-native rows (Flutter) surface here.
+      await mergeDaemonSessionsOnInit()
 
       // Smart-Heal heuristic trigger
       if (index.value && index.value.characters[characterId]) {
@@ -817,6 +1071,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       characterIndex.activeSessionId = sessionId
       void persistIndex()
     }
+
+    // NOTICE: Daemon activate mirror is a hint only (the daemon has one
+    // global active session; per-character active stays TS-owned).
+    void mirrorActivateToDaemon(sessionId)
 
     if (ready.value)
       void loadSession(sessionId)
@@ -1027,7 +1285,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     const nextMessages = JSON.parse(JSON.stringify(parentMessages.slice(0, forkIndex)))
     const parentMeta = sessionMetas.value[options.fromSessionId]
     const targetUniverseId = options.universeId !== undefined ? options.universeId : (parentMeta?.universeId || 'global')
-    return await createSession(characterId, { setActive: false, messages: nextMessages, universeId: targetUniverseId })
+    const localForkId = await createSession(characterId, { setActive: false, messages: nextMessages, title: parentMeta?.title, universeId: targetUniverseId })
+    void mirrorForkToDaemon({ fromSessionId: options.fromSessionId, atIndex: forkIndex, universeId: targetUniverseId, localSessionId: localForkId })
+    return localForkId
   }
 
   async function deleteSession(sessionId: string) {
@@ -1079,6 +1339,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       }
       await persistIndex()
     }
+
+    // NOTICE: Daemon delete mirror (best-effort, after the local delete
+    // above). sessions.delete is idempotent daemon-side.
+    void mirrorDeleteToDaemon(sessionId)
 
     broadcastStreamEvent({ type: 'session-deleted', sessionId })
   }
@@ -1176,6 +1440,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       sessionMessages.value[sessionId] = record.messages
       ensureGeneration(sessionId)
       await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
+      // NOTICE: Daemon import mirror (best-effort): bodies cross as
+      // daemon JSONL snapshots; ids are preserved by sessions.import.
+      void mirrorBodyToDaemon(record.meta, record.messages)
 
       processedCount++
       if (processedCount % 10 === 0 || processedCount === totalSessions) {
@@ -1480,6 +1747,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       const messages = sessionMessages.value[sessionId] ?? []
       const record: ChatSessionRecord = { meta, messages }
       await chatSessionsRepo.saveSession(sessionId, record)
+      void mirrorUniverseToDaemon(sessionId, newUniverseId)
     }
 
     const characterId = meta?.characterId || getCurrentCharacterId()
@@ -1589,8 +1857,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     messages,
 
     createSession,
+    refreshDaemonSessions,
     setActiveSession,
     ensureActiveSessionForCharacter,
+    autoTitleSession,
     cleanupMessages,
     getAllSessions,
     resetAllSessions,
