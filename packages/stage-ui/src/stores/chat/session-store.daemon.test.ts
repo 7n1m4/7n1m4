@@ -102,6 +102,18 @@ vi.mock('../../composables/daemon-rpc', () => ({
       })
       return { status: 'applied', revision: header.session.updated_at }
     }
+    if (action === 'sessions.export') {
+      const id = String(payload.session_id ?? '')
+      const row = daemonState.rows.get(id)
+      if (!row)
+        throw new Error(`unknown session: ${id}`)
+      const header = JSON.stringify({
+        type: 'session',
+        session: { id: row.id, title: row.title, created_at: 1, updated_at: 2, metadata: row.metadata },
+      })
+      const lines = row.messages.map(m => JSON.stringify({ type: 'message', message: m }))
+      return { jsonl: [header, ...lines].join('\n') + '\n' }
+    }
     if (action === 'sessions.fork') {
       const sourceId = String(payload.sessionId ?? '')
       const source = daemonState.rows.get(sourceId)
@@ -381,5 +393,59 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
 
     expect(title).toBe('hello there world this is long')
     expect(store.getSessionMeta(id)?.title).toBe('hello there world this is long')
+  })
+
+  it('adopted daemon-only session hydrates its body via sessions.export on load', async () => {
+    daemonState.enabled = true
+    daemonState.rows.set('daemon-only-body', {
+      id: 'daemon-only-body',
+      title: 'Daemon title',
+      metadata: { characterId: 'card-airi', universeId: 'u9' },
+      messages: [
+        { id: 'dm-1', session_id: 'daemon-only-body', role: 'user', content: 'hello from daemon', created_at: 11, metadata: {} },
+        { id: 'dm-2', session_id: 'daemon-only-body', role: 'assistant', content: 'hi back', created_at: 12, metadata: {} },
+      ],
+    })
+
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const adopted = await store.refreshDaemonSessions()
+    expect(adopted).toBe(1)
+    // Index-only so far: no export fetch yet, no local body.
+    expect(daemonState.calls.some(c => c.action === 'sessions.export')).toBe(false)
+    expect(store.sessionMessages['daemon-only-body']).toBeUndefined()
+
+    await store.loadSession('daemon-only-body')
+
+    expect(daemonState.calls.some(c => c.action === 'sessions.export' && c.payload.session_id === 'daemon-only-body')).toBe(true)
+    const loaded = store.sessionMessages['daemon-only-body'] ?? []
+    expect(loaded.map(m => m.content)).toEqual(['hello from daemon', 'hi back'])
+    expect(loaded.map(m => m.id)).toEqual(['dm-1', 'dm-2'])
+    // Local index meta (adopted title/universe) wins over the export header.
+    expect(store.getSessionMeta('daemon-only-body')?.title).toBe('Daemon title')
+    expect(store.getSessionMeta('daemon-only-body')?.universeId).toBe('u9')
+    expect(store.getSessionMeta('daemon-only-body')?.messageCount).toBe(2)
+  })
+
+  it('persistSession awaits the daemon import inside the persist queue', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('awaited')] })
+    await waitForMirrors(() => daemonState.calls.some(c => c.action === 'sessions.activate'))
+    daemonState.calls.length = 0
+    daemonState.rows.delete(id)
+
+    // persistSessionMessages is void-wrapped; drain via a second awaited op:
+    // renameSession awaits persistSession for a loaded timeline, so a
+    // resolved rename proves the queued import already landed.
+    store.persistSessionMessages(id)
+    await store.renameSession(id, 'Awaited rename')
+
+    expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
+    expect(daemonState.rows.get(id)?.messages.length).toBe(1)
+    expect(store.getSessionMeta(id)?.title).toBe('Awaited rename')
   })
 })

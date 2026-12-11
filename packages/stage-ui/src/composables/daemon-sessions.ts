@@ -210,6 +210,77 @@ export async function exportDaemonSession(sessionId: string, options: DaemonSess
   return jsonl
 }
 
+/** One parsed message line of a `sessions.export` snapshot (daemon row shape). */
+export interface DaemonSessionMessageRow {
+  id: string
+  role: string
+  content: string
+  createdAt: number
+}
+
+/** Parsed `sessions.export` snapshot: header fields plus message lines in stored order. */
+export interface DaemonSessionExport {
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  metadata: Record<string, unknown>
+  messages: DaemonSessionMessageRow[]
+}
+
+/**
+ * Parse a `sessions.export` JSONL snapshot (header `session` line plus
+ * `message` lines). Tolerates blank/malformed lines by skipping them;
+ * message lines without a role or content are skipped. Returns null
+ * when no header parses. This is the read inverse of the store's
+ * `sessionToDaemonJsonl` write shape (text content only).
+ */
+export function parseDaemonSessionJsonl(jsonl: string): DaemonSessionExport | null {
+  let header: DaemonSessionExport | null = null
+  const messages: DaemonSessionMessageRow[] = []
+  for (const line of jsonl.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed)
+      continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    }
+    catch {
+      continue
+    }
+    const row = asRecord(parsed)
+    if (row.type === 'session') {
+      const session = asRecord(row.session)
+      const id = asString(session.id, '')
+      if (!id)
+        continue
+      header = {
+        id,
+        title: asString(session.title, ''),
+        createdAt: asNumber(session.createdAt ?? session.created_at, 0),
+        updatedAt: asNumber(session.updatedAt ?? session.updated_at, 0),
+        metadata: asRecord(session.metadata),
+        messages,
+      }
+    }
+    else if (row.type === 'message' && header) {
+      const message = asRecord(row.message)
+      const role = asString(message.role, '')
+      const content = message.content
+      if (!role || typeof content !== 'string')
+        continue
+      messages.push({
+        id: asString(message.id, ''),
+        role,
+        content,
+        createdAt: asNumber(message.createdAt ?? message.created_at, 0),
+      })
+    }
+  }
+  return header
+}
+
 /**
  * Import one JSONL snapshot (`sessions.import`, gated write verb).
  *

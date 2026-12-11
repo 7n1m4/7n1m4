@@ -10,6 +10,7 @@ import {
   forkDaemonSession,
   importDaemonSession,
   listDaemonSessions,
+  parseDaemonSessionJsonl,
   setDaemonSessionUniverse,
 } from './daemon-sessions'
 
@@ -147,6 +148,53 @@ describe('export/import/delete round-trip', () => {
     await expect(deleteDaemonSession('gone', options)).resolves.toEqual({ deleted: false })
     expect(actions).toEqual([{ action: 'sessions.delete', payload: { sessionId: 'gone' } }])
   })
+
+describe('parseDaemonSessionJsonl', () => {
+  it('parses header and message lines in stored order', () => {
+    const jsonl = [
+      JSON.stringify({ type: 'session', session: { id: 's1', title: 'Hello', created_at: 10, updated_at: 20, metadata: { characterId: 'c1', universeId: 'u1' } } }),
+      JSON.stringify({ type: 'message', message: { id: 'm1', session_id: 's1', role: 'user', content: 'hi', created_at: 11, metadata: {} } }),
+      JSON.stringify({ type: 'message', message: { id: 'm2', session_id: 's1', role: 'assistant', content: 'hello back', created_at: 12, metadata: {} } }),
+      '',
+    ].join('\n')
+
+    expect(parseDaemonSessionJsonl(jsonl)).toEqual({
+      id: 's1',
+      title: 'Hello',
+      createdAt: 10,
+      updatedAt: 20,
+      metadata: { characterId: 'c1', universeId: 'u1' },
+      messages: [
+        { id: 'm1', role: 'user', content: 'hi', createdAt: 11 },
+        { id: 'm2', role: 'assistant', content: 'hello back', createdAt: 12 },
+      ],
+    })
+  })
+
+  it('tolerates camelCase timestamps and skips malformed or contentless lines', () => {
+    const jsonl = [
+      JSON.stringify({ type: 'session', session: { id: 's2', title: '', createdAt: 1, updatedAt: 2, metadata: null } }),
+      'not json',
+      JSON.stringify({ type: 'message', message: { id: 'bad', role: '', content: 'no role' } }),
+      JSON.stringify({ type: 'message', message: { id: 'm3', role: 'user', content: 42 } }),
+      JSON.stringify({ type: 'message', message: { id: 'm4', role: 'user', content: 'kept', createdAt: 3 } }),
+    ].join('\n')
+
+    expect(parseDaemonSessionJsonl(jsonl)).toEqual({
+      id: 's2',
+      title: '',
+      createdAt: 1,
+      updatedAt: 2,
+      metadata: {},
+      messages: [{ id: 'm4', role: 'user', content: 'kept', createdAt: 3 }],
+    })
+  })
+
+  it('returns null when no header parses', () => {
+    expect(parseDaemonSessionJsonl('')).toBeNull()
+    expect(parseDaemonSessionJsonl(JSON.stringify({ type: 'message', message: { role: 'user', content: 'hi' } }))).toBeNull()
+  })
+})
 })
 
 describe('forkDaemonSession', () => {

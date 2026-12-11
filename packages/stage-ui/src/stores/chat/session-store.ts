@@ -13,9 +13,11 @@ import {
   autoTitleDaemonSession,
   createDaemonSession,
   deleteDaemonSession,
+  exportDaemonSession,
   forkDaemonSession,
   importDaemonSession,
   listDaemonSessions,
+  parseDaemonSessionJsonl,
   setDaemonSessionUniverse,
 } from '../../composables/daemon-sessions'
 
@@ -510,9 +512,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       // locally keeps every local field (title/timestamps/character);
       // only daemon-only rows are adopted, into the character bucket
       // their metadata names (defaulting to the current character).
-      // Adopted rows land in the index only — no message payload is
-      // fetched, so an adopted session loads its body lazily through
-      // the normal local path (empty until a daemon history leg).
+      // Adopted rows land in the index only here; their bodies hydrate
+      // lazily on loadSession via sessions.export (see loadSession),
+      // so an adopted session serves daemon text without a local payload.
       let changed = false
       for (const row of sessions) {
         const knownLocally = Boolean(sessionMetas.value[row.id])
@@ -580,14 +582,21 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       messages,
     }
 
-    await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, record))
+    // NOTICE: Daemon mirror inside the persist queue (T3-1a): the IDB
+    // save and the sessions.import share one enqueuePersist task, so a
+    // later persist can never overtake an earlier mirror and the
+    // daemon import is awaited before this persist resolves.
+    // Crash-loss window: a crash after the IDB save but before the
+    // import lands still loses the daemon copy (local IDB stays
+    // authoritative and re-mirrors on the next persist); a crash
+    // during the import is daemon-side LWW/no-op. Failures are logged
+    // inside the helper and never fail the local persist.
+    await enqueuePersist(async () => {
+      await chatSessionsRepo.saveSession(sessionId, record)
+      if (hasDaemon())
+        await mirrorBodyToDaemon(updatedMeta, messages)
+    })
     await persistIndex()
-
-    // NOTICE: Daemon mirror (best-effort): import the just-persisted
-    // snapshot so Flutter/daemon clients see the same body. Local IDB
-    // already wrote above; failures are logged inside the helper.
-    if (hasDaemon())
-      void mirrorBodyToDaemon(updatedMeta, messages)
 
     // Trigger Recent Topics background computation if enabled
     const cardStore = useAiriCardStore()
@@ -743,7 +752,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     }
 
     const loadPromise = (async () => {
-      const stored = await chatSessionsRepo.getSession(sessionId)
+      let stored = await chatSessionsRepo.getSession(sessionId)
 
       if (!stored) {
         // Fallback: check if the session is registered in the character index (e.g. metadata is synced but payload is cloud-only)
@@ -752,11 +761,43 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           sessionMetas.value[sessionId] = indexMeta
           ensureGeneration(sessionId)
           debug(`[ChatSession] loadSession: session ${sessionId} is registered in index but not yet present in local IDB. Preserved index metadata.`)
+          // NOTICE: Daemon body-read leg (T3-1a): an adopted daemon-only
+          // row has index meta but no IDB payload. Fetch its body via
+          // sessions.export, hydrate the IDB cache, then fall through
+          // to the normal stored path below. Local index meta wins for
+          // title/character/universe; the export supplies text messages
+          // only (daemon JSONL is lossy by design). Any export failure
+          // keeps the previous index-only behavior.
+          if (hasDaemon()) {
+            try {
+              const exported = parseDaemonSessionJsonl(await exportDaemonSession(sessionId))
+              if (exported) {
+                const hydratedMessages: ChatHistoryItem[] = exported.messages.map(m => ({
+                  id: m.id || nanoid(),
+                  role: m.role,
+                  content: m.content,
+                  createdAt: m.createdAt || indexMeta.createdAt,
+                } as ChatHistoryItem))
+                const hydratedMeta: ChatSessionMeta = {
+                  ...indexMeta,
+                  title: indexMeta.title || exported.title || undefined,
+                  messageCount: hydratedMessages.length,
+                }
+                stored = { meta: hydratedMeta, messages: hydratedMessages }
+                await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, stored!))
+              }
+            }
+            catch (err) {
+              console.error('[ChatSessionStore] Failed to hydrate daemon session body:', err)
+            }
+          }
+          if (!stored)
+            return
         }
         else {
           debug(`[ChatSession] loadSession aborted: session ${sessionId} was not found in storage or index.`)
+          return
         }
-        return
       }
 
       // NOTICE: Normalize legacy 'default' before the mid-flight guard so
