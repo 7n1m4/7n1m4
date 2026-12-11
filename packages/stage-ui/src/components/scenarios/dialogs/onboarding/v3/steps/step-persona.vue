@@ -20,7 +20,7 @@ import {
 
   useCardSynthesis,
 } from '../../../../../../composables/use-card-synthesis'
-import { useAnimaDexWizardStore } from '../../../../../../stores/animadex-wizard'
+import { useAnimadexCatalogStore } from '../stores/useAnimadexCatalog'
 import { useDisplayModelsStore } from '../../../../../../stores/display-models'
 import { useConsciousnessStore } from '../../../../../../stores/modules/consciousness'
 import { useProvidersStore } from '../../../../../../stores/providers'
@@ -42,7 +42,7 @@ const draft = useOnboardingV3Draft()
 const displayModelsStore = useDisplayModelsStore()
 const providersStore = useProvidersStore()
 const consciousnessStore = useConsciousnessStore()
-const wizardStore = useAnimaDexWizardStore()
+const catalogStore = useAnimadexCatalogStore()
 
 type PersonaTab = 'presets' | 'hub' | 'creator'
 const activeTab = ref<PersonaTab>(
@@ -916,9 +916,9 @@ async function runBlipAutoTag() {
 }
 
 const catalogList = computed(() => {
-  if (!wizardStore.characters || wizardStore.characters.length === 0)
+  if (!catalogStore.characters || catalogStore.characters.length === 0)
     return []
-  let list = wizardStore.characters
+  let list = catalogStore.characters
   if (catalogSearch.value.trim()) {
     const q = catalogSearch.value.trim().toLowerCase()
     list = list.filter((c: any) => c.name.toLowerCase().includes(q) || (c.tags && c.tags.toLowerCase().includes(q)))
@@ -928,9 +928,9 @@ const catalogList = computed(() => {
 
 function selectCatalogCharacter(char: any) {
   customName.value = char.name
-  const seriesName = wizardStore.copyrights[char.copyrightIndex] || 'Anime'
+  const seriesName = catalogStore.copyrights[char.copyrightIndex] || 'Anime'
   customSeries.value = seriesName
-  const thumb = wizardStore.getCharacterThumbUrl(char.trigger)
+  const thumb = catalogStore.getCharacterThumbUrl(char.trigger)
   if (thumb) {
     customAvatar.value = thumb
   }
@@ -1140,7 +1140,7 @@ onMounted(() => {
     }
   }
 
-  void wizardStore.loadCatalog()
+  void catalogStore.loadCatalog()
 
   if (typeof window !== 'undefined' && (window as any).electron?.ipcRenderer) {
     const handler = (_event: any, payload: { base64Data: string, filename: string, ext: string }) => {
@@ -1723,8 +1723,8 @@ onBeforeUnmount(() => {
                 @click="selectCatalogCharacter(char)"
               >
                 <img
-                  v-if="wizardStore.getCharacterThumbUrl(char.trigger)"
-                  :src="wizardStore.getCharacterThumbUrl(char.trigger)!"
+                  v-if="catalogStore.getCharacterThumbUrl(char.trigger)"
+                  :src="catalogStore.getCharacterThumbUrl(char.trigger)!"
                   alt=""
                   class="h-10 w-10 flex-shrink-0 rounded-lg bg-neutral-200 object-cover dark:bg-neutral-700"
                 >
@@ -1736,7 +1736,7 @@ onBeforeUnmount(() => {
                     {{ char.name }}
                   </div>
                   <div :class="['text-[10px] text-neutral-400 truncate']">
-                    {{ wizardStore.copyrights[char.copyrightIndex] || 'Anime' }}
+                    {{ catalogStore.copyrights[char.copyrightIndex] || 'Anime' }}
                   </div>
                 </div>
               </button>

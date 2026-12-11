@@ -1,6 +1,5 @@
 export * from './agentic'
 export * from './agentic-intentions'
-export * from './animadex-wizard'
 export * from './background'
 export * from './chat/intrusion-staging'
 export * from './chat/session-store'

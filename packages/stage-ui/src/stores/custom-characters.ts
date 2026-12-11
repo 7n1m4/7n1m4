@@ -1,4 +1,4 @@
-import type { CharacterItem } from './animadex-wizard'
+import type { CharacterItem } from '../components/scenarios/dialogs/onboarding/v3/stores/useAnimadexCatalog'
 
 import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
