@@ -9,6 +9,8 @@ import { computed, ref } from 'vue'
 
 import * as v from 'valibot'
 
+import { deleteDaemonEchoChip, hasDaemonMemory, listDaemonEchoChips, toEchoChip, upsertDaemonEchoChips } from '../composables/daemon-memory'
+
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { layeredMemory } from '../libs/search/layered-memory'
@@ -169,6 +171,26 @@ export const useEchoesStore = defineStore('echo-chips', () => {
       .sort((a, b) => b.createdAt - a.createdAt)
   })
 
+  /**
+   * Merge daemon rows into locally known chips by id (local wins).
+   *
+   * The local IndexedDB copy stays authoritative: a daemon row only adds a
+   * chip the local cache does not know, and `mergeById` current-first overviews
+   * win on id clash. Rows are scoped by character (`echo.list` is per-character),
+   * so each merge pass lists one character.
+   */
+  function mergeDaemonChips(local: EchoChip[], rows: Parameters<typeof toEchoChip>[0][]) {
+    if (rows.length === 0)
+      return local
+    const currentUserId = getCurrentUserId()
+    const daemonChips = rows
+      .map(row => toEchoChip(row))
+      .filter(chip => chip.id && chip.characterId)
+      .map(chip => normalizeChip(chip, currentUserId))
+    // mergeById(stored, current): current wins on clash, so local is `current`.
+    return mergeById(daemonChips, local).map(c => normalizeChip(c, currentUserId))
+  }
+
   async function load() {
     const currentUserId = getCurrentUserId()
     if (initializedForUserId.value === currentUserId)
@@ -177,7 +199,22 @@ export const useEchoesStore = defineStore('echo-chips', () => {
     loading.value = true
     try {
       const raw = await echoChipsRepo.getAll(currentUserId) ?? []
-      chips.value = raw.map(c => normalizeChip(c, currentUserId))
+      let next = raw.map(c => normalizeChip(c, currentUserId))
+      // Best-effort daemon heal: rows the daemon owns but this cache lacks
+      // join by id; local copies win on clash (mergeById current-first).
+      if (hasDaemonMemory()) {
+        try {
+          const characterIds = new Set(next.map(c => c.characterId).filter(Boolean))
+          if (activeCardId.value)
+            characterIds.add(activeCardId.value)
+          for (const characterId of characterIds)
+            next = mergeDaemonChips(next, await listDaemonEchoChips(characterId))
+        }
+        catch (daemonError) {
+          console.error('[EchoChips] Daemon chip list unavailable; using local cache', daemonError)
+        }
+      }
+      chips.value = next.map(c => normalizeChip(c, currentUserId))
       initializedForUserId.value = currentUserId
     }
     finally {
@@ -201,6 +238,22 @@ export const useEchoesStore = defineStore('echo-chips', () => {
     await echoChipsRepo.saveAll(currentUserId, serialized)
     chips.value = merged
     initializedForUserId.value = currentUserId
+
+    // Best-effort daemon mirror after the local persist: new/changed chips
+    // upsert, removed ids delete. Local IndexedDB stays authoritative — a
+    // daemon failure never fails the save (next load re-lists/merges).
+    if (hasDaemonMemory()) {
+      try {
+        const changed = merged.filter(c => !stored.some(s => s.id === c.id && JSON.stringify(s) === JSON.stringify(c)))
+        if (changed.length)
+          await upsertDaemonEchoChips(changed)
+        for (const removedId of removedIds)
+          await deleteDaemonEchoChip(removedId)
+      }
+      catch (daemonError) {
+        console.error('[EchoChips] Failed to mirror chips to the daemon; local snapshot retained', daemonError)
+      }
+    }
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('echo-chips-updated', {

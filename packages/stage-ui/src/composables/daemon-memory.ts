@@ -1,3 +1,4 @@
+import type { EchoChip } from '../types/echo-chip'
 import type { ShortTermMemoryBlock } from '../types/short-term-memory'
 import type { TextJournalEntry, TextJournalEntrySource, TextJournalEntryType } from '../types/text-journal'
 
@@ -376,6 +377,107 @@ export async function searchDaemonJournal(
 export async function getDaemonRetrievalStatus(): Promise<boolean> {
   const reply = asRecord(await daemonRequest<RetrievalStatusReply>('retrieval.status'))
   return reply.available === true
+}
+
+/** One `echo_chips` row as `echo.list` serializes it (snake_case, straight from the store). */
+export interface DaemonEchoChip {
+  id: string
+  characterId?: string
+  character_id?: string
+  /** Opaque serialized typed chip; the daemon stores it verbatim. */
+  chipJson?: string
+  chip_json?: string
+}
+
+/** `data` payload of an `echo.list` reply. */
+interface EchoListReply {
+  chips?: unknown
+}
+
+/** `data` payload of an `echo.upsert` reply. */
+interface EchoUpsertReply {
+  ok?: unknown
+}
+
+/** `data` payload of an `echo.delete` reply. */
+interface EchoDeleteReply {
+  ok?: unknown
+}
+
+/** Normalize one `echo.list` row, tolerating both snake_case and camelCase keys. */
+function normalizeEchoChip(value: unknown): DaemonEchoChip {
+  const row = asRecord(value)
+  const characterId = typeof (row.character_id ?? row.characterId) === 'string' ? (row.character_id ?? row.characterId) as string : undefined
+  const chipJson = typeof (row.chip_json ?? row.chipJson) === 'string' ? (row.chip_json ?? row.chipJson) as string : undefined
+  return {
+    id: typeof row.id === 'string' ? row.id : '',
+    characterId,
+    character_id: characterId,
+    chipJson,
+    chip_json: chipJson,
+  }
+}
+
+/**
+ * Project a daemon echo row onto the store's typed chip shape.
+ *
+ * `chip_json` round-trips the full typed chip (the daemon stores it
+ * opaquely), so the projection only fills the row identity; malformed or
+ * absent payloads yield an id-only shell the store drops on read.
+ */
+export function toEchoChip(row: DaemonEchoChip, overrides: Partial<EchoChip> = {}): EchoChip {
+  let payload: Partial<EchoChip> = {}
+  const json = row.chipJson ?? row.chip_json ?? ''
+  if (json) {
+    try {
+      payload = asRecord(JSON.parse(json)) as Partial<EchoChip>
+    }
+    catch {
+      payload = {}
+    }
+  }
+  const characterId = row.characterId ?? row.character_id ?? payload.characterId ?? ''
+  return {
+    ...payload,
+    ...overrides,
+    id: row.id || payload.id || overrides.id || '',
+    characterId: overrides.characterId ?? characterId,
+  } as EchoChip
+}
+
+/** Read one character's echo chips from the daemon. An empty id reads that character's rows (none for ''). */
+export async function listDaemonEchoChips(characterId: string): Promise<DaemonEchoChip[]> {
+  const reply = await daemonRequest<EchoListReply>('echo.list', { character_id: characterId })
+  const chips = asRecord(reply).chips
+  if (!Array.isArray(chips))
+    return []
+  return chips.map(normalizeEchoChip)
+}
+
+/** Persist one typed chip through the daemon-owned echo store (opaque `chip_json`). */
+export async function upsertDaemonEchoChip(chip: EchoChip): Promise<boolean> {
+  const reply = asRecord(await daemonRequest<EchoUpsertReply>('echo.upsert', {
+    id: chip.id,
+    character_id: chip.characterId,
+    chip_json: JSON.stringify(chip),
+  }))
+  return reply.ok === true
+}
+
+/** Persist many typed chips; each is an independent `echo.upsert` (the verb takes one chip). */
+export async function upsertDaemonEchoChips(chips: EchoChip[]): Promise<number> {
+  let upserted = 0
+  for (const chip of chips) {
+    if (await upsertDaemonEchoChip(chip))
+      upserted += 1
+  }
+  return upserted
+}
+
+/** Delete one chip by id; resolves false when no row was removed. */
+export async function deleteDaemonEchoChip(id: string): Promise<boolean> {
+  const reply = asRecord(await daemonRequest<EchoDeleteReply>('echo.delete', { id }))
+  return reply.ok === true
 }
 
 /**

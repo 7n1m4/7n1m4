@@ -9,6 +9,45 @@ import { useEchoesStore } from './echo-chips'
 
 const mockSavedChips = vi.hoisted(() => ({ list: [] as any[] }))
 
+const daemon = vi.hoisted(() => ({
+  has: true,
+  rows: [] as Array<Record<string, unknown>>,
+  upserted: [] as Array<{ id: string }>,
+  deleted: [] as string[],
+  fail: false,
+}))
+
+vi.mock('../composables/daemon-memory', () => ({
+  hasDaemonMemory: () => daemon.has,
+  listDaemonEchoChips: vi.fn(async (_characterId: string) => {
+    if (daemon.fail)
+      throw new Error('daemon unreachable')
+    return daemon.rows
+  }),
+  upsertDaemonEchoChips: vi.fn(async (chips: Array<{ id: string }>) => {
+    if (daemon.fail)
+      throw new Error('daemon unreachable')
+    daemon.upserted.push(...chips)
+    return chips.length
+  }),
+  deleteDaemonEchoChip: vi.fn(async (id: string) => {
+    if (daemon.fail)
+      throw new Error('daemon unreachable')
+    daemon.deleted.push(id)
+    return true
+  }),
+  toEchoChip: (row: { id?: string, characterId?: string, character_id?: string, chipJson?: string, chip_json?: string }) => {
+    let payload: Record<string, unknown> = {}
+    try {
+      payload = JSON.parse(row.chip_json ?? row.chipJson ?? '{}') as Record<string, unknown>
+    }
+    catch {
+      payload = {}
+    }
+    return { ...payload, id: row.id || String(payload.id ?? ''), characterId: row.character_id ?? row.characterId ?? String(payload.characterId ?? '') }
+  },
+}))
+
 vi.mock('../database/repos/echo-chips.repo', () => ({
   echoChipsRepo: {
     getAll: vi.fn(async () => mockSavedChips.list),
@@ -176,6 +215,11 @@ describe('useEchoesStore (Consumer 4)', () => {
     setActivePinia(createTestingPinia({ createSpy: vi.fn, stubActions: false }))
     mockSavedChips.list = []
     h.generateObjectResult.r = null
+    daemon.has = true
+    daemon.rows = []
+    daemon.upserted = []
+    daemon.deleted = []
+    daemon.fail = false
   })
 
   it('synthesizes Echo Chips with double-duty claims and mood shift', async () => {
@@ -326,5 +370,36 @@ describe('useEchoesStore (Consumer 4)', () => {
     const chips = await store.synthesizeForCharacter('char-1', { fromTimestamp: 0, toTimestamp: 3000 })
     expect(chips).toEqual([])
     h.configuredProviders.r = prev
+  })
+
+  it('mirrors synthesized chips to the daemon and deletes removed chips', async () => {
+    const store = useEchoesStore()
+    const chips = await store.synthesizeForCharacter('char-1', { force: true, fromTimestamp: 0, toTimestamp: 3000 })
+    expect(daemon.upserted.map(c => c.id).sort()).toEqual(chips.map(c => c.id).sort())
+    await store.deleteChip(chips[0].id)
+    expect(daemon.deleted).toEqual([chips[0].id])
+  })
+
+  it('keeps local copies when the daemon is down', async () => {
+    daemon.fail = true
+    const store = useEchoesStore()
+    const chips = await store.synthesizeForCharacter('char-1', { force: true, fromTimestamp: 0, toTimestamp: 3000 })
+    expect(chips).toHaveLength(2)
+    expect(mockSavedChips.list).toHaveLength(2)
+    expect(store.chips).toHaveLength(2)
+  })
+
+  it('heals daemon rows on load and keeps local wins on clash', async () => {
+    const local = { id: 'local-1', userId: 'u', characterId: 'char-1', date: '2026-08-01', content: 'Local copy', type: 'flavor', relevanceScore: 0.5, evidenceIndices: [], citedText: [], claims: [], createdAt: 100, universeId: 'global' }
+    mockSavedChips.list = [local]
+    daemon.rows = [
+      { id: 'local-1', character_id: 'char-1', chip_json: JSON.stringify({ ...local, content: 'Daemon copy' }) },
+      { id: 'daemon-1', character_id: 'char-1', chip_json: JSON.stringify({ id: 'daemon-1', characterId: 'char-1', date: '2026-08-02', content: 'Daemon only', type: 'mood', relevanceScore: 0.9, createdAt: 200, universeId: 'global' }) },
+    ]
+    const store = useEchoesStore()
+    await store.load()
+    expect(store.chips.map(c => c.id).sort()).toEqual(['daemon-1', 'local-1'])
+    expect(store.chips.find(c => c.id === 'local-1')?.content).toBe('Local copy')
+    expect(store.chips.find(c => c.id === 'daemon-1')?.content).toBe('Daemon only')
   })
 })
