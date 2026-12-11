@@ -6,6 +6,7 @@ import { useLocalStorageManualReset } from '@proj-anima/stage-shared/composables
 import { refManualReset } from '@vueuse/core'
 import { bridgeDaemonSettings } from '../../composables/daemon-settings'
 import type { DaemonSettingsSection } from '../../composables/daemon-settings'
+import { synthesizeViaDaemon } from '../../composables/daemon-speech'
 import { generateSpeech } from '@xsai/generate-speech'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, onMounted, watch } from 'vue'
@@ -772,6 +773,7 @@ export const useSpeechStore = defineStore('speech', () => {
     input: string,
     voice: string,
     providerConfig: Record<string, any> = {},
+    signal?: AbortSignal,
   ): Promise<ArrayBuffer> {
     const profile = savedVoiceProfiles.value.find(p => p.id === voice || p.name === voice)
 
@@ -780,6 +782,7 @@ export const useSpeechStore = defineStore('speech', () => {
     let targetVoice = voice
     let targetConfig = providerConfig
     let transformedInput = input
+    let daemonProviderId: string | null = null
 
     if (profile) {
       const rawProvider = await providersStore.getProviderInstance(profile.baseProvider)
@@ -788,6 +791,7 @@ export const useSpeechStore = defineStore('speech', () => {
         targetModel = profile.baseModel || (providersStore.getProviderConfig(profile.baseProvider)?.model as string) || ''
         targetVoice = profile.baseVoice
         targetConfig = profile.effects
+        daemonProviderId = profile.baseProvider
         transformedInput = transformTextForSpeech(input, 'virtual-audio-studio', profile.id)
       }
       else {
@@ -803,6 +807,19 @@ export const useSpeechStore = defineStore('speech', () => {
         if (rawFallback) {
           targetProvider = rawFallback as any
           targetModel = activeSpeechModel.value || (providersStore.getProviderConfig(fallbackProviderId)?.model as string) || 'english_2026-04'
+          daemonProviderId = fallbackProviderId
+        }
+      }
+      else if (activeSpeechProvider.value && activeSpeechProvider.value !== 'virtual-audio-studio' && activeSpeechProvider.value !== 'speech-noop') {
+        // Only route via the daemon when the passed instance IS the active
+        // provider's instance — otherwise its id would mislabel the call.
+        try {
+          const activeInstance = await providersStore.getProviderInstance(activeSpeechProvider.value)
+          if (activeInstance === (provider as any))
+            daemonProviderId = activeSpeechProvider.value
+        }
+        catch {
+          daemonProviderId = null
         }
       }
       transformedInput = transformTextForSpeech(input, activeSpeechProvider.value)
@@ -813,13 +830,39 @@ export const useSpeechStore = defineStore('speech', () => {
       return new ArrayBuffer(0)
     }
 
-    const response = await generateSpeech({
-      ...targetProvider.speech(targetModel, {
-        ...targetConfig,
-      }),
-      input: transformedInput,
-      voice: targetVoice,
-    })
+    let response: ArrayBuffer | null = null
+    if (daemonProviderId) {
+      const daemonConfig: Record<string, any> = {
+        ...(providersStore.getProviderConfig(daemonProviderId) ?? {}),
+        // Virtual-profile `effects` are WebAudio playback nodes, not daemon
+        // provider options — never forward them as daemon `extra`.
+        ...(profile ? {} : providerConfig),
+      }
+      try {
+        response = await synthesizeViaDaemon({
+          providerId: daemonProviderId,
+          model: targetModel,
+          input: transformedInput,
+          voice: targetVoice,
+          config: daemonConfig,
+          signal,
+        })
+      }
+      catch (err) {
+        if (signal?.aborted)
+          throw err
+        response = null
+      }
+    }
+    if (!response) {
+      response = await generateSpeech({
+        ...targetProvider.speech(targetModel, {
+          ...targetConfig,
+        }),
+        input: transformedInput,
+        voice: targetVoice,
+      })
+    }
 
     const proactivityStore = useProactivityStore()
     proactivityStore.incrementMetric('tts')

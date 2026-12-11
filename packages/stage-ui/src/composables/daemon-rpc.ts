@@ -53,6 +53,13 @@ export function resolveDaemonWebSocketUrl(): string {
   return resolveWebSocketUrl(key => localStorage.getItem(key))
 }
 
+export interface DaemonRequestOptions {
+  /** Per-call timeout; defaults to the 5s transport timeout. */
+  timeoutMs?: number
+  /** Cooperative cancellation: rejects with an `AbortError` and closes the socket. */
+  signal?: AbortSignal
+}
+
 /**
  * Call one daemon RPC verb over a short-lived authenticated WebSocket.
  *
@@ -60,7 +67,12 @@ export function resolveDaemonWebSocketUrl(): string {
  * resolves with the reply's `data`. Every exit path closes the socket and
  * clears the timeout, so a rejected call never leaks a connection.
  */
-export async function daemonRequest<T>(action: string, payload: Record<string, unknown> = {}): Promise<T> {
+export async function daemonRequest<T>(action: string, payload: Record<string, unknown> = {}, options: DaemonRequestOptions = {}): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? RPC_TIMEOUT_MS
+  const signal = options.signal
+  if (signal?.aborted)
+    throw new DOMException('Aborted', 'AbortError')
+
   const token = localStorage.getItem('settings/connection/auth-token')
   if (!token)
     throw new Error('daemon unavailable: not connected')
@@ -73,12 +85,17 @@ export async function daemonRequest<T>(action: string, payload: Record<string, u
   let timeout: DaemonRpcTimer
   const settle = (fn: () => void) => {
     clearTimeout(timeout)
+    signal?.removeEventListener('abort', onAbort)
     socket.close()
     fn()
   }
+  const onAbort = () => {
+    settle(() => reject(new DOMException('Aborted', 'AbortError')))
+  }
   timeout = setTimeout(() => {
     settle(() => reject(new Error(`daemon rpc timed out: ${action}`)))
-  }, RPC_TIMEOUT_MS)
+  }, timeoutMs)
+  signal?.addEventListener('abort', onAbort, { once: true })
 
   socket.onopen = () => {
     socket.send(JSON.stringify({ type: 'auth', authToken: token }))
