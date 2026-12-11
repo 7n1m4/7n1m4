@@ -324,3 +324,4 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - 2026-12-11 repoint slice: `3493a825` — elevenlabs native extra/SSML forwarding + MiniMax daemon-first/SSE fallback LANDED (no tradeoff lost); elevenlabs list-models snapshot HELD-closed (coordinator ruling: permanent offline baseline)
 - closureJ: 14 remote-family → 0 READY / 3 repointed-or-held / 11 BLOCKED named gaps; no Owned strikes, pins/blob untouched
 - Gates: scoped tests 36 green; stage-ui typecheck 6 pre-existing only; no push
+- 2026-12-11 Wave-9 probe notes: foundry/guided KEEP-DEFERRED (R-041 stands — live tray entry to guided route, R-033 flow-parity unmet, tabs/modals are index-orphans not dependents); layouts trio NOT deletable (shared default is web implicit fallback, shared stage used by web index.vue — vendor-first or drop row); FlowMDM utils HELD (text-to-motion.ts live imports, needs motion ruling)
