@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 import { getEventSourceKey } from '../../../utils/event-source'
-import { createDatetimeContext } from './datetime'
 import { createScenesContext } from './scenes'
 import { createStickersContext } from './stickers'
 
@@ -102,14 +101,6 @@ describe('chat context providers contracts', () => {
     })
   })
 
-  describe('createDatetimeContext', () => {
-    it('returns context with source="datetime"', () => {
-      const ctx = createDatetimeContext()
-      expect(ctx.source).toBe('datetime')
-      expect(ctx.contextId).toBe('system:datetime')
-      expect(ctx.text).toContain('Current datetime:')
-    })
-  })
 
   describe('getEventSourceKey', () => {
     it('uses event.source when present', () => {

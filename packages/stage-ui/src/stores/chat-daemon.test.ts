@@ -206,6 +206,12 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     expect(payload.sessionId).toBe(sessionId)
     expect(payload.persona).toMatchObject({ description: 'A test companion' })
     expect(payload.system).toBeUndefined()
+    // S4: datetime/eternal blocks are daemon-owned (b37bbe6e). The payload
+    // must never carry them — the daemon emits them server-side — and the
+    // TS ingest is gated off on daemon turns so they are not double-included.
+    expect(payload.contexts).toBeUndefined()
+    expect(JSON.stringify(payload)).not.toContain('Current datetime:')
+    expect(JSON.stringify(payload)).not.toContain('[ETERNAL RECORD]')
 
     ackSend(socket, sessionId)
     emitDelta(socket, sessionId, 'msg-daemon-1', 'Daemon says hello, this is a long enough reply to stream.')

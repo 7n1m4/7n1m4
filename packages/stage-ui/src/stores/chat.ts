@@ -3,11 +3,12 @@ import type { WebSocketEventInputs } from '@proj-anima/server-sdk'
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 import type { CommonContentPart, CompletionToolCall, Message, ToolMessage } from '@xsai/shared-chat'
 
-import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatStreamEventContext } from '../types/chat'
+import type { ChatAssistantMessage, ChatHistoryItem, ChatSlices, ChatStreamEventContext, ContextMessage } from '../types/chat'
 import type { PacingMetrics } from '../types/pacing'
 import type { ChatInputBridgePayload } from './chat/input-bridge'
 import type { StreamEvent, StreamOptions } from './llm'
 
+import { ContextUpdateStrategy } from '@proj-anima/server-sdk'
 import { debug, healMozibake, isStageTamagotchi } from '@proj-anima/stage-shared'
 import { createQueue } from '@proj-anima/stream-kit'
 import { useBroadcastChannel } from '@vueuse/core'
@@ -22,7 +23,7 @@ import { categorizeResponse, createStreamingCategorizer } from '../composables/r
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
 import { useCompactionStore } from './chat/compaction'
-import { createDatetimeContext, createEternalRecordContext, createScenesContext, createStickersContext } from './chat/context-providers'
+import { createScenesContext, createStickersContext } from './chat/context-providers'
 import { useChatContextStore } from './chat/context-store'
 import { formatChatError } from './chat/error-formatter'
 import {
@@ -587,10 +588,56 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       }
     }
 
-    // Inject current datetime context before composing the message
-    const dtContext = createDatetimeContext()
-    if (dtContext) {
-      chatContext.ingestContextMessage(dtContext)
+    // NOTICE (S4): datetime + eternal-record are daemon-owned context blocks
+    // (b37bbe6e: daemon `build_system_prompt` emits both per turn, and the
+    // daemon payload at sendDaemonChatTurn carries only text/persona/
+    // attachments). Ingesting them here would double-include on daemon
+    // turns, so gate on the same predicate the daemon branch checks at
+    // send time, evaluated pre-VLM: `hasDaemon()` alone would also skip
+    // every local fallback turn the daemon cannot carry (tools/VLM/
+    // cognition/triggerOnly/invalid attachments), and pre-ack fallback
+    // (unsigned/RPC-refused) still lands locally below — so the check must
+    // predict the daemon turn, not the mere presence of a daemon. When the
+    // daemon attempt fails pre-ack the loop re-ingests once before the
+    // local stream (see the daemonTurn fallback block).
+    const daemonTurnEligibleNow = hasDaemon()
+      && !options.triggerOnly
+      && !(options.tools || toolsResolver.value)
+      && !visionStore.activeProvider
+      && !visionStore.activeModel
+      && !((activeCard.value?.extensions?.airi?.modules?.cognition ?? activeCard.value?.extensions?.airi?.cognition)?.enabled
+        || activeCard.value?.extensions?.airi?.firstHopProcessor)
+      && finalAttachments.length <= 4
+      && finalAttachments.every(a => a.type === 'image' && a.mimeType.startsWith('image/') && a.data.length <= 180_000)
+    if (!daemonTurnEligibleNow) {
+      const now = new Date()
+      chatContext.ingestContextMessage({
+        id: nanoid(),
+        contextId: 'system:datetime',
+        source: 'datetime',
+        strategy: ContextUpdateStrategy.ReplaceSelf,
+        text: `Current datetime: ${now.toISOString()} (${now.toLocaleString()})`,
+        createdAt: Date.now(),
+      } satisfies ContextMessage)
+      const eternalRecord = activeCard.value?.extensions?.airi?.eternal_record
+      if (eternalRecord) {
+        let text = '[ETERNAL RECORD]\n'
+        if (eternalRecord.relational_milestones?.length) {
+          text += `Relational Milestones:\n${eternalRecord.relational_milestones.map(m => `- ${m}`).join('\n')}\n`
+        }
+        if (eternalRecord.lore_bits?.length) {
+          text += `Lore Bits:\n${eternalRecord.lore_bits.map(l => `- ${l}`).join('\n')}\n`
+        }
+        if (text !== '[ETERNAL RECORD]\n') {
+          chatContext.ingestContextMessage({
+            id: nanoid(),
+            contextId: 'character:eternal-record',
+            strategy: ContextUpdateStrategy.ReplaceSelf,
+            text: text.trim(),
+            createdAt: Date.now(),
+          } satisfies ContextMessage)
+        }
+      }
     }
 
     const stickersContext = createStickersContext()
@@ -601,12 +648,6 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
     const scenesContext = createScenesContext()
     if (scenesContext) {
       chatContext.ingestContextMessage(scenesContext)
-    }
-
-
-    const eternalRecordContext = createEternalRecordContext(activeCard.value?.extensions?.airi?.eternal_record)
-    if (eternalRecordContext) {
-      chatContext.ingestContextMessage(eternalRecordContext)
     }
 
     const isStaleGeneration = () => chatSession.getSessionGeneration(sessionId) !== generation
@@ -1771,6 +1812,67 @@ Format your output as a raw thought log.`
           activeSendHandles.get(sessionId)!.daemonMessageId = undefined
         }
         else {
+        // Pre-ack daemon failure: the gated ingest above skipped the
+        // daemon-owned blocks, so re-ingest them once before the local
+        // stream composes from contextContent. `newMessages` for this
+        // loop iteration was already built without the module-context
+        // block (zero-prompt / daemon-eligible), so insert it here only
+        // when the daemon attempt was eligible but failed pre-ack.
+        if (daemonTurnEligibleNow) {
+          const now = new Date()
+          chatContext.ingestContextMessage({
+            id: nanoid(),
+            contextId: 'system:datetime',
+            source: 'datetime',
+            strategy: ContextUpdateStrategy.ReplaceSelf,
+            text: `Current datetime: ${now.toISOString()} (${now.toLocaleString()})`,
+            createdAt: Date.now(),
+          } satisfies ContextMessage)
+          const eternalRecord = activeCard.value?.extensions?.airi?.eternal_record
+          if (eternalRecord) {
+            let text = '[ETERNAL RECORD]\n'
+            if (eternalRecord.relational_milestones?.length) {
+              text += `Relational Milestones:\n${eternalRecord.relational_milestones.map(m => `- ${m}`).join('\n')}\n`
+            }
+            if (eternalRecord.lore_bits?.length) {
+              text += `Lore Bits:\n${eternalRecord.lore_bits.map(l => `- ${l}`).join('\n')}\n`
+            }
+            if (text !== '[ETERNAL RECORD]\n') {
+              chatContext.ingestContextMessage({
+                id: nanoid(),
+                contextId: 'character:eternal-record',
+                strategy: ContextUpdateStrategy.ReplaceSelf,
+                text: text.trim(),
+                createdAt: Date.now(),
+              } satisfies ContextMessage)
+            }
+          }
+          const fallbackSnapshot = chatContext.getContextsSnapshot()
+          const fallbackEntries = Object.entries(fallbackSnapshot).map(([key, messages]) => {
+            const messageTexts = messages
+              .map(m => m && typeof m === 'object' && 'text' in m ? m.text : String(m))
+              .filter(t => t && t.trim() && !t.includes('No special expressions or props currently active') && !t.includes('No stickers are currently available') && !t.includes('Current Scene: Unknown Location'))
+            return [key, messageTexts] as const
+          }).filter(([_, texts]) => texts.length > 0)
+          if (fallbackEntries.length > 0) {
+            const fallbackContent = 'These are the contextual information retrieved or on-demand updated from other modules:\n'
+              + `${fallbackEntries.map(([key, texts]) => `Module ${key}:\n${texts.map(t => `- ${t}`).join('\n')}`).join('\n')}\n`
+            const personaIdx = newMessages.findIndex((m) => {
+              if (m.role !== 'system')
+                return false
+              const content = getMsgStringContent(m.content)
+              return !content.startsWith('These are the contextual information retrieved')
+                && !content.startsWith('[ENVIRONMENTAL AWARENESS]')
+                && !content.includes('[CONTEXT_AWARENESS]')
+            })
+            const insertIdx = personaIdx >= 0 ? personaIdx + 1 : 0
+            newMessages.splice(insertIdx, 0, {
+              role: 'system',
+              content: fallbackContent.trim(),
+            })
+            streamingMessageContext.composedMessage = newMessages as Message[]
+          }
+        }
         await llmStore.stream(effectiveModel, effectiveProvider, newMessages as Message[], {
           headers,
           tools: effectiveTools,
