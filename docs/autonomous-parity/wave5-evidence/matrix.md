@@ -155,39 +155,10 @@ Settings-shaped stores + all settings SFCs/pages. 25 daemon sections (blob `sett
 
 Owned items:
 `apps/stage-web/src/pages/settings/system/developer.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue`
 `packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/ConceptBuilderModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/CustomCharacterModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/ImageTagExtractorModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/VoiceCreatorModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabActing.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabGeneration.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabIdentity.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabModules.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabProactivity.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabTools.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabCues.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabIdling.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabPacingPlayground.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabStickers.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabThinking.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/ActingSubTabVoice.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/acting/components/CardStickerAddModal.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabMemory.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabPlayground.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabRouting.vue`
-`packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabTriggers.vue`
-`packages/stage-pages/src/pages/settings/airi-card/foundry.vue`
-`packages/stage-pages/src/pages/settings/airi-card/guided.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsSearchBar.vue`
 `packages/stage-pages/src/pages/settings/components/SettingsUpdateBanner.vue`
 `packages/stage-pages/src/pages/settings/dating-sim.vue`
-`packages/stage-pages/src/pages/settings/models/components/DiscoverCarousel.vue`
-`packages/stage-pages/src/pages/settings/models/explore.vue`
 `packages/stage-pages/src/pages/settings/modules/agentic-os.vue`
 `packages/stage-pages/src/pages/settings/modules/cloud-sync.vue`
 `packages/stage-pages/src/pages/settings/modules/components/GlobalFacultiesMatrix.vue`
@@ -400,10 +371,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/cloudflare/CloudflareConnectDialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/download/GetNativeAppDialog.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/model-selector/Live2DReportModal.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/model-selector/ModelSelectorCarousel.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector-dialog.vue`
-`packages/stage-ui/src/components/scenarios/dialogs/model-selector/model-selector.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/step-provider-configuration.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/assistant-bubble.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/components/experience-compatibility-panel.vue`
@@ -821,3 +788,4 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
   - `scenes.ts`: `createScenesHint` = live daemon leg (`chat.send` sceneHint), rides T-final with the payload. `createScenesContext` = local-only, gated, dies T3-2b. Barrel survives while the hint lives.
   - `stickers.ts` (context-providers): envelope gated now; no daemon carrier exists. Dies T3-2b. The `stickers.ts` store Stays (daemon CRUD per T3-3).
 - `d979f919` feat(parity)!: terminal T3-3 stickers render unmount — 5 paths (−164, verified `git show --stat d979f919`): 3 deletions struck from lane Owned lists (misc-purge 2: `packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue`; verified `git show --name-status --diff-filter=D d979f919` = exactly these 3 + `scenarios/stickers/index.ts` barrel, never a census target — mismatch noted, not struck); adjuncts: scenarios barrel strip (`scenarios/index.ts`, required — barrel would dangle) + `RendererStage.vue` import/mount removal (sole mount). `packages/stage-ui/src/stores/stickers.ts` STAYS in Owned (settings-purge, no strike — daemon CRUD + refresh leg). Placements ephemeral R-017, nothing added; supersedes the `sticker-stack`/`sticker-widget` HOLDs above (placement rendering now has the Flutter leg; bg-removal cutout gap unchanged does not block the render unmount). Gates: stage-ui typecheck 6-pre-existing only, zero in touched files; stickers + context-providers suites 37 tests green (plan's 22+13 = 35, suites grew past plan); post-delete grep zero TS/Vue (`StickerStack`/`sticker-stack`/`sticker-widget` — Flutter comment + card-tab prop residuals noted, the latter dies T3-4a). Next T3-4a (foundry/guided + tab set + model-selector cluster; sequencing note: plan assumes after T3-5a tam death OR tray strip rides — execution decides). Pins/blob lines above untouched.
+- `a62ad139` feat(parity)!: terminal T3-4a R-050 foundry/guided drop — 47 files (+1/−25,510, verified `git show --stat a62ad139`): 40 deletions + 7 modifies. Census strikes 33 from lane Owned lists (settings-purge 29: `airi-card/components/{AutoVoiceConfigModal,ConceptBuilderModal,CustomCharacterModal,ImageTagExtractorModal,VoiceCreatorModal}.vue`, tab set (`CardCreationTab{Acting,Cognition,Generation,Identity,Modules,Proactivity,Tools}.vue` + `ProductionStudioTab.vue` + acting ×6 + `CardStickerAddModal.vue` + cognition ×5), `foundry.vue` + `guided.vue`, `models/explore.vue` + `models/components/DiscoverCarousel.vue`; misc-purge 4: model-selector cluster `Live2DReportModal.vue`/`ModelSelectorCarousel.vue`/`model-selector-dialog.vue`/`model-selector.vue`); verified `git show --name-status --diff-filter=D a62ad139` = those 33 + 7 non-census deletions (`generation-thinking-presets.ts` + test, `useActingCapabilities.ts`, page `foundry-presets.ts` shim, model-selector `index.ts` barrel, `libs/inference/foundry-presets.ts` + test — noted, not struck). DROP decision: tab set unmounted orphans. Modifies: tray animadex strip (coordinator-carried, supersedes plan's T3-5a assumption), devtools live2d/stage-vfx `ModelSelectorDialog` strips (pages stay), `dialogs/index.ts` + `inference/index.ts` barrel strips, settings-catalog `models-explore` node removal + test fixture repoint. HELD per coordinator Option B (stay in Owned): `stores/animadex-wizard.ts` + `stores/index.ts` line-3 strip die at T3-5a (live tam ends `chat_rehearsal.vue` + `chat_studio.vue`); `step-persona.vue` untouched (full carousel, not draft-local-replaceable as plan assumed); `CardImportWizard.vue` stays (live v3 end). Residue: `use-card-export.ts` zero-importer + README prose. Follow-up `d95903127d` fix(parity): strip rwkv archetype fallback post R-050 — 1 path (`stores/providers/web-rwkv/index.ts`, +2/−8): `PRESETS` import + archetype else-if stripped (coordinator ruling — restore rejected: 1,082 lines for one else-if; card `conditioningTurns` path kept). Gates: settings-catalog 35/35, stage-pages pre-existing-only, tam node 8-pre-existing + web zero in devtools, code sweep zero dangling refs; follow-up restores typecheck to 6-pre-existing. TERMINAL T3-4a DONE — next T3-5a (tam death; held ends above die there); no push
