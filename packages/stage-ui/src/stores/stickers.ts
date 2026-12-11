@@ -9,6 +9,7 @@ import { computed, ref } from 'vue'
 import * as Pinia from 'pinia'
 
 import { chatStickers } from '../assets/stickers'
+import { daemonRequest, hasDaemon } from '../composables/daemon-rpc'
 import { createBackgroundRemovalAdapter } from '../libs/inference/adapters/background-removal'
 import { applyAlphaMask, blobToImageData, imageDataToPngBlob } from '../libs/stickers/image-convert'
 import { useAiriCardStore } from './modules/airi-card'
@@ -60,6 +61,95 @@ function stripKnownStickerPrefix(tokens: string[]): string[] {
 
 function normalizeStickerKey(id: string): string {
   return tokenizeStickerId(id).join('-')
+}
+
+/** `data` payload of a `stickers.get` reply (bytes cross the wire base64-only). */
+interface StickerGetReply {
+  id?: unknown
+  name?: unknown
+  dataB64?: unknown
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(binary)
+}
+
+function base64ToBlob(dataB64: string, mimeType?: string): Blob {
+  const binary = atob(dataB64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++)
+    bytes[i] = binary.charCodeAt(i)
+  return new Blob([bytes], { type: mimeType || 'image/png' })
+}
+
+/**
+ * Best-effort daemon mirror of a local sticker write.
+ *
+ * Local IndexedDB/localStorage stay authoritative for this stage (the Vue
+ * renderer must keep working stage-web and daemon-down); when a daemon backs
+ * this stage the same bytes + label/characterId/mimeType also go through
+ * `stickers.put` so daemon-native clients (Flutter) see the sticker.
+ * `stickers.put` echoes the metadata fields back, but the daemon store lane
+ * does not persist them yet (`stickers.list` still returns None for
+ * label/character_id/mime_type), so local `libraryMetadata` remains the
+ * source for label/character filtering until that lane lands. A daemon
+ * failure is logged and swallowed: it must never fail the local upload.
+ */
+async function mirrorStickerToDaemon(input: {
+  id: string
+  name: string
+  blob: Blob
+  label?: string
+  characterId?: string
+  mimeType?: string
+}): Promise<void> {
+  if (!hasDaemon())
+    return
+  try {
+    const dataB64 = await blobToBase64(input.blob)
+    await daemonRequest('stickers.put', {
+      id: input.id,
+      name: input.name,
+      dataB64,
+      label: input.label ?? null,
+      characterId: input.characterId ?? null,
+      mimeType: input.mimeType ?? (input.blob.type || null),
+    })
+  }
+  catch (err) {
+    console.error('[StickersStore] Failed to mirror sticker to daemon:', err)
+  }
+}
+
+/** Fetch one sticker's bytes from the daemon (`stickers.get`); undefined on any miss. */
+async function fetchStickerBlobFromDaemon(id: string, mimeType?: string): Promise<Blob | undefined> {
+  if (!hasDaemon())
+    return undefined
+  try {
+    const reply = await daemonRequest<StickerGetReply>('stickers.get', { id })
+    if (typeof reply?.dataB64 !== 'string' || !reply.dataB64)
+      return undefined
+    return base64ToBlob(reply.dataB64, mimeType)
+  }
+  catch {
+    return undefined
+  }
+}
+
+/** Best-effort daemon mirror of a local delete (`stickers.delete`); never throws. */
+async function deleteStickerFromDaemon(id: string): Promise<void> {
+  if (!hasDaemon())
+    return
+  try {
+    await daemonRequest('stickers.delete', { id })
+  }
+  catch (err) {
+    console.error('[StickersStore] Failed to delete sticker on daemon:', err)
+  }
 }
 
 export const useStickersStore = Pinia.defineStore('stickers', () => {
@@ -207,6 +297,18 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
     catch (err) {
       console.error(`[StickersStore] Failed to fetch sticker ${id} (resolved: ${resolved}):`, err)
     }
+    // Daemon leg: stickers written from daemon-native clients (Flutter
+    // stickers.put) have no localforage blob on this stage. Fetch through
+    // stickers.get and cache the object URL; bytes are not written back
+    // to IndexedDB (the daemon stays the owner of those rows).
+    const daemonBlob = await fetchStickerBlobFromDaemon(resolved, libraryMetadata.value.find(m => m.id === resolved)?.mimeType)
+    if (daemonBlob) {
+      const url = URL.createObjectURL(daemonBlob)
+      objectUrlCache.set(resolved, url)
+      if (resolved !== id)
+        objectUrlCache.set(id, url)
+      return url
+    }
     return undefined
   }
 
@@ -239,6 +341,16 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
       else {
         libraryMetadata.value.push(metadata)
       }
+
+      // Daemon mirror (best-effort; the local write above stays authoritative).
+      await mirrorStickerToDaemon({
+        id,
+        name: metadata.label,
+        blob: file,
+        label: metadata.label,
+        characterId: metadata.characterId,
+        mimeType: metadata.mimeType,
+      })
 
       return id
     }
@@ -302,6 +414,21 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
             p.stickerId = targetId
           }
         }
+
+        // Mirror the rename to the daemon under the new id so daemon-native
+        // clients stop seeing the old row. No blob anywhere -> nothing to put.
+        if (blob) {
+          const meta = libraryMetadata.value.find(m => m.id === targetId)
+          await mirrorStickerToDaemon({
+            id: targetId,
+            name: meta?.label ?? targetId,
+            blob,
+            label: meta?.label,
+            characterId: meta?.characterId,
+            mimeType: meta?.mimeType,
+          })
+        }
+        await deleteStickerFromDaemon(oldId)
       }
       else {
         // ID remains same
@@ -322,6 +449,24 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
             originalName: updates.file ? ((updates.file as File).name || `${targetId}.png`) : prev.originalName,
             mimeType: updates.mimeType ?? (updates.file ? (updates.file.type || 'image/png') : prev.mimeType),
             characterId: updates.characterId || prev.characterId,
+          }
+        }
+
+        // Mirror replaced bytes (and label-only edits, via the stored blob)
+        // to the daemon. stickers.put needs bytes, so an edit with no local
+        // blob anywhere cannot mirror and stays local-only.
+        if (updates.file || updates.label !== undefined || updates.characterId || updates.mimeType) {
+          const storedBlob = updates.file ?? await localforage.getItem<Blob>(`sticker-data-${targetId}`)
+          if (storedBlob) {
+            const meta = libraryMetadata.value.find(m => m.id === targetId)
+            await mirrorStickerToDaemon({
+              id: targetId,
+              name: meta?.label ?? targetId,
+              blob: storedBlob,
+              label: meta?.label,
+              characterId: meta?.characterId,
+              mimeType: meta?.mimeType,
+            })
           }
         }
       }
@@ -352,6 +497,9 @@ export const useStickersStore = Pinia.defineStore('stickers', () => {
 
       // Clean up active placements
       activePlacements.value = activePlacements.value.filter(p => p.stickerId !== id)
+
+      // Mirror the delete to the daemon row, if any (best-effort).
+      await deleteStickerFromDaemon(id)
     }
     catch (err) {
       console.error(`[StickersStore] Failed to delete sticker ${id}:`, err)

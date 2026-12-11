@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { daemonRequest } from '../composables/daemon-rpc'
 import { useStickersStore } from './stickers'
 
 vi.mock('./modules/airi-card', () => ({
@@ -30,6 +31,46 @@ vi.mock('localforage', () => ({
     }),
   },
 }))
+
+// Daemon RPC seam: backed by an in-memory map so addSticker/updateSticker
+// mirror writes are observable, and getStickerUrl can serve daemon-only rows.
+const daemonState = vi.hoisted(() => ({
+  enabled: false,
+  rows: new Map<string, { name: string, dataB64: string, label?: unknown, characterId?: unknown, mimeType?: unknown }>(),
+  calls: [] as Array<{ action: string, payload: Record<string, unknown> }>,
+}))
+vi.mock('../composables/daemon-rpc', () => ({
+  hasDaemon: () => daemonState.enabled,
+  daemonRequest: vi.fn(async (action: string, payload: Record<string, unknown> = {}) => {
+    daemonState.calls.push({ action, payload })
+    if (action === 'stickers.put') {
+      daemonState.rows.set(String(payload.id), {
+        name: String(payload.name ?? ''),
+        dataB64: String(payload.dataB64 ?? ''),
+        label: payload.label,
+        characterId: payload.characterId,
+        mimeType: payload.mimeType,
+      })
+      return { ok: true, sticker: { id: payload.id } }
+    }
+    if (action === 'stickers.get') {
+      const row = daemonState.rows.get(String(payload.id))
+      if (!row)
+        throw new Error('unknown sticker id')
+      return { id: payload.id, name: row.name, dataB64: row.dataB64 }
+    }
+    if (action === 'stickers.delete') {
+      return { deleted: daemonState.rows.delete(String(payload.id)) }
+    }
+    throw new Error(`unexpected daemon action ${action}`)
+  }),
+}))
+
+function resetDaemon() {
+  daemonState.enabled = false
+  daemonState.rows.clear()
+  daemonState.calls.length = 0
+}
 
 // Stub the worker adapter: no WebGPU/worker in unit tests.
 const processImageMock = vi.fn(async (image: { width: number, height: number }) => ({
@@ -263,5 +304,119 @@ describe('useStickersStore - background removal', () => {
     await store.makeTransparent(id)
     await store.makeTransparent(id)
     expect(createdAdapters).toHaveLength(1)
+  })
+})
+
+describe('useStickersStore - daemon mirror', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    mockStickerDb.clear()
+    resetDaemon()
+    const store = useStickersStore()
+    store.libraryMetadata = []
+    store.activePlacements = []
+  })
+
+  it('mirrors addSticker to stickers.put with label/characterId/mimeType when a daemon backs the stage', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+
+    const id = await store.addSticker(new Blob(['opaque'], { type: 'image/png' }), 'Mug', 'card-9', 'mug-1')
+
+    expect(id).toBe('mug-1')
+    const put = daemonState.calls.find(c => c.action === 'stickers.put')
+    expect(put?.payload).toMatchObject({ id: 'mug-1', name: 'Mug', label: 'Mug', characterId: 'card-9', mimeType: 'image/png' })
+    expect(typeof put?.payload.dataB64).toBe('string')
+    expect(put?.payload.dataB64).not.toBe('')
+  })
+
+  it('keeps the local write and skips the daemon entirely when no daemon backs the stage', async () => {
+    const store = useStickersStore()
+
+    const id = await store.addSticker(new Blob(['opaque'], { type: 'image/png' }), 'Solo', 'card-9', 'solo-1')
+
+    expect(id).toBe('solo-1')
+    expect(store.libraryMetadata.find(m => m.id === 'solo-1')?.label).toBe('Solo')
+    expect(daemonState.calls).toHaveLength(0)
+  })
+
+  it('a daemon put failure never fails the local add', async () => {
+    daemonState.enabled = true
+    vi.mocked(daemonRequest).mockRejectedValueOnce(new Error('daemon down'))
+    const store = useStickersStore()
+
+    const id = await store.addSticker(new Blob(['opaque'], { type: 'image/png' }), 'Fragile', 'card-9', 'fragile-1')
+
+    expect(id).toBe('fragile-1')
+    expect(store.libraryMetadata.find(m => m.id === 'fragile-1')?.label).toBe('Fragile')
+  })
+
+  it('mirrors a file update to stickers.put under the same id', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+    await store.addSticker(new Blob(['v1'], { type: 'image/png' }), 'V1', 'card-9', 'upd-1')
+    daemonState.calls.length = 0
+
+    await store.updateSticker('upd-1', { file: new Blob(['v2'], { type: 'image/png' }), mimeType: 'image/png' })
+
+    const put = daemonState.calls.find(c => c.action === 'stickers.put')
+    expect(put?.payload).toMatchObject({ id: 'upd-1', mimeType: 'image/png' })
+  })
+
+  it('mirrors a rename to stickers.put under the new id and deletes the old daemon row', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+    await store.addSticker(new Blob(['v1'], { type: 'image/png' }), 'Old', 'card-9', 'old-1')
+    daemonState.calls.length = 0
+
+    await store.updateSticker('old-1', { id: 'new-1', label: 'New' })
+
+    expect(daemonState.rows.has('old-1')).toBe(false)
+    expect(daemonState.rows.has('new-1')).toBe(true)
+    expect(daemonState.calls.map(c => c.action)).toEqual(['stickers.put', 'stickers.delete'])
+  })
+
+  it('mirrors deleteSticker to stickers.delete', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+    await store.addSticker(new Blob(['v1'], { type: 'image/png' }), 'Gone', 'card-9', 'gone-1')
+    daemonState.calls.length = 0
+
+    await store.deleteSticker('gone-1')
+
+    expect(daemonState.rows.has('gone-1')).toBe(false)
+    expect(daemonState.calls.map(c => c.action)).toEqual(['stickers.delete'])
+  })
+
+  it('getStickerUrl serves a daemon-only sticker through stickers.get', async () => {
+    daemonState.enabled = true
+    const bytes = new Uint8Array([137, 80, 78, 71])
+    daemonState.rows.set('daemon-only', {
+      name: 'Daemon Only',
+      dataB64: btoa(String.fromCharCode(...bytes)),
+    })
+    const createObjectURL = vi.fn(() => 'blob:daemon')
+    const original = URL.createObjectURL
+    URL.createObjectURL = createObjectURL
+    try {
+      const store = useStickersStore()
+
+      const url = await store.getStickerUrl('daemon-only')
+
+      expect(url).toBe('blob:daemon')
+      expect(createObjectURL).toHaveBeenCalledTimes(1)
+      expect(daemonState.calls.map(c => c.action)).toContain('stickers.get')
+    }
+    finally {
+      URL.createObjectURL = original
+    }
+  })
+
+  it('getStickerUrl falls through to undefined when the daemon has no row', async () => {
+    daemonState.enabled = true
+    const store = useStickersStore()
+
+    expect(await store.getStickerUrl('nowhere')).toBeUndefined()
+    expect(daemonState.calls.map(c => c.action)).toEqual(['stickers.get'])
   })
 })
