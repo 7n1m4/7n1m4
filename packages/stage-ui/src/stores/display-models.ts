@@ -20,6 +20,7 @@ import { isProxy, ref, shallowRef, toRaw, triggerRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { storage } from '../database/storage'
+import { daemonRequest, hasDaemon } from '../composables/daemon-rpc'
 import { buildExpressionCapabilities, buildMotionCapabilities } from '../libs/character/model-capabilities'
 import { convertSpineSkeleton } from '../utils/spine-converter/converter'
 
@@ -252,6 +253,223 @@ function tryRewrapModelFile(file: any, preferredName?: string): File | undefined
 // this module. Guards the sync-signal watcher against double IndexedDB
 // reloads from a superseded generation.
 let displayModelsEpoch = 0
+
+// ---------------------------------------------------------------------------
+// Daemon catalog mirror (R-019 + descriptor ext, commit 0e527232)
+//
+// Binaries stay client-side: this lane mirrors only metadata. Reads go
+// daemon-first (`display-model.list` / `display-model.resolve`, which pass
+// the `stage-model` settings catalog through verbatim) with the existing
+// local metadata cache (IndexedDB + `local:display-models/metadata-cache`)
+// as fallback. Writes put the full descriptor (core fields + the nine
+// optional metadata fields) into that same section via gated
+// `settings.set { section: 'stage-model', settings: { catalog } }`; the
+// daemon PATCH-merges, so `modelId` survives a catalog-only write and the
+// stage-model store's selection write-back keeps the mirrored catalog.
+// Daemon-down / unsigned (no auth token) / stage-web -> local-only; a mirror
+// failure never fails the local write (stickers precedent e10b4824).
+// ---------------------------------------------------------------------------
+
+/** One `display-model.list` / `display-model.resolve` row (verbatim JSON). */
+interface DaemonCatalogDescriptor {
+  id?: unknown
+  name?: unknown
+  format?: unknown
+  source?: unknown
+  file?: unknown
+  url?: unknown
+  previewImage?: unknown
+  tags?: unknown
+  groups?: unknown
+  nsfw?: unknown
+  externalCatalogId?: unknown
+  expressionCapabilities?: unknown
+  motionCapabilities?: unknown
+  outfits?: unknown
+  vfxMappings?: unknown
+}
+
+type MetadataField
+  = | 'previewImage' | 'tags' | 'groups' | 'nsfw' | 'externalCatalogId'
+    | 'expressionCapabilities' | 'motionCapabilities' | 'outfits' | 'vfxMappings'
+
+const METADATA_FIELDS: MetadataField[] = [
+  'previewImage', 'tags', 'groups', 'nsfw', 'externalCatalogId',
+  'expressionCapabilities', 'motionCapabilities', 'outfits', 'vfxMappings',
+]
+
+/** `data` payload of a `display-model.list` reply. */
+interface DisplayModelListReplyLike {
+  models?: unknown
+}
+
+type DaemonCatalogRow = Record<string, unknown> & { id: string }
+
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== ''
+}
+
+/** Normalize one daemon row; null when it cannot identify a catalog entry. */
+function toDaemonCatalogRow(value: unknown): DaemonCatalogRow | undefined {
+  if (!value || typeof value !== 'object')
+    return undefined
+  const row = value as DaemonCatalogDescriptor
+  if (typeof row.id !== 'string' || !row.id)
+    return undefined
+  return row as DaemonCatalogRow
+}
+
+/**
+ * Merge a daemon row into a local row by id, preferring present fields.
+ *
+ * A `None`/omitted daemon field never clobbers a richer local value (the
+ * daemon may carry a bare descriptor for a model this stage catalogued with
+ * capabilities/outfits). When both sides carry a value the daemon wins
+ * (R-019: the daemon catalog wins on id conflict) — except that a local
+ * File/URL source (`file`/`url`/`type`) is never dropped for an empty
+ * daemon `file`/`url`, so the local binary leg stays renderable.
+ * `importedAt` has no wire field and always comes from the local row.
+ */
+function mergeDaemonRowIntoLocal(local: Record<string, any>, daemon: DaemonCatalogRow): Record<string, any> {
+  const merged: Record<string, any> = { ...local }
+  if (isPresent(daemon.name))
+    merged.name = daemon.name
+  if (isPresent(daemon.format))
+    merged.format = daemon.format
+  for (const field of METADATA_FIELDS) {
+    const value = (daemon as Record<string, unknown>)[field]
+    if (value !== undefined && value !== null)
+      merged[field] = value
+  }
+  if (local.type === 'file') {
+    merged.type = 'file'
+    merged.file = local.file
+  }
+  else if (local.type === 'url') {
+    merged.type = 'url'
+    if (isPresent(daemon.url))
+      merged.url = daemon.url
+    else if (isPresent(local.url))
+      merged.url = local.url
+  }
+  else if (isPresent(daemon.url)) {
+    merged.type = 'url'
+    merged.url = daemon.url
+  }
+  merged._searchKey = buildDisplayModelSearchKey(merged)
+  return merged
+}
+
+/** Project a daemon-only row onto a local catalog row (no binary leg). */
+function daemonRowToDisplayModel(row: DaemonCatalogRow): DisplayModel {
+  const base: Record<string, any> = {
+    id: row.id,
+    format: row.format,
+    name: isPresent(row.name) ? row.name : row.id,
+    importedAt: 0,
+  }
+  for (const field of METADATA_FIELDS) {
+    const value = (row as Record<string, unknown>)[field]
+    if (value !== undefined && value !== null)
+      base[field] = value
+  }
+  if (isPresent(row.url)) {
+    base.type = 'url'
+    base.url = row.url
+  }
+  else {
+    base.type = 'file'
+    base.file = undefined
+  }
+  base._searchKey = buildDisplayModelSearchKey(base)
+  return base as DisplayModel
+}
+
+/** Project a local model onto the wire `CatalogDescriptor` shape. */
+function toCatalogDescriptor(model: Record<string, any>): Record<string, unknown> {
+  const descriptor: Record<string, unknown> = {
+    id: model.id,
+    name: model.name || model.id,
+    format: model.format,
+    source: model.type === 'url' ? 'url' : model.type === 'cloud' ? 'cloud' : 'file',
+    file: model.type === 'file' ? (model.file?.name || '') : '',
+    url: model.type === 'url' ? (model.url || '') : '',
+  }
+  for (const field of METADATA_FIELDS) {
+    const value = model[field]
+    if (value !== undefined && value !== null)
+      descriptor[field] = JSON.parse(JSON.stringify(value))
+  }
+  return descriptor
+}
+
+/** Fetch the daemon catalog (`display-model.list`); undefined on any miss. */
+async function fetchDaemonCatalog(): Promise<DaemonCatalogRow[] | undefined> {
+  if (!hasDaemon())
+    return undefined
+  try {
+    const reply = await daemonRequest<DisplayModelListReplyLike>('display-model.list', {})
+    const models = Array.isArray(reply?.models) ? reply.models : []
+    return models.map(toDaemonCatalogRow).filter((row): row is DaemonCatalogRow => !!row)
+  }
+  catch {
+    return undefined
+  }
+}
+
+/** Fetch one daemon descriptor (`display-model.resolve`); undefined on any miss. */
+async function fetchDaemonDescriptor(id: string): Promise<DaemonCatalogRow | undefined> {
+  if (!hasDaemon() || !id)
+    return undefined
+  try {
+    const reply = await daemonRequest<DaemonCatalogDescriptor>('display-model.resolve', { id })
+    return toDaemonCatalogRow(reply)
+  }
+  catch {
+    return undefined
+  }
+}
+
+/** Best-effort daemon write of the full local catalog; never throws. */
+async function mirrorCatalogToDaemon(models: DisplayModel[]): Promise<void> {
+  if (!hasDaemon())
+    return
+  try {
+    const daemonRows = await fetchDaemonCatalog()
+    if (!daemonRows)
+      return
+    const byId = new Map<string, DaemonCatalogRow>(daemonRows.map(row => [row.id, row]))
+    for (const model of toRaw(models)) {
+      const local = toRaw(model) as Record<string, any>
+      if (!local?.id || typeof local.id !== 'string')
+        continue
+      if (local.id.startsWith('preset-')) {
+        // Presets fill gaps client-side; they are not daemon-owned rows.
+        continue
+      }
+      const descriptor = toCatalogDescriptor(local)
+      const existing = byId.get(local.id)
+      if (existing) {
+        const mergedRow: DaemonCatalogRow = { ...existing }
+        for (const [key, value] of Object.entries(descriptor)) {
+          if (isPresent(value))
+            mergedRow[key] = value
+        }
+        byId.set(local.id, mergedRow)
+      }
+      else {
+        byId.set(local.id, descriptor as DaemonCatalogRow)
+      }
+    }
+    const catalog = [...byId.values()]
+    // `settings.set` is a PATCH: sending only `catalog` keeps `modelId`.
+    await daemonRequest('settings.set', { section: 'stage-model', settings: { catalog } })
+  }
+  catch (err) {
+    console.error('[DisplayModels] Failed to mirror catalog to daemon:', err)
+  }
+}
+
 
 export const useDisplayModelsStore = defineStore('display-models', () => {
   const displayModels = shallowRef<DisplayModel[]>([])
@@ -569,6 +787,26 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
     }
     catch (err) {
       console.error('[DisplayModels:IDBScan] loadDisplayModelsFromIndexedDB encountered an error:', err)
+    }
+
+    // Daemon-first merge (R-019): the daemon catalog wins on id conflict for
+    // present fields; `None` metadata never clobbers richer local rows.
+    // Presets stay client-only fillers. Daemon-down -> local list unchanged.
+    const daemonRows = await fetchDaemonCatalog()
+    if (daemonRows) {
+      const localById = new Map(models.map(m => [m.id, m]))
+      for (const row of daemonRows) {
+        const local = localById.get(row.id)
+        if (local && !local.id.startsWith('preset-')) {
+          const merged = mergeDaemonRowIntoLocal(local as Record<string, any>, row) as DisplayModel
+          const index = models.findIndex(m => m.id === row.id)
+          if (index !== -1)
+            models[index] = merged
+        }
+        else if (!local) {
+          models.push(daemonRowToDisplayModel(row))
+        }
+      }
     }
 
     displayModels.value = models.sort((a, b) => b.importedAt - a.importedAt)
@@ -1352,6 +1590,7 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
     })
     await localforage.setItem<DisplayModelFile>(newDisplayModel.id, cleanModel)
       .catch(err => console.error(err))
+    await mirrorCatalogToDaemon(displayModels.value)
     broadcastModelsSync(Date.now())
   }
 
@@ -1389,6 +1628,7 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
         .catch(err => console.error(err))
     }
 
+    await mirrorCatalogToDaemon(displayModels.value)
     broadcastModelsSync(Date.now())
 
     return newDisplayModel
@@ -1436,6 +1676,10 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await localforage.setItem(id, cleanModel)
       await syncMetadataCacheFromMemory()
       broadcastModelsSync(Date.now())
+      await mirrorCatalogToDaemon(displayModels.value)
+    }
+    else {
+      await mirrorCatalogToDaemon(displayModels.value)
     }
   }
 
@@ -1505,6 +1749,10 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await localforage.setItem(id, cleanModel)
       await syncMetadataCacheFromMemory()
       broadcastModelsSync(Date.now())
+      await mirrorCatalogToDaemon(displayModels.value)
+    }
+    else {
+      await mirrorCatalogToDaemon(displayModels.value)
     }
   }
 
@@ -1541,6 +1789,10 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await localforage.setItem(id, cleanModel)
       await syncMetadataCacheFromMemory()
       broadcastModelsSync(Date.now())
+      await mirrorCatalogToDaemon(displayModels.value)
+    }
+    else {
+      await mirrorCatalogToDaemon(displayModels.value)
     }
   }
 
@@ -1643,6 +1895,10 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await localforage.setItem(id, toPlainModel(cleanModel))
       await syncMetadataCacheFromMemory()
       broadcastModelsSync(Date.now())
+      await mirrorCatalogToDaemon(displayModels.value)
+    }
+    else {
+      await mirrorCatalogToDaemon(displayModels.value)
     }
   }
 
@@ -1756,6 +2012,7 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
         broadcastModelsSync(Date.now())
       }
     }
+    await mirrorCatalogToDaemon(displayModels.value)
 
     return compressedPreview
   }
@@ -2047,6 +2304,34 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
         return { expressionCapabilities: [], motionCapabilities: [] }
       }
     }
+    // Daemon-first caps leg: a mirrored descriptor may already carry the
+    // extracted capabilities. `None` fields never clobber local rows, and a
+    // daemon miss falls through to the local binary scan below.
+    const daemonRow = await fetchDaemonDescriptor(id)
+    if (daemonRow) {
+      const daemonExpressions = Array.isArray(daemonRow.expressionCapabilities)
+        ? daemonRow.expressionCapabilities as ModelCapabilityItem[]
+        : undefined
+      const daemonMotions = Array.isArray(daemonRow.motionCapabilities)
+        ? daemonRow.motionCapabilities as ModelCapabilityItem[]
+        : undefined
+      if (daemonExpressions || daemonMotions) {
+        const merged = mergeDaemonRowIntoLocal(model as Record<string, any>, daemonRow) as DisplayModel
+        model = merged
+        const index = displayModels.value.findIndex(m => m.id === id)
+        if (index !== -1) {
+          displayModels.value[index] = merged
+          triggerRef(displayModels)
+        }
+        if (merged.expressionCapabilities && merged.motionCapabilities) {
+          return {
+            expressionCapabilities: merged.expressionCapabilities,
+            motionCapabilities: merged.motionCapabilities,
+          }
+        }
+      }
+    }
+
 
     // Cache hit: If model already has new capability arrays loaded, return them immediately
     if (model.expressionCapabilities && model.motionCapabilities) {
@@ -2467,10 +2752,36 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       displayModelCache.delete(id)
       scheduleMetadataSync()
     }
+    await mirrorCatalogToDaemon(displayModels.value);
 
     (model as any).capabilitiesLoaded = true
 
     return { expressionCapabilities, motionCapabilities }
+  }
+
+  /**
+   * Daemon-first catalog refresh: re-read `display-model.list` and merge by
+   * id (present fields win, `None` never clobbers), appending daemon-only
+   * rows. Daemon-down -> local catalog unchanged. Binaries stay local.
+   */
+  async function refreshDaemonCatalog(): Promise<void> {
+    const daemonRows = await fetchDaemonCatalog()
+    if (!daemonRows)
+      return
+    const next = [...displayModels.value]
+    for (const row of daemonRows) {
+      const index = next.findIndex(m => m.id === row.id)
+      if (index !== -1) {
+        if (!row.id.startsWith('preset-'))
+          next[index] = mergeDaemonRowIntoLocal(next[index] as Record<string, any>, row) as DisplayModel
+      }
+      else {
+        next.push(daemonRowToDisplayModel(row))
+      }
+    }
+    displayModels.value = next.sort((a, b) => b.importedAt - a.importedAt)
+    triggerRef(displayModels)
+    scheduleMetadataSync()
   }
 
   return {
@@ -2502,6 +2813,8 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
     pruneLocalModels,
 
     syncMetadataCacheFromMemory,
+    refreshDaemonCatalog,
+    mirrorCatalogToDaemon: () => mirrorCatalogToDaemon(displayModels.value),
   }
 })
 
