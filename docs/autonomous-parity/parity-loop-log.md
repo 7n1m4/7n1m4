@@ -331,3 +331,9 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - 2026-12-11 purge v14 HOLD (no commit): R-036 verified in escrow; 17/18 files probe-clean; ROOT LIVES via `apps/stage-tamagotchi/src/renderer/pages/onboarding.vue:3,34` named barrel chain → whole tree deferred to terminal tamagotchi wave R-031
 - Re-dispatch correction: `onboarding/index.ts` strip is lines 1+3 (`OnboardingDialog` + `export * from './v2'`); barrel file stays on types+v3 (lines 2+4)
 - Coordinator decision: NO tam-shell edits in purge lanes; v14 re-rides the terminal wave; no Owned strikes, no strip applied; no push
+- 2026-12-11 hearing leg: `b5dde2f0` feat(parity): hearing recording leg daemon-first (2 paths: `hearing-speech-input-pipeline.ts` + new `hearing-pipeline-daemon.test.ts`; whisper-local gated, live path untouched)
+- Gates (per landing): 3 new + 4/6 neighbor green; NOT-MINE pre-existing — `modules/index.test.ts` 1 failure + barrel `buildPersonaPrompt`/`joinPersonaPrompt` leak, flagged for later; no push
+- 2026-12-11 text-journal tool: `a6da2920` feat(parity): text-journal tool daemon-direct (2 paths: `tools/text-journal.ts` + test; dispatch shape unchanged) + `66097115` fix(parity): repoint text-journal chat test mocks (1 path: `chat/text-journal-tool.test.ts`)
+- Gates (per landing): 17/17 green; neighbor repoint 34/34 both suites; no push
+- 2026-12-11 B3 probe outcome: corrected identity — `memory-text-journal` needs-more (persist/vector/moment-generation gaps); `memory-short-term` needs-more (STMM scoping + `searchBlocks`/`summarizeBucket`); text-journal repointable-now DONE. Queue pending (NOT minted): STMM scoping ruling with sessions migration (R-046 bundle)
+- 2026-12-11 B2 stickers: placement lane open (wire + Flutter halves dispatched, TS repoint pending their landing); no strike
