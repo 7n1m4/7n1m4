@@ -160,6 +160,19 @@ class StmmRebuildResult {
   final int pruned;
 }
 
+/// One echo chip row from `echo.list`. [chipJson] is the daemon-stored
+/// serialized chip payload, kept opaque at the wire boundary.
+class EchoChipInfo {
+  const EchoChipInfo({
+    required this.id,
+    required this.characterId,
+    required this.chipJson,
+  });
+  final String id;
+  final String characterId;
+  final String chipJson;
+}
+
 /// Result of one `mcp.tools_call`: the daemon's flattened tool output plus the
 /// typed content array, structured payload, and error flag.
 class McpToolCallResult {
@@ -1406,6 +1419,63 @@ class DaemonClient {
       upserted += _requiredInt(reply, 'upserted');
     }
     return upserted;
+  }
+
+  /// Create or replace one echo chip (`echo.upsert`). [chipJson] is the
+  /// serialized chip payload stored verbatim by the daemon.
+  Future<bool> echoUpsert({
+    required String id,
+    required String characterId,
+    required String chipJson,
+  }) async {
+    final reply = await _callOk(
+      'echo.upsert',
+      payload: <String, dynamic>{
+        'id': id,
+        'character_id': characterId,
+        'chip_json': chipJson,
+      },
+    );
+    return _requiredBool(reply, 'ok');
+  }
+
+  /// List echo chips for [characterId] (`echo.list`), newest first as
+  /// stored. Malformed rows are skipped rather than failing the list.
+  Future<List<EchoChipInfo>> echoList(String characterId) async {
+    final reply = await _callOk(
+      'echo.list',
+      payload: <String, dynamic>{'character_id': characterId},
+    );
+    final raw = _objects(reply, 'chips');
+    final out = <EchoChipInfo>[];
+    for (final row in raw) {
+      final chip = _echoChipRow(row);
+      if (chip != null) out.add(chip);
+    }
+    return out;
+  }
+
+  /// Delete one echo chip (`echo.delete`). Returns whether a row was
+  /// removed; a missing id is `false`, not an error.
+  Future<bool> echoDelete(String id) async {
+    final reply = await _callOk(
+      'echo.delete',
+      payload: <String, dynamic>{'id': id},
+    );
+    return _requiredBool(reply, 'ok');
+  }
+
+  static EchoChipInfo? _echoChipRow(Map<String, dynamic> row) {
+    final id = row['id'];
+    final characterId = row['character_id'];
+    final chipJson = row['chip_json'];
+    if (id is! String ||
+        id.isEmpty ||
+        characterId is! String ||
+        chipJson is! String) {
+      return null;
+    }
+    return EchoChipInfo(id: id, characterId: characterId, chipJson: chipJson);
   }
 
   /// Append a long-term journal entry (`journal.append`).

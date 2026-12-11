@@ -750,6 +750,66 @@ void main() {
     );
   });
 
+  test('echo wrappers send wire shapes and decode replies', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    final upsert = client.echoUpsert(
+      id: 'chip-1',
+      characterId: 'char-1',
+      chipJson: '{"content":"lanterns","type":"mood"}',
+    );
+    final upsertRequest = lastRequest(fake);
+    expect(upsertRequest['action'], 'echo.upsert');
+    expect(upsertRequest['payload'], <String, dynamic>{
+      'id': 'chip-1',
+      'character_id': 'char-1',
+      'chip_json': '{"content":"lanterns","type":"mood"}',
+    });
+    reply(fake, upsertRequest, <String, dynamic>{'ok': true});
+    expect(await upsert, isTrue);
+
+    final list = client.echoList('char-1');
+    final listRequest = lastRequest(fake);
+    expect(listRequest['action'], 'echo.list');
+    expect(listRequest['payload'], <String, dynamic>{'character_id': 'char-1'});
+    reply(fake, listRequest, <String, dynamic>{
+      'chips': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'chip-1',
+          'character_id': 'char-1',
+          'chip_json': '{"content":"lanterns","type":"mood"}',
+        },
+        <String, dynamic>{'id': 'chip-2'},
+      ],
+    });
+    final chips = await list;
+    expect(chips, hasLength(1));
+    expect(chips.single.id, 'chip-1');
+    expect(chips.single.characterId, 'char-1');
+    expect(chips.single.chipJson, '{"content":"lanterns","type":"mood"}');
+
+    final del = client.echoDelete('chip-1');
+    final deleteRequest = lastRequest(fake);
+    expect(deleteRequest['action'], 'echo.delete');
+    expect(deleteRequest['payload'], <String, dynamic>{'id': 'chip-1'});
+    reply(fake, deleteRequest, <String, dynamic>{'ok': false});
+    expect(await del, isFalse);
+
+    final malformed = client.echoDelete('chip-2');
+    reply(fake, lastRequest(fake), <String, dynamic>{});
+    await expectLater(
+      malformed,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.kind,
+          'kind',
+          DaemonFailureKind.protocol,
+        ),
+      ),
+    );
+  });
+
   test(
     'stmmUpsert sends the wire payload and returns the upserted count',
     () async {

@@ -1,11 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import 'dart:async';
+import 'dart:convert';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
 
 import '../../core/async/latest_operation.dart';
 import '../../daemon_client/daemon_client.dart';
+
+/// Decoded view of one stored chip payload. Unknown or malformed payloads
+/// fall back to showing the raw `chip_json` text.
+typedef _ChipView = ({String content, String type});
+
+_ChipView _chipView(String chipJson) {
+  try {
+    final decoded = jsonDecode(chipJson);
+    if (decoded is Map<String, dynamic>) {
+      final content = decoded['content'];
+      final type = decoded['type'];
+      if (content is String && content.trim().isNotEmpty) {
+        return (
+          content: content,
+          type: type is String && type.isNotEmpty ? type : 'flavor',
+        );
+      }
+    }
+  } on FormatException {
+    // Fall through to the raw payload below.
+  }
+  return (content: chipJson, type: 'flavor');
+}
 
 class _LoadedMemory {
   const _LoadedMemory(
@@ -15,6 +39,7 @@ class _LoadedMemory {
     this.retrieval,
     this.settings,
     this.events,
+    this.chips,
   );
 
   final Map<String, dynamic> vault;
@@ -23,6 +48,7 @@ class _LoadedMemory {
   final bool retrieval;
   final Map<String, dynamic> settings;
   final List<Map<String, dynamic>> events;
+  final List<EchoChipInfo> chips;
 }
 
 class MemoryScreen extends StatefulWidget {
@@ -46,6 +72,9 @@ class _MemoryScreenState extends State<MemoryScreen> {
       TextEditingController();
   final TextEditingController _summaryDayController = TextEditingController();
   List<Map<String, dynamic>> _entries = const <Map<String, dynamic>>[];
+  List<EchoChipInfo> _chips = const <EchoChipInfo>[];
+  final TextEditingController _chipTextController = TextEditingController();
+  String _chipType = 'mood';
   List<Map<String, dynamic>> _events = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _retrievalResults = const <Map<String, dynamic>>[];
   bool _retrievalAvailable = false;
@@ -100,6 +129,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
     _retrievalSearchController.dispose();
     _summaryContentController.dispose();
     _summaryDayController.dispose();
+    _chipTextController.dispose();
     super.dispose();
   }
 
@@ -121,7 +151,18 @@ class _MemoryScreenState extends State<MemoryScreen> {
         final retrieval = await widget.client.retrievalStatus();
         final settings = await widget.client.settingsGet('general');
         final events = await widget.client.eventLogRecent();
-        return _LoadedMemory(vault, summaries, entries, retrieval, settings, events);
+        final chips = await widget.client.echoList(
+          _characterScopeController.text.trim(),
+        );
+        return _LoadedMemory(
+          vault,
+          summaries,
+          entries,
+          retrieval,
+          settings,
+          events,
+          chips,
+        );
       },
       onStart: (gen) =>
           _loadOperation.guard(gen, () => setState(() => _error = null)),
@@ -142,6 +183,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
           _summaries = loaded.summaries;
           _entries = loaded.entries;
           _events = loaded.events;
+          _chips = loaded.chips;
           _retrievalAvailable = loaded.retrieval;
         });
       }),
@@ -218,6 +260,78 @@ class _MemoryScreenState extends State<MemoryScreen> {
       await _load();
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  Future<void> _deleteChip(EchoChipInfo chip) async {
+    final view = _chipView(chip.chipJson);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete echo chip?'),
+        content: Text('Delete chip "${view.content}"? This cannot be undone.'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      final deleted = await widget.client.echoDelete(chip.id);
+      if (!mounted) return;
+      setState(() {
+        _status = deleted
+            ? 'Deleted echo chip "${view.content}"'
+            : 'Echo chip "${view.content}" was already gone';
+      });
+      await _load();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    }
+  }
+
+  /// Manual chip create: the scope field names the owning character, and the
+  /// payload is the minimal `{content, type}` shape the daemon's grounding
+  /// reader understands. Synthesis stays in the TS pipeline.
+  Future<void> _createChip() async {
+    final characterId = _characterScopeController.text.trim();
+    final content = _chipTextController.text.trim();
+    if (characterId.isEmpty || content.isEmpty) {
+      setState(
+        () => _error =
+            'Enter a character id (scope) and chip text to add a chip.',
+      );
+      return;
+    }
+    _beginManualBusy();
+    _guardedSetState(() {
+      _error = null;
+      _status = null;
+    });
+    try {
+      final id = 'flutter-chip-${DateTime.now().microsecondsSinceEpoch}';
+      await widget.client.echoUpsert(
+        id: id,
+        characterId: characterId,
+        chipJson: jsonEncode(<String, dynamic>{
+          'content': content,
+          'type': _chipType,
+        }),
+      );
+      _guardedSetState(() => _status = 'Echo chip added');
+      _chipTextController.clear();
+      await _load();
+    } on DaemonClientException catch (e) {
+      _guardedSetState(() => _error = e.message);
+    } finally {
+      _endManualBusy();
     }
   }
 
@@ -558,6 +672,60 @@ class _MemoryScreenState extends State<MemoryScreen> {
               icon: const Icon(Icons.save),
               label: const Text('Save summary'),
             ),
+              const ListTile(title: Text('Echo chips'), dense: true),
+              if (_chips.isEmpty)
+                const ListTile(title: Text('No echo chips'), dense: true)
+              else
+                for (final chip in _chips)
+                  Builder(
+                    builder: (context) {
+                      final view = _chipView(chip.chipJson);
+                      return ListTile(
+                        key: Key('memory-chip-${chip.id}'),
+                        title: Text(view.content),
+                        subtitle: Text(view.type),
+                        dense: true,
+                        trailing: IconButton(
+                          key: const Key('memory-chip-delete'),
+                          icon: const Icon(Icons.delete),
+                          tooltip: 'Delete echo chip',
+                          onPressed: _busy ? null : () => _deleteChip(chip),
+                        ),
+                      );
+                    },
+                  ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('memory-chip-text'),
+                controller: _chipTextController,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  labelText: 'New echo chip',
+                ),
+              ),
+              const SizedBox(height: 8),
+              DropdownButton<String>(
+                key: const Key('memory-chip-type'),
+                value: _chipType,
+                items: const <DropdownMenuItem<String>>[
+                  DropdownMenuItem(value: 'mood', child: Text('mood')),
+                  DropdownMenuItem(value: 'flavor', child: Text('flavor')),
+                  DropdownMenuItem(
+                    value: 'journal_candidate',
+                    child: Text('journal_candidate'),
+                  ),
+                ],
+                onChanged: _busy
+                    ? null
+                    : (v) => setState(() => _chipType = v ?? 'mood'),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                key: const Key('memory-chip-add'),
+                onPressed: _busy ? null : _createChip,
+                icon: const Icon(Icons.add),
+                label: const Text('Add echo chip'),
+              ),
             const ListTile(title: Text('Event log'), dense: true),
             if (_events.isEmpty)
               const ListTile(title: Text('No events'), dense: true)
