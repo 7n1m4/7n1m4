@@ -618,3 +618,47 @@ describe('session-store degraded replay sweep (T-final)', () => {
     expect(daemonState.calls.length).toBe(0)
   })
 })
+
+describe('session-store lost-index guarantee (T-final 2a)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetDaemon()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  it('degraded write persists the index before the body', async () => {
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const saveIndexSpy = vi.spyOn(chatSessionsRepo, 'saveIndex')
+    const saveSessionSpy = vi.spyOn(chatSessionsRepo, 'saveSession')
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('guaranteed')] })
+
+    expect(saveSessionSpy).toHaveBeenCalledWith(id, expect.objectContaining({
+      meta: expect.objectContaining({ sessionId: id }),
+    }))
+    expect(saveIndexSpy.mock.invocationCallOrder[0]).toBeLessThan(saveSessionSpy.mock.invocationCallOrder[0]!)
+    const saved = await chatSessionsRepo.getSession(id)
+    expect(saved?.messages.map(m => m.content)).toEqual(['guaranteed'])
+    saveSessionSpy.mockRestore()
+    saveIndexSpy.mockRestore()
+  })
+
+  it('index-persist failure skips the body write and does not throw out of the public path', async () => {
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const id = await store.createSession('card-airi', { messages: [userMsg('first')] })
+
+    const saveSessionSpy = vi.spyOn(chatSessionsRepo, 'saveSession')
+    const saveIndexSpy = vi.spyOn(chatSessionsRepo, 'saveIndex').mockRejectedValue(new Error('index write failed'))
+
+    store.persistSessionMessages(id)
+    await expect(store.renameSession(id, 'After failure')).resolves.toBe(true)
+
+    expect(saveSessionSpy).not.toHaveBeenCalled()
+    saveIndexSpy.mockRestore()
+    saveSessionSpy.mockRestore()
+  })
+})

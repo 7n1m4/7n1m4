@@ -192,18 +192,45 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   }
 
   // NOTICE (T-final degraded replay): index-known IDB-only sessions
-  // (written while the daemon was down/unsigned) now replay to the
+  // (written while the daemon was down/unsigned) replay to the
   // daemon on init — mergeDaemonSessionsOnInit re-imports every index
   // session absent from its sessions.list result (see
   // replayDegradedSessionsOnInit), so degraded writes reach daemon
-  // custody without a user visit to that timeline. This full-rebuild
-  // scan is STILL RETAINED for the residual the replay cannot see:
-  // IDB orphans whose index entry was lost. The replay iterates the
-  // index, so a record with no index entry is never offered to it;
-  // this scan finds those records by key and re-indexes them first
-  // (loadIndexForUser calls it before the merge/replay tail).
-  // Retire this path only once degraded writes are guaranteed an
-  // index entry (or a daemon-side scan covers lost-index records).
+  // custody without a user visit to that timeline.
+  //
+  // Lost-index guarantee (T-final fidelity 2a): every new-session
+  // write path in this store persists the index entry BEFORE the
+  // chatSessionsRepo.saveSession body write. persistSession,
+  // createSession, the unopened branch of renameSession, and
+  // migrateSessionUniverse await persistIndex() first and skip the
+  // body write when it fails (console.error + fail-soft return;
+  // in-memory state is kept so the next persist retries).
+  // importSessions already saved the payload index before its body
+  // writes. The loadSession hydrate leg needs no guard of its own:
+  // it only runs for an id getSessionMeta already resolved, i.e. an
+  // index entry persisted at adoption/creation, so its cache write
+  // cannot orphan. A crash between the index write and the body
+  // write therefore leaves at worst an index entry pointing at the
+  // previous record (or no record yet for a new session) — states
+  // the merge/replay tail tolerates — never an invisible orphan.
+  //
+  // Residuals (why this scan stays): (1) legacy lost-index orphans —
+  // IDB records written before this guarantee whose index entry was
+  // lost; this key scan finds them by key and re-indexes them in
+  // loadIndexForUser before the merge/replay tail, so they still
+  // replay on the same init. The 'default'→'relu' record rewrite
+  // below only updates such a pre-existing record in place and
+  // cannot create an orphan. (2) Structured-field fidelity: daemon
+  // JSONL carries text only, so a crash after a daemon import but
+  // before the IDB cache save loses structured fields on rehydrate
+  // (text survives via sessions.export). (3) Direct IDB consumers:
+  // 8 consumers read chatSessionsRepo records directly, bypassing
+  // the daemon/index, so the IDB cache stays load-bearing even when
+  // the daemon holds custody. (4) Stage-web: hasDaemon() is
+  // permanently false there, IDB is the sole store, and the replay
+  // tail no-ops — this scan remains its only orphan recovery.
+  // Retire this path only when a scan covers lost-index records on
+  // every surface.
   async function reconstructIndexFromIndexedDB(currentUserId: string) {
     try {
       const rawLocalKeys = await storage.getKeys('local')
@@ -651,7 +678,27 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     // field fidelity only (text rehydrates via sessions.export on
     // next load); crash during the import is daemon LWW/no-op with
     // the previous cache intact.
+    // NOTICE: Lost-index guarantee (2a): persistIndex runs BEFORE
+    // the body task, outside the queue (persistIndex itself enqueues
+    // saveIndex — awaiting it from inside a running persist task
+    // would deadlock the queue). Failure skips the body write
+    // entirely and keeps the in-memory meta/index for the next
+    // persist to retry.
+    try {
+      await persistIndex()
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to persist index before session body; skipping body write:', err)
+      return
+    }
     await enqueuePersist(async () => {
+      // NOTICE: A persist whose body task lands after a delete must
+      // not resurrect the session. The index-first restructure made
+      // this reachable: the enqueue now happens after an awaited
+      // index task, so deleteSession (which clears this meta) can
+      // land in between. Skip when the meta is gone.
+      if (sessionMetas.value[sessionId] === undefined)
+        return
       if (hasDaemon()) {
         const mirrored = await mirrorBodyToDaemon(updatedMeta, messages)
         if (!mirrored)
@@ -659,7 +706,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       }
       await chatSessionsRepo.saveSession(sessionId, record)
     })
-    await persistIndex()
 
     // Trigger Recent Topics background computation if enabled
     const cardStore = useAiriCardStore()
@@ -729,6 +775,16 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       // when one exists, then flush the renamed index entry.
       const stored = await chatSessionsRepo.getSession(sessionId)
       if (stored) {
+        // NOTICE: Lost-index guarantee (2a): index first (see
+        // persistSession). Failure leaves the rename in memory
+        // only and returns false; the next rename/persist retries.
+        try {
+          await persistIndex()
+        }
+        catch (err) {
+          console.error('[ChatSessionStore] Failed to persist index before session body; skipping rename write:', err)
+          return false
+        }
         // NOTICE: Custody flip: daemon import first/awaited, IDB save
         // after as read cache / degraded write (see persistSession).
         await enqueuePersist(async () => {
@@ -737,7 +793,9 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           await chatSessionsRepo.saveSession(sessionId, { meta: updated, messages: stored.messages })
         })
       }
-      await persistIndex()
+      else {
+        await persistIndex()
+      }
     }
     return true
   }
@@ -963,12 +1021,26 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     // first/awaited inside the persist task, IDB save after as read
     // cache / degraded-mode write (see persistSession).
     void mirrorCreateToDaemon(meta)
-    await enqueuePersist(async () => {
-      if (hasDaemon())
-        await mirrorBodyToDaemon(meta, initialMessages)
-      await chatSessionsRepo.saveSession(sessionId, record)
-    })
-    await persistIndex()
+    // NOTICE: Lost-index guarantee (2a): persistIndex runs BEFORE
+    // the body task (see persistSession). Failure skips the body
+    // write but not the create — in-memory meta/index/active stay
+    // and the next persist retries, the same fail-soft shape as a
+    // daemon-down create.
+    let indexPersisted = true
+    try {
+      await persistIndex()
+    }
+    catch (err) {
+      console.error('[ChatSessionStore] Failed to persist index before session body; skipping body write:', err)
+      indexPersisted = false
+    }
+    if (indexPersisted) {
+      await enqueuePersist(async () => {
+        if (hasDaemon())
+          await mirrorBodyToDaemon(meta, initialMessages)
+        await chatSessionsRepo.saveSession(sessionId, record)
+      })
+    }
 
     if (options?.setActive !== false) {
       activeSessionId.value = sessionId
@@ -1863,7 +1935,28 @@ export const useChatSessionStore = defineStore('chat-session', () => {
 
     // 1. Update Chat Session Meta
     const meta = sessionMetas.value[sessionId]
-    if (meta) {
+    const characterId = meta?.characterId || getCurrentCharacterId()
+
+    // Update index meta first: the entry is persisted BEFORE the
+    // body write (lost-index guarantee, see persistSession). On
+    // index failure the body write is skipped; the satellite-store
+    // migration below still proceeds (fail-soft, each step logs
+    // its own failure).
+    const characterIndex = index.value?.characters[characterId]
+    if (characterIndex?.sessions[sessionId]) {
+      characterIndex.sessions[sessionId].universeId = newUniverseId
+      characterIndex.sessions[sessionId].updatedAt = Date.now()
+    }
+    let indexPersisted = true
+    try {
+      await persistIndex()
+    }
+    catch (err) {
+      console.error('[MigrationResolver] Failed to persist index before session body; skipping body write:', err)
+      indexPersisted = false
+    }
+
+    if (meta && indexPersisted) {
       meta.universeId = newUniverseId
       meta.updatedAt = Date.now()
       const messages = sessionMessages.value[sessionId] ?? []
@@ -1875,15 +1968,6 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       await chatSessionsRepo.saveSession(sessionId, record)
     }
 
-    const characterId = meta?.characterId || getCurrentCharacterId()
-
-    // Update index meta as well
-    const characterIndex = index.value?.characters[characterId]
-    if (characterIndex && characterIndex.sessions[sessionId]) {
-      characterIndex.sessions[sessionId].universeId = newUniverseId
-      characterIndex.sessions[sessionId].updatedAt = Date.now()
-      await persistIndex()
-    }
 
     // 2. Text Journal (LTMM)
     try {
