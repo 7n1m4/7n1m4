@@ -9,7 +9,3 @@ export { default as ProviderSettingsLayout } from './provider-settings-layout.vu
 export { default as ProviderValidationAlerts } from './provider-validation-alerts.vue'
 
 export { default as SelectiveSyncPanel } from './selective-sync-panel.vue'
-export { default as SpeechPlaygroundOpenAICompatible } from './speech-playground-openai-compatible.vue'
-
-export { default as SpeechProviderSettings } from './speech-provider-settings.vue'
-export { default as TranscriptionProviderSettings } from './transcription-provider-settings.vue'
