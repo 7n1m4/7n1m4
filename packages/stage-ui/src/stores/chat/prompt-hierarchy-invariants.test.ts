@@ -116,16 +116,6 @@ vi.mock('../../database/repos/director-notes.repo', () => ({
   },
 }))
 
-vi.mock('./salience', () => ({
-  useChatSalienceStore: () => ({
-    probeTurn: vi.fn(async () => ({
-      hot: true,
-      lateLayerDeltas: [0.12, 0.34, 0.56],
-      lateLayerMean: 0.34,
-      controlMean: 0.1,
-    })),
-  }),
-}))
 
 const mockLive2dStore = {
   activeExpressions: null as Record<string, number> | null,

@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import type { StartupMilestoneId, StartupMilestoneStatus } from '../shared/eventa'
 
-import { defineInvokeHandler } from '@moeru/eventa'
 import { useElectronEventaContext, useElectronEventaInvoke } from '@proj-anima/electron-vueuse'
 import { themeColorFromValue, useThemeColor } from '@proj-anima/stage-layouts/composables/theme-color'
 import { debug } from '@proj-anima/stage-shared'
 import { ToasterRoot } from '@proj-anima/stage-ui/components'
 import { getGPUCoordinator } from '@proj-anima/stage-ui/libs/inference'
 import { useSharedAnalyticsStore } from '@proj-anima/stage-ui/stores/analytics'
-import { useBackupStore } from '@proj-anima/stage-ui/stores/backup'
 import { useCharacterOrchestratorStore } from '@proj-anima/stage-ui/stores/character'
 import { useChatSessionStore } from '@proj-anima/stage-ui/stores/chat/session-store'
-import { usePluginHostInspectorStore } from '@proj-anima/stage-ui/stores/devtools/plugin-host-debug'
 import { clearMcpToolBridge, ensureMcpServersForAllowedTools, setMcpToolBridge } from '@proj-anima/stage-ui/stores/mcp-tool-bridge'
 import { useMemoryLifetimeStore } from '@proj-anima/stage-ui/stores/memory-lifetime'
 import { useShortTermMemoryStore } from '@proj-anima/stage-ui/stores/memory-short-term'
@@ -24,7 +21,6 @@ import { useScreenWatcherStore } from '@proj-anima/stage-ui/stores/modules/scree
 import { useNapChatStore } from '@proj-anima/stage-ui/stores/nap-chat'
 import { useOnboardingStore } from '@proj-anima/stage-ui/stores/onboarding'
 import { usePerfTracerBridgeStore } from '@proj-anima/stage-ui/stores/perf-tracer-bridge'
-import { listProvidersForPluginHost, shouldPublishPluginHostCapabilities } from '@proj-anima/stage-ui/stores/plugin-host-capabilities'
 import { useProactivityStore } from '@proj-anima/stage-ui/stores/proactivity'
 import { useSettings } from '@proj-anima/stage-ui/stores/settings'
 import { useSettingsControlStrip } from '@proj-anima/stage-ui/stores/settings/control-strip'
@@ -48,13 +44,6 @@ import {
   electronMcpListTools,
   electronMcpUpdateConfig,
   electronOpenOnboarding,
-  electronPluginInspect,
-  electronPluginList,
-  electronPluginLoad,
-  electronPluginLoadEnabled,
-  electronPluginSetEnabled,
-  electronPluginUnload,
-  electronPluginUpdateCapability,
   electronSettingsNavigate,
   electronShowToastEvent,
   electronSplashReportMilestone,
@@ -62,8 +51,6 @@ import {
   electronStageRelease,
   electronWindowSetTitle,
   i18nSetLocale,
-  pluginProtocolListProviders,
-  pluginProtocolListProvidersEventName,
 } from '../shared/eventa'
 import { useServerChannelSettingsStore } from './stores/settings/server-channel'
 import { useStageWindowLifecycleStore } from './stores/stage-window-lifecycle'
@@ -85,12 +72,10 @@ const chatSessionStore = useChatSessionStore()
 const serverChannelStore = useModsServerChannelStore()
 const characterOrchestratorStore = useCharacterOrchestratorStore()
 const analyticsStore = useSharedAnalyticsStore()
-const pluginHostInspectorStore = usePluginHostInspectorStore()
 const discordStore = useDiscordStore()
 const textJournalStore = useTextJournalStore()
 const shortTermMemoryStore = useShortTermMemoryStore()
 const lifetimeMemoryStore = useMemoryLifetimeStore()
-const backupStore = useBackupStore()
 usePerfTracerBridgeStore()
 
 const proactivityStore = useProactivityStore()
@@ -137,16 +122,9 @@ async function ensureYesterdayShortTermBlockForActiveCharacter() {
 Object.assign(window as Window & typeof globalThis, {
   seedTextJournalEntry: seedTextJournalEntryFromWindow,
 })
-
 const context = useElectronEventaContext()
+
 const getServerChannelConfig = useElectronEventaInvoke(electronGetServerChannelConfig)
-const listPlugins = useElectronEventaInvoke(electronPluginList)
-const setPluginEnabled = useElectronEventaInvoke(electronPluginSetEnabled)
-const loadEnabledPlugins = useElectronEventaInvoke(electronPluginLoadEnabled)
-const loadPlugin = useElectronEventaInvoke(electronPluginLoad)
-const unloadPlugin = useElectronEventaInvoke(electronPluginUnload)
-const inspectPluginHost = useElectronEventaInvoke(electronPluginInspect)
-const reportPluginCapability = useElectronEventaInvoke(electronPluginUpdateCapability)
 const listMcpTools = useElectronEventaInvoke(electronMcpListTools)
 const callMcpTool = useElectronEventaInvoke(electronMcpCallTool)
 const getMcpRuntimeStatus = useElectronEventaInvoke(electronMcpGetRuntimeStatus)
@@ -160,15 +138,6 @@ const ensureActorStage = useElectronEventaInvoke(electronStageEnsure)
 const releaseActorStage = useElectronEventaInvoke(electronStageRelease)
 const getStageDisabled = useElectronEventaInvoke(electronGetStageDisabled)
 
-// NOTICE: register plugin host bridge during setup to avoid race with pages using it in immediate watchers.
-pluginHostInspectorStore.setBridge({
-  list: () => listPlugins(),
-  setEnabled: payload => setPluginEnabled(payload),
-  loadEnabled: () => loadEnabledPlugins(),
-  load: payload => loadPlugin(payload),
-  unload: payload => unloadPlugin(payload),
-  inspect: () => inspectPluginHost(),
-})
 
 // NOTICE: MCP tools are declared from stage-ui and executed during model streaming.
 // Register runtime bridge during setup to avoid missing bridge in early tool invocations.
@@ -500,29 +469,11 @@ onMounted(async () => {
     }, 1000)
   }
 
-  // Expose stage provider definitions to plugin host APIs.
-  defineInvokeHandler(context.value, pluginProtocolListProviders, async () => listProvidersForPluginHost())
-
-  if (shouldPublishPluginHostCapabilities()) {
-    await reportPluginCapability({
-      key: pluginProtocolListProvidersEventName,
-      state: 'ready',
-      metadata: {
-        source: 'stage-ui',
-      },
-    })
-  }
-
   // Auto-start Discord service if previously enabled and token is configured
   if (discordStore.enabled && discordStore.configured) {
     discordStore.startService()
   }
 
-  // Auto-backup check (every 24 hours)
-  if (backupStore.isBackupEnabled && Date.now() - backupStore.lastBackupTime > 24 * 60 * 60 * 1000) {
-    debug('[App] Auto-backup condition met. Triggering backup...')
-    void backupStore.triggerBackup()
-  }
 
   if (typeof window !== 'undefined' && (window as any).electron) {
     if (typeof (window as any).electron.ipcRenderer.removeAllListeners === 'function') {
