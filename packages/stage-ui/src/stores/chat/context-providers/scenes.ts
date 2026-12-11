@@ -9,15 +9,21 @@ import { useAiriCardStore } from '../../modules/airi-card'
 
 const SCENES_CONTEXT_ID = 'system:scenes'
 
-/**
- * Creates a context message containing the current background/scene information.
- * This allows the LLM to be aware of its visual environment.
- */
-export function createScenesContext(): ContextMessage | null {
+interface SceneCardShape {
+  extensions?: {
+    airi?: {
+      modules?: {
+        activeBackgroundId?: string
+      }
+    }
+  }
+}
+
+function readSceneText(): string | null {
   const backgroundStore = useBackgroundStore()
   const airiCardStore = useAiriCardStore()
 
-  const card = unref(airiCardStore.activeCard) as any
+  const card = unref(airiCardStore.activeCard) as SceneCardShape | null | undefined
   const activeBackgroundId = card?.extensions?.airi?.modules?.activeBackgroundId
   const background = activeBackgroundId ? backgroundStore.entries.get(activeBackgroundId) : null
 
@@ -35,12 +41,35 @@ export function createScenesContext(): ContextMessage | null {
     sceneInfo += ` (Vibe: ${background.prompt})`
   }
 
+  return `Current Scene: ${sceneInfo}`
+}
+
+/**
+ * Raw scene text for the `chat.send` `sceneHint` (daemon renders it
+ * verbatim as a grounding block; the daemon owns no background store).
+ * Null when no valid scene background is active, mirroring
+ * `createScenesContext`.
+ */
+export function createScenesHint(): string | null {
+  return readSceneText()
+}
+
+/**
+ * Creates a context message containing the current background/scene information.
+ * This allows the LLM to be aware of its visual environment.
+ */
+export function createScenesContext(): ContextMessage | null {
+  const text = readSceneText()
+  if (!text) {
+    return null
+  }
+
   return {
     id: nanoid(),
     contextId: SCENES_CONTEXT_ID,
     source: 'scenes',
     strategy: ContextUpdateStrategy.ReplaceSelf,
-    text: `Current Scene: ${sceneInfo}`,
+    text,
     createdAt: Date.now(),
   }
 }

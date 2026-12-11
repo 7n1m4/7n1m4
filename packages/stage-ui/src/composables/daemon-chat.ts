@@ -214,6 +214,7 @@ export async function sendDaemonChatTurn(input: {
   genUi?: boolean
   toolsEnabled?: boolean
   attachments?: DaemonChatAttachment[]
+  sceneHint?: string
 }, options: DaemonChatOptions = {}): Promise<DaemonChatTurn> {
   const available = options.hasDaemon ?? hasDaemon
   const signal = options.signal
@@ -246,6 +247,8 @@ export async function sendDaemonChatTurn(input: {
   }
   if (input.toolsEnabled)
     payload.toolsEnabled = true
+  if (input.sceneHint)
+    payload.sceneHint = input.sceneHint
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TURN_IDLE_TIMEOUT_MS
   const socketFactory = options.socketFactory ?? ((url: string) => new WebSocket(url) as unknown as DaemonChatSocketLike)

@@ -157,6 +157,7 @@ describe('sendDaemonChatTurn', () => {
       genUi: true,
       toolsEnabled: true,
       attachments: [{ mimeType: 'image/png', data: 'AAAA', fileName: 'a.png' }],
+      sceneHint: 'Current Scene: Cyber Cafe (Vibe: Neon lights)',
     }, {
       socketFactory,
       hasDaemon,
@@ -173,6 +174,7 @@ describe('sendDaemonChatTurn', () => {
       genUi: true,
       toolsEnabled: true,
       attachments: [{ mimeType: 'image/png', data: 'AAAA', fileName: 'a.png' }],
+      sceneHint: 'Current Scene: Cyber Cafe (Vibe: Neon lights)',
     })
 
     socket.receive(deltaFrame({ delta: 'first' }))

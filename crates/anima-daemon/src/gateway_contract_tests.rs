@@ -221,6 +221,7 @@ mod tests {
             attachments: Vec::new(),
             tools_enabled: None,
             trigger_only: false,
+            scene_hint: None,
         };
         let ack = call(
             fixture,
@@ -603,6 +604,7 @@ mod tests {
             attachments: Vec::new(),
             tools_enabled: None,
             trigger_only: false,
+            scene_hint: None,
         };
         let ack = call(
             &fixture,
@@ -784,6 +786,7 @@ mod tests {
                 attachments: Vec::new(),
                 tools_enabled: None,
                 trigger_only: false,
+                scene_hint: None,
             };
             let err = dispatch(
                 &fixture,

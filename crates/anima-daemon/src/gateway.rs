@@ -1593,6 +1593,7 @@ impl Gateway {
                             .as_ref()
                             .map(anima_channel::wire::PersonaPrompt::join)
                             .unwrap_or_default();
+                        let scene_hint = req.scene_hint.clone();
                         let attachments = req.attachments;
                         let svc = core.chat_service();
                         let Some(svc) = svc else {
@@ -1777,6 +1778,7 @@ impl Gateway {
                                         tools_enabled,
                                         &attachments,
                                         trigger_only,
+                                        scene_hint.as_deref(),
                                     )
                                     .await;
                                 match result {

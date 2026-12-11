@@ -363,6 +363,13 @@ export type ChatSendRequest = {
 	 *  so the turn re-triggers generation over existing history.
 	 */
 	triggerOnly?: boolean,
+	/**
+	 *  Client-supplied scene hint for this turn: the renderer's current
+	 *  scene text (`Current Scene: …`), computed locally because the daemon
+	 *  owns no background store. The daemon renders it verbatim as a
+	 *  grounding block after datetime; absent/empty keeps the legacy turn.
+	 */
+	sceneHint?: string | null,
 };
 
 /**

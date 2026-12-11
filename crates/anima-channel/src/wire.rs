@@ -894,6 +894,12 @@ pub struct ChatSendRequest {
     /// so the turn re-triggers generation over existing history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub trigger_only: bool,
+    /// Client-supplied scene hint for this turn: the renderer's current
+    /// scene text (`Current Scene: …`), computed locally because the daemon
+    /// owns no background store. The daemon renders it verbatim as a
+    /// grounding block after datetime; absent/empty keeps the legacy turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_hint: Option<String>,
 }
 
 /// Reply payload for `chat.send` (initial ack; deltas stream as events).
@@ -2851,11 +2857,13 @@ mod tests {
         assert_eq!(decoded.content, "hi");
         assert!(!decoded.gen_ui);
         assert!(decoded.persona.is_none());
+        assert!(decoded.scene_hint.is_none());
         assert!(decoded.attachments.is_empty());
         // Legacy text-only requests stay byte-identical on the wire.
         let value = serde_json::to_value(&decoded).unwrap();
         assert!(value.get("attachments").is_none());
         assert!(value.get("persona").is_none());
+        assert!(value.get("sceneHint").is_none());
         assert!(!decoded.trigger_only);
         assert!(value.get("triggerOnly").is_none());
     }
@@ -2875,6 +2883,25 @@ mod tests {
                 .unwrap()
                 .get("attachments")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn chat_send_scene_hint_round_trips_and_omits_when_absent() {
+        let decoded: ChatSendRequest = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "content": "hi",
+            "sceneHint": "Current Scene: Cyber Cafe (Vibe: Neon lights)",
+        }))
+        .unwrap();
+        assert_eq!(
+            decoded.scene_hint.as_deref(),
+            Some("Current Scene: Cyber Cafe (Vibe: Neon lights)")
+        );
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(
+            value["sceneHint"],
+            json!("Current Scene: Cyber Cafe (Vibe: Neon lights)")
         );
     }
 
@@ -2906,6 +2933,7 @@ mod tests {
             }],
             tools_enabled: None,
             trigger_only: false,
+            scene_hint: None,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(

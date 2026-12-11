@@ -24,6 +24,7 @@ import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
 import { useCompactionStore } from './chat/compaction'
 import { createScenesContext, createStickersContext } from './chat/context-providers'
+import { createScenesHint } from './chat/context-providers/scenes'
 import { useChatContextStore } from './chat/context-store'
 import { formatChatError } from './chat/error-formatter'
 import {
@@ -644,9 +645,12 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       chatContext.ingestContextMessage(stickersContext)
     }
 
-    const scenesContext = createScenesContext()
-    if (scenesContext) {
-      chatContext.ingestContextMessage(scenesContext)
+    const scenesHint = daemonTurnEligibleNow ? createScenesHint() : null
+    if (!daemonTurnEligibleNow) {
+      const scenesContext = createScenesContext()
+      if (scenesContext) {
+        chatContext.ingestContextMessage(scenesContext)
+      }
     }
 
     const isStaleGeneration = () => chatSession.getSessionGeneration(sessionId) !== generation
@@ -1761,6 +1765,7 @@ Format your output as a raw thought log.`
               persona: buildPersonaPrompt(activeCard.value),
               genUi: true,
               ...(mcpOnlyTools ? { toolsEnabled: true } : {}),
+              ...(scenesHint ? { sceneHint: scenesHint } : {}),
               attachments: finalAttachments?.map(a => ({
                 mimeType: a.mimeType,
                 data: a.data,
@@ -1853,6 +1858,16 @@ Format your output as a raw thought log.`
                 createdAt: Date.now(),
               } satisfies ContextMessage)
             }
+          }
+          if (scenesHint) {
+            chatContext.ingestContextMessage({
+              id: nanoid(),
+              contextId: 'system:scenes',
+              source: 'scenes',
+              strategy: ContextUpdateStrategy.ReplaceSelf,
+              text: scenesHint,
+              createdAt: Date.now(),
+            } satisfies ContextMessage)
           }
           const fallbackSnapshot = chatContext.getContextsSnapshot()
           const fallbackEntries = Object.entries(fallbackSnapshot).map(([key, messages]) => {

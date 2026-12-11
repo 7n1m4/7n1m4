@@ -762,6 +762,7 @@ impl ChatService {
             &[],
             false,
             None,
+            None,
         )
         .await
     }
@@ -791,6 +792,7 @@ impl ChatService {
             &[],
             false,
             None,
+            None,
         )
         .await
     }
@@ -819,6 +821,7 @@ impl ChatService {
         tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
         trigger_only: bool,
+        scene_hint: Option<&str>,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session_id,
@@ -833,6 +836,7 @@ impl ChatService {
             tools_enabled,
             attachments,
             trigger_only,
+            scene_hint,
             None,
         )
         .await
@@ -853,6 +857,7 @@ impl ChatService {
         tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
         trigger_only: bool,
+        scene_hint: Option<&str>,
         tools_override: Option<Vec<ToolSpec>>,
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text)?;
@@ -879,7 +884,7 @@ impl ChatService {
         // mutated — every persisted row stays exactly where it was.
         let messages = cap_prompt_history(&history);
         let system = self
-            .build_system_prompt_with_persona(&session_id, text, a2ui, persona)
+            .build_system_prompt_with_persona(&session_id, text, a2ui, persona, scene_hint)
             .await?;
         let tools = if tools_enabled {
             match tools_override {
@@ -1020,9 +1025,17 @@ impl ChatService {
         query: &str,
         a2ui: bool,
         persona: &str,
+        scene_hint: Option<&str>,
     ) -> Result<Option<String>> {
         let grounding = self.build_system_prompt(session_id, query, a2ui).await?;
-        Ok(join_system_sections(persona, grounding.as_deref()))
+        let base = join_system_sections(persona, grounding.as_deref());
+        match format_scene_hint_block(scene_hint) {
+            Some(scene) => Ok(Some(match base {
+                Some(base) => format!("{base}\n\n{scene}"),
+                None => scene,
+            })),
+            None => Ok(base),
+        }
     }
 
     /// Assemble the turn's system prompt: the A2UI instruction when requested,
@@ -1866,6 +1879,7 @@ impl ChatService {
             tools_enabled,
             &[],
             false,
+            None,
             Some(tools),
         )
         .await
@@ -1891,6 +1905,21 @@ fn join_system_sections(persona: &str, tail: Option<&str>) -> Option<String> {
     } else {
         Some(system)
     }
+}
+
+/// Bounded scene-hint block: the client scene text verbatim, trimmed and
+/// capped at the TS per-block budget (2500 chars). `None` when absent or
+/// blank, so legacy turns stay byte-identical.
+fn format_scene_hint_block(scene_hint: Option<&str>) -> Option<String> {
+    let text = scene_hint?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut bounded: String = text.chars().take(2500).collect();
+    if text.chars().count() > 2500 {
+        bounded.push_str("\n[...truncated to fit budget]");
+    }
+    Some(bounded)
 }
 
 /// Render the TS datetime context block (`createDatetimeContext`):
@@ -3648,6 +3677,7 @@ mod tests {
                 false,
                 &[],
                 true,
+                None,
             )
             .await
             .unwrap();
@@ -3696,6 +3726,7 @@ mod tests {
                 false,
                 &attachments,
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -3742,6 +3773,7 @@ mod tests {
                 false,
                 &[],
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -3759,6 +3791,81 @@ mod tests {
         assert!(
             system.find("v0.9").is_some_and(|i| i > persona.len()),
             "daemon A2UI suffix must follow the persona: {system:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn scene_hint_is_appended_verbatim_after_grounding_and_bounded() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["reply"]);
+        service.register_client("mock", Arc::new(client));
+        let session = service.new_session_with_title("Scene hint").unwrap();
+        service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "scene check",
+                "PERSONA-SCENE",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                Some("Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)"),
+            )
+            .await
+            .unwrap();
+        let recorded = requests.lock().unwrap();
+        let system = recorded
+            .iter()
+            .find(|req| req.messages.iter().any(|m| m.content == "scene check"))
+            .and_then(|req| req.system.clone())
+            .expect("scene-hint turn must reach the provider");
+        assert!(
+            system.ends_with("Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)"),
+            "hint must land verbatim at the tail: {system:?}"
+        );
+        assert!(
+            system.find("Current datetime:").is_some_and(|i| i < system.len() - 60),
+            "hint must follow daemon grounding: {system:?}"
+        );
+        drop(recorded);
+        let long_hint = "x".repeat(3000);
+        service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "long scene check",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                Some(&long_hint),
+            )
+            .await
+            .unwrap();
+        let recorded = requests.lock().unwrap();
+        let system = recorded
+            .iter()
+            .find(|req| req.messages.iter().any(|m| m.content == "long scene check"))
+            .and_then(|req| req.system.clone())
+            .unwrap();
+        assert!(
+            system.contains("[...truncated to fit budget]"),
+            "overlong hint must be bounded: {system:?}"
+        );
+        assert!(
+            system.matches('x').count() <= 2500,
+            "hint chars must cap at 2500: {system:?}"
         );
     }
 

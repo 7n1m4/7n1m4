@@ -5,6 +5,7 @@ import { ref } from 'vue'
 
 import { getEventSourceKey } from '../../../utils/event-source'
 import { createScenesContext } from './scenes'
+import { createScenesHint } from './scenes'
 import { createStickersContext } from './stickers'
 
 
@@ -99,6 +100,27 @@ describe('chat context providers contracts', () => {
       expect(ctx?.contextId).toBe('system:scenes')
       expect(ctx?.text).toContain('Cyber Cafe')
       expect(ctx?.text).toContain('(Vibe: Neon lights and rain outside)')
+    })
+  })
+
+  describe('createScenesHint', () => {
+    it('returns null when no valid scene background is active', () => {
+      expect(createScenesHint()).toBeNull()
+      mockActiveCardRef.value.extensions.airi.modules.activeBackgroundId = 'bg-selfie'
+      mockBackgroundStore.entries.set('bg-selfie', { id: 'bg-selfie', type: 'selfie', title: 'Selfie shot' })
+      expect(createScenesHint()).toBeNull()
+    })
+
+    it('returns the verbatim scene text sent as the daemon sceneHint', () => {
+      mockActiveCardRef.value.extensions.airi.modules.activeBackgroundId = 'bg-cafe'
+      mockBackgroundStore.entries.set('bg-cafe', {
+        id: 'bg-cafe',
+        type: 'scene',
+        title: 'Cyber Cafe',
+        prompt: 'Neon lights and rain outside',
+      })
+      expect(createScenesHint()).toBe('Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)')
+      expect(createScenesContext()?.text).toBe(createScenesHint())
     })
   })
 
