@@ -5,6 +5,9 @@ import { ref } from 'vue'
 
 import { useChatOrchestratorStore } from '../chat'
 import { useLLM } from '../llm'
+import type * as DaemonChatModule from '../../composables/daemon-chat'
+import type { Tool } from '@xsai/shared-chat'
+import { sendDaemonChatTurn } from '../../composables/daemon-chat'
 import { useChatSessionStore } from './session-store'
 
 vi.mock('vue-i18n', () => ({
@@ -28,6 +31,7 @@ vi.mock('../modules/airi-card', () => {
       updateCard: vi.fn(),
     }),
     buildSystemPrompt: vi.fn(() => ''),
+    buildPersonaPrompt: vi.fn(() => undefined),
   }
 })
 
@@ -60,6 +64,15 @@ vi.mock('../background', () => ({
     initializeStore: vi.fn(),
   }),
 }))
+
+vi.mock('../../composables/daemon-chat', async (importOriginal) => {
+  const actual = await importOriginal<typeof DaemonChatModule>()
+  return {
+    ...actual,
+    hasDaemon: vi.fn(() => true),
+    sendDaemonChatTurn: vi.fn(),
+  }
+})
 
 describe('chat orchestrator bridged tool loop runtime contracts', () => {
   let pinia: ReturnType<typeof createTestingPinia>
@@ -378,5 +391,103 @@ describe('chat orchestrator bridged tool loop runtime contracts', () => {
     expect(assistantMsg).toBeDefined()
     expect(assistantMsg?.content).toBe('Here is the answer after running the tool.')
     expect((assistantMsg as any)?.categorization?.reasoning).toBe('I should first check the tool before answering.')
+  })
+})
+
+describe('daemon routing for MCP-only turns (R-052)', () => {
+  let pinia: ReturnType<typeof createTestingPinia>
+
+  beforeEach(() => {
+    pinia = createTestingPinia({ createSpy: vi.fn, stubActions: false })
+    setActivePinia(pinia)
+    vi.mocked(sendDaemonChatTurn).mockReset()
+  })
+
+  function fnTool(name: string): Tool {
+    return {
+      type: 'function',
+      function: { name, parameters: {} },
+      execute: async () => '',
+    }
+  }
+
+  function fakeDaemonTurn(): DaemonChatModule.DaemonChatTurn {
+    return {
+      sessionId: 'sess-daemon',
+      messageId: 'msg-daemon',
+      done: Promise.resolve({
+        sessionId: 'sess-daemon',
+        messageId: 'msg-daemon',
+        delta: '',
+        index: 0,
+        final: true,
+        seq: 1,
+        tsMs: 100,
+        reason: 'complete',
+      }),
+      cancel: async () => true,
+      close: () => {},
+    }
+  }
+
+  it('routes an MCP-only tool set to the daemon with toolsEnabled', async () => {
+    const chatStore = useChatOrchestratorStore(pinia)
+    const chatSession = useChatSessionStore(pinia)
+    const llmStore = useLLM(pinia)
+    llmStore.stream = vi.fn(async (_model, _provider, _msgs, options) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'local answer' })
+    })
+
+    const sessionId = 'session-daemon-mcp'
+    chatSession.activeSessionId = sessionId
+    chatSession.setSessionMessages(sessionId, [])
+
+    vi.mocked(sendDaemonChatTurn).mockResolvedValue(fakeDaemonTurn())
+
+    await chatStore.ingest('Search the web', { triggerOnly: false, tools: [fnTool('mcp_list_tools'), fnTool('mcp_call_tool')] }, sessionId)
+
+    expect(sendDaemonChatTurn).toHaveBeenCalledOnce()
+    expect(vi.mocked(sendDaemonChatTurn).mock.calls[0]?.[0].toolsEnabled).toBe(true)
+    expect(llmStore.stream).not.toHaveBeenCalled()
+  })
+
+  it('keeps a builtin tool set on the local path', async () => {
+    const chatStore = useChatOrchestratorStore(pinia)
+    const chatSession = useChatSessionStore(pinia)
+    const llmStore = useLLM(pinia)
+    llmStore.stream = vi.fn(async (_model, _provider, _msgs, options) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'local answer' })
+    })
+
+    const sessionId = 'session-daemon-builtin'
+    chatSession.activeSessionId = sessionId
+    chatSession.setSessionMessages(sessionId, [])
+
+    vi.mocked(sendDaemonChatTurn).mockResolvedValue(fakeDaemonTurn())
+
+    await chatStore.ingest('Remember this', { triggerOnly: false, tools: [fnTool('text_journal')] }, sessionId)
+
+    expect(sendDaemonChatTurn).not.toHaveBeenCalled()
+    expect(llmStore.stream).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a mixed MCP + builtin set on the local path', async () => {
+    const chatStore = useChatOrchestratorStore(pinia)
+    const chatSession = useChatSessionStore(pinia)
+    const llmStore = useLLM(pinia)
+    llmStore.stream = vi.fn(async (_model, _provider, _msgs, options) => {
+      await options.onStreamEvent({ type: 'text-delta', text: 'local answer' })
+    })
+
+    const sessionId = 'session-daemon-mixed'
+    chatSession.activeSessionId = sessionId
+    chatSession.setSessionMessages(sessionId, [])
+
+    vi.mocked(sendDaemonChatTurn).mockResolvedValue(fakeDaemonTurn())
+
+    await chatStore.ingest('Mixed tools please', { triggerOnly: false, tools: [fnTool('mcp_call_tool'), fnTool('text_journal')] }, sessionId)
+
+    expect(sendDaemonChatTurn).not.toHaveBeenCalled()
+    expect(llmStore.stream).toHaveBeenCalledOnce()
   })
 })

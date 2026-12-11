@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { DaemonChatSocketLike, DaemonChatTransport } from './daemon-chat'
 
-import { cancelDaemonChatTurn, sendDaemonChatTurn } from './daemon-chat'
+import { cancelDaemonChatTurn, isMcpOnlyTools, sendDaemonChatTurn } from './daemon-chat'
 
 /** Injected transport fake (the `daemon-sessions.test.ts` pattern). */
 function cancelTransport(): { daemonRequest: DaemonChatTransport, calls: Array<[string, Record<string, unknown>]> } {
@@ -184,6 +184,27 @@ describe('sendDaemonChatTurn', () => {
     await expect(turn.done).resolves.toMatchObject({ reason: 'cancelled' })
   })
 
+  it('triggerOnly forwards the flag and accepts empty content; without it empty still throws', async () => {
+    const { socketFactory, hasDaemon, authToken } = harness()
+    const turnPromise = sendDaemonChatTurn({
+      sessionId: 'sess-1',
+      content: '',
+      triggerOnly: true,
+    }, { socketFactory, hasDaemon, authToken })
+    socket.open()
+    const sendPayload = socket.rpcFrames.find(frame => frame.action === 'chat.send')?.payload
+    expect(sendPayload).toEqual({ sessionId: 'sess-1', content: '', triggerOnly: true })
+    socket.receive(ackFrame())
+    const turn = await turnPromise
+    socket.receive(deltaFrame({ delta: '', final: true, reason: 'complete', index: 1, seq: 2 }))
+    await expect(turn.done).resolves.toMatchObject({ final: true, reason: 'complete' })
+
+    const failingFactory = vi.fn(() => new FakeSocket())
+    await expect(sendDaemonChatTurn({ content: '  ' }, { socketFactory: failingFactory, hasDaemon: () => true, authToken: 't' }))
+      .rejects.toThrow(/empty content/)
+    expect(failingFactory).not.toHaveBeenCalled()
+  })
+
   it('no-daemon and unsigned: throws before any socket or RPC', async () => {
     const socketFactory = vi.fn(() => new FakeSocket())
     await expect(sendDaemonChatTurn({ content: 'hi' }, { socketFactory, hasDaemon: () => false, authToken: 't' }))
@@ -251,6 +272,27 @@ describe('sendDaemonChatTurn', () => {
     socket.receive(ackFrame())
     const failingTurn = await failing
     await expect(failingTurn.cancel()).resolves.toBe(false)
+  })
+})
+
+describe('isMcpOnlyTools', () => {
+  it('accepts the MCP meta-tools and qualified server::tool names', async () => {
+    await expect(isMcpOnlyTools([{ name: 'mcp_list_tools' }, { name: 'mcp_call_tool' }])).resolves.toBe(true)
+    await expect(isMcpOnlyTools([{ name: 'filesystem::read_text_file' }])).resolves.toBe(true)
+    await expect(isMcpOnlyTools([{ function: { name: 'mcp_call_tool' } }])).resolves.toBe(true)
+    await expect(isMcpOnlyTools(async () => [{ name: 'mcp_list_tools' }])).resolves.toBe(true)
+  })
+
+  it('rejects builtin renderer tools, mixed sets, unnamed tools, and empty sets', async () => {
+    await expect(isMcpOnlyTools([{ name: 'text_journal' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: 'image_journal' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: 'generate_motion' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: 'spawn_sticker' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: 'stage_widgets' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: 'mcp_call_tool' }, { name: 'text_journal' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([{ name: '' }])).resolves.toBe(false)
+    await expect(isMcpOnlyTools([])).resolves.toBe(false)
+    await expect(isMcpOnlyTools(undefined)).resolves.toBe(false)
   })
 })
 

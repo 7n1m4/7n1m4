@@ -18,7 +18,7 @@ import { computed, reactive, ref, toRaw, unref, watch } from 'vue'
 
 import { useAnalytics } from '../composables'
 import { createLlmJsonInterceptor } from '../composables/llm-json-interceptor'
-import { hasDaemon, sendDaemonChatTurn } from '../composables/daemon-chat'
+import { hasDaemon, isMcpOnlyTools, sendDaemonChatTurn } from '../composables/daemon-chat'
 import { categorizeResponse, createStreamingCategorizer } from '../composables/response-categoriser'
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
@@ -601,7 +601,6 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
     // daemon attempt fails pre-ack the loop re-ingests once before the
     // local stream (see the daemonTurn fallback block).
     const daemonTurnEligibleNow = hasDaemon()
-      && !options.triggerOnly
       && !(options.tools || toolsResolver.value)
       && !visionStore.activeProvider
       && !visionStore.activeModel
@@ -1730,16 +1729,22 @@ Format your output as a raw thought log.`
         // NOTICE: Daemon-direct send (Wave-11 S2). When a daemon backs this
         // stage, the turn runs on `chat.send` and streams back as
         // `token.delta` events; the local LLM path stays the fallback for
-        // every turn the daemon cannot carry (daemon-down/unsigned, tool
-        // calls, image turns the daemon validates differently, cognition
-        // pre-pass). A failure BEFORE the ack means no daemon turn was
-        // accepted, so falling back cannot double-send; a failure after
+        // every turn the daemon cannot carry (daemon-down/unsigned, builtin
+        // renderer tool calls, image turns the daemon validates differently,
+        // cognition pre-pass). A failure BEFORE the ack means no daemon turn
+        // was accepted, so falling back cannot double-send; a failure after
         // the ack rejects `done` and surfaces as a normal turn error.
         // The daemon owns system/A2UI/grounding text: only the user text,
         // card persona sections, and bounded image attachments cross.
+        // R-052: an MCP-only tool set (every tool is an MCP meta-tool or a
+        // qualified `server::tool` name) also routes daemon-side with
+        // `toolsEnabled: true`; the daemon executes those tools itself.
+        // Daemon tool rounds are wire-invisible (text pauses only) — accepted,
+        // no protocol work. The marker-bridge/slices/bridged-history clauses
+        // below stay exactly as-is.
+        const mcpOnlyTools = await isMcpOnlyTools(effectiveTools)
         const daemonTurnEligible = hasDaemon()
-          && !options.triggerOnly
-          && !effectiveTools
+          && (!effectiveTools || mcpOnlyTools)
           && !isVlmTurn
           && !isCognitionEnabled
           && !bridgedTurnsHistory.length
@@ -1752,8 +1757,10 @@ Format your output as a raw thought log.`
             daemonTurn = await sendDaemonChatTurn({
               sessionId,
               content: sendingMessage,
+              ...(options.triggerOnly ? { triggerOnly: true } : {}),
               persona: buildPersonaPrompt(activeCard.value),
               genUi: true,
+              ...(mcpOnlyTools ? { toolsEnabled: true } : {}),
               attachments: finalAttachments?.map(a => ({
                 mimeType: a.mimeType,
                 data: a.data,

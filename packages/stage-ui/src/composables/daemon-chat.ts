@@ -96,6 +96,33 @@ export interface DaemonChatCancelOptions {
 }
 
 const DEFAULT_TURN_IDLE_TIMEOUT_MS = 300_000
+/**
+ * Whether every resolved tool name is an MCP-server tool: the renderer's
+ * MCP meta-tools (`mcp_list_tools` / `mcp_call_tool`, the only MCP surface
+ * the stage advertises locally) or a qualified `server::tool` name (the
+ * daemon's advertised form). Builtin renderer tools (`text_journal`,
+ * `image_journal`, `generate_motion`, `spawn_sticker`, `stage_widgets`,
+ * `update_dating_sim_variables`, ACP agents, ...) execute renderer-side
+ * only, so any of them (or an unnamed tool) vetoes daemon routing.
+ * `effectiveTools` may be an array or a resolver function returning one;
+ * the function form is resolved here. Empty/undefined is not MCP-only.
+ */
+export async function isMcpOnlyTools(
+  tools: Array<{ name?: string, function?: { name?: string } }> | (() => Promise<Array<{ name?: string, function?: { name?: string } }> | undefined>) | undefined,
+): Promise<boolean> {
+  const resolved = typeof tools === 'function' ? await tools() : tools
+  if (!resolved?.length)
+    return false
+  return resolved.every((t) => {
+    const name = t.function?.name || t.name || ''
+    if (!name)
+      return false
+    if (name === 'mcp_list_tools' || name === 'mcp_call_tool')
+      return true
+    const separator = name.indexOf('::')
+    return separator > 0 && separator < name.length - 2
+  })
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {}
@@ -181,6 +208,8 @@ export async function cancelDaemonChatTurn(sessionId: string, options: DaemonCha
 export async function sendDaemonChatTurn(input: {
   sessionId?: string
   content: string
+  /** Re-trigger generation over existing history; daemon skips the user-row insert and accepts empty content. */
+  triggerOnly?: boolean
   persona?: AiriPersonaPrompt
   genUi?: boolean
   toolsEnabled?: boolean
@@ -189,7 +218,7 @@ export async function sendDaemonChatTurn(input: {
   const available = options.hasDaemon ?? hasDaemon
   const signal = options.signal
   assertAvailable(signal, available)
-  if (!input.content?.trim())
+  if (!input.content?.trim() && !input.triggerOnly)
     throw new Error('chat.send: empty content')
   // Same token `daemonRequest` reads; checked before any socket opens so
   // an unsigned stage falls back without touching the network.
@@ -203,6 +232,8 @@ export async function sendDaemonChatTurn(input: {
   }
   if (input.genUi)
     payload.genUi = true
+  if (input.triggerOnly)
+    payload.triggerOnly = true
   if (input.persona && Object.keys(input.persona).length > 0)
     payload.persona = input.persona
   if (input.attachments && input.attachments.length > 0) {
