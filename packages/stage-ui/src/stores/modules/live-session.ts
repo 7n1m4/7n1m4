@@ -18,7 +18,6 @@ import { useChatSessionStore } from '../chat/session-store'
 import { useProactivityStore } from '../proactivity'
 import { useProvidersStore } from '../providers'
 import { useAiriCardStore } from './airi-card'
-import { useDiscordStore } from './discord'
 import {
   buildLiveSetupMessage,
   checkToolRateLimit,
@@ -29,14 +28,11 @@ import {
   GEMINI_LIVE_SAMPLE_RATE,
   GEMINI_LIVE_WS_BASE,
 
-  mapAiriToolToGemini,
   MAX_TOOL_CALLS_PER_TURN,
   parseBridgeMarker,
   sanitizeTokenCount,
 } from './gemini-live-seams'
 import { useVisionStore } from './vision'
-
-export { type LatestTurnUsage, mapAiriToolToGemini, sanitizeTokenCount }
 
 /*
  * Token usage metrics (source of truth)
@@ -100,7 +96,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
   const latestTurnUsage = useLocalStorage<LatestTurnUsage | null>('airi:live-session:latest-turn-usage', null)
   const { post: postUsageTelemetry } = useBroadcastChannel<LatestTurnUsage, LatestTurnUsage>({ name: 'airi:usage-telemetry' })
   const totalTokens = computed(() => sanitizeTokenCount(voiceTokens.value) + sanitizeTokenCount(inferenceTokens.value))
-  const tokenDetails = ref<any[]>([])
   const voiceName = ref<'Leda' | 'Zephyr' | 'Achernar' | 'Algenib' | 'Fenrir'>('Leda')
   const isGroundingEnabled = useLocalStorage('settings/gemini/grounding', false)
   const outputMode = useLocalStorage<'gemini' | 'custom'>('settings/gemini/output-mode', 'gemini')
@@ -110,9 +105,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
   // desktop microphone or from a Discord voice channel. This determines where
   // Gemini's audio response should be routed (local speakers vs Discord AudioPlayer).
   const activeInputSource = ref<'local' | 'discord'>('local')
-
-  // Queues incoming Discord audio chunks during cold start while connection is establishing
-  let connectionQueue: string[] = []
 
   // Audio playback queue for Gemini native PCM audio
   // NOTICE: Gemini sends PCM16 at 24kHz in small chunks via inlineData.
@@ -378,14 +370,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
             debug(`[LiveSession] Injected ${turns.length} historical turns into Bidi session (raw: ${rawTurns.length})`)
           }
 
-          // 2. Flush any buffered Discord audio chunks AFTER context is restored
-          if (connectionQueue.length > 0) {
-            debug(`[LiveSession] 🚀 Flushing ${connectionQueue.length} buffered Discord chunks to Gemini...`)
-            connectionQueue.forEach((chunk) => {
-              sendRealtimeAudio(chunk, 'discord')
-            })
-            connectionQueue = []
-          }
         }
 
         if (response.serverContent) {
@@ -582,17 +566,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
 
 
 
-              // If the turn was initiated from Discord, notify the main process
-              // that the Gemini response is complete so it can finalize the AudioPlayer stream.
-              if (activeInputSource.value === 'discord') {
-                const ipcRenderer = (window as any).electron?.ipcRenderer
-                if (ipcRenderer) {
-                  ipcRenderer.send('gemini-audio-end')
-                  debug('[LiveSession] Sent gemini-audio-end to main process (turn complete).')
-                }
-                // Reset source back to local after the Discord turn finishes
-                activeInputSource.value = 'local'
-              }
 
               currentStreamingMessage = null
               currentStreamContext = null
@@ -668,10 +641,8 @@ export const useLiveSessionStore = defineStore('live-session', () => {
             sessionTokenHighWaterMark = totalInSession
           }
 
-          tokenDetails.value = usage.responseTokensDetails ?? []
           debug(
             `[LiveSession] usageMetadata: delta=+${delta}, voiceTokens=${voiceTokens.value}, inferenceTokens=${inferenceTokens.value}, totalTokens=${totalTokens.value}`,
-            tokenDetails.value,
           )
         }
 
@@ -799,21 +770,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
     }
   }
 
-  function cycleVoice() {
-    const voices: Array<typeof voiceName.value> = ['Leda', 'Zephyr', 'Achernar', 'Algenib', 'Fenrir']
-    const currentIndex = voices.indexOf(voiceName.value)
-    const nextIndex = (currentIndex + 1) % voices.length
-    voiceName.value = voices[nextIndex]
-    debug('[LiveSession] Cycle voice:', voiceName.value)
-    toast.info(`Voice: ${voiceName.value}`)
-
-    // If active, we restart to apply the new voice in the setup message
-    if (isActive.value) {
-      debug('[LiveSession] Session active, restarting to apply voice change...')
-      stop()
-      setTimeout(start, 500)
-    }
-  }
 
   function toggleOutputMode() {
     outputMode.value = outputMode.value === 'gemini' ? 'custom' : 'gemini'
@@ -830,23 +786,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
    * right after the previous chunk to prevent gaps/clicks.
    */
   function playPcmChunk(base64Data: string) {
-    // If the current turn was initiated from Discord, route audio back to
-    // the main process for Discord voice playback instead of local speakers.
-    if (activeInputSource.value === 'discord') {
-      try {
-        const ipcRenderer = (window as any).electron?.ipcRenderer
-        if (ipcRenderer) {
-          ipcRenderer.send('gemini-audio-chunk', base64Data)
-          return
-        }
-        else {
-          debug('[LiveSession] activeInputSource is discord but no ipcRenderer available. Falling back to local playback.')
-        }
-      }
-      catch (err) {
-        console.error('[LiveSession] Failed to route PCM to Discord IPC, falling back to local:', err)
-      }
-    }
 
     try {
       const ctx = audioCtxStore.audioContext
@@ -913,10 +852,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
     }
   }
 
-  const estimatedCost = computed(() => {
-    // Very rough estimate based on $0.15 per 1M tokens (Flash baseline)
-    return (totalTokens.value / 1_000_000) * 0.15
-  })
 
   function reset() {
     isActive.value = false
@@ -932,7 +867,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
     sessionTokenHighWaterMark = 0
     audioPlaybackTime = 0
     activeInputSource.value = 'local'
-    connectionQueue = []
     activeAudioSources.forEach((src) => {
       src.stop()
       src.disconnect()
@@ -960,76 +894,6 @@ export const useLiveSessionStore = defineStore('live-session', () => {
     return 'active'
   })
 
-  // ── Discord Voice → Gemini Live IPC Bridge (Always Active) ──────────────
-  const ipcRenderer = (window as any).electron?.ipcRenderer
-  if (ipcRenderer) {
-    const hash = window.location.hash || '#/'
-    const isStage = hash === '#/' || hash.startsWith('#/stage')
-
-    if (isStage) {
-      const onDiscordAudioChunk = (_event: any, base64Pcm: string) => {
-        const discordStore = useDiscordStore()
-
-        debug(`[LiveSession] 📥 IPC Received discord-audio-chunk (${base64Pcm.length} chars). voiceCall setting: "${discordStore.voiceCall}"`)
-
-        // Only handle if voiceCall is set to 'gemini'
-        if (discordStore.voiceCall !== 'gemini') {
-          return
-        }
-
-        // Auto-start: if session is not active and not connecting, spin it up
-        if (!isActive.value && !isConnecting.value) {
-          debug('[LiveSession] 🚀 Auto-starting Gemini Live session from Discord speech...')
-          start()
-        }
-
-        // Buffer chunks while the socket connection is establishing (cold start)
-        if (isConnecting.value) {
-          debug('[LiveSession] 📥 Buffering Discord audio chunk during cold start...')
-          connectionQueue.push(base64Pcm)
-          return
-        }
-
-        if (isActive.value && socket.value && socket.value.readyState === WebSocket.OPEN) {
-          sendRealtimeAudio(base64Pcm, 'discord')
-        }
-      }
-
-      const onDiscordAudioEnd = (_event: any, _payload: any) => {
-        const discordStore = useDiscordStore()
-        debug(`[LiveSession] 📥 IPC Received discord-audio-end. voiceCall setting: "${discordStore.voiceCall}"`)
-
-        if (discordStore.voiceCall !== 'gemini') {
-          return
-        }
-
-        if (isConnecting.value) {
-          debug('[LiveSession] Discord speaking ended during cold start. StreamEnd will be inferred on flush.')
-          return
-        }
-
-        if (isActive.value && socket.value && socket.value.readyState === WebSocket.OPEN) {
-          debug('[LiveSession] 🔚 Discord speaking segment ended. Sending audioStreamEnd to Gemini.')
-          sendAudioStreamEnd()
-        }
-      }
-
-      const onDiscordVoiceDisconnected = (_event: any, _payload: any) => {
-      // Auto-stop: if the voice call is terminated, cleanly close the Gemini Live session
-        if (isActive.value || isConnecting.value) {
-          debug('[LiveSession] 🛑 Discord voice call disconnected. Auto-stopping Gemini session...')
-          stop()
-          toast.info('Gemini Live session stopped (Discord disconnected).')
-        }
-      }
-
-      ipcRenderer.on('discord-audio-chunk', onDiscordAudioChunk)
-      ipcRenderer.on('discord-audio-end', onDiscordAudioEnd)
-      ipcRenderer.on('discord-voice-disconnected', onDiscordVoiceDisconnected)
-
-      debug('[LiveSession] ✅ Discord audio IPC bridge established at store init (Stage Window only).')
-    }
-  }
 
   return {
     isActive,
@@ -1042,18 +906,15 @@ export const useLiveSessionStore = defineStore('live-session', () => {
     inferencePromptTokens,
     inferenceCompletionTokens,
     latestTurnUsage,
-    tokenDetails,
     voiceName,
     isGroundingEnabled,
     outputMode,
     activeInputSource,
-    estimatedCost,
     error,
     powerState,
     start,
     stop,
     toggle,
-    cycleVoice,
     toggleOutputMode,
     sendText,
     sendRealtimeAudio,
