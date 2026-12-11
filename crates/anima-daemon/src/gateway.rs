@@ -1571,7 +1571,7 @@ impl Gateway {
                         let req: anima_channel::wire::ChatSendRequest =
                             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
                         validate_chat_attachments(&req.attachments).map_err(str::to_string)?;
-                        if req.content.trim().is_empty() {
+                        if req.content.trim().is_empty() && !req.trigger_only {
                             return Err("empty content".to_string());
                         }
                         let session_id = if req.session_id.is_empty() {
@@ -1584,6 +1584,7 @@ impl Gateway {
                         // Per-request opt-in for the bounded tool-call loop;
                         // absent/false keeps the default text-only turn.
                         let tools_enabled = req.tools_enabled.unwrap_or(false);
+                        let trigger_only = req.trigger_only;
                         // Client-supplied persona sections are joined here, at
                         // the daemon boundary. A2UI and grounding remain
                         // daemon-owned; `ChatService` places them after this.
@@ -1663,14 +1664,16 @@ impl Gateway {
                                     // Persist through the gateway's CoreService so
                                     // MessageAppended reaches the SHARED core bus,
                                     // not a throwaway AppCore's private bus.
-                                    if core_for_send.db().is_some() {
-                                        let _ = core_for_send.chat_send_with_attachments(
-                                            &sid,
-                                            &content_clone,
-                                            &attachments,
-                                        );
-                                    } else {
-                                        let _ = core_for_send.chat_send(&sid, &content_clone);
+                                    if !trigger_only {
+                                        if core_for_send.db().is_some() {
+                                            let _ = core_for_send.chat_send_with_attachments(
+                                                &sid,
+                                                &content_clone,
+                                                &attachments,
+                                            );
+                                        } else {
+                                            let _ = core_for_send.chat_send(&sid, &content_clone);
+                                        }
                                     }
                                     pub_clone.token_delta(
                                         sid.clone(),
@@ -1773,6 +1776,7 @@ impl Gateway {
                                         gen_ui,
                                         tools_enabled,
                                         &attachments,
+                                        trigger_only,
                                     )
                                     .await;
                                 match result {
@@ -6610,6 +6614,26 @@ mod tests {
         )
         .expect_err("empty content must fail");
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn chat_send_trigger_only_accepts_empty_content() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let h = handlers.get("chat.send").expect("chat.send registered");
+        let reply = h(
+            "chat.send",
+            &serde_json::json!({"sessionId":"trigger-session","content":"","triggerOnly":true}),
+        )
+        .expect("trigger-only empty content must be accepted");
+        assert_eq!(reply["accepted"], true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(
+            gateway.core.chat_stream("trigger-session").unwrap().len(),
+            0,
+            "trigger-only turn must not persist a user row"
+        );
     }
 
     #[test]

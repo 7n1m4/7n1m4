@@ -760,6 +760,7 @@ impl ChatService {
             false,
             turn.tools_enabled,
             &[],
+            false,
             None,
         )
         .await
@@ -788,6 +789,7 @@ impl ChatService {
             true,
             turn.tools_enabled,
             &[],
+            false,
             None,
         )
         .await
@@ -799,6 +801,9 @@ impl ChatService {
     /// daemon-owned A2UI and grounding suffixes. `a2ui` opts into the same GenUI
     /// system instruction as [`Self::send_message_with_a2ui`]. Attachments are
     /// stored, not forwarded to the model — the VLM hop is a separate decision.
+    /// `trigger_only` skips the user-row insert so the turn re-triggers
+    /// generation over existing history; persona, grounding, and events
+    /// are unchanged. Callers that do not set it keep the insert.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_message_with_attachments(
         &self,
@@ -813,6 +818,7 @@ impl ChatService {
         a2ui: bool,
         tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
+        trigger_only: bool,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session_id,
@@ -826,6 +832,7 @@ impl ChatService {
             a2ui,
             tools_enabled,
             attachments,
+            trigger_only,
             None,
         )
         .await
@@ -845,23 +852,26 @@ impl ChatService {
         a2ui: bool,
         tools_enabled: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
+        trigger_only: bool,
         tools_override: Option<Vec<ToolSpec>>,
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text)?;
         self.register_cancel(&session_id, &cancel);
-        let user_message = StoredMessage {
-            id: new_id(),
-            session_id: session_id.clone(),
-            role: "user".to_string(),
-            content: text.to_string(),
-            created_at: now_ms(),
-            metadata: if attachments.is_empty() {
-                serde_json::json!({})
-            } else {
-                serde_json::json!({ "attachments": attachments })
-            },
-        };
-        self.messages.insert(&user_message)?;
+        if !trigger_only {
+            let user_message = StoredMessage {
+                id: new_id(),
+                session_id: session_id.clone(),
+                role: "user".to_string(),
+                content: text.to_string(),
+                created_at: now_ms(),
+                metadata: if attachments.is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::json!({ "attachments": attachments })
+                },
+            };
+            self.messages.insert(&user_message)?;
+        }
 
         let history = self.messages.list(&session_id)?;
         // Bound only the prompt copy. The pure compaction helpers cannot fail,
@@ -1855,6 +1865,7 @@ impl ChatService {
             false,
             tools_enabled,
             &[],
+            false,
             Some(tools),
         )
         .await
@@ -3606,6 +3617,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trigger_only_skips_user_insert_and_still_generates() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["trigger reply"]);
+        service.register_client("mock", Arc::new(client));
+        let session = service.new_session_with_title("Trigger only").unwrap();
+        service
+            .send_message(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "seed turn",
+            )
+            .await
+            .unwrap();
+        let outcome = service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "",
+                "PERSONA-TRIGGER",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "trigger reply");
+        let messages = anima_store::MessageRepo::new(verify_db)
+            .list(&session.id)
+            .unwrap();
+        let user_messages: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
+        assert_eq!(
+            user_messages.len(),
+            1,
+            "trigger-only turn must not insert a second user row"
+        );
+        assert_eq!(user_messages[0].content, "seed turn");
+        let recorded = requests.lock().unwrap();
+        assert!(recorded.iter().any(|req| req
+            .system
+            .as_deref()
+            .is_some_and(|s| s.starts_with("PERSONA-TRIGGER"))));
+    }
+
+    #[tokio::test]
     async fn attachments_are_persisted_in_user_metadata_only() {
         let (_dir, db) = test_db();
         let verify_db = db.clone();
@@ -3631,6 +3695,7 @@ mod tests {
                 false,
                 false,
                 &attachments,
+                false,
             )
             .await
             .unwrap();
@@ -3676,6 +3741,7 @@ mod tests {
                 true,
                 false,
                 &[],
+                false,
             )
             .await
             .unwrap();

@@ -354,6 +354,15 @@ export type ChatSendRequest = {
 	 *  daemon's enabled MCP tools and runs tool calls.
 	 */
 	toolsEnabled?: boolean | null,
+	/**
+	 *  Run this turn without persisting a user message.
+	 *
+	 *  Defaults to `false` so legacy requests keep the user-row insert.
+	 *  When `true`, the gateway accepts empty `content` and the core skips
+	 *  the user-turn insert; persona, grounding, and events are unchanged,
+	 *  so the turn re-triggers generation over existing history.
+	 */
+	triggerOnly?: boolean,
 };
 
 /**

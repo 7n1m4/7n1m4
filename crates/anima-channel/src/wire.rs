@@ -886,6 +886,14 @@ pub struct ChatSendRequest {
     /// daemon's enabled MCP tools and runs tool calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools_enabled: Option<bool>,
+    /// Run this turn without persisting a user message.
+    ///
+    /// Defaults to `false` so legacy requests keep the user-row insert.
+    /// When `true`, the gateway accepts empty `content` and the core skips
+    /// the user-turn insert; persona, grounding, and events are unchanged,
+    /// so the turn re-triggers generation over existing history.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trigger_only: bool,
 }
 
 /// Reply payload for `chat.send` (initial ack; deltas stream as events).
@@ -2848,6 +2856,8 @@ mod tests {
         let value = serde_json::to_value(&decoded).unwrap();
         assert!(value.get("attachments").is_none());
         assert!(value.get("persona").is_none());
+        assert!(!decoded.trigger_only);
+        assert!(value.get("triggerOnly").is_none());
     }
 
     #[test]
@@ -2869,6 +2879,19 @@ mod tests {
     }
 
     #[test]
+    fn chat_send_trigger_only_round_trips() {
+        let decoded: ChatSendRequest = serde_json::from_value(json!({
+            "sessionId": "s1",
+            "content": "",
+            "triggerOnly": true,
+        }))
+        .unwrap();
+        assert!(decoded.trigger_only);
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(value["triggerOnly"], json!(true));
+    }
+
+    #[test]
     fn chat_send_attachment_descriptors_use_camel_case_keys() {
         let request = ChatSendRequest {
             session_id: "s1".into(),
@@ -2882,6 +2905,7 @@ mod tests {
                 url: Some("file:///shot.png".into()),
             }],
             tools_enabled: None,
+            trigger_only: false,
         };
         let value = serde_json::to_value(&request).unwrap();
         assert_eq!(

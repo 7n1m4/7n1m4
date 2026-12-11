@@ -439,6 +439,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 persona: None,
                 attachments: Vec::new(),
                 tools_enabled: None,
+                trigger_only: false,
             })?,
         ),
         (
@@ -464,6 +465,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 }),
                 attachments: Vec::new(),
                 tools_enabled: None,
+                trigger_only: false,
             })?,
         ),
         (

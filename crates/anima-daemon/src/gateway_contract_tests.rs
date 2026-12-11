@@ -220,6 +220,7 @@ mod tests {
             persona: None,
             attachments: Vec::new(),
             tools_enabled: None,
+            trigger_only: false,
         };
         let ack = call(
             fixture,
@@ -601,6 +602,7 @@ mod tests {
             persona: None,
             attachments: Vec::new(),
             tools_enabled: None,
+            trigger_only: false,
         };
         let ack = call(
             &fixture,
@@ -781,6 +783,7 @@ mod tests {
                 persona: None,
                 attachments: Vec::new(),
                 tools_enabled: None,
+                trigger_only: false,
             };
             let err = dispatch(
                 &fixture,
