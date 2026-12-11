@@ -117,9 +117,6 @@ jobs:
           - app_name: stage-web
             command: pnpm -F @proj-anima/stage-web run build && pnpm -F @proj-anima/stage-ui run story:build && mv ./packages/stage-ui/.histoire/dist ./apps/stage-web/dist/ui
 
-          - app_name: stage-tamagotchi
-            command: pnpm -F @proj-anima/stage-tamagotchi run build
-
           - app_name: ui-transitions
             command: pnpm -F @proj-anima/ui-transitions run play:build
 
@@ -148,9 +145,6 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # stage-tamagotchi builds via Hutch: `pnpm run build` -> `hutch run build`,
-      # which runs `hutch electrobun prepare` and `hutch electrobun build`. No
-      # Electron binary download is needed (CEF is bundled by Electrobun).
       - run: pnpm run build:packages
 
       - name: Build App
