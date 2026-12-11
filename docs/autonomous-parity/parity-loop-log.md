@@ -312,3 +312,12 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - Holds (32-walk adjudication): v3 art-preview-modal/comfyui-workflow-modal/step-screen BLOCKED (capability review queued, no DROP ruling); layouts/plain.vue HELD (closureD tam-scope vs closureI ready); IndicatorMicVolume + MicroAppCatalog BLOCKED (prior standing)
 - Gates: stage-ui typecheck 6 pre-existing only; stage-pages pre-existing-only; matrix Deleted ledger carries v12 + holds, pins/blob untouched; no push
 - 2026-12-11 rulings escrow: R-042/R-043 DROP v3 art-preview-modal/comfyui-workflow-modal + step-screen.vue file-only (screenWatcher draft fields + setSensory/setScreen setters retained); Q1 plain.vue stays BLOCKED live-consumers (7 tamagotchi YAML route blocks resolve via layoutsDirs basename; closureI's definePageMeta-only search missed them — method lesson)
+- 2026-12-11 purge v13: `55454ee8` feat(parity): purge batch v13 — deprecated art modals + unwired step (3 deletes struck: art-preview-modal, comfyui-workflow-modal per R-042; step-screen file-only per R-043, draft fields/setters retained; verified diff-filter=D exact, no mismatch)
+- Gates: stage-ui typecheck 6 pre-existing only; matrix Deleted ledger carries v13, pins/blob untouched; no push
+- 2026-12-11 STT leg: `f5435edd` feat(parity): daemon STT one-shot leg (whisper-local provider daemon-first onto stt.transcribe, local Whisper fallback; 2 paths incl. new tests; 0 new verbs by design)
+- Gates: scoped vitest 27 green; stage-ui typecheck 6 pre-existing only; no push
+- 2026-12-11 host swap: `bbeedc39` feat(parity): daemon transport in speech host path (ControlStripHost.vue only, +32/−5; helper integration verified post-landing)
+- Gates: host + helper tests pass; stage-ui typecheck 6 pre-existing only; no push
+- 2026-12-11 transport seam: `60e61d4d` feat(parity): daemon speech transport seam (daemon-rpc timeout/signal + daemon-speech helper + speech() branch; 5 paths, 13 new tests; 0 new verbs by design)
+- Speech seam END-TO-END (transport+host+STT): speech.ts + ~33 BLOCKED-B → EVALUABLE (not deletable yet, per-file verify-by-read pending; remote/OpenAI-compatible ~15 eligible pending walks, local-WASM ~12 stay BLOCKED, speech.ts retained thin client)
+- Gates: scoped suites 59/59 green; stage-ui typecheck 6 pre-existing only; no push
