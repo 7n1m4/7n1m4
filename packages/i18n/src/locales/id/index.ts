@@ -4,7 +4,6 @@ import onboarding from './onboarding.yaml'
 import settings from './settings.yaml'
 import shell from './shell.yaml'
 import stage from './stage.yaml'
-import tamagotchi from './tamagotchi'
 
 export default {
   base,
@@ -13,5 +12,4 @@ export default {
   settings,
   shell,
   stage,
-  tamagotchi,
 }

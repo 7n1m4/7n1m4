@@ -42,9 +42,11 @@ chat:
   card-picker:
     none: Tanpa kartu
     empty-title: Belum ada kartu karakter
-    empty-subtitle: Impor kartu karakter CCv2/CCv3 (png atau json) untuk mengobrol dengan sebuah persona.
+    empty-subtitle: Impor kartu karakter CCv2/CCv3 (png atau json) untuk mengobrol
+      dengan sebuah persona.
     import: Impor kartu…
-    import-error: 'Kartu tidak dapat diimpor — bukan kartu CCv2/CCv3 yang valid (png atau json).'
+    import-error: 'Kartu tidak dapat diimpor — bukan kartu CCv2/CCv3 yang valid (png
+      atau json).'
 settings:
   title: Anima — Pengaturan
   description: Konfigurasikan asisten AI kamu.
@@ -106,7 +108,8 @@ settings:
   live2d:
     title: Live2D
     description: Perilaku Live2D untuk pendamping di panggung.
-    deferredNotice: Renderer Live2D ditunda hingga Spine selesai. Perubahan disimpan tetapi belum memengaruhi rendering.
+    deferredNotice: Renderer Live2D ditunda hingga Spine selesai. Perubahan disimpan
+      tetapi belum memengaruhi rendering.
     disableFocus: Nonaktifkan fokus
     idleAnimation: Animasi diam
     autoBlink: Kedip otomatis
@@ -125,7 +128,8 @@ providers:
   search-empty: Tidak ada penyedia yang cocok dengan filter Anda.
   enabled: Aktif
   not-available: Belum tersedia
-  not-available-hint: Mesin penyedia ini hadir pada fase berikutnya. Konfigurasinya tersimpan tetapi belum bisa digunakan untuk obrolan.
+  not-available-hint: Mesin penyedia ini hadir pada fase berikutnya.
+    Konfigurasinya tersimpan tetapi belum bisa digunakan untuk obrolan.
   configured: Tersimpan
   test: Uji koneksi
   test-success: Koneksi berhasil — penyedia merespons.
@@ -155,8 +159,8 @@ about:
   title: Anima — Tentang
   app-name: Anima
   tagline: Teman AI kamu, di desktopmu.
-  body: Anima adalah teman AI desktop — makhluk digital yang bisa bicara, melihat, dan bereaksi. Dibangun dengan Rust, Slint 6
-    dan Slint.
+  body: Anima adalah teman AI desktop — makhluk digital yang bisa bicara, melihat,
+    dan bereaksi. Dibangun dengan Rust, Slint 6 dan Slint.
   license: Berlisensi GPL-3.0-or-later. Slint digunakan di bawah ketentuan GPL-nya.
   source-label: Kode sumber
   source-url: https://github.com/moeru-ai/airi
@@ -175,7 +179,8 @@ stage:
   boundsResetNotice: Posisi dihapus — panggung akan berpusat kembali saat dibuka berikutnya.
   modelSection:
     title: Model
-    hint: File VRM yang digunakan untuk pendamping panggung. Pilih model di bawah, impor .vrm, atau telusuri jalur absolut.
+    hint: File VRM yang digunakan untuk pendamping panggung. Pilih model di bawah,
+      impor .vrm, atau telusuri jalur absolut.
   modelListEmpty: Tidak ada model .vrm ditemukan — impor di bawah atau telusuri
   modelNone: Tidak ada model dipilih
   browseModel: Telusuri…
@@ -234,7 +239,8 @@ audio:
   inputDevicePlaceholder: tempel id perangkat (mis. dari `pactl list sources short`)
   outputDevice: Id perangkat output
   outputDevicePlaceholder: tempel id perangkat (mis. dari `pactl list sinks short`)
-  deviceHint: Enumerasi perangkat belum tersedia di build ini — tempel id perangkat secara manual. Kosongkan untuk default sistem.
+  deviceHint: Enumerasi perangkat belum tersedia di build ini — tempel id
+    perangkat secara manual. Kosongkan untuk default sistem.
   save: Simpan
   saveError: Gagal menyimpan. Coba lagi.
 profile:
@@ -247,7 +253,8 @@ profile:
   voiceProfileId: Id profil suara
   voiceProfileIdPlaceholder: mis. profil suara dari penyedia TTS kamu
   promptSection: Prompt sistem
-  promptHint: Penggantian opsional untuk prompt sistem yang dikirim ke model. Kosongkan untuk default.
+  promptHint: Penggantian opsional untuk prompt sistem yang dikirim ke model.
+    Kosongkan untuk default.
   promptPlaceholder: Kamu adalah…
   save: Simpan
   saveError: Gagal menyimpan. Coba lagi.
@@ -311,7 +318,8 @@ cards:
 models:
   explore:
     title: Jelajahi Avatar
-    description: Jelajahi arsip komunitas, repositori eksternal, dan pustaka model gratis untuk VRM, Live2D, Spine, dan MMD.
+    description: Jelajahi arsip komunitas, repositori eksternal, dan pustaka model
+      gratis untuk VRM, Live2D, Spine, dan MMD.
     suggestSite: Saran situs
     filterLabel: Format
     featuredFree: Avatar Gratis Pilihan
@@ -325,7 +333,8 @@ models:
     paid: Berbayar / Komisi
     visit: Kunjungi
     knowRepository: Tahu repositori model hebat lainnya?
-    knowRepositoryHint: Bantu komunitas Anima tumbuh dengan merekomendasikan lebih banyak repositori, alat, atau arsip gratis.
+    knowRepositoryHint: Bantu komunitas Anima tumbuh dengan merekomendasikan lebih
+      banyak repositori, alat, atau arsip gratis.
     submitOnGithub: Kirim di GitHub
     formats:
       all: Semua Format
@@ -335,14 +344,18 @@ models:
       mmd: MMD
 
 onboarding:
-  deferredNotice: 'Penyelesaian first-run belum terhubung di build Slint ini — layar-layar ini hanya presentasi. Tombol yang menyelesaikan atau melewati wizard akan terbuka setelah store onboarding tersedia.'
+  deferredNotice: 'Penyelesaian first-run belum terhubung di build Slint ini —
+    layar-layar ini hanya presentasi. Tombol yang menyelesaikan atau melewati
+    wizard akan terbuka setelah store onboarding tersedia.'
   deferredTip: 'Belum terhubung — store onboarding first-run akan mengaktifkan aksi ini.'
   v3:
     brand: 'Pengaturan Companion Anima'
     stageReady: 'Panggung siap'
     heroTitle: 'Selamat datang di Anima'
     heroSubtitle: 'Panggung companionmu — diatur dalam hitungan menit, 100% di mesinmu.'
-    companionQuote: 'Halo! Aku companion digital otonommu. Mau percakapan suara, penampilan panggung kreatif, atau kehadiran desktop yang tenang, aku siap beradaptasi dengan duniamu.'
+    companionQuote: 'Halo! Aku companion digital otonommu. Mau percakapan suara,
+      penampilan panggung kreatif, atau kehadiran desktop yang tenang, aku siap
+      beradaptasi dengan duniamu.'
     pillWebgpu: 'Inti WebGPU lokal'
     pillOffline: '100% offline & privat'
     pillSouls: 'Campur jiwa + tubuh'
@@ -352,35 +365,48 @@ onboarding:
 
 notice:
   previewBadge: 'Pratinjau'
-  deferredTip: 'Membutuhkan jembatan aksi jendela pemberitahuan (windowAction / pageMounted / pageUnmounted), yang belum ada di build Slint.'
+  deferredTip: 'Membutuhkan jembatan aksi jendela pemberitahuan (windowAction /
+    pageMounted / pageUnmounted), yang belum ada di build Slint.'
   index:
     title: 'Pemberitahuan'
-    subtitle: 'Proses utama Anima menampilkan jendela pemberitahuan sementara untuk prompt satu kali. Halaman ini mencantumkan pemberitahuan yang dibawa aplikasi desktop.'
+    subtitle: 'Proses utama Anima menampilkan jendela pemberitahuan sementara untuk
+      prompt satu kali. Halaman ini mencantumkan pemberitahuan yang dibawa
+      aplikasi desktop.'
     surfaces: 'Permukaan pemberitahuan'
     fadeOnHoverTitle: 'Tutorial Fade on Hover'
-    fadeOnHoverSubtitle: 'Menjelaskan perilaku sembunyi otomatis yang memudar karakter saat kursor mendekat.'
+    fadeOnHoverSubtitle: 'Menjelaskan perilaku sembunyi otomatis yang memudar
+      karakter saat kursor mendekat.'
     routeFadeOnHover: '/notice/fade-on-hover'
-    deferredNotice: 'Build Slint belum punya tuan rumah jendela pemberitahuan. Permukaan-permukaan ini akan terbuka sebagai jendela pemberitahuan tanpa bingkai yang digerakkan oleh store permintaan tertunda setelah tersedia.'
+    deferredNotice: 'Build Slint belum punya tuan rumah jendela pemberitahuan.
+      Permukaan-permukaan ini akan terbuka sebagai jendela pemberitahuan tanpa
+      bingkai yang digerakkan oleh store permintaan tertunda setelah tersedia.'
     footnote: 'Di build Electron, ini berada di /notice/fade-on-hover.'
   fadeOnHover:
     badge: 'Tutorial'
     title: 'Fade on Hover'
-    intro: 'Secara otomatis memudar karakter saat kursor mendekat. Ini membantu mengurangi gangguan sambil menjaga karaktermu tetap terlihat.'
-    opacityLine: 'Setelah diaktifkan, opasitas turun ke 0 untuk karakter dan UI saat kursor mendekat.'
-    toggleLine: 'Kamu bisa mematikannya dengan mengarahkan kursor ke Controls Island, lalu klik ikon mata-dicoret lagi.'
+    intro: 'Secara otomatis memudar karakter saat kursor mendekat. Ini membantu
+      mengurangi gangguan sambil menjaga karaktermu tetap terlihat.'
+    opacityLine: 'Setelah diaktifkan, opasitas turun ke 0 untuk karakter dan UI saat
+      kursor mendekat.'
+    toggleLine: 'Kamu bisa mematikannya dengan mengarahkan kursor ke Controls
+      Island, lalu klik ikon mata-dicoret lagi.'
     confirm: 'Mengerti'
     dontShowAgain: 'Jangan tampilkan lagi'
     previewTitle: 'Pratinjau tutorial'
-    previewNote: 'Video walkthrough fade-on-hover dibawa oleh aset renderer stage-tamagotchi. Mengemasnya butuh pass pendaftaran aset yang belum masuk ke build Slint.'
+    previewNote: ''
 
 modules:
   title: 'Modul'
   overviewBadge: 'Ringkasan'
-  notice: 'Ringkasan statis keluarga modul — status diverifikasi manual saat halaman ini mendarat; tidak ada yang live di sini. Navigasi pengaturan menyediakan rutenya; entri yang ditunda dinonaktifkan.'
+  notice: 'Ringkasan statis keluarga modul — status diverifikasi manual saat
+    halaman ini mendarat; tidak ada yang live di sini. Navigasi pengaturan
+    menyediakan rutenya; entri yang ditunda dinonaktifkan.'
   indexNow: 'Indeks memori sekarang'
-  indexHint: 'Sematkan entri jurnal yang belum terindeks dengan penyedia yang dikonfigurasi — satu permintaan batch untuk semua entri yang hilang.'
+  indexHint: 'Sematkan entri jurnal yang belum terindeks dengan penyedia yang
+    dikonfigurasi — satu permintaan batch untuk semua entri yang hilang.'
 
-  footer: 'Modul yang ditunda dinonaktifkan. Halaman ini tidak mengaktifkan, menghubungkan, atau menyimpan apa pun.'
+  footer: 'Modul yang ditunda dinonaktifkan. Halaman ini tidak mengaktifkan,
+    menghubungkan, atau menyimpan apa pun.'
   sectionChat: 'Chat & Kecerdasan'
   sectionIntegrations: 'Integrasi'
   sectionRenderers: 'Render'
@@ -390,70 +416,99 @@ modules:
   statusDeferred: 'Ditunda'
   entries:
     memory:
-      blurb: 'Memori jangka pendek & panjang, jurnal dan retrieval untuk companion-mu.'
-      reason: 'Siap di Slint — rute dikelola navigasi pengaturan; backend mendarat di anima-core memory (journal, retrieval, embeddings); permukaan pengaturan tiba di wave ini.'
+      blurb: 'Memori jangka pendek & panjang, jurnal dan retrieval untuk
+        companion-mu.'
+      reason: 'Siap di Slint — rute dikelola navigasi pengaturan; backend mendarat di
+        anima-core memory (journal, retrieval, embeddings); permukaan pengaturan
+        tiba di wave ini.'
     speech:
       blurb: 'Keluaran suara text-to-speech untuk companion-mu.'
-      reason: 'Siap di Slint — backend mendarat di anima-speech (26 definisi TTS + Kokoro); permukaan pengaturan TTS/STT Slint tiba di wave ini.'
+      reason: 'Siap di Slint — backend mendarat di anima-speech (26 definisi TTS +
+        Kokoro); permukaan pengaturan TTS/STT Slint tiba di wave ini.'
     hearing:
       blurb: 'Input mikrofon, deteksi aktivitas suara dan transkripsi.'
-      reason: 'Siap di Slint — backend mendarat di anima-stt (capture, Silero VAD, Deepgram/Aliyun/whisper-local); permukaan pengaturan pendengaran Slint tiba di wave ini.'
+      reason: 'Siap di Slint — backend mendarat di anima-stt (capture, Silero VAD,
+        Deepgram/Aliyun/whisper-local); permukaan pengaturan pendengaran Slint
+        tiba di wave ini.'
     vision:
       blurb: 'Persepsi visual layar dan kamera.'
-      reason: 'Ditunda — tanpa stack vision di Slint (moondream/blip/apple-core-ai tidak ada di registri Rust); hidup di aplikasi Electron hari ini.'
+      reason: 'Ditunda — tanpa stack vision di Slint (moondream/blip/apple-core-ai
+        tidak ada di registri Rust); hidup di aplikasi Electron hari ini.'
     consciousness:
       blurb: 'Kepribadian, penalaran dan perilaku dasar model.'
       reason: 'Ditunda — tanpa padanan Slint; hidup di aplikasi Electron hari ini.'
     agenticOs:
       blurb: 'Perilaku otonom berbasis presence dan hook otomasi OS.'
-      reason: 'Ditunda — tanpa backend Slint (presence, companion scopes, event log); hidup di aplikasi Electron hari ini.'
+      reason: 'Ditunda — tanpa backend Slint (presence, companion scopes, event log);
+        hidup di aplikasi Electron hari ini.'
     textToMotion:
       blurb: 'Generasi animasi prosedural dari teks (keluaran VRMA).'
-      reason: 'Ditunda — tanpa padanan Slint (FlowMDM / VRMA); berdekatan dengan P10; hidup di aplikasi Electron hari ini.'
+      reason: 'Ditunda — tanpa padanan Slint (FlowMDM / VRMA); berdekatan dengan P10;
+        hidup di aplikasi Electron hari ini.'
     discord:
       blurb: 'Bot Discord: kirim pesan dan lihat gateway khusus terima.'
-      reason: 'Tersambung — REST kirim-saja + gateway terima opt-in di memori; tanpa perintah bot; Electron mempertahankan jalur perintah bot penuh.'
+      reason: 'Tersambung — REST kirim-saja + gateway terima opt-in di memori; tanpa
+        perintah bot; Electron mempertahankan jalur perintah bot penuh.'
     mcp:
       blurb: 'Server dan toolset Model Context Protocol.'
-      reason: 'Tersambung — klien MCP (stdio + streamable-HTTP) dengan konfigurasi mcp.json; Discover belum disambungkan.'
+      reason: 'Tersambung — klien MCP (stdio + streamable-HTTP) dengan konfigurasi
+        mcp.json; Discover belum disambungkan.'
     acp:
       blurb: 'Sesi Agent Client Protocol dengan izin HITL.'
       reason: 'Tersambung — jembatan ACP dengan prompt izin HITL fungsional di Slint.'
     cloudSync:
       blurb: 'Cadangkan snapshot ke penyimpananmu sendiri (BYOS).'
-      reason: 'Tersambung — target folder lokal, verifikasi/restore snapshot; S3/mesh/selektif belum disambungkan.'
+      reason: 'Tersambung — target folder lokal, verifikasi/restore snapshot;
+        S3/mesh/selektif belum disambungkan.'
     pluginHost:
       blurb: 'Host untuk paket plugin Anima.'
-      reason: 'Hanya scaffold — tanpa penemuan/pengaktifan/bus kapabilitas; dibebaskan untuk Slint v1; main process Electron yang meng-host plugin.'
+      reason: 'Hanya scaffold — tanpa penemuan/pengaktifan/bus kapabilitas; dibebaskan
+        untuk Slint v1; main process Electron yang meng-host plugin.'
     vrm:
       blurb: 'Render model VRM dan scene stage.'
-      reason: 'Siap di Slint — stage VRM me-render (VrmMtoonMaterial + scene); terverifikasi smoke.'
+      reason: 'Siap di Slint — stage VRM me-render (VrmMtoonMaterial + scene);
+        terverifikasi smoke.'
     spine:
       blurb: 'Model animasi skeletal 2D Spine.'
       reason: 'Siap di Slint — SpineStage + SpineSettingsPage; terverifikasi smoke.'
     mmd:
       blurb: 'Model MikuMikuDance (.pmx/.pmd).'
-      reason: 'Eksperimental — rest pose terverifikasi dengan fixture sintetis saja; tidak ada .pmx asli berlisensi yang pernah diuji.'
+      reason: 'Eksperimental — rest pose terverifikasi dengan fixture sintetis saja;
+        tidak ada .pmx asli berlisensi yang pernah diuji.'
     live2d:
       blurb: 'Model Live2D Cubism.'
-      reason: 'Ditunda — lisensi; tanpa runtime Cubism di Slint; Electron me-render Live2D.'
+      reason: 'Ditunda — lisensi; tanpa runtime Cubism di Slint; Electron me-render
+        Live2D.'
     cardAiStudio:
       blurb: 'Studio pembuatan character card berbantuan AI.'
-      reason: 'Ditunda — dibebaskan untuk Slint v1, dijadwalkan v1.1; hidup di aplikasi Electron hari ini.'
+      reason: 'Ditunda — dibebaskan untuk Slint v1, dijadwalkan v1.1; hidup di
+        aplikasi Electron hari ini.'
 memory:
   title: 'Memori'
   badge: 'Info'
-  infoTip: 'Memori memperbesar konteks chat: giliran yang selesai dicatat ke jurnal, dan giliran lalu yang relevan bisa diinjeksikan ke prompt. Ringkasan harian jangka pendek belum tersambung.'
-  description: 'Ringkasan harian jangka pendek dan jurnal teks jangka panjang. Memori memperbesar konteks chat — tidak ada yang keluar dari mesin kecuali ke penyedia LLM yang dikonfigurasi.'
-  experimentalNotice: 'Memori bersifat eksperimental. Saat diaktifkan, setiap giliran chat yang selesai dicatat ke jurnal dan giliran lalu yang relevan bisa diinjeksikan ke konteks chat. Hanya penyedia LLM yang dikonfigurasi yang menerima data.'
+  infoTip: 'Memori memperbesar konteks chat: giliran yang selesai dicatat ke
+    jurnal, dan giliran lalu yang relevan bisa diinjeksikan ke prompt. Ringkasan
+    harian jangka pendek belum tersambung.'
+  description: 'Ringkasan harian jangka pendek dan jurnal teks jangka panjang.
+    Memori memperbesar konteks chat — tidak ada yang keluar dari mesin kecuali
+    ke penyedia LLM yang dikonfigurasi.'
+  experimentalNotice: 'Memori bersifat eksperimental. Saat diaktifkan, setiap
+    giliran chat yang selesai dicatat ke jurnal dan giliran lalu yang relevan
+    bisa diinjeksikan ke konteks chat. Hanya penyedia LLM yang dikonfigurasi
+    yang menerima data.'
   enable:
     title: 'Aktifkan memori'
-    description: 'Catat giliran chat yang selesai ke jurnal dan suntikkan memori yang diambil ke konteks chat. Berlaku mulai pesan berikutnya.'
-    disabledCaption: 'Memori nonaktif — kontrol retrieval di bawah dinonaktifkan sampai Anda mengaktifkannya.'
+    description: 'Catat giliran chat yang selesai ke jurnal dan suntikkan memori
+      yang diambil ke konteks chat. Berlaku mulai pesan berikutnya.'
+    disabledCaption: 'Memori nonaktif — kontrol retrieval di bawah dinonaktifkan
+      sampai Anda mengaktifkannya.'
   shortTerm:
     title: 'Jangka pendek & retrieval'
     badge: 'Terhubung'
-    note: 'topK membatasi berapa banyak memori yang diambil dan diinjeksikan per prompt (1–20). Peringkat retrieval menggabungkan kemiripan semantik (bobot 0.75) dengan tumpang tindih leksikal (bobot 0.25) di anima-core; pipeline chat mengonsumsinya selama memori aktif.'
+    note: 'topK membatasi berapa banyak memori yang diambil dan diinjeksikan per
+      prompt (1–20). Peringkat retrieval menggabungkan kemiripan semantik (bobot
+      0.75) dengan tumpang tindih leksikal (bobot 0.25) di anima-core; pipeline
+      chat mengonsumsinya selama memori aktif.'
   topK:
     label: 'Retrieval top-k'
     description: 'Berapa banyak memori yang dapat diinjeksikan retrieval per prompt (1–20).'
@@ -465,8 +520,11 @@ memory:
     title: 'Jurnal jangka panjang'
     refresh: 'Segarkan'
     emptyTitle: 'Belum ada entri jurnal'
-    emptySubtitle: 'Belum ada entri jurnal — memori chat mengisinya saat Anda memakai aplikasi.'
-  footer: 'Preferensi dan jurnal tersimpan di vault SQLite anima-store (airi.sqlite) untuk profil ini. Memori memperbesar konteks chat — tidak ada yang keluar dari mesin kecuali ke penyedia LLM yang dikonfigurasi.'
+    emptySubtitle: 'Belum ada entri jurnal — memori chat mengisinya saat Anda
+      memakai aplikasi.'
+  footer: 'Preferensi dan jurnal tersimpan di vault SQLite anima-store
+    (airi.sqlite) untuk profil ini. Memori memperbesar konteks chat — tidak ada
+    yang keluar dari mesin kecuali ke penyedia LLM yang dikonfigurasi.'
   saveError: 'Gagal menyimpan — lihat baris status untuk detail.'
   time:
     justNow: 'baru saja'
@@ -478,34 +536,44 @@ hearing:
   description: 'Input mikrofon dan preferensi mendengar untuk companion-mu.'
   enable:
     title: 'Aktifkan pendengaran'
-    description: 'Mencatat bahwa Anda ingin Anima mendengar Anda. Berlaku saat pipeline capture mendarat — menyimpan ini tidak membuka mikrofon Anda.'
+    description: 'Mencatat bahwa Anda ingin Anima mendengar Anda. Berlaku saat
+      pipeline capture mendarat — menyimpan ini tidak membuka mikrofon Anda.'
   mode:
     title: 'Mode mendengar'
-    caption: 'Auto mendengar terus-menerus (memerlukan pipeline capture); PTT mendengar hanya saat tombol ditahan.'
+    caption: 'Auto mendengar terus-menerus (memerlukan pipeline capture); PTT
+      mendengar hanya saat tombol ditahan.'
     auto: 'Auto'
     ptt: 'Tekan untuk bicara'
   hotkey:
     title: 'Pintasan'
     placeholder: 'Ctrl+Space'
-    caption: 'Pendaftaran pintasan global belum tersambung di build ini — nilainya disimpan tetapi belum ada pintasan yang aktif.'
+    caption: 'Pendaftaran pintasan global belum tersambung di build ini — nilainya
+      disimpan tetapi belum ada pintasan yang aktif.'
   device:
     title: 'Perangkat input'
     caption: 'Pilih mikrofon yang akan dipakai Anima setelah pipeline capture mendarat.'
     emptyTitle: 'Tidak ada perangkat input terdaftar'
-    emptySubtitle: 'Build Slint belum bisa mendaftar mikrofon — capture audio belum tersambung.'
+    emptySubtitle: 'Build Slint belum bisa mendaftar mikrofon — capture audio belum
+      tersambung.'
     useDefault: 'Default sistem'
-  footerWarning: 'Pipeline capture dan Silero VAD belum tersambung ke chat di build Slint ini. Pengaturan ini hanya menyimpan niat Anda; tidak ada yang mendengar di sini.'
+  footerWarning: 'Pipeline capture dan Silero VAD belum tersambung ke chat di
+    build Slint ini. Pengaturan ini hanya menyimpan niat Anda; tidak ada yang
+    mendengar di sini.'
   saveError: 'Gagal menyimpan — lihat baris status untuk detail.'
   nav: 'Pendengaran'
 speech:
   title: 'Bicara'
-  description: 'Text-to-speech untuk Anima. Pilih penyedia dari katalog, sesuaikan suara dan kecepatan, lalu tulis file sampel untuk memeriksanya. Status port berasal dari registri speech Rust apa adanya.'
+  description: 'Text-to-speech untuk Anima. Pilih penyedia dari katalog, sesuaikan
+    suara dan kecepatan, lalu tulis file sampel untuk memeriksanya. Status port
+    berasal dari registri speech Rust apa adanya.'
   providers:
     caption: 'Penyedia text-to-speech'
     empty: 'Katalog penyedia gagal dimuat — lihat konsol.'
   noDefaultEndpoint: 'tanpa endpoint default (wajib)'
   save: 'Simpan'
-  missingKey: 'Penyedia ini memerlukan kunci API dan store tidak punya untuknya. Kunci dibaca dari store penyedia (id = penyedia ini); UI penyedia Slint belum menulis kredensial scoped speech.'
+  missingKey: 'Penyedia ini memerlukan kunci API dan store tidak punya untuknya.
+    Kunci dibaca dari store penyedia (id = penyedia ini); UI penyedia Slint
+    belum menulis kredensial scoped speech.'
   status:
     ported: 'Terporting'
     partial: 'Parsial'
@@ -518,26 +586,37 @@ speech:
     label: 'Kecepatan'
   sample:
     caption: 'Sintesis sampel'
-    description: 'Sintesis sampel pendek dengan penyedia terpilih dan tulis ke file baru di direktori profil Anda. Menggunakan endpoint default penyedia; tidak ada yang diputar.'
+    description: 'Sintesis sampel pendek dengan penyedia terpilih dan tulis ke file
+      baru di direktori profil Anda. Menggunakan endpoint default penyedia;
+      tidak ada yang diputar.'
     label: 'Teks sampel'
     placeholder: 'Halo, aku Anima.'
     button: 'Sintesis sampel'
     written: 'Sampel ditulis:'
-    notPlayable: 'File sampel ditulis ke disk dan belum bisa diputar di dalam aplikasi — buka dengan pemutar sistem Anda.'
+    notPlayable: 'File sampel ditulis ke disk dan belum bisa diputar di dalam
+      aplikasi — buka dengan pemutar sistem Anda.'
   stt:
     caption: 'Speech-to-text'
     title: 'Speech-to-text hidup di tempat lain (belum tersambung di sini)'
-    body: 'anima-stt mem-port klien STT: Whisper (in-process, whisper-rs), klien OpenAI-compatible /audio/transcriptions, klien Deepgram streaming, dan Aliyun NLS (streaming, token pra-terbit diperlukan). Permukaan hearing Slint yang akan mengendalikannya belum ada — halaman ini hanya mengonfigurasi text-to-speech.'
+    body: 'anima-stt mem-port klien STT: Whisper (in-process, whisper-rs), klien
+      OpenAI-compatible /audio/transcriptions, klien Deepgram streaming, dan
+      Aliyun NLS (streaming, token pra-terbit diperlukan). Permukaan hearing
+      Slint yang akan mengendalikannya belum ada — halaman ini hanya
+      mengonfigurasi text-to-speech.'
 awareness:
   title: 'Awareness'
   badge: 'Preview'
-  caption: 'Status, sakelar per sumber, kill switch dan log audit lokal untuk daemon awareness opt-in. Tidak ada di sini yang bertindak sendiri.'
+  caption: 'Status, sakelar per sumber, kill switch dan log audit lokal untuk
+    daemon awareness opt-in. Tidak ada di sini yang bertindak sendiri.'
   daemonDownTitle: 'anima-daemon tidak berjalan'
-  daemonDownSubtitle: 'Daemon awareness adalah layanan sesi pengguna opt-in. Instruksi dev-run: packaging/README.md.'
+  daemonDownSubtitle: 'Daemon awareness adalah layanan sesi pengguna opt-in.
+    Instruksi dev-run: packaging/README.md.'
   retry: 'Coba lagi'
   killSwitch:
     title: 'Awareness aktif'
-    caption: 'Menjeda SEMUA observer seketika — jeda Anda mengalahkan re-arm setelah kunci atau tidur. Observasi hanya terjadi saat awareness aktif; kunci dan tidur mendesarman semua observer sementara, apa pun yang terjadi.'
+    caption: 'Menjeda SEMUA observer seketika — jeda Anda mengalahkan re-arm setelah
+      kunci atau tidur. Observasi hanya terjadi saat awareness aktif; kunci dan
+      tidur mendesarman semua observer sementara, apa pun yang terjadi.'
   sources:
     title: 'Sumber'
     sleep:
@@ -545,7 +624,8 @@ awareness:
       caption: 'Event tidur dan lanjut mesin (logind).'
     lock:
       title: 'Kunci layar'
-      caption: 'Kunci/buka kunci layar via layanan screensaver desktop (upaya terbaik per desktop).'
+      caption: 'Kunci/buka kunci layar via layanan screensaver desktop (upaya terbaik
+        per desktop).'
     media:
       title: 'Pemutaran media'
       caption: 'Perubahan play/pause dilaporkan pemain media (MPRIS).'
@@ -558,12 +638,20 @@ awareness:
   screen:
     title: 'Awareness layar (AT-SPI)'
     masterTitle: 'Awareness layar'
-    masterCaption: 'Saluran yang sama dengan pembaca layar. Konten tidak pernah disimpan — audit hanya mencatat nama aplikasi dan jendela. Preview menghitungnya langsung, tidak lebih.'
+    masterCaption: 'Saluran yang sama dengan pembaca layar. Konten tidak pernah
+      disimpan — audit hanya mencatat nama aplikasi dan jendela. Preview
+      menghitungnya langsung, tidak lebih.'
     unavailableTitle: 'Awareness layar tidak tersedia'
-    unavailableSubtitle: 'AT-SPI tidak tersedia di desktop ini (bus a11y tidak menjawab). Awareness layar tidak aktif di sini — sisanya tetap berfungsi.'
+    unavailableSubtitle: 'AT-SPI tidak tersedia di desktop ini (bus a11y tidak
+      menjawab). Awareness layar tidak aktif di sini — sisanya tetap berfungsi.'
     exclusionsTitle: 'Aplikasi yang dikecualikan'
-    exclusionsCaption: 'Substring nama aplikasi, tidak peka huruf besar/kecil. Pengecualian berlaku sebelum apa pun ditampilkan atau dicatat.'
-    exclusionsSessionNote: 'Daemon tidak mengekspos daftar pengecualian saat ini, jadi ini dimulai kosong. Menyimpan mengganti seluruh daftar pengguna daemon dengan daftar ini. Pengecualian bawaan pengelola kredensial (keepass, 1password, bitwarden, secret-service) selalu aktif dan tidak ditampilkan di sini.'
+    exclusionsCaption: 'Substring nama aplikasi, tidak peka huruf besar/kecil.
+      Pengecualian berlaku sebelum apa pun ditampilkan atau dicatat.'
+    exclusionsSessionNote: 'Daemon tidak mengekspos daftar pengecualian saat ini,
+      jadi ini dimulai kosong. Menyimpan mengganti seluruh daftar pengguna
+      daemon dengan daftar ini. Pengecualian bawaan pengelola kredensial
+      (keepass, 1password, bitwarden, secret-service) selalu aktif dan tidak
+      ditampilkan di sini.'
     exclusionsPlaceholder: 'Nama aplikasi atau substring…'
     exclusionsAdd: 'Tambah'
     exclusionsRemove: 'Hapus'
@@ -575,7 +663,8 @@ awareness:
     digestChars: 'karakter'
     digestPasswordSkipped: 'node kolom sandi dilewati'
     digestTruncated: '… (dipotong)'
-    digestFooter: 'Sepenuhnya lokal — tidak ada yang keluar dari mesin; konten tidak pernah ditulis ke log audit.'
+    digestFooter: 'Sepenuhnya lokal — tidak ada yang keluar dari mesin; konten tidak
+      pernah ditulis ke log audit.'
     digestClose: 'Tutup'
 
   audit:
@@ -583,8 +672,10 @@ awareness:
     refresh: 'Segarkan'
     clear: 'Hapus…'
     emptyTitle: 'Belum ada event awareness'
-    emptySubtitle: 'Belum ada event awareness — aktifkan sumber dan lihat apa yang dibisikkan mesin.'
-    footer: 'Hanya lokal — tersimpan sebagai awareness-audit.jsonl di direktori data aplikasi (retensi 7 hari, diredaksi). Tidak ada yang keluar dari mesin.'
+    emptySubtitle: 'Belum ada event awareness — aktifkan sumber dan lihat apa yang
+      dibisikkan mesin.'
+    footer: 'Hanya lokal — tersimpan sebagai awareness-audit.jsonl di direktori data
+      aplikasi (retensi 7 hari, diredaksi). Tidak ada yang keluar dari mesin.'
   confirmClear:
     title: 'Hapus log audit?'
     body: 'Hapus log audit? Ini tidak bisa dibatalkan.'
@@ -592,18 +683,25 @@ awareness:
     cancel: 'Batal'
   wake:
     title: 'Rangkuman saat bangun'
-    caption: 'Selembar fakta satu baris di desktop Anda setelah setiap bangun: berapa lama Anda tidur, dan kegagalan unit sejak itu. Sepenuhnya deterministik — tanpa LLM, tanpa token, tanpa jaringan.'
-    pausedNote: 'Hanya muncul saat awareness aktif dan daemon berjalan; tidak ada yang ditampilkan saat dijeda.'
+    caption: 'Selembar fakta satu baris di desktop Anda setelah setiap bangun:
+      berapa lama Anda tidur, dan kegagalan unit sejak itu. Sepenuhnya
+      deterministik — tanpa LLM, tanpa token, tanpa jaringan.'
+    pausedNote: 'Hanya muncul saat awareness aktif dan daemon berjalan; tidak ada
+      yang ditampilkan saat dijeda.'
 widgets:
   title: 'Widgets'
   previewBadge: 'Pratinjau'
   catalogTitle: 'Komponen widget yang dikenal'
   samplePropsCaption: 'Contoh componentProps'
-  missingId: 'ID widget hilang. Luncurkan jendela ini lewat pemanggilan komponen (widgets.render) untuk mengisi tampilan.'
+  missingId: 'ID widget hilang. Luncurkan jendela ini lewat pemanggilan komponen
+    (widgets.render) untuk mengisi tampilan.'
   refresh: 'Muat ulang'
   closeWidget: 'Tutup widget'
-  deferredNotice: 'Build Slint belum punya jembatan widget (widgets.fetch / render / update / remove / clear) dan belum punya registry renderer Slint. Semua di bawah ini adalah data pratinjau statis.'
-  deferredTip: 'Membutuhkan jembatan widget (fetch + event render/update/remove/clear) di build Slint.'
+  deferredNotice: 'Build Slint belum punya jembatan widget (widgets.fetch / render
+    / update / remove / clear) dan belum punya registry renderer Slint. Semua di
+    bawah ini adalah data pratinjau statis.'
+  deferredTip: 'Membutuhkan jembatan widget (fetch + event
+    render/update/remove/clear) di build Slint.'
   kinds:
     weather:
       name: 'Cuaca'
@@ -613,7 +711,8 @@ widgets:
       description: 'Cuplikan peta interaktif untuk lokasi yang ditanyakan companion.'
     artistry:
       name: 'Artistik'
-      description: 'Karya seni yang dihasilkan dari pipeline artistry (ComfyUI / pembuatan gambar).'
+      description: 'Karya seni yang dihasilkan dari pipeline artistry (ComfyUI /
+        pembuatan gambar).'
     comfy:
       name: 'Comfy'
       description: 'Alias dari artistry — tampilan generasi berbasis ComfyUI.'
@@ -626,63 +725,85 @@ widgets:
 
 data:
   title: 'Data'
-  description: 'Semua yang disimpan Anima secara lokal di perangkat ini — ekspor, impor, atau bersihkan riwayat berat.'
+  description: 'Semua yang disimpan Anima secara lokal di perangkat ini — ekspor,
+    impor, atau bersihkan riwayat berat.'
   status:
     notWired: 'Ekspor belum terhubung ke backend Rust — lihat catatan fase'
     actionNotWired: 'Aksi ini belum terhubung ke backend Rust — lihat catatan fase'
     imported: 'Impor selesai.'
     placeholderCopied: 'Manifest placeholder disalin ke papan klip — tidak berisi data pengguna.'
     scrubDone: 'Pembersihan selesai.'
-    importDone: 'Impor selesai — chat dan memori dipulihkan (baris yang ada diutamakan); kartu dan kredensial tidak diterapkan.'
+    importDone: 'Impor selesai — chat dan memori dipulihkan (baris yang ada
+      diutamakan); kartu dan kredensial tidak diterapkan.'
     exportDone: 'Ekspor selesai.'
   vault:
     title: 'Data Vault: Arsip & Impor Universal'
-    description: 'Arsip ZIP selektif dan mudah dibaca untuk semua pilar memori, atau pulihkan data dengan penautan companion otomatis.'
+    description: 'Arsip ZIP selektif dan mudah dibaca untuk semua pilar memori, atau
+      pulihkan data dengan penautan companion otomatis.'
     import: 'Impor Universal'
     export: 'Ekspor Arsip'
   sync:
     title: 'Cloud Sync: Cadangan Berkelanjutan Tanpa Penjaga'
-    description: 'Replikasi berkelanjutan ke bucket S3-compatible pribadimu atau berbagi jaringan lokal.'
+    description: 'Replikasi berkelanjutan ke bucket S3-compatible pribadimu atau
+      berbagi jaringan lokal.'
     badge: 'Belum terhubung'
     enable: 'Aktifkan Auto-Sync'
     active: 'Auto-Sync Aktif'
     syncNow: 'Sinkron Sekarang'
     openSettings: 'Buka Pengaturan Cloud Sync'
     zeroCustodyTitle: 'Replikasi Otomatis Tanpa Penjaga:'
-    zeroCustodyBody: 'Cloud Sync terus menerus mencerminkan percakapan, companion, ringkasan memori harian, dan pengaturanmu ke penyimpanan yang kamu kontrol (AWS S3, bucket S3-compatible, atau Local Share). Kami tidak pernah melihat atau menyimpan datamu.'
+    zeroCustodyBody: 'Cloud Sync terus menerus mencerminkan percakapan, companion,
+      ringkasan memori harian, dan pengaturanmu ke penyimpanan yang kamu kontrol
+      (AWS S3, bucket S3-compatible, atau Local Share). Kami tidak pernah
+      melihat atau menyimpan datamu.'
     avatarsTitle: 'Avatar Live2D, VRM, Spine & MMD:'
-    avatarsBody: 'Model avatar adalah aset biner besar, jadi tidak ada ekspor satu file; Cloud Sync adalah satu-satunya mekanisme cadangan otomatis untuk mereka.'
+    avatarsBody: 'Model avatar adalah aset biner besar, jadi tidak ada ekspor satu
+      file; Cloud Sync adalah satu-satunya mekanisme cadangan otomatis untuk
+      mereka.'
     activeTarget: 'Target Aktif'
     lastSynced: 'Terakhir Disinkronkan'
     notConfigured: 'Belum dikonfigurasi'
     never: 'Tidak pernah'
   scrub:
     title: 'Optimasi & Pembersihan Media Sesi'
-    description: 'Ekstrak string gambar base64 inline dan payload tool yang bocor dari riwayat chat ke penyimpanan lokal persisten, mencegah pembengkakan token LLM.'
+    description: 'Ekstrak string gambar base64 inline dan payload tool yang bocor
+      dari riwayat chat ke penyimpanan lokal persisten, mencegah pembengkakan
+      token LLM.'
     button: 'Bersihkan & Selesaikan Riwayat'
   scrubHistory:
     title: 'Riwayat Pembersihan'
     description: 'Laporan dari eksekusi optimasi sebelumnya.'
     emptyTitle: 'Belum ada pembersihan tercatat'
-    emptySubtitle: 'Riwayat pembersihan akan muncul di sini setelah backend pembersihan tersedia dan kamu menjalankan optimasi pertamamu.'
+    emptySubtitle: 'Riwayat pembersihan akan muncul di sini setelah backend
+      pembersihan tersedia dan kamu menjalankan optimasi pertamamu.'
   scrubDialog:
     title: 'Bersihkan & Selesaikan Media Sesi'
-    subtitle: 'Ekstrak gambar inline berat ke penyimpanan untuk menghilangkan pembengkakan token.'
-    promptBody: 'Proses ini memindai semua percakapan chat untuk URL data gambar base64 dan payload gambar tool mentah. Setiap gambar yang terdeteksi dipindahkan dengan aman ke galeri latar lokalmu dan diganti di riwayatmu dengan penunjuk aset ringan.'
+    subtitle: 'Ekstrak gambar inline berat ke penyimpanan untuk menghilangkan
+      pembengkakan token.'
+    promptBody: 'Proses ini memindai semua percakapan chat untuk URL data gambar
+      base64 dan payload gambar tool mentah. Setiap gambar yang terdeteksi
+      dipindahkan dengan aman ke galeri latar lokalmu dan diganti di riwayatmu
+      dengan penunjuk aset ringan.'
     currentChatSize: 'Ukuran Total Chat Saat Ini'
     sizeUnknown: 'Tidak diketahui — backend belum terhubung'
     safetyTitle: 'Konfirmasi Keamanan:'
-    safetyBody: 'Untuk jaga-jaga, apakah kamu ingin membuat arsip cadangan lengkap dari companion dan percakapanmu sebelum melanjutkan?'
+    safetyBody: 'Untuk jaga-jaga, apakah kamu ingin membuat arsip cadangan lengkap
+      dari companion dan percakapanmu sebelum melanjutkan?'
     cancel: 'Batal'
     scrubWithoutBackup: 'Bersihkan Tanpa Cadangan'
     backupAndScrub: 'Buat Cadangan & Bersihkan'
-    waveNote: 'File yang dipilih diperiksa saat impor. Chat dan memori dipulihkan (baris yang ada diutamakan); kartu dan kredensial provider tidak diterapkan.'
+    waveNote: 'File yang dipilih diperiksa saat impor. Chat dan memori dipulihkan
+      (baris yang ada diutamakan); kartu dan kredensial provider tidak
+      diterapkan.'
   unlinked:
     title: 'Percakapan & Memori Tidak Tertaut'
-    description: 'Pulihkan riwayat chat dan memori yang tertinggal oleh companion yang dihapus atau diganti nama.'
+    description: 'Pulihkan riwayat chat dan memori yang tertinggal oleh companion
+      yang dihapus atau diganti nama.'
     badge: 'Belum terhubung'
     emptyTitle: 'Deteksi data yatim belum terhubung'
-    emptySubtitle: 'Mendeteksi sesi yatim membutuhkan jembatan data (wave ④). Setelah tersedia, grup yang bisa kamu buat ulang atau gabungkan akan tercantum di sini.'
+    emptySubtitle: 'Mendeteksi sesi yatim membutuhkan jembatan data (wave ④).
+      Setelah tersedia, grup yang bisa kamu buat ulang atau gabungkan akan
+      tercantum di sini.'
   legacy:
     title: 'Alat per Domain (JSON Tunggal Warisan)'
     show: 'Tampilkan'
@@ -700,7 +821,8 @@ data:
     deleteChats: 'Hapus Semua Sesi Chat'
   models:
     title: 'Model yang Diunduh'
-    description: 'Hapus semua file model VRM/MMD/Spine/Live2D yang diunduh dari perangkat ini.'
+    description: 'Hapus semua file model VRM/MMD/Spine/Live2D yang diunduh dari
+      perangkat ini.'
     delete: 'Hapus Semua Model'
   modules:
     title: 'Pengaturan Modul'
@@ -717,11 +839,13 @@ data:
     allDelete: 'Hapus Semua Data'
   desktop:
     title: 'Status Aplikasi Desktop'
-    description: 'Atur ulang penempatan jendela, tray, dan status shell desktop lainnya (hanya build desktop).'
+    description: 'Atur ulang penempatan jendela, tray, dan status shell desktop
+      lainnya (hanya build desktop).'
     reset: 'Atur Ulang Status Desktop'
   confirm:
     title: 'Yakin?'
-    notWiredBody: 'Aksi ini belum terhubung ke backend Rust — mengonfirmasi hanya akan menampilkan pemberitahuan, tidak ada yang dihapus atau diatur ulang.'
+    notWiredBody: 'Aksi ini belum terhubung ke backend Rust — mengonfirmasi hanya
+      akan menampilkan pemberitahuan, tidak ada yang dihapus atau diatur ulang.'
     confirm: 'Konfirmasi'
     cancel: 'Batal'
   exportDialog:
@@ -737,7 +861,8 @@ data:
     providersHint: 'Provider terkonfigurasi & preferensi (~2 KB)'
     backgrounds: 'Latar Belakang Scene Kustom'
     backgroundsHint: 'Wallpaper gambar tersimpan'
-    linkageWarning: 'Companion & Kartu tidak dipilih. Kami sarankan menyertakannya agar chat dan memori tetap tertaut saat dipulihkan.'
+    linkageWarning: 'Companion & Kartu tidak dipilih. Kami sarankan menyertakannya
+      agar chat dan memori tetap tertaut saat dipulihkan.'
     estimatedSize: 'Perkiraan ukuran arsip:'
     sizeUnknown: 'Tidak diketahui — backend belum terhubung'
     cancel: 'Batal'
@@ -747,10 +872,12 @@ data:
     title: 'Impor Universal Data'
     subtitle: 'Pulihkan dari arsip ZIP, JSON cadangan warisan, atau kartu karakter.'
     dropTitle: 'Klik atau seret file ke sini untuk impor'
-    dropSubtitle: 'Mendukung arsip .zip, JSON chat/memori, dan kartu PNG (drop multi-file didukung)'
+    dropSubtitle: 'Mendukung arsip .zip, JSON chat/memori, dan kartu PNG (drop
+      multi-file didukung)'
     browse: 'Telusuri File…'
     selectedTitle: 'File terpilih:'
-    waveNote: 'Inspeksi file, penautan companion, dan impor itu sendiri tiba dengan jembatan vault (wave ④). Belum ada yang ditulis.'
+    waveNote: 'Inspeksi file, penautan companion, dan impor itu sendiri tiba dengan
+      jembatan vault (wave ④). Belum ada yang ditulis.'
     filterVault: 'Arsip vault dan cadangan (*.zip *.json *.png)'
     filterAll: 'Semua file (*)'
     cancel: 'Batal'
@@ -758,9 +885,14 @@ data:
 
 mcp:
   title: 'Server & Alat MCP'
-  description: 'Hubungkan dan kelola server Model Context Protocol (MCP) untuk memberi Anima kapabilitas alat yang extensible.'
-  deferredTip: 'Belum terhubung — klien MCP hadir di jalur terpisah (anima-mcp). Pratinjau ini hanya menampilkan tata letak; tidak ada yang membaca atau menulis konfigurasimu.'
-  deferredNotice: 'Jembatan MCP belum terhubung. Server yang ditampilkan adalah default yang terdokumentasi di Electron, bukan konfigurasimu — setiap kontrol di bawah inert sampai jalur anima-mcp tiba.'
+  description: 'Hubungkan dan kelola server Model Context Protocol (MCP) untuk
+    memberi Anima kapabilitas alat yang extensible.'
+  deferredTip: 'Belum terhubung — klien MCP hadir di jalur terpisah (anima-mcp).
+    Pratinjau ini hanya menampilkan tata letak; tidak ada yang membaca atau
+    menulis konfigurasimu.'
+  deferredNotice: 'Jembatan MCP belum terhubung. Server yang ditampilkan adalah
+    default yang terdokumentasi di Electron, bukan konfigurasimu — setiap
+    kontrol di bawah inert sampai jalur anima-mcp tiba.'
   notWiredBadge: 'Belum terhubung'
   tabs:
     manage: 'Kelola'
@@ -769,23 +901,28 @@ mcp:
   manage:
     runtimeStatus: 'Status Runtime'
     storageLabel: 'Penyimpanan (belum terhubung)'
-    configPathHint: "Default Electron adalah app.getPath('appData') + '/airi/mcp.json'; jembatan Slint akan mengikuti konvensi yang sama. Path yang ditampilkan bersifat ilustratif, tidak dibaca dari disk."
+    configPathHint: "Default Electron adalah app.getPath('appData') +
+      '/airi/mcp.json'; jembatan Slint akan mengikuti konvensi yang sama. Path
+      yang ditampilkan bersifat ilustratif, tidak dibaca dari disk."
     configuredServers: 'Server Terkonfigurasi'
     documentedExample: 'Contoh dokumentasi'
-    exampleNote: 'Ditampilkan sebagai dokumentasi — ini konfigurasi bawaan Anima Desktop (Electron main), bukan server yang pernah dihubungkan Anima.'
+    exampleNote: 'Ditampilkan sebagai dokumentasi — ini konfigurasi bawaan Anima
+      Desktop (Electron main), bukan server yang pernah dihubungkan Anima.'
     serverStateUnknown: 'Tidak diketahui'
     transportStdio: 'Stdio lokal'
     toolsNone: '0 alat'
     endpointLabel: 'Endpoint / Perintah'
     toolsLabel: 'Alat Ditemukan'
-    toolsPending: 'Alat muncul di sini setelah jembatan mendaftarkannya. Belum ada yang dilaporkan.'
+    toolsPending: 'Alat muncul di sini setelah jembatan mendaftarkannya. Belum ada
+      yang dilaporkan.'
     envCaption: 'Lingkungan bawaan (Electron main, open-websearch)'
     testConnection: 'Uji Koneksi'
     delete: 'Hapus'
     disable: 'Nonaktifkan'
     addSection: 'Tambah Server'
     addRemoteTitle: 'Tambah Server Remote'
-    addRemoteDescription: 'Hubungkan server MCP HTTP streamable remote (URL endpoint + header Authorization opsional).'
+    addRemoteDescription: 'Hubungkan server MCP HTTP streamable remote (URL endpoint
+      + header Authorization opsional).'
     nameLabel: 'Pengidentifikasi Server'
     namePlaceholder: 'mis. weather-api'
     urlLabel: 'URL Endpoint'
@@ -806,16 +943,22 @@ mcp:
     addDefault: 'Tambahkan default open-websearch'
     serverStateEnabled: 'Aktif'
     serverStateDisabled: 'Nonaktif'
-    emptyBody: 'Belum ada server. Tambahkan default yang terdokumentasi di bawah (menjalankan npx -y open-websearch@latest), atau tambahkan server stdio milikmu.'
+    emptyBody: 'Belum ada server. Tambahkan default yang terdokumentasi di bawah
+      (menjalankan npx -y open-websearch@latest), atau tambahkan server stdio
+      milikmu.'
     probing: 'Menyelidiki…'
   discover:
     searchPlaceholder: 'Cari registry MCP (mis. fetch, weather, remote)…'
     emptyTitle: 'Penemuan registry belum terhubung'
-    emptySubtitle: 'Mencari di registry MCP membutuhkan jembatan Slint dan klien registry (registry.modelcontextprotocol.io). Sebelum itu, tambahkan server secara manual di tab Kelola.'
+    emptySubtitle: 'Mencari di registry MCP membutuhkan jembatan Slint dan klien
+      registry (registry.modelcontextprotocol.io). Sebelum itu, tambahkan server
+      secara manual di tab Kelola.'
   test:
     sectionCaption: 'Uji Koneksi'
     title: 'Bangku Uji Koneksi MCP'
-    description: 'Sonde singkat server MCP lewat stdio atau HTTP streamable untuk memverifikasi konektivitas, mengukur latensi round-trip, dan memeriksa signature alat yang diekspos.'
+    description: 'Sonde singkat server MCP lewat stdio atau HTTP streamable untuk
+      memverifikasi konektivitas, mengukur latensi round-trip, dan memeriksa
+      signature alat yang diekspos.'
     targetLabel: 'Server Target'
     targetDescription: 'Pilih server terkonfigurasi untuk diuji.'
     targetExample: 'open-websearch (Stdio lokal)'
@@ -823,7 +966,8 @@ mcp:
     runProbe: 'Jalankan Sonde'
     toolsCaption: 'Alat Ditemukan'
     emptyToolsTitle: 'Tidak ada alat yang dilaporkan'
-    emptyToolsSubtitle: 'Setelah jembatan terhubung, alat yang diekspos server terpilih akan muncul di sini setelah sonde.'
+    emptyToolsSubtitle: 'Setelah jembatan terhubung, alat yang diekspos server
+      terpilih akan muncul di sini setelah sonde.'
     callCaption: 'Panggil Alat'
     toolNameLabel: 'Nama Alat'
     toolNamePlaceholder: 'mis. search'
@@ -833,9 +977,13 @@ mcp:
 
 discord:
   title: 'Discord'
-  description: 'Jembatan pesan antara companion Anima-mu dengan server Discord dan pesan langsung.'
-  deferredNotice: 'Modul Discord belum terhubung ke gateway Rust. Koneksi bot, perilaku relay, dan routing akses ditampilkan sebagai pratinjau struktural — setiap aksi dinonaktifkan sampai jembatan gateway hadir.'
-  deferredTip: 'Membutuhkan jembatan gateway Discord (siklus hidup websocket, penyimpanan token, layanan Rust) di build Slint.'
+  description: 'Jembatan pesan antara companion Anima-mu dengan server Discord dan
+    pesan langsung.'
+  deferredNotice: 'Modul Discord belum terhubung ke gateway Rust. Koneksi bot,
+    perilaku relay, dan routing akses ditampilkan sebagai pratinjau struktural —
+    setiap aksi dinonaktifkan sampai jembatan gateway hadir.'
+  deferredTip: 'Membutuhkan jembatan gateway Discord (siklus hidup websocket,
+    penyimpanan token, layanan Rust) di build Slint.'
   tabs:
     bot: 'Koneksi Bot'
     acl: 'Akses & Routing'
@@ -847,7 +995,8 @@ discord:
     tokenDescription: 'Token bot Discord-mu dari Developer Portal.'
     tokenPlaceholder: 'Tempel token bot-mu…'
     ownerLabel: 'Owner Bot / Username Utama'
-    ownerDescription: 'Handle Discord-mu (mis. dasilva333). Anima secara otomatis menyelesaikan ID akunmu untuk hak istimewa owner & sinkron memori.'
+    ownerDescription: 'Handle Discord-mu (mis. dasilva333). Anima secara otomatis
+      menyelesaikan ID akunmu untuk hak istimewa owner & sinkron memori.'
     ownerPlaceholder: 'mis. dasilva333'
     ownerIdPending: 'ID Owner terselesaikan: belum — butuh jembatan gateway.'
     connect: 'Hubungkan'
@@ -855,13 +1004,16 @@ discord:
   controls:
     title: 'Kontrol & Modalitas'
     vision: 'Visi Layar & Gambar'
-    visionDescription: 'Izinkan bot menganalisis gambar dan tangkapan layar yang diposting di Discord memakai pipeline visi.'
+    visionDescription: 'Izinkan bot menganalisis gambar dan tangkapan layar yang
+      diposting di Discord memakai pipeline visi.'
     dms: 'Izinkan Pesan Langsung (DM)'
-    dmsDescription: 'Aktifkan atau nonaktifkan interaksi bot (perintah dan chat) di pesan langsung pribadi.'
+    dmsDescription: 'Aktifkan atau nonaktifkan interaksi bot (perintah dan chat) di
+      pesan langsung pribadi.'
   presence:
     title: 'Kehadiran Aktif'
     emptyTitle: 'Server & channel tidak tersedia'
-    emptySubtitle: 'Daftar server dan channel akan terisi setelah jembatan gateway hadir dan bot terhubung. Tidak ada yang ditampilkan sampai saat itu.'
+    emptySubtitle: 'Daftar server dan channel akan terisi setelah jembatan gateway
+      hadir dan bot terhubung. Tidak ada yang ditampilkan sampai saat itu.'
     bridgeBadge: 'Butuh jembatan'
   debug:
     title: 'Aksi Debug'
@@ -876,9 +1028,17 @@ discord:
     demoBadge: 'HANYA UNTUK TUJUAN DEMONSTRASI'
     previewBadge: 'PRATINJAU AKSES AWAL'
     previewTitle: 'Pratinjau Antarmuka Routing Akses & Konteks'
-    previewBody: 'Matriks routing dan antarmuka kontrol akses channel ini adalah pratinjau arsitektur awal yang ditampilkan semata-mata untuk tujuan demonstrasi dan umpan balik. Pipeline routing multi-channel yang mendasarinya dan lapisan isolasi per-konteks sedang terus disempurnakan. Kami menampilkan kontrol konfigurasi ini lebih awal agar kamu bisa menjelajahi alur kerja yang diusulkan dan memberikan umpan balik apakah tata letak ini memenuhi kebutuhanmu sebelum mesin routing live diimplementasikan.'
+    previewBody: 'Matriks routing dan antarmuka kontrol akses channel ini adalah
+      pratinjau arsitektur awal yang ditampilkan semata-mata untuk tujuan
+      demonstrasi dan umpan balik. Pipeline routing multi-channel yang
+      mendasarinya dan lapisan isolasi per-konteks sedang terus disempurnakan.
+      Kami menampilkan kontrol konfigurasi ini lebih awal agar kamu bisa
+      menjelajahi alur kerja yang diusulkan dan memberikan umpan balik apakah
+      tata letak ini memenuhi kebutuhanmu sebelum mesin routing live
+      diimplementasikan.'
     linkLabel: 'Discord'
-    linkTip: 'Tautan eksternal tidak tersedia di build Slint — buka discord.gg di browsermu.'
+    linkTip: 'Tautan eksternal tidak tersedia di build Slint — buka discord.gg di
+      browsermu.'
     fallbackTitle: 'Mode Fallback Global'
     fallbackIgnoreTitle: 'Fallback Ketat (Abaikan)'
     fallbackIgnoreBody: 'Channel yang tidak dipetakan dibuang. (Bawaan / Teraman)'
@@ -890,43 +1050,65 @@ discord:
     matrixTitle: 'Tabel Routing Konteks Channel & DM'
     addMapping: '+ Tambah Pemetaan Channel'
     matrixEmptyTitle: 'Tidak ada pemetaan channel'
-    matrixEmptySubtitle: 'Tabel routing terisi setelah jembatan gateway hadir. Baris mock dari pratinjau upstream sengaja tidak dirender.'
+    matrixEmptySubtitle: 'Tabel routing terisi setelah jembatan gateway hadir. Baris
+      mock dari pratinjau upstream sengaja tidak dirender.'
 
   live:
     badge: 'Hanya kirim (REST)'
-    banner: 'Modul Discord dapat mengirim dan (hanya dengan opt-in ketat) menerima: Simpan & Verifikasi memeriksa token bot-mu; pengiriman pesan yang kamu ketik melewati API REST; penerimaan ada di kartu "Gateway events (opt-in)" dan hanya dimulai saat kamu menekan Mulai — tidak ada yang pernah terkirim otomatis, dan pesan yang diterima tetap hanya di memori.'
+    banner: 'Modul Discord dapat mengirim dan (hanya dengan opt-in ketat) menerima:
+      Simpan & Verifikasi memeriksa token bot-mu; pengiriman pesan yang kamu
+      ketik melewati API REST; penerimaan ada di kartu "Gateway events (opt-in)"
+      dan hanya dimulai saat kamu menekan Mulai — tidak ada yang pernah terkirim
+      otomatis, dan pesan yang diterima tetap hanya di memori.'
     statusUnconfigured: 'Belum dikonfigurasi'
     statusVerified: 'Terverifikasi'
     statusError: 'Galat'
     tokenPlaceholderReplace: 'Tempel token untuk mengganti'
     channelIdLabel: 'ID Kanal'
-    channelIdDescription: 'Kanal Discord tempat pesan ujianmu dikirim. Aktifkan Mode Pengembang di Discord, klik kanan kanal, lalu pilih Salin ID Kanal.'
+    channelIdDescription: 'Kanal Discord tempat pesan ujianmu dikirim. Aktifkan Mode
+      Pengembang di Discord, klik kanan kanal, lalu pilih Salin ID Kanal.'
     channelIdPlaceholder: 'mis. 123456789012345678'
     configPathLabel: 'Lokasi konfigurasi'
-    configPathHint: 'Token disimpan di discord.json di folder ini dengan izin khusus pemilik (0600). Token tidak pernah ditampilkan di app.'
+    configPathHint: 'Token disimpan di discord.json di folder ini dengan izin khusus
+      pemilik (0600). Token tidak pernah ditampilkan di app.'
     saveAndVerify: 'Simpan & Verifikasi'
     configuredAs: 'Terkonfigurasi sebagai %1 (id %2)'
     configuredUnverified: 'Terkonfigurasi — belum diverifikasi'
     clearToken: 'Hapus token'
     clearConfirmTitle: 'Hapus token yang tersimpan?'
-    clearConfirmBody: 'Ini menghapus discord.json dari profilmu (token dan info bot cache). Pengaturan lainmu tidak tersentuh. Kamu bisa menempelkan token baru kapan pun.'
+    clearConfirmBody: 'Ini menghapus discord.json dari profilmu (token dan info bot
+      cache). Pengaturan lainmu tidak tersentuh. Kamu bisa menempelkan token
+      baru kapan pun.'
     clearConfirmCancel: 'Batal'
     clearConfirmConfirm: 'Hapus token'
     verifyOk: 'Terverifikasi sebagai %1 (id %2)'
     verifySectionTitle: 'Verifikasi koneksi'
-    gatewayDisplayOnly: 'Hanya tampilan. Ini memanggil GET /gateway/bot untuk menampilkan URL gateway dan sisa anggaran IDENTIFY bot. Ini tidak terhubung ke gateway; gunakan kartu "Gateway events (opt-in)" untuk menerima pesan.'
+    gatewayDisplayOnly: 'Hanya tampilan. Ini memanggil GET /gateway/bot untuk
+      menampilkan URL gateway dan sisa anggaran IDENTIFY bot. Ini tidak
+      terhubung ke gateway; gunakan kartu "Gateway events (opt-in)" untuk
+      menerima pesan.'
     fetchGatewayInfo: 'Ambil info gateway'
     gatewayUrlLabel: 'URL Gateway'
     gatewayShardsLabel: 'Shard yang direkomendasikan'
     gatewayRemainingLabel: 'Anggaran IDENTIFY tersisa'
     sendTitle: 'Kirim pesan ujian'
-    sendDescription: 'Mengirim persis apa yang kamu ketik, sekali, ke kanal di atas — hanya saat kamu menekan Kirim. Tidak ada yang pernah terkirim otomatis.'
+    sendDescription: 'Mengirim persis apa yang kamu ketik, sekali, ke kanal di atas
+      — hanya saat kamu menekan Kirim. Tidak ada yang pernah terkirim otomatis.'
     sendPlaceholder: 'Ketik pesan untuk dikirim…'
     send: 'Kirim'
     sentOk: 'Terkirim (id %1)'
   gateway:
     title: 'Gateway events (opt-in)'
-    description: 'Terima pesan yang bisa dilihat botmu — ketat opt-in dan dikendalikan manusia. Menekan Mulai membuka koneksi baca-saja ke gateway Discord; pesan yang diterima hanya ada di memori (maks 100, terbaru dulu), tidak pernah disimpan, dicatat, atau diteruskan ke mana pun, dan dihapus saat kamu menekan Berhenti atau Hapus. Kartu ini adalah kotak masuk, bukan pemroses perintah: tidak ada perintah yang pernah diuraikan atau dijalankan, dan tidak ada balasan yang pernah terkirim otomatis. Membutuhkan privileged intent MESSAGE_CONTENT (Discord Developer Portal → Bot → Privileged Gateway Intents → Message Content). Tanpanya, event tetap datang tetapi dengan field content kosong.'
+    description: 'Terima pesan yang bisa dilihat botmu — ketat opt-in dan
+      dikendalikan manusia. Menekan Mulai membuka koneksi baca-saja ke gateway
+      Discord; pesan yang diterima hanya ada di memori (maks 100, terbaru dulu),
+      tidak pernah disimpan, dicatat, atau diteruskan ke mana pun, dan dihapus
+      saat kamu menekan Berhenti atau Hapus. Kartu ini adalah kotak masuk, bukan
+      pemroses perintah: tidak ada perintah yang pernah diuraikan atau
+      dijalankan, dan tidak ada balasan yang pernah terkirim otomatis.
+      Membutuhkan privileged intent MESSAGE_CONTENT (Discord Developer Portal →
+      Bot → Privileged Gateway Intents → Message Content). Tanpanya, event tetap
+      datang tetapi dengan field content kosong.'
     statusRunning: 'Berjalan'
     statusStopped: 'Berhenti'
     statusError: 'Galat'
@@ -934,15 +1116,22 @@ discord:
     stop: 'Berhenti'
     clearEvents: 'Hapus event'
     emptyTitle: 'Belum ada event'
-    emptySubtitle: 'Pemantauan berhenti, atau belum ada pesan yang masuk. Tekan Mulai untuk memantau — pesan yang diterima muncul di sini dan tidak pernah keluar dari mesin ini.'
+    emptySubtitle: 'Pemantauan berhenti, atau belum ada pesan yang masuk. Tekan
+      Mulai untuk memantau — pesan yang diterima muncul di sini dan tidak pernah
+      keluar dari mesin ini.'
     botBadge: 'Bot'
     needToken: 'Simpan token bot dulu (tab Bot Connection) untuk mengaktifkan pemantauan.'
 cloudSync:
   title: 'Cloud Sync'
-  description: 'Mencadangkan dan menyinkronkan basis data, kartu karakter, segmen memori, dan aset media lintas perangkat.'
+  description: 'Mencadangkan dan menyinkronkan basis data, kartu karakter, segmen
+    memori, dan aset media lintas perangkat.'
   notWiredBadge: 'Belum terhubung'
-  deferredNotice: 'Modul Cloud Sync belum terhubung ke mesin sinkronisasi di build Slint. Target sync, kredensial, jadwal, dan pemulihan ditampilkan sebagai pratinjau struktural — setiap aksi dinonaktifkan sampai mesin sinkronisasi hadir.'
-  deferredTip: 'Membutuhkan mesin sinkronisasi (transport S3 / local-FS, snapshotting IndexedDB, penjaga konflik) di build Slint.'
+  deferredNotice: 'Modul Cloud Sync belum terhubung ke mesin sinkronisasi di build
+    Slint. Target sync, kredensial, jadwal, dan pemulihan ditampilkan sebagai
+    pratinjau struktural — setiap aksi dinonaktifkan sampai mesin sinkronisasi
+    hadir.'
+  deferredTip: 'Membutuhkan mesin sinkronisasi (transport S3 / local-FS,
+    snapshotting IndexedDB, penjaga konflik) di build Slint.'
   storage:
     title: 'Target Penyimpanan'
     notWiredState: 'Tidak terhubung'
@@ -967,10 +1156,12 @@ cloudSync:
     secretKeyDescription: 'Kredensial S3 Secret Access Key.'
     secretKeyPlaceholder: 'Masukkan Secret Access Key'
     pathStyleLabel: 'Akses Gaya Path'
-    pathStyleDescription: 'Paksa URL bucket gaya path (https://host/bucket). Diperlukan untuk MinIO dan sebagian besar toko S3 self-hosted.'
+    pathStyleDescription: 'Paksa URL bucket gaya path (https://host/bucket).
+      Diperlukan untuk MinIO dan sebagian besar toko S3 self-hosted.'
     localCaption: 'Pengaturan Berbagi Lokal'
     localPathLabel: 'Path Direktori Cadangan'
-    localPathDescription: 'Path absolut ke folder sync lokalmu atau drive jaringan yang dimount (NAS / berbagi Samba).'
+    localPathDescription: 'Path absolut ke folder sync lokalmu atau drive jaringan
+      yang dimount (NAS / berbagi Samba).'
     localPathPlaceholder: '/Volumes/Anima-Backup-Share'
     testConnection: 'Uji Koneksi'
   sync:
@@ -990,7 +1181,8 @@ cloudSync:
   scope:
     title: 'Apa yang Disinkronkan'
     coreLabel: 'Inti Basis Data & Pengaturan'
-    coreDescription: 'Wajib — pengaturan app, konfigurasi provider, basis data kartu karakter, dan memori jangka pendek selalu disinkronkan ke atas.'
+    coreDescription: 'Wajib — pengaturan app, konfigurasi provider, basis data kartu
+      karakter, dan memori jangka pendek selalu disinkronkan ke atas.'
     avatarLabel: 'Sinkronisasi Avatar & Model Tampilan'
     avatarDescription: 'Avatar kartu karakter dan model tampilan Live2D / VRM / MMD (airi-cards).'
     memoryLabel: 'Sinkronisasi Memori & Jurnal'
@@ -1000,7 +1192,8 @@ cloudSync:
   mesh:
     title: 'Sinkronisasi Mesh Lokal'
     enableLabel: 'Aktifkan Sinkronisasi Mesh libp2p'
-    enableDescription: 'Sinkronkan memori, kredensial vault, dan kartu companion langsung dengan instance Anima lain di jaringan lokalmu.'
+    enableDescription: 'Sinkronkan memori, kredensial vault, dan kartu companion
+      langsung dengan instance Anima lain di jaringan lokalmu.'
     memoryLabel: 'Memori (STMM / LTMM / Event Ledger)'
     vaultLabel: 'Vault (kredensial BYOS)'
     companionsLabel: 'Companion (kartu karakter)'
@@ -1012,7 +1205,9 @@ cloudSync:
     selectiveSync: 'Sinkronisasi Selektif…'
     syncNow: 'Sinkron Sekarang'
     pruneTitle: 'Pangkas Model Lokal Tidak Tertaut'
-    pruneDescription: 'Bebaskan ruang disk lokal dengan menghapus model yang tidak terasosiasi dengan kartu karakter mana pun secara aman. Diverifikasi dengan cadangan cloud sebelum penghapusan.'
+    pruneDescription: 'Bebaskan ruang disk lokal dengan menghapus model yang tidak
+      terasosiasi dengan kartu karakter mana pun secara aman. Diverifikasi
+      dengan cadangan cloud sebelum penghapusan.'
     pruneButton: 'Pangkas Model…'
     restoreSettingsTitle: 'Pulihkan Pengaturan Saja'
     restoreSettingsDescription: 'Pulihkan konfigurasi dan pengaturan UI tanpa menyentuh aset karakter.'
@@ -1023,14 +1218,20 @@ cloudSync:
   conflicts:
     title: 'Konflik Sinkronisasi'
     emptyTitle: 'Tidak ada konflik untuk ditinjau'
-    emptySubtitle: 'Mesin sinkronisasi tidak terhubung di build ini, jadi konflik penjaga kontraksi tidak mungkin terjadi. Setelah hadir, berkas yang diblokir dari auto-timpa akan muncul di sini — kamu akan menyimpan yang lokal, yang remote, atau menggabungkan.'
+    emptySubtitle: 'Mesin sinkronisasi tidak terhubung di build ini, jadi konflik
+      penjaga kontraksi tidak mungkin terjadi. Setelah hadir, berkas yang
+      diblokir dari auto-timpa akan muncul di sini — kamu akan menyimpan yang
+      lokal, yang remote, atau menggabungkan.'
 
   live:
-    notice: 'Mesin sinkronisasi baru sebagian hadir: snapshot folder lokal berfungsi (buat, verifikasi, pulihkan). S3, penjadwalan, sinkronisasi selektif, alat konflik, dan mesh belum diimplementasikan, jadi tetap nonaktif.'
+    notice: 'Mesin sinkronisasi baru sebagian hadir: snapshot folder lokal berfungsi
+      (buat, verifikasi, pulihkan). S3, penjadwalan, sinkronisasi selektif, alat
+      konflik, dan mesh belum diimplementasikan, jadi tetap nonaktif.'
     partialBadge: 'Hanya folder lokal'
     stateConfigured: 'Folder target terkonfigurasi'
     stateNotConfigured: 'Belum ada folder target'
-    s3PendingTip: 'Penyimpanan kompatibel S3 belum diimplementasikan — hanya target folder lokal yang tersedia.'
+    s3PendingTip: 'Penyimpanan kompatibel S3 belum diimplementasikan — hanya target
+      folder lokal yang tersedia.'
     save: 'Simpan'
     configSaved: 'Folder target tersimpan.'
     probeOk: 'Target OK — snapshot uji %1 dibuat dan diverifikasi.'
@@ -1048,23 +1249,31 @@ cloudSync:
     verifyFailed: 'Snapshot rusak — %1 hilang, %2 berbeda.'
     restore: 'Pulihkan…'
     restoreTitle: 'Pulihkan snapshot'
-    restoreSubtitle: 'Rencana terhadap direktori data saat ini (jalankan kering — tidak ada yang ditulis sampai kamu konfirmasi):'
+    restoreSubtitle: 'Rencana terhadap direktori data saat ini (jalankan kering —
+      tidak ada yang ditulis sampai kamu konfirmasi):'
     restoreCreate: 'Buat %1 berkas hilang'
     restoreOverwrite: 'Timpa %1 berkas yang berubah dengan salinan snapshot'
     restoreUnchanged: 'Biarkan %1 berkas identik tidak disentuh'
     restoreKeep: 'Simpan %1 berkas yang ada (tidak pernah dihapus)'
     restorePlanError: 'Tidak dapat menghitung rencana pemulihan.'
-    restoreDirtyHint: 'Beberapa berkas data berubah sejak snapshot; pemulihan aman menolak menimpanya. Pilih Tetap timpa hanya jika memang begitu maumu.'
+    restoreDirtyHint: 'Beberapa berkas data berubah sejak snapshot; pemulihan aman
+      menolak menimpanya. Pilih Tetap timpa hanya jika memang begitu maumu.'
     restoreConfirm: 'Pulihkan'
     restoreOverwriteAnyway: 'Tetap timpa'
     restoreDone: 'Pemulihan selesai.'
     cancel: 'Batal'
 pluginHost:
   title: 'Plugin Host'
-  description: 'Inspeksi dan kelola plugin Anima: manifest yang ditemukan, aktivasi, sesi termuat, dan kapabilitas yang diumumkan.'
+  description: 'Inspeksi dan kelola plugin Anima: manifest yang ditemukan,
+    aktivasi, sesi termuat, dan kapabilitas yang diumumkan.'
   notWiredBadge: 'Belum terhubung'
-  deferredTip: 'Belum terhubung — belum ada host plugin di build Slint. Pratinjau ini hanya menampilkan tata letak; tidak ada yang menemukan, memuat, atau menyimpan plugin.'
-  deferredNotice: 'Host plugin tidak terhubung di build ini. Tidak ada manifest yang ditemukan dari disk, tidak ada plugin yang dimuat, dan setiap kontrol di bawah inert sampai host plugin Slint (atau jembatan gaya-Electron) hadir.'
+  deferredTip: 'Belum terhubung — belum ada host plugin di build Slint. Pratinjau
+    ini hanya menampilkan tata letak; tidak ada yang menemukan, memuat, atau
+    menyimpan plugin.'
+  deferredNotice: 'Host plugin tidak terhubung di build ini. Tidak ada manifest
+    yang ditemukan dari disk, tidak ada plugin yang dimuat, dan setiap kontrol
+    di bawah inert sampai host plugin Slint (atau jembatan gaya-Electron)
+    hadir.'
   stats:
     discovered: 'Ditemukan'
     enabled: 'Diaktifkan'
@@ -1080,18 +1289,25 @@ pluginHost:
     configLabel: 'Penyimpan aktivasi'
     portLabel: 'Port'
     portValue: 'Tidak ada — host di dalam proses'
-    portHint: 'Host plugin Electron berjalan di dalam proses utama dan tidak memiliki port TCP. Port 6121 milik server kanal Anima (SERVER_CHANNEL_PORT) dan tidak terkait dengan host plugin.'
+    portHint: 'Host plugin Electron berjalan di dalam proses utama dan tidak
+      memiliki port TCP. Port 6121 milik server kanal Anima
+      (SERVER_CHANNEL_PORT) dan tidak terkait dengan host plugin.'
   installed:
     section: 'Plugin Terpasang'
     emptyTitle: 'Tidak ada plugin terpasang di build ini'
-    emptySubtitle: 'Tidak ada yang menemukan atau memuat plugin di sini. Setelah host hadir, manifest yang ditemukan di root manifest akan muncul di daftar ini.'
+    emptySubtitle: 'Tidak ada yang menemukan atau memuat plugin di sini. Setelah
+      host hadir, manifest yang ditemukan di root manifest akan muncul di daftar
+      ini.'
   examples:
     section: 'Contoh Dokumentasi — Tidak Terpasang'
     badge: 'Contoh dokumentasi'
     chipNotWired: 'Tidak terhubung'
     load: 'Muat'
     unload: 'Bongkar'
-    note: 'Ini adalah paket integrasi repositori di bawah integrations/, ditampilkan untuk mendokumentasikan bentuk sebuah plugin. Tidak ada yang menyertakan manifest host plugin hari ini, dan build ini tidak menemukan apa pun dari disk.'
+    note: 'Ini adalah paket integrasi repositori di bawah integrations/, ditampilkan
+      untuk mendokumentasikan bentuk sebuah plugin. Tidak ada yang menyertakan
+      manifest host plugin hari ini, dan build ini tidak menemukan apa pun dari
+      disk.'
   filter:
     placeholder: 'Saring plugin yang ditemukan…'
   actions:
@@ -1106,23 +1322,29 @@ pluginHost:
   capabilities:
     section: 'Kapabilitas'
     emptyTitle: 'Tidak ada kapabilitas yang diumumkan'
-    emptySubtitle: 'Kapabilitas muncul di sini setelah host terhubung dan plugin mengumumkan entri module:contribute:capability melalui bus plugin.'
+    emptySubtitle: 'Kapabilitas muncul di sini setelah host terhubung dan plugin
+      mengumumkan entri module:contribute:capability melalui bus plugin.'
   hostSettings:
     section: 'Pengaturan Host Plugin (Belum Terhubung)'
     portLabel: 'Port'
-    portDescription: 'Port hipotetis host. Host asli berada di dalam proses dan tidak memilikinya.'
+    portDescription: 'Port hipotetis host. Host asli berada di dalam proses dan
+      tidak memilikinya.'
     portPlaceholder: 'Tidak terhubung'
-    portHint: 'Port 6121 adalah server kanal Anima (SERVER_CHANNEL_PORT), bukan host plugin. Nilai apa pun di sini akan menjadi fiksi.'
+    portHint: 'Port 6121 adalah server kanal Anima (SERVER_CHANNEL_PORT), bukan host
+      plugin. Nilai apa pun di sini akan menjadi fiksi.'
     logLevelLabel: 'Level Log'
     pluginDirLabel: 'Direktori Plugin'
     pluginDirPlaceholder: '<userData>/plugins/v1'
-    pluginDirHint: 'Manifest dibaca dari <pluginDir>/<plugin>/*.json; aktivasi disimpan ke plugins-v1.json di samping konfigurasi app.'
+    pluginDirHint: 'Manifest dibaca dari <pluginDir>/<plugin>/*.json; aktivasi
+      disimpan ke plugins-v1.json di samping konfigurasi app.'
     save: 'Simpan & Mulai Ulang Host'
 
 capture:
   title: 'Tangkapan Layar'
   badge: 'Layar utama'
-  description: 'Ambil layar utama sebagai PNG, tersimpan di folder captures app. Tangkapan yang tersimpan terdaftar di bawah — klik salah satunya untuk membukanya di penampil gambar sistem.'
+  description: 'Ambil layar utama sebagai PNG, tersimpan di folder captures app.
+    Tangkapan yang tersimpan terdaftar di bawah — klik salah satunya untuk
+    membukanya di penampil gambar sistem.'
   errorTitle: 'Tidak dapat menyelesaikan aksi tangkapan'
   captureButton: 'Ambil Layar'
   refresh: 'Muat Ulang'
@@ -1130,22 +1352,33 @@ capture:
   openHint: 'Klik thumbnail untuk membukanya di penampil gambar sistem.'
   capturesSection: 'Tangkapan Tersimpan'
   emptyTitle: 'Belum ada tangkapan'
-  emptySubtitle: 'Tekan Ambil Layar untuk mengambil layar utama. Tangkapan masuk ke folder captures dan terdaftar di sini.'
+  emptySubtitle: 'Tekan Ambil Layar untuk mengambil layar utama. Tangkapan masuk
+    ke folder captures dan terdaftar di sini.'
   clearConfirmTitle: 'Hapus Semua Tangkapan'
-  clearConfirmBody: 'Hapus permanen %1 berkas tangkapan dari folder captures. Hanya berkas yang cocok dengan capture-*.png yang dihapus — tidak ada yang lain. Ini tidak bisa dibatalkan.'
+  clearConfirmBody: 'Hapus permanen %1 berkas tangkapan dari folder captures.
+    Hanya berkas yang cocok dengan capture-*.png yang dihapus — tidak ada yang
+    lain. Ini tidak bisa dibatalkan.'
   clearConfirmCancel: 'Batal'
   clearConfirmConfirm: 'Hapus'
 
   portal:
     button: 'Tangkap via portal (Wayland)'
     busy: 'Menunggu persetujuan…'
-    pendingHint: 'Portal membuka dialog persetujuan sistem. Setujui untuk menyimpan hasil tangkapan — ditanyakan setiap saat, disengaja.'
+    pendingHint: 'Portal membuka dialog persetujuan sistem. Setujui untuk menyimpan
+      hasil tangkapan — ditanyakan setiap saat, disengaja.'
     unavailable: 'Portal tidak tersedia di desktop ini — tangkapan hanya via X11.'
-    consentNote: 'Jalur portal meminta persetujuan Anda (dialog sistem) setiap saat — itu disengaja, bukan bug.'
+    consentNote: 'Jalur portal meminta persetujuan Anda (dialog sistem) setiap saat
+      — itu disengaja, bukan bug.'
 acp:
   title: 'Agen ACP'
-  description: 'Terhubung ke agen ACP (Agent Client Protocol) yang berjalan sebagai subproses. Kirim prompt, tonton pekerjaan mereka, dan setujui atau tolak panggilan alat mereka.'
-  notice: 'Agen berjalan sebagai subproses langsung melalui stdio. Hanya giliran prompt dan permintaan izin yang terhubung — fs/* dan terminal/* belum diimplementasikan, jadi agen yang ingin membaca atau menulis berkas atau menjalankan terminal akan bertanya dulu (atau ditolak oleh kebijakan izinmu).'
+  description: 'Terhubung ke agen ACP (Agent Client Protocol) yang berjalan
+    sebagai subproses. Kirim prompt, tonton pekerjaan mereka, dan setujui atau
+    tolak panggilan alat mereka.'
+  notice: 'Agen berjalan sebagai subproses langsung melalui stdio. Hanya giliran
+    prompt dan permintaan izin yang terhubung — fs/* dan terminal/* belum
+    diimplementasikan, jadi agen yang ingin membaca atau menulis berkas atau
+    menjalankan terminal akan bertanya dulu (atau ditolak oleh kebijakan
+    izinmu).'
   state:
     running: 'Berjalan'
     stopped: 'Berhenti'
@@ -1160,7 +1393,8 @@ acp:
   addAgent:
     caption: 'Tambah Agen stdio'
     title: 'Tambah Agen stdio'
-    description: 'Menjalankan agen lokal melalui stdio (ACP). Contoh: perintah npx, args ["-y", "some-acp-agent"].'
+    description: 'Menjalankan agen lokal melalui stdio (ACP). Contoh: perintah npx,
+      args ["-y", "some-acp-agent"].'
     nameLabel: 'Nama Agen'
     namePlaceholder: 'mis. claude-agent'
     commandLabel: 'Perintah'

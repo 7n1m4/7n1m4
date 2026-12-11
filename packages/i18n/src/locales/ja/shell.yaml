@@ -333,7 +333,8 @@ models:
       mmd: MMD
 
 onboarding:
-  deferredNotice: 'このSlintビルドでは初回セットアップ完了がまだ接続されていません — これらの画面はプレゼンテーション用です。ウィザードを完了またはスキップするボタンは、オンボーディングストアが実装されると有効になります。'
+  deferredNotice: 'このSlintビルドでは初回セットアップ完了がまだ接続されていません —
+    これらの画面はプレゼンテーション用です。ウィザードを完了またはスキップするボタンは、オンボーディングストアが実装されると有効になります。'
   deferredTip: '未接続 — 初回オンボーディングストアが実装されるとこの操作が有効になります。'
   v3:
     brand: 'Animaコンパニオンセットアップ'
@@ -350,7 +351,8 @@ onboarding:
 
 notice:
   previewBadge: 'プレビュー'
-  deferredTip: '通知ウィンドウのアクションブリッジ (windowAction / pageMounted / pageUnmounted) が必要です。Slintビルドにはまだありません。'
+  deferredTip: '通知ウィンドウのアクションブリッジ (windowAction / pageMounted / pageUnmounted)
+    が必要です。Slintビルドにはまだありません。'
   index:
     title: '通知'
     subtitle: 'Animaのメインプロセスは、一回限りのプロンプト用に一時的な通知ウィンドウを表示します。このページはデスクトップアプリが同梱する通知を一覧します。'
@@ -369,12 +371,13 @@ notice:
     confirm: 'わかりました'
     dontShowAgain: '次回から表示しない'
     previewTitle: 'チュートリアルプレビュー'
-    previewNote: 'fade-on-hoverのウォークスルー動画は、stage-tamagotchiレンダラーのアセットとして同梱されています。バンドルにはSlintビルドに未導入のアセット登録パスが必要です。'
+    previewNote: ''
 
 modules:
   title: 'モジュール'
   overviewBadge: '概要'
-  notice: 'モジュール群の静的概要 — ステータスはこのページの実装時に手作業で検証済み。ライブ表示はありません。設定ナビが各ページへのルートを提供します。延期されたエントリは無効化されています。'
+  notice: 'モジュール群の静的概要 —
+    ステータスはこのページの実装時に手作業で検証済み。ライブ表示はありません。設定ナビが各ページへのルートを提供します。延期されたエントリは無効化されています。'
   indexNow: '今すぐメモリをインデックス'
   indexHint: '未インデックスのジャーナルエントリを設定したプロバイダーで埋め込みます — 欠落している全エントリをまとめた1回のリクエストです。'
 
@@ -389,28 +392,34 @@ modules:
   entries:
     memory:
       blurb: 'コンパニオンのための短期・長期記憶、ジャーナル、retrieval。'
-      reason: 'Slint で使用可能 — ルートは設定ナビが処理。バックエンドは anima-core memory (journal・retrieval・embeddings) に着地。設定サーフェスはこのwaveで到着。'
+      reason: 'Slint で使用可能 — ルートは設定ナビが処理。バックエンドは anima-core memory
+        (journal・retrieval・embeddings) に着地。設定サーフェスはこのwaveで到着。'
     speech:
       blurb: 'コンパニオンのテキスト読み上げ音声出力。'
-      reason: 'Slint で使用可能 — バックエンドは anima-speech (TTS 定義26件 + Kokoro) に着地。Slint TTS/STT 設定サーフェスはこのwaveで到着。'
+      reason: 'Slint で使用可能 — バックエンドは anima-speech (TTS 定義26件 + Kokoro) に着地。Slint
+        TTS/STT 設定サーフェスはこのwaveで到着。'
     hearing:
       blurb: 'マイク入力、音声区間検出、文字起こし。'
-      reason: 'Slint で使用可能 — バックエンドは anima-stt (capture・Silero VAD・Deepgram/Aliyun/whisper-local) に着地。Slint ヒアリング設定サーフェスはこのwaveで到着。'
+      reason: 'Slint で使用可能 — バックエンドは anima-stt (capture・Silero
+        VAD・Deepgram/Aliyun/whisper-local) に着地。Slint ヒアリング設定サーフェスはこのwaveで到着。'
     vision:
       blurb: '画面とカメラの視覚認識。'
-      reason: '延期 — Slint の vision スタックなし (moondream/blip/apple-core-ai は Rust レジストリにない)。現在は Electron アプリに存在。'
+      reason: '延期 — Slint の vision スタックなし (moondream/blip/apple-core-ai は Rust
+        レジストリにない)。現在は Electron アプリに存在。'
     consciousness:
       blurb: '性格、推論、モデルの基本挙動。'
       reason: '延期 — Slint 対応なし。現在は Electron アプリに存在。'
     agenticOs:
       blurb: 'presence 駆動の自律的挙動と OS 自動化フック。'
-      reason: '延期 — Slint バックエンドなし (presence、companion scopes、event log)。現在は Electron アプリに存在。'
+      reason: '延期 — Slint バックエンドなし (presence、companion scopes、event log)。現在は Electron
+        アプリに存在。'
     textToMotion:
       blurb: 'テキストからの手続き的アニメーション生成 (VRMA 出力)。'
       reason: '延期 — Slint 対応なし (FlowMDM / VRMA)。P10 隣接。現在は Electron アプリに存在。'
     discord:
       blurb: 'Discord ボット: メッセージ送信と受信専用ゲートウェイの閲覧。'
-      reason: '配線済み — 送信専用 REST + オプトイン・メモリ上・受信専用ゲートウェイ。bot コマンドなし。完全な bot コマンド経路は Electron が担当。'
+      reason: '配線済み — 送信専用 REST + オプトイン・メモリ上・受信専用ゲートウェイ。bot コマンドなし。完全な bot コマンド経路は
+        Electron が担当。'
     mcp:
       blurb: 'Model Context Protocol のサーバーとツール群。'
       reason: '配線済み — MCP クライアント (stdio + streamable-HTTP)、mcp.json で設定。Discover は未配線。'
@@ -422,7 +431,8 @@ modules:
       reason: '配線済み — ローカルフォルダーターゲット、スナップショット検証/復元。S3/メッシュ/選択的同期は未配線。'
     pluginHost:
       blurb: 'Anima プラグインパッケージのホスト。'
-      reason: 'スキャフォールドのみ — discovery/有効化/capability バスなし。Slint v1 では免除。Electron のメインプロセスがプラグインをホスト。'
+      reason: 'スキャフォールドのみ — discovery/有効化/capability バスなし。Slint v1 では免除。Electron
+        のメインプロセスがプラグインをホスト。'
     vrm:
       blurb: 'VRM モデルのレンダリングとステージシーン。'
       reason: 'Slint で使用可能 — VRM ステージがレンダリング (VrmMtoonMaterial + ステージシーン)。smoke 検証済み。'
@@ -441,7 +451,8 @@ modules:
 memory:
   title: 'メモリ'
   badge: '情報'
-  infoTip: 'メモリはチャットのコンテキストを豊かにします: 完了したターンはジャーナルに記録され、関連する過去のターンがプロンプトに注入されることがあります。短期の日次要約はまだ未配線です。'
+  infoTip: 'メモリはチャットのコンテキストを豊かにします:
+    完了したターンはジャーナルに記録され、関連する過去のターンがプロンプトに注入されることがあります。短期の日次要約はまだ未配線です。'
   description: '短期の日次要約と長期のテキストジャーナル。メモリはチャットのコンテキストを豊かにします — 設定したLLMプロバイダー以外にマシンの外へ出ません。'
   experimentalNotice: 'メモリは実験的です。有効にすると、完了した各チャットターンがジャーナルに記録され、関連する過去のターンがチャットコンテキストに注入されることがあります。設定したLLMプロバイダーだけがデータを受け取ります。'
   enable:
@@ -451,7 +462,9 @@ memory:
   shortTerm:
     title: '短期 & retrieval'
     badge: '配線済み'
-    note: 'topKはretrievalメモリがプロンプトに注入される数を制限します (1–20)。retrievalのランキングは意味的類似度 (重み0.75) と語彙的重複 (重み0.25) をanima-coreでブレンドします。メモリが有効な間、チャットパイプラインがこれを消費します。'
+    note: 'topKはretrievalメモリがプロンプトに注入される数を制限します (1–20)。retrievalのランキングは意味的類似度
+      (重み0.75) と語彙的重複 (重み0.25)
+      をanima-coreでブレンドします。メモリが有効な間、チャットパイプラインがこれを消費します。'
   topK:
     label: 'Retrieval top-k'
     description: '1プロンプトあたりretrievalが注入できるメモリの数 (1–20)。'
@@ -464,7 +477,8 @@ memory:
     refresh: '再読み込み'
     emptyTitle: 'ジャーナルエントリはまだありません'
     emptySubtitle: 'ジャーナルエントリはまだありません — アプリを使うにつれチャットメモリが埋めます。'
-  footer: '設定とジャーナルはこのプロファイルの anima-store SQLite バルト (airi.sqlite) に保存されます。メモリはチャットのコンテキストを豊かにします — 設定したLLMプロバイダー以外にマシンの外へ出ません。'
+  footer: '設定とジャーナルはこのプロファイルの anima-store SQLite バルト (airi.sqlite)
+    に保存されます。メモリはチャットのコンテキストを豊かにします — 設定したLLMプロバイダー以外にマシンの外へ出ません。'
   saveError: '保存に失敗しました — 詳細はステータス行を確認してください。'
   time:
     justNow: 'たった今'
@@ -492,7 +506,8 @@ hearing:
     emptyTitle: '入力デバイスが列挙されていません'
     emptySubtitle: 'このSlintビルドはまだマイクを列挙できません — 音声キャプチャは未配線です。'
     useDefault: 'システムデフォルト'
-  footerWarning: 'このSlintビルドではキャプチャパイプラインとSilero VADはチャットに未配線です。これらの設定は意志のみを保存します。ここでの何も聞きません。'
+  footerWarning: 'このSlintビルドではキャプチャパイプラインとSilero
+    VADはチャットに未配線です。これらの設定は意志のみを保存します。ここでの何も聞きません。'
   saveError: '保存に失敗しました — 詳細はステータス行を確認してください。'
   nav: 'ヒアリング'
 speech:
@@ -503,7 +518,8 @@ speech:
     empty: 'プロバイダーカタログを読み込めませんでした — コンソールを確認してください。'
   noDefaultEndpoint: 'デフォルトエンドポイントなし (必須)'
   save: '保存'
-  missingKey: 'このプロバイダーはAPIキーが必要ですが、storeにはありません。キーはプロバイダーストア (id = このプロバイダー) から読まれます。SlintのプロバイダーUIはまだ音声スコープの資格情報を書きません。'
+  missingKey: 'このプロバイダーはAPIキーが必要ですが、storeにはありません。キーはプロバイダーストア (id = このプロバイダー)
+    から読まれます。SlintのプロバイダーUIはまだ音声スコープの資格情報を書きません。'
   status:
     ported: 'ポート済み'
     partial: '部分'
@@ -525,7 +541,10 @@ speech:
   stt:
     caption: '音声認識'
     title: '音声認識は別の場所にあります (ここでは未配線)'
-    body: 'anima-sttはSTTクライアントをポートします: Whisper (インプロセス、whisper-rs)、OpenAI互換 /audio/transcriptions クライアント、Deepgram streaming クライアント、Aliyun NLS (streaming、事前発行トークンが必要)。それらを駆動するSlintヒアリングサーフェスはまだありません — このページはテキスト読み上げのみを設定します。'
+    body: 'anima-sttはSTTクライアントをポートします: Whisper (インプロセス、whisper-rs)、OpenAI互換
+      /audio/transcriptions クライアント、Deepgram streaming クライアント、Aliyun NLS
+      (streaming、事前発行トークンが必要)。それらを駆動するSlintヒアリングサーフェスはまだありません —
+      このページはテキスト読み上げのみを設定します。'
 awareness:
   title: 'Awareness'
   badge: 'Preview'
@@ -535,7 +554,8 @@ awareness:
   retry: '再試行'
   killSwitch:
     title: 'Awareness 有効'
-    caption: 'すべてのobserverを即座に一時停止します — ロックやスリープ後の再アームではユーザーの一時停止が優先されます。観測はawarenessが有効な間だけ行われます。いずれにせよ、ロックとスリープはすべてのobserverを一時的にディスアームします。'
+    caption: 'すべてのobserverを即座に一時停止します —
+      ロックやスリープ後の再アームではユーザーの一時停止が優先されます。観測はawarenessが有効な間だけ行われます。いずれにせよ、ロックとスリープはすべてのobserverを一時的にディスアームします。'
   sources:
     title: 'ソース'
     sleep:
@@ -556,12 +576,15 @@ awareness:
   screen:
     title: 'スクリーンawareness (AT-SPI)'
     masterTitle: 'スクリーンawareness'
-    masterCaption: 'スクリーンリーダーと同じチャネルです。コンテンツは一切永続化されません — 監査はアプリ名とウィンドウ名だけを記録します。Previewはそれをライブで計算するだけです。'
+    masterCaption: 'スクリーンリーダーと同じチャネルです。コンテンツは一切永続化されません —
+      監査はアプリ名とウィンドウ名だけを記録します。Previewはそれをライブで計算するだけです。'
     unavailableTitle: 'スクリーンawarenessは利用できません'
-    unavailableSubtitle: 'このデスクトップではAT-SPIが利用できません (a11yバスが応答しませんでした)。スクリーンawarenessはここでは無効です — そのほかのAwarenessは影響を受けません。'
+    unavailableSubtitle: 'このデスクトップではAT-SPIが利用できません
+      (a11yバスが応答しませんでした)。スクリーンawarenessはここでは無効です — そのほかのAwarenessは影響を受けません。'
     exclusionsTitle: '除外するアプリ'
     exclusionsCaption: 'アプリ名の大文字小文字を区別しない部分文字列。除外は何かが表示または記録される前に適用されます。'
-    exclusionsSessionNote: 'daemonは現在の除外リストを公開しないため、この一覧は空から始まります。保存するとdaemonのユーザーリスト全体がこのリストで置き換えられます。組み込みの資格情報マネージャー除外 (keepass, 1password, bitwarden, secret-service) は常に有効で、ここには表示されません。'
+    exclusionsSessionNote: 'daemonは現在の除外リストを公開しないため、この一覧は空から始まります。保存するとdaemonのユーザーリスト全体がこのリストで置き換えられます。組み込みの資格情報マネージャー除外
+      (keepass, 1password, bitwarden, secret-service) は常に有効で、ここには表示されません。'
     exclusionsPlaceholder: 'アプリ名または部分文字列…'
     exclusionsAdd: '追加'
     exclusionsRemove: '削除'
@@ -582,7 +605,8 @@ awareness:
     clear: '消去…'
     emptyTitle: 'awarenessイベントはまだありません'
     emptySubtitle: 'awarenessイベントはまだありません — ソースを有効にして、マシンがささやくものを聞いてみてください。'
-    footer: 'ローカルのみ — awareness-audit.jsonl としてアプリのデータディレクトリに保存（7日保持、リダクション済み）。マシンの外に出ません。'
+    footer: 'ローカルのみ — awareness-audit.jsonl
+      としてアプリのデータディレクトリに保存（7日保持、リダクション済み）。マシンの外に出ません。'
   confirmClear:
     title: '監査ログを消去しますか？'
     body: '監査ログを消去しますか？これは元に戻せません。'
@@ -590,7 +614,8 @@ awareness:
     cancel: 'キャンセル'
   wake:
     title: 'ウェイク・ブリーフィング'
-    caption: '復帰ごとのデスクトップに一行のファクトシート：スリープ時間と、それ以降のユニット障害。完全に決定論的 — LLM・トークン・ネットワークは一切使いません。'
+    caption: '復帰ごとのデスクトップに一行のファクトシート：スリープ時間と、それ以降のユニット障害。完全に決定論的 —
+      LLM・トークン・ネットワークは一切使いません。'
     pausedNote: 'awareness が有効で daemon が動作しているときのみ表示されます。一時停止中は何も表示されません。'
 widgets:
   title: 'ウィジェット'
@@ -600,7 +625,8 @@ widgets:
   missingId: 'ウィジェットIDがありません。このウィンドウはコンポーネント呼び出し (widgets.render) 経由で起動して表示を埋めてください。'
   refresh: '更新'
   closeWidget: 'ウィジェットを閉じる'
-  deferredNotice: 'Slintビルドにはまだウィジェットブリッジ (widgets.fetch / render / update / remove / clear イベント) もSlintレンダラーレジストリもありません。以下はすべて静的なプレビューデータです。'
+  deferredNotice: 'Slintビルドにはまだウィジェットブリッジ (widgets.fetch / render / update /
+    remove / clear イベント) もSlintレンダラーレジストリもありません。以下はすべて静的なプレビューデータです。'
   deferredTip: 'Slintビルドのウィジェットブリッジ (fetch + render/update/remove/clear イベント) が必要です。'
   kinds:
     weather:
@@ -647,7 +673,8 @@ data:
     syncNow: '今すぐ同期'
     openSettings: 'Cloud Sync設定を開く'
     zeroCustodyTitle: 'ゼロカストディ自動レプリケーション:'
-    zeroCustodyBody: 'Cloud Syncは、あなたの会話、コンパニオン、日次メモリ要約、設定を、あなたが管理するストレージ（AWS S3、S3互換バケット、Local Share）に継続ミラーします。私たちがあなたのデータを見ることはなく、保管もしません。'
+    zeroCustodyBody: 'Cloud Syncは、あなたの会話、コンパニオン、日次メモリ要約、設定を、あなたが管理するストレージ（AWS
+      S3、S3互換バケット、Local Share）に継続ミラーします。私たちがあなたのデータを見ることはなく、保管もしません。'
     avatarsTitle: 'Live2D、VRM、Spine & MMDアバター:'
     avatarsBody: 'アバターモデルは大きなバイナリアセットなので、単一ファイルのエクスポートはありません。Cloud Syncが唯一の自動バックアップ手段です。'
     activeTarget: 'アクティブなターゲット'
@@ -757,8 +784,10 @@ data:
 mcp:
   title: 'MCPサーバー＆ツール'
   description: 'Model Context Protocol (MCP) サーバーに接続・管理して、Animaに拡張可能なツール機能を与えます。'
-  deferredTip: '未接続 — MCPクライアントは別レーン (anima-mcp) で提供されます。このプレビューはレイアウトのみを表示します。ここから設定を読み書きすることはありません。'
-  deferredNotice: 'MCPブリッジは未接続です。表示されているサーバーはElectronのデフォルト設定のドキュメント例であり、あなたの設定ではありません — anima-mcpレーンが実装されるまで各コントロールは無効のままです。'
+  deferredTip: '未接続 — MCPクライアントは別レーン (anima-mcp)
+    で提供されます。このプレビューはレイアウトのみを表示します。ここから設定を読み書きすることはありません。'
+  deferredNotice: 'MCPブリッジは未接続です。表示されているサーバーはElectronのデフォルト設定のドキュメント例であり、あなたの設定ではありません
+    — anima-mcpレーンが実装されるまで各コントロールは無効のままです。'
   notWiredBadge: '未接続'
   tabs:
     manage: '管理'
@@ -767,10 +796,13 @@ mcp:
   manage:
     runtimeStatus: 'ランタイム状態'
     storageLabel: 'ストレージ (未接続)'
-    configPathHint: "Electronのデフォルトは app.getPath('appData') + '/airi/mcp.json'。Slintブリッジも同じ規約に従います。表示されているパスは説明用で、ディスクから読み取られたものではありません。"
+    configPathHint: "Electronのデフォルトは app.getPath('appData') +
+      '/airi/mcp.json'。Slintブリッジも同じ規約に従います。表示されているパスは説明用で、ディスクから読み取られたものではありません\
+      。"
     configuredServers: '設定済みサーバー'
     documentedExample: 'ドキュメント例'
-    exampleNote: 'ドキュメントとして表示 — これはAnima Desktop (Electron main) に組み込まれたデフォルト設定であり、Animaが接続したサーバーではありません。'
+    exampleNote: 'ドキュメントとして表示 — これはAnima Desktop (Electron main)
+      に組み込まれたデフォルト設定であり、Animaが接続したサーバーではありません。'
     serverStateUnknown: '不明'
     transportStdio: 'ローカルstdio'
     toolsNone: 'ツール 0'
@@ -804,16 +836,19 @@ mcp:
     addDefault: 'open-websearch のデフォルトを追加'
     serverStateEnabled: '有効'
     serverStateDisabled: '無効'
-    emptyBody: 'サーバーはまだありません。下のドキュメント化されたデフォルトを追加するか (npx -y open-websearch@latest を起動します)、自分のstdioサーバーを追加してください。'
+    emptyBody: 'サーバーはまだありません。下のドキュメント化されたデフォルトを追加するか (npx -y open-websearch@latest
+      を起動します)、自分のstdioサーバーを追加してください。'
     probing: 'プローブ中…'
   discover:
     searchPlaceholder: 'MCPレジストリを検索 (例: fetch, weather, remote)…'
     emptyTitle: 'レジストリ探索は未接続です'
-    emptySubtitle: 'MCPレジストリの検索にはSlintブリッジとレジストリクライアント (registry.modelcontextprotocol.io) が必要です。それまでは、管理タブで手動でサーバーを追加してください。'
+    emptySubtitle: 'MCPレジストリの検索にはSlintブリッジとレジストリクライアント
+      (registry.modelcontextprotocol.io) が必要です。それまでは、管理タブで手動でサーバーを追加してください。'
   test:
     sectionCaption: '接続テスト'
     title: 'MCP接続テストベンチ'
-    description: 'stdioまたはstreamable HTTP経由でMCPサーバーを簡単にプローブして、接続性の確認、往復レイテンシの測定、公開ツールのシグネチャ検査を行います。'
+    description: 'stdioまたはstreamable
+      HTTP経由でMCPサーバーを簡単にプローブして、接続性の確認、往復レイテンシの測定、公開ツールのシグネチャ検査を行います。'
     targetLabel: '対象サーバー'
     targetDescription: 'プローブする設定済みサーバーを選択。'
     targetExample: 'open-websearch (ローカルstdio)'
@@ -832,7 +867,8 @@ mcp:
 discord:
   title: 'Discord'
   description: 'あなたのAnimaコンパニオンとDiscordサーバー・ダイレクトメッセージをつなぐメッセージングブリッジ。'
-  deferredNotice: 'DiscordモジュールはまだRustゲートウェイに接続されていません。Bot接続、リレー動作、アクセスルーティングは構造プレビューとして表示されます — ゲートウェイブリッジが実装されるまで各操作は無効です。'
+  deferredNotice: 'DiscordモジュールはまだRustゲートウェイに接続されていません。Bot接続、リレー動作、アクセスルーティングは構造プレビューとして表示されます
+    — ゲートウェイブリッジが実装されるまで各操作は無効です。'
   deferredTip: 'SlintビルドにはDiscordゲートウェイブリッジ (websocketライフサイクル、トークンストア、Rustサービス) が必要です。'
   tabs:
     bot: 'Bot接続'
@@ -892,7 +928,9 @@ discord:
 
   live:
     badge: '送信のみ (REST)'
-    banner: 'Discordモジュールは送信と (厳密なオプトインでの) 受信ができます: 「保存して検証」でbotトークンを確認し、入力したメッセージの送信はREST APIを通ります。受信は「Gateway events (opt-in)」カードにあり、「開始」を押した時だけ始まります — 自動送信は一切行われず、受信したメッセージはメモリ内のみに留まります。'
+    banner: 'Discordモジュールは送信と (厳密なオプトインでの) 受信ができます:
+      「保存して検証」でbotトークンを確認し、入力したメッセージの送信はREST APIを通ります。受信は「Gateway events
+      (opt-in)」カードにあり、「開始」を押した時だけ始まります — 自動送信は一切行われず、受信したメッセージはメモリ内のみに留まります。'
     statusUnconfigured: '未設定'
     statusVerified: '検証済み'
     statusError: 'エラー'
@@ -901,18 +939,22 @@ discord:
     channelIdDescription: 'テストメッセージの送信先Discordチャンネル。Discordで開発者モードを有効にし、チャンネルを右クリックして「チャンネルIDをコピー」を選んでください。'
     channelIdPlaceholder: '例: 123456789012345678'
     configPathLabel: '設定の場所'
-    configPathHint: 'トークンはこのフォルダの discord.json に所有者のみの権限 (0600) で保存されます。トークンがアプリに表示されることはありません。'
+    configPathHint: 'トークンはこのフォルダの discord.json に所有者のみの権限 (0600)
+      で保存されます。トークンがアプリに表示されることはありません。'
     saveAndVerify: '保存して検証'
     configuredAs: '%1 (id %2) として設定済み'
     configuredUnverified: '設定済み — 未検証'
     clearToken: 'トークンを消去'
     clearConfirmTitle: '保存されたトークンを消去しますか？'
-    clearConfirmBody: 'プロフィールから discord.json (トークンとキャッシュされたbot情報) を削除します。他の設定は変更されません。新しいトークンはいつでも貼り付けられます。'
+    clearConfirmBody: 'プロフィールから discord.json (トークンとキャッシュされたbot情報)
+      を削除します。他の設定は変更されません。新しいトークンはいつでも貼り付けられます。'
     clearConfirmCancel: 'キャンセル'
     clearConfirmConfirm: 'トークンを消去'
     verifyOk: '%1 (id %2) として検証済み'
     verifySectionTitle: '接続を検証'
-    gatewayDisplayOnly: '表示のみ。GET /gateway/bot を呼んでゲートウェイURLとbotの残りIDENTIFY予算を表示します。ゲートウェイには接続しません。メッセージを受信するには「Gateway events (opt-in)」カードを使ってください。'
+    gatewayDisplayOnly: '表示のみ。GET /gateway/bot
+      を呼んでゲートウェイURLとbotの残りIDENTIFY予算を表示します。ゲートウェイには接続しません。メッセージを受信するには「Gateway
+      events (opt-in)」カードを使ってください。'
     fetchGatewayInfo: 'ゲートウェイ情報を取得'
     gatewayUrlLabel: 'ゲートウェイURL'
     gatewayShardsLabel: '推奨シャード数'
@@ -924,7 +966,12 @@ discord:
     sentOk: '送信しました (id %1)'
   gateway:
     title: 'Gateway events (opt-in)'
-    description: 'botが見られるメッセージを受信します — 厳密なオプトインかつ人間主導。「開始」を押すとDiscordゲートウェイへの読み取り専用接続が開きます。受信メッセージはメモリ内のみに留まり (最大100件・新しい順)、保存・記録・転送されることはなく、「停止」または「消去」で消えます。このカードは受信箱であり、コマンドプロセッサではありません: コマンドが解析・実行されることはなく、返信が自動送信されることもありません。Privileged intent MESSAGE_CONTENT (Discord Developer Portal → Bot → Privileged Gateway Intents → Message Content) が必要です。有効化していない場合、イベントは届きますがcontentフィールドは空になります。'
+    description: 'botが見られるメッセージを受信します —
+      厳密なオプトインかつ人間主導。「開始」を押すとDiscordゲートウェイへの読み取り専用接続が開きます。受信メッセージはメモリ内のみに留まり
+      (最大100件・新しい順)、保存・記録・転送されることはなく、「停止」または「消去」で消えます。このカードは受信箱であり、コマンドプロセッサではありません:
+      コマンドが解析・実行されることはなく、返信が自動送信されることもありません。Privileged intent MESSAGE_CONTENT
+      (Discord Developer Portal → Bot → Privileged Gateway Intents → Message
+      Content) が必要です。有効化していない場合、イベントは届きますがcontentフィールドは空になります。'
     statusRunning: '実行中'
     statusStopped: '停止'
     statusError: 'エラー'
@@ -932,14 +979,17 @@ discord:
     stop: '停止'
     clearEvents: 'イベントを消去'
     emptyTitle: 'イベントはまだありません'
-    emptySubtitle: 'リッスンは停止中か、まだメッセージが届いていません。「開始」を押すと受信を始めます — 受信メッセージはここに表示され、このマシンから出ることはありません。'
+    emptySubtitle: 'リッスンは停止中か、まだメッセージが届いていません。「開始」を押すと受信を始めます —
+      受信メッセージはここに表示され、このマシンから出ることはありません。'
     botBadge: 'Bot'
     needToken: 'リッスンを有効化するには、まずbotトークンを保存してください (Bot Connectionタブ)。'
 cloudSync:
   title: 'Cloud Sync'
   description: 'データベース、キャラクターカード、メモリセグメント、メディアアセットをデバイス間でバックアップ・同期します。'
   notWiredBadge: '未接続'
-  deferredNotice: 'Cloud SyncモジュールはまだSlintビルドの同期エンジンに接続されていません。同期ターゲット、認証情報、スケジュール、復元は構造プレビューとして表示されます — 同期エンジンが実装されるまで各操作は無効です。'
+  deferredNotice: 'Cloud
+    SyncモジュールはまだSlintビルドの同期エンジンに接続されていません。同期ターゲット、認証情報、スケジュール、復元は構造プレビューとして表示されます
+    — 同期エンジンが実装されるまで各操作は無効です。'
   deferredTip: 'Slintビルドには同期エンジン (S3 / local-FS トランスポート、IndexedDBスナップショット、コンフリクトガード) が必要です。'
   storage:
     title: 'ストレージターゲット'
@@ -1021,10 +1071,12 @@ cloudSync:
   conflicts:
     title: '同期コンフリクト'
     emptyTitle: '確認するコンフリクトはありません'
-    emptySubtitle: 'このビルドでは同期エンジンが未接続のため、コンフリクトガードのコンフリクトは発生しません。実装後は、自動上書きからブロックされたファイルがここに表示されます — ローカルを保持するか、リモートを保持するか、マージするかを選択します。'
+    emptySubtitle: 'このビルドでは同期エンジンが未接続のため、コンフリクトガードのコンフリクトは発生しません。実装後は、自動上書きからブロックされたファイルがここに表示されます
+      — ローカルを保持するか、リモートを保持するか、マージするかを選択します。'
 
   live:
-    notice: '同期エンジンは一部のみ実装されています: ローカルフォルダのスナップショットは動作します (作成・検証・復元)。S3、スケジューリング、選択的同期、コンフリクトツール、メッシュ同期は未実装のため無効のままです。'
+    notice: '同期エンジンは一部のみ実装されています: ローカルフォルダのスナップショットは動作します
+      (作成・検証・復元)。S3、スケジューリング、選択的同期、コンフリクトツール、メッシュ同期は未実装のため無効のままです。'
     partialBadge: 'ローカルフォルダのみ'
     stateConfigured: 'ターゲットフォルダ設定済み'
     stateNotConfigured: 'ターゲットフォルダ未設定'
@@ -1061,8 +1113,10 @@ pluginHost:
   title: 'Plugin Host'
   description: 'Animaプラグインを検査・管理します: 検出されたマニフェスト、有効化、読み込まれたセッション、公開された機能。'
   notWiredBadge: '未接続'
-  deferredTip: '未接続 — Slintビルドにはプラグインホストが存在しません。このプレビューはレイアウトのみを表示します。ここからプラグインを検出・読み込み・永続化することはありません。'
-  deferredNotice: 'このビルドではプラグインホストは未接続です。マニフェストはディスクから検出されず、プラグインは読み込まれず、下記の全コントロールはSlintプラグインホスト (またはElectronスタイルのブリッジ) が実装されるまで無効です。'
+  deferredTip: '未接続 —
+    Slintビルドにはプラグインホストが存在しません。このプレビューはレイアウトのみを表示します。ここからプラグインを検出・読み込み・永続化することはありません。'
+  deferredNotice: 'このビルドではプラグインホストは未接続です。マニフェストはディスクから検出されず、プラグインは読み込まれず、下記の全コントロールはSlintプラグインホスト
+    (またはElectronスタイルのブリッジ) が実装されるまで無効です。'
   stats:
     discovered: '検出済み'
     enabled: '有効'
@@ -1078,7 +1132,8 @@ pluginHost:
     configLabel: '有効化ストア'
     portLabel: 'ポート'
     portValue: 'なし — プロセス内ホスト'
-    portHint: 'Electronのプラグインホストはメインプロセス内で動作し、TCPポートはありません。ポート6121はAnimaチャンネルサーバー (SERVER_CHANNEL_PORT) のもので、プラグインホストとは無関係です。'
+    portHint: 'Electronのプラグインホストはメインプロセス内で動作し、TCPポートはありません。ポート6121はAnimaチャンネルサーバー
+      (SERVER_CHANNEL_PORT) のもので、プラグインホストとは無関係です。'
   installed:
     section: 'インストール済みプラグイン'
     emptyTitle: 'このビルドにはプラグインはインストールされていません'
@@ -1104,23 +1159,27 @@ pluginHost:
   capabilities:
     section: '機能'
     emptyTitle: '公開された機能はありません'
-    emptySubtitle: 'ホストが接続され、プラグインがプラグインバス経由で module:contribute:capability エントリを公開すると、ここに機能が表示されます。'
+    emptySubtitle: 'ホストが接続され、プラグインがプラグインバス経由で module:contribute:capability
+      エントリを公開すると、ここに機能が表示されます。'
   hostSettings:
     section: 'プラグインホスト設定 (未接続)'
     portLabel: 'ポート'
     portDescription: '仮想的なホストポート。実際のホストはプロセス内にあり、ポートはありません。'
     portPlaceholder: '未接続'
-    portHint: 'ポート6121はAnimaチャンネルサーバー (SERVER_CHANNEL_PORT) であり、プラグインホストではありません。ここにどんな値を入れても虚構です。'
+    portHint: 'ポート6121はAnimaチャンネルサーバー (SERVER_CHANNEL_PORT)
+      であり、プラグインホストではありません。ここにどんな値を入れても虚構です。'
     logLevelLabel: 'ログレベル'
     pluginDirLabel: 'プラグインディレクトリ'
     pluginDirPlaceholder: '<userData>/plugins/v1'
-    pluginDirHint: 'マニフェストは <pluginDir>/<plugin>/*.json から読み取られます。有効化はアプリ設定の隣の plugins-v1.json に永続化されます。'
+    pluginDirHint: 'マニフェストは <pluginDir>/<plugin>/*.json から読み取られます。有効化はアプリ設定の隣の
+      plugins-v1.json に永続化されます。'
     save: '保存してホストを再起動'
 
 capture:
   title: 'スクリーンキャプチャ'
   badge: 'プライマリ画面'
-  description: 'プライマリ画面をPNGとしてキャプチャし、アプリのcapturesフォルダに保存します。保存されたキャプチャは下に一覧表示されます — クリックしてシステムの画像ビューアーで開けます。'
+  description: 'プライマリ画面をPNGとしてキャプチャし、アプリのcapturesフォルダに保存します。保存されたキャプチャは下に一覧表示されます
+    — クリックしてシステムの画像ビューアーで開けます。'
   errorTitle: 'キャプチャ操作を完了できませんでした'
   captureButton: '画面をキャプチャ'
   refresh: '更新'
@@ -1130,7 +1189,8 @@ capture:
   emptyTitle: 'キャプチャはまだありません'
   emptySubtitle: '「画面をキャプチャ」を押すとプライマリ画面を取得します。キャプチャは captures フォルダに保存され、ここに一覧表示されます。'
   clearConfirmTitle: 'すべてのキャプチャを消去'
-  clearConfirmBody: 'captures フォルダから %1 個のキャプチャファイルを完全に削除します。capture-*.png に一致するファイルのみが削除されます — それ以外には一切触れません。この操作は元に戻せません。'
+  clearConfirmBody: 'captures フォルダから %1 個のキャプチャファイルを完全に削除します。capture-*.png
+    に一致するファイルのみが削除されます — それ以外には一切触れません。この操作は元に戻せません。'
   clearConfirmCancel: 'キャンセル'
   clearConfirmConfirm: '削除'
 
@@ -1142,8 +1202,11 @@ capture:
     consentNote: 'ポータル経由は毎回同意 (システムダイアログ) を求めます — バグではなく仕様です。'
 acp:
   title: 'ACPエージェント'
-  description: 'ACP (Agent Client Protocol) エージェントをサブプロセスとして接続します。プロンプトを送り、作業を見守り、ツール呼び出しを承認または拒否します。'
-  notice: 'エージェントはstdio上のライブサブプロセスとして実行されます。プロンプトターンと権限リクエストのみが接続されています — fs/* と terminal/* は未実装のため、ファイルの読み書きやターミナルの起動を求めるエージェントは先に尋ねます (または権限ポリシーにより拒否されます)。'
+  description: 'ACP (Agent Client Protocol)
+    エージェントをサブプロセスとして接続します。プロンプトを送り、作業を見守り、ツール呼び出しを承認または拒否します。'
+  notice: 'エージェントはstdio上のライブサブプロセスとして実行されます。プロンプトターンと権限リクエストのみが接続されています — fs/* と
+    terminal/* は未実装のため、ファイルの読み書きやターミナルの起動を求めるエージェントは先に尋ねます
+    (または権限ポリシーにより拒否されます)。'
   state:
     running: '実行中'
     stopped: '停止'
@@ -1158,7 +1221,8 @@ acp:
   addAgent:
     caption: 'stdioエージェントを追加'
     title: 'stdioエージェントを追加'
-    description: 'stdio (ACP) 経由でローカルエージェントを起動します。例: コマンド npx、args ["-y", "some-acp-agent"]。'
+    description: 'stdio (ACP) 経由でローカルエージェントを起動します。例: コマンド npx、args ["-y",
+      "some-acp-agent"]。'
     nameLabel: 'エージェント名'
     namePlaceholder: '例: claude-agent'
     commandLabel: 'コマンド'

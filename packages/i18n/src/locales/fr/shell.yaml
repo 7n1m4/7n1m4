@@ -42,9 +42,11 @@ chat:
   card-picker:
     none: Aucune carte
     empty-title: "Aucune carte de personnage pour l'instant"
-    empty-subtitle: Importez une carte de personnage CCv2/CCv3 (png ou json) pour chatter avec une persona.
+    empty-subtitle: Importez une carte de personnage CCv2/CCv3 (png ou json) pour
+      chatter avec une persona.
     import: Importer une carte…
-    import-error: "Impossible d'importer cette carte — ce n'est pas une carte CCv2/CCv3 valide (png ou json)."
+    import-error: "Impossible d'importer cette carte — ce n'est pas une carte
+      CCv2/CCv3 valide (png ou json)."
 settings:
   title: Anima — Paramètres
   description: Configurez votre assistant IA.
@@ -101,12 +103,14 @@ settings:
     description: Comportement du moteur MMD pour l'assistant de scène.
     idleAnimation: Animation d'inactivité
     renderScale: Échelle de rendu
-    physicsNote: Échelle de rendu pour les rendus MMD ; la physique est désactivée jusqu'à P10.
+    physicsNote: Échelle de rendu pour les rendus MMD ; la physique est désactivée
+      jusqu'à P10.
     saveError: Impossible d'enregistrer les paramètres MMD.
   live2d:
     title: Live2D
     description: Comportement Live2D pour l'assistant de scène.
-    deferredNotice: Le moteur de rendu Live2D est reporté après Spine. Les modifications sont enregistrées mais n'affecteront pas encore le rendu.
+    deferredNotice: Le moteur de rendu Live2D est reporté après Spine. Les
+      modifications sont enregistrées mais n'affecteront pas encore le rendu.
     disableFocus: Désactiver la mise au point
     idleAnimation: Animation d'inactivité
     autoBlink: Clignement automatique
@@ -125,7 +129,9 @@ providers:
   search-empty: Aucun fournisseur ne correspond à votre filtre.
   enabled: Activé
   not-available: Pas encore disponible
-  not-available-hint: Le moteur de ce fournisseur arrive dans une phase ultérieure. Sa configuration est enregistrée mais ne peut pas encore être utilisée pour le chat.
+  not-available-hint: Le moteur de ce fournisseur arrive dans une phase
+    ultérieure. Sa configuration est enregistrée mais ne peut pas encore être
+    utilisée pour le chat.
   configured: Enregistré
   test: Tester la connexion
   test-success: Connexion OK — le fournisseur a répondu.
@@ -136,7 +142,8 @@ providers:
   save-failed: Impossible d'enregistrer la configuration.
   delete: Supprimer
   models-refresh: Récupérer les modèles
-  models-empty: Pas encore de modèles — enregistrez vos identifiants puis récupérez la liste, ou saisissez un nom de modèle.
+  models-empty: Pas encore de modèles — enregistrez vos identifiants puis
+    récupérez la liste, ou saisissez un nom de modèle.
   kind:
     open-ai-compatible: Compatible OpenAI
     anthropic: Anthropic
@@ -155,7 +162,8 @@ about:
   title: Anima — À propos
   app-name: Anima
   tagline: Votre compagnon IA, sur votre bureau.
-  body: Anima est un compagnon IA de bureau — un être numérique qui parle, voit et réagit. Construit avec Rust et Slint.
+  body: Anima est un compagnon IA de bureau — un être numérique qui parle, voit et
+    réagit. Construit avec Rust et Slint.
   license: Sous licence GPL-3.0-or-later. Slint est utilisé sous ses termes GPL.
   source-label: Code source
   source-url: https://github.com/moeru-ai/airi
@@ -164,7 +172,8 @@ about:
   update-up-to-date: Anima est à jour.
   update-available: 'Mise à jour disponible :'
 stage:
-  description: Affiche et positionne la fenêtre flottante de la scène avec votre compagne IA.
+  description: Affiche et positionne la fenêtre flottante de la scène avec votre
+    compagne IA.
   openStageWindow: Afficher la fenêtre de la scène
   windowTitle: Fenêtre de la scène
   empty-title: Aucun modèle sur la scène
@@ -174,7 +183,8 @@ stage:
   boundsResetNotice: Position effacée — la scène se recentre à la prochaine ouverture.
   modelSection:
     title: Modèle
-    hint: Fichier VRM utilisé pour la compagne de la scène. Choisissez-en un ci-dessous, importez un .vrm ou parcourez le disque.
+    hint: Fichier VRM utilisé pour la compagne de la scène. Choisissez-en un
+      ci-dessous, importez un .vrm ou parcourez le disque.
   modelListEmpty: Aucun modèle .vrm trouvé — importez-en un ci-dessous ou parcourez
   modelNone: Aucun modèle sélectionné
   browseModel: Parcourir…
@@ -193,7 +203,8 @@ stage:
     previewSample: Voici à quoi ressembleront les sous-titres quand Anima parle.
   stripSection:
     title: Bandeau de contrôle
-    hint: Choisissez quels contrôles de scène apparaissent sur le bandeau de contrôle.
+    hint: Choisissez quels contrôles de scène apparaissent sur le bandeau de
+      contrôle.
     stage: Bouton de scène
     caption: Bouton de sous-titres
   saveError: Échec de l'enregistrement. Vérifiez le chemin et réessayez.
@@ -220,7 +231,8 @@ chat-settings:
   modeDoubleEnter: Double Entrée
   modeDisabled: Désactivé
   streamIdleTimeout: Délai d'inactivité du flux (ms)
-  streamIdleTimeoutHint: Interrompre une réponse en streaming après ce temps de silence. 600000 = 10 minutes.
+  streamIdleTimeoutHint: Interrompre une réponse en streaming après ce temps de
+    silence. 600000 = 10 minutes.
   messagesSection: Messages
   showDirectorNotes: Afficher les notes du réalisateur dans le chat
   combineSystemMessages: Combiner les messages système consécutifs avant l'envoi
@@ -233,7 +245,9 @@ audio:
   inputDevicePlaceholder: collez l'id du périphérique (ex. de `pactl list sources short`)
   outputDevice: Id du périphérique de sortie
   outputDevicePlaceholder: collez l'id du périphérique (ex. de `pactl list sinks short`)
-  deviceHint: L'énumération des périphériques n'est pas encore disponible dans cette version — collez l'id manuellement. Laissez vide pour le périphérique par défaut.
+  deviceHint: L'énumération des périphériques n'est pas encore disponible dans
+    cette version — collez l'id manuellement. Laissez vide pour le périphérique
+    par défaut.
   save: Enregistrer
   saveError: Échec de l'enregistrement. Réessayez.
 profile:
@@ -246,7 +260,8 @@ profile:
   voiceProfileId: Id de profil vocal
   voiceProfileIdPlaceholder: ex. un profil vocal de votre fournisseur TTS
   promptSection: Prompt système
-  promptHint: Remplacement facultatif du prompt système envoyé au modèle. Laissez vide pour utiliser la valeur par défaut.
+  promptHint: Remplacement facultatif du prompt système envoyé au modèle. Laissez
+    vide pour utiliser la valeur par défaut.
   promptPlaceholder: Vous êtes…
   save: Enregistrer
   saveError: Échec de l'enregistrement. Réessayez.
@@ -263,7 +278,8 @@ cards:
   new: Nouvelle carte
   refresh: Actualiser
   emptyTitle: Aucune carte pour l'instant
-  emptyBody: Importez une carte CCv2/CCv3 (.png ou .json) pour discuter avec un personnage.
+  emptyBody: Importez une carte CCv2/CCv3 (.png ou .json) pour discuter avec un
+    personnage.
   noGreeting: Sans salutation
   jsonCard: Carte JSON (sans avatar)
   active: Utilisée
@@ -310,7 +326,8 @@ cards:
 models:
   explore:
     title: Découvrez des avatars
-    description: Explorez les archives communautaires, les dépôts externes et les bibliothèques de modèles gratuits pour VRM, Live2D, Spine et MMD.
+    description: Explorez les archives communautaires, les dépôts externes et les
+      bibliothèques de modèles gratuits pour VRM, Live2D, Spine et MMD.
     suggestSite: Proposer un site
     filterLabel: Format
     featuredFree: Avatars gratuits en vedette
@@ -324,7 +341,8 @@ models:
     paid: Payant / Commissions
     visit: Visiter
     knowRepository: Vous connaissez un autre excellent dépôt de modèles ?
-    knowRepositoryHint: Aidez la communauté Anima en recommandant plus de dépôts, outils ou archives gratuits.
+    knowRepositoryHint: Aidez la communauté Anima en recommandant plus de dépôts,
+      outils ou archives gratuits.
     submitOnGithub: Proposer sur GitHub
     formats:
       all: Tous les formats
@@ -334,14 +352,22 @@ models:
       mmd: MMD
 
 onboarding:
-  deferredNotice: "La complétion du premier lancement n'est pas encore câblée dans cette build Slint — ces écrans sont présentationnels. Les boutons qui finalisent ou ignorent l'assistant seront débloqués quand le store d'onboarding arrivera."
-  deferredTip: "Pas encore câblé — le store d'onboarding du premier lancement activera cette action."
+  deferredNotice: "La complétion du premier lancement n'est pas encore câblée dans
+    cette build Slint — ces écrans sont présentationnels. Les boutons qui
+    finalisent ou ignorent l'assistant seront débloqués quand le store
+    d'onboarding arrivera."
+  deferredTip: "Pas encore câblé — le store d'onboarding du premier lancement
+    activera cette action."
   v3:
     brand: 'Configuration du compagnon Anima'
     stageReady: 'Scène prête'
     heroTitle: 'Bienvenue sur Anima'
-    heroSubtitle: 'La scène de votre compagnon — configurée en quelques minutes, 100 % sur votre machine.'
-    companionQuote: "Bonjour ! Je suis votre compagnon numérique autonome. Que vous vouliez une conversation vocale, des représentations créatives sur scène ou une présence de bureau discrète, je suis prêt à m'adapter à votre monde."
+    heroSubtitle: 'La scène de votre compagnon — configurée en quelques minutes, 100
+      % sur votre machine.'
+    companionQuote: "Bonjour ! Je suis votre compagnon numérique autonome. Que vous
+      vouliez une conversation vocale, des représentations créatives sur scène
+      ou une présence de bureau discrète, je suis prêt à m'adapter à votre
+      monde."
     pillWebgpu: 'Moteur WebGPU local'
     pillOffline: '100 % hors ligne et privé'
     pillSouls: 'Mélangez âmes + corps'
@@ -351,35 +377,52 @@ onboarding:
 
 notice:
   previewBadge: 'Aperçu'
-  deferredTip: "Nécessite le pont d'actions des fenêtres de notification (windowAction / pageMounted / pageUnmounted), qui n'existe pas encore dans la build Slint."
+  deferredTip: "Nécessite le pont d'actions des fenêtres de notification
+    (windowAction / pageMounted / pageUnmounted), qui n'existe pas encore dans
+    la build Slint."
   index:
     title: 'Notifications'
-    subtitle: "Le processus principal d'Anima affiche des fenêtres de notification transitoires pour les invites ponctuelles. Cette page liste les notifications livrées avec l'app de bureau."
+    subtitle: "Le processus principal d'Anima affiche des fenêtres de notification
+      transitoires pour les invites ponctuelles. Cette page liste les
+      notifications livrées avec l'app de bureau."
     surfaces: 'Surfaces de notification'
     fadeOnHoverTitle: 'Tutoriel Fade on Hover'
-    fadeOnHoverSubtitle: 'Explique le comportement de masquage automatique qui estompe le personnage quand le curseur s’approche.'
+    fadeOnHoverSubtitle: 'Explique le comportement de masquage automatique qui
+      estompe le personnage quand le curseur s’approche.'
     routeFadeOnHover: '/notice/fade-on-hover'
-    deferredNotice: "La build Slint n'a pas encore d'hôte de fenêtres de notification. Ces surfaces s'ouvriront comme des fenêtres de notification sans bordure pilotées par le store de requêtes en attente dès qu'il arrivera."
+    deferredNotice: "La build Slint n'a pas encore d'hôte de fenêtres de
+      notification. Ces surfaces s'ouvriront comme des fenêtres de notification
+      sans bordure pilotées par le store de requêtes en attente dès qu'il
+      arrivera."
     footnote: 'Dans la build Electron, cela se trouve dans /notice/fade-on-hover.'
   fadeOnHover:
     badge: 'Tutoriel'
     title: 'Fade on Hover'
-    intro: 'Estompe automatiquement le personnage quand votre curseur s’approche. Cela aide à réduire les distractions tout en gardant votre personnage visible.'
-    opacityLine: 'Après activation, l’opacité tombe à 0, tant pour le personnage que pour l’interface, quand votre curseur est proche.'
-    toggleLine: 'Vous pouvez le désactiver en survolant le Controls Island, puis en cliquant sur l’icône œil barré.'
+    intro: 'Estompe automatiquement le personnage quand votre curseur s’approche.
+      Cela aide à réduire les distractions tout en gardant votre personnage
+      visible.'
+    opacityLine: 'Après activation, l’opacité tombe à 0, tant pour le personnage que
+      pour l’interface, quand votre curseur est proche.'
+    toggleLine: 'Vous pouvez le désactiver en survolant le Controls Island, puis en
+      cliquant sur l’icône œil barré.'
     confirm: 'Compris'
     dontShowAgain: 'Ne plus afficher'
     previewTitle: 'Aperçu du tutoriel'
-    previewNote: "La vidéo du tutoriel est livrée avec les assets du renderer stage-tamagotchi. L'intégrer nécessite un passage d'enregistrement d'assets qui n'a pas encore atterri dans la build Slint."
+    previewNote: ""
 
 modules:
   title: 'Modules'
   overviewBadge: 'Vue d’ensemble'
-  notice: 'Vue d’ensemble statique de la famille de modules — statuts vérifiés à la main lorsque cette page a été livrée ; rien ici n’est en direct. La navigation des réglages fournit les routes ; les entrées différées sont désactivées.'
+  notice: 'Vue d’ensemble statique de la famille de modules — statuts vérifiés à
+    la main lorsque cette page a été livrée ; rien ici n’est en direct. La
+    navigation des réglages fournit les routes ; les entrées différées sont
+    désactivées.'
   indexNow: 'Indexer les mémoires maintenant'
-  indexHint: 'Embarque les entrées de journal non indexées avec votre fournisseur configuré — une requête par lot pour toutes les entrées manquantes.'
+  indexHint: 'Embarque les entrées de journal non indexées avec votre fournisseur
+    configuré — une requête par lot pour toutes les entrées manquantes.'
 
-  footer: 'Les modules différés sont désactivés. Cette page n’active, ne connecte ni ne persiste rien.'
+  footer: 'Les modules différés sont désactivés. Cette page n’active, ne connecte
+    ni ne persiste rien.'
   sectionChat: 'Chat & Intelligence'
   sectionIntegrations: 'Intégrations'
   sectionRenderers: 'Rendus'
@@ -389,70 +432,103 @@ modules:
   statusDeferred: 'Différé'
   entries:
     memory:
-      blurb: 'Mémoire à court et long terme, journaux et retrieval pour votre compagnon.'
-      reason: 'Prêt dans Slint — routes gérées par la navigation des réglages ; backend livré dans anima-core memory (journal, retrieval, embeddings) ; la surface de réglages arrive dans cette wave.'
+      blurb: 'Mémoire à court et long terme, journaux et retrieval pour votre
+        compagnon.'
+      reason: 'Prêt dans Slint — routes gérées par la navigation des réglages ;
+        backend livré dans anima-core memory (journal, retrieval, embeddings) ;
+        la surface de réglages arrive dans cette wave.'
     speech:
       blurb: 'Sortie vocale texte-parole pour votre compagnon.'
-      reason: 'Prêt dans Slint — backend livré dans anima-speech (26 définitions TTS + Kokoro) ; la surface de réglages TTS/STT Slint arrive dans cette wave.'
+      reason: 'Prêt dans Slint — backend livré dans anima-speech (26 définitions TTS +
+        Kokoro) ; la surface de réglages TTS/STT Slint arrive dans cette wave.'
     hearing:
       blurb: 'Entrée micro, détection d’activité vocale et transcription.'
-      reason: 'Prêt dans Slint — backend livré dans anima-stt (capture, Silero VAD, Deepgram/Aliyun/whisper-local) ; la surface de réglages audition Slint arrive dans cette wave.'
+      reason: 'Prêt dans Slint — backend livré dans anima-stt (capture, Silero VAD,
+        Deepgram/Aliyun/whisper-local) ; la surface de réglages audition Slint
+        arrive dans cette wave.'
     vision:
       blurb: 'Perception visuelle écran et caméra.'
-      reason: 'Différé — pas de pile vision en Slint (moondream/blip/apple-core-ai absents du registre Rust) ; vit dans l’app Electron aujourd’hui.'
+      reason: 'Différé — pas de pile vision en Slint (moondream/blip/apple-core-ai
+        absents du registre Rust) ; vit dans l’app Electron aujourd’hui.'
     consciousness:
       blurb: 'Personnalité, raisonnement et comportement de base du modèle.'
       reason: 'Différé — pas d’équivalent Slint ; vit dans l’app Electron aujourd’hui.'
     agenticOs:
-      blurb: 'Comportement autonome guidé par la présence et crochets d’automatisation OS.'
-      reason: 'Différé — pas de backend Slint (presence, companion scopes, event log) ; vit dans l’app Electron aujourd’hui.'
+      blurb: 'Comportement autonome guidé par la présence et crochets d’automatisation
+        OS.'
+      reason: 'Différé — pas de backend Slint (presence, companion scopes, event log)
+        ; vit dans l’app Electron aujourd’hui.'
     textToMotion:
       blurb: 'Génération procédurale d’animation depuis du texte (sortie VRMA).'
-      reason: 'Différé — pas d’équivalent Slint (FlowMDM / VRMA) ; adjacent à P10 ; vit dans l’app Electron aujourd’hui.'
+      reason: 'Différé — pas d’équivalent Slint (FlowMDM / VRMA) ; adjacent à P10 ;
+        vit dans l’app Electron aujourd’hui.'
     discord:
-      blurb: 'Bot Discord : envoie des messages et regarde une gateway en réception seule.'
-      reason: 'Câblé — REST envoi-seul + gateway de réception opt-in en mémoire ; pas de commandes bot ; Electron garde la voie complète des commandes bot.'
+      blurb: 'Bot Discord : envoie des messages et regarde une gateway en réception
+        seule.'
+      reason: 'Câblé — REST envoi-seul + gateway de réception opt-in en mémoire ; pas
+        de commandes bot ; Electron garde la voie complète des commandes bot.'
     mcp:
       blurb: 'Serveurs et jeux d’outils Model Context Protocol.'
-      reason: 'Câblé — client MCP (stdio + streamable-HTTP) configuré par mcp.json ; Discover pas encore câblé.'
+      reason: 'Câblé — client MCP (stdio + streamable-HTTP) configuré par mcp.json ;
+        Discover pas encore câblé.'
     acp:
       blurb: 'Sessions Agent Client Protocol avec permissions HITL.'
-      reason: 'Câblé — pont ACP avec invites de permission HITL fonctionnelles en Slint.'
+      reason: 'Câblé — pont ACP avec invites de permission HITL fonctionnelles en
+        Slint.'
     cloudSync:
       blurb: 'Sauvegarde des snapshots vers votre propre stockage (BYOS).'
-      reason: 'Câblé — cible dossier local, vérification/restauration de snapshots ; S3/mesh/selectif pas encore câblés.'
+      reason: 'Câblé — cible dossier local, vérification/restauration de snapshots ;
+        S3/mesh/selectif pas encore câblés.'
     pluginHost:
       blurb: 'Hôte pour les paquets de plugins Anima.'
-      reason: 'Scaffold uniquement — pas de découverte/activation/bus de capacités ; dispensé pour Slint v1 ; le processus principal Electron héberge les plugins.'
+      reason: 'Scaffold uniquement — pas de découverte/activation/bus de capacités ;
+        dispensé pour Slint v1 ; le processus principal Electron héberge les
+        plugins.'
     vrm:
       blurb: 'Rendu de modèles VRM et scène du stage.'
-      reason: 'Prêt dans Slint — le stage VRM rend (VrmMtoonMaterial + scène) ; vérifié par smoke.'
+      reason: 'Prêt dans Slint — le stage VRM rend (VrmMtoonMaterial + scène) ;
+        vérifié par smoke.'
     spine:
       blurb: 'Modèles d’animation squelettique 2D Spine.'
       reason: 'Prêt dans Slint — SpineStage + SpineSettingsPage ; vérifié par smoke.'
     mmd:
       blurb: 'Modèles MikuMikuDance (.pmx/.pmd).'
-      reason: 'Expérimental — rest pose vérifié sur fixtures synthétiques uniquement ; aucun .pmx réel sous licence n’a été exercé.'
+      reason: 'Expérimental — rest pose vérifié sur fixtures synthétiques uniquement ;
+        aucun .pmx réel sous licence n’a été exercé.'
     live2d:
       blurb: 'Modèles Live2D Cubism.'
-      reason: 'Différé — licence ; pas de runtime Cubism en Slint ; Electron rend Live2D.'
+      reason: 'Différé — licence ; pas de runtime Cubism en Slint ; Electron rend
+        Live2D.'
     cardAiStudio:
       blurb: 'Studio de création de character cards assistée par IA.'
-      reason: 'Différé — dispensé pour Slint v1, prévu pour la v1.1 ; vit dans l’app Electron aujourd’hui.'
+      reason: 'Différé — dispensé pour Slint v1, prévu pour la v1.1 ; vit dans l’app
+        Electron aujourd’hui.'
 memory:
   title: 'Mémoire'
   badge: 'Info'
-  infoTip: 'La mémoire augmente le contexte du chat : les tours complétés sont journalisés, et les tours pertinents peuvent être injectés dans le prompt. Les résumés quotidiens court terme ne sont pas câblés.'
-  description: 'Résumés quotidiens court terme et journal texte long terme. La mémoire augmente le contexte du chat — rien ne quitte la machine sauf vers le fournisseur LLM configuré.'
-  experimentalNotice: 'La mémoire est expérimentale. Lorsqu’elle est activée, chaque tour de chat complété est journalisé et les tours pertinents peuvent être injectés dans le contexte du chat. Seul votre fournisseur LLM configuré reçoit les données.'
+  infoTip: 'La mémoire augmente le contexte du chat : les tours complétés sont
+    journalisés, et les tours pertinents peuvent être injectés dans le prompt.
+    Les résumés quotidiens court terme ne sont pas câblés.'
+  description: 'Résumés quotidiens court terme et journal texte long terme. La
+    mémoire augmente le contexte du chat — rien ne quitte la machine sauf vers
+    le fournisseur LLM configuré.'
+  experimentalNotice: 'La mémoire est expérimentale. Lorsqu’elle est activée,
+    chaque tour de chat complété est journalisé et les tours pertinents peuvent
+    être injectés dans le contexte du chat. Seul votre fournisseur LLM configuré
+    reçoit les données.'
   enable:
     title: 'Activer la mémoire'
-    description: 'Journalisez les tours de chat complétés et injectez les mémoires récupérées dans le contexte du chat. Prend effet dès le prochain message.'
-    disabledCaption: 'La mémoire est désactivée — les contrôles de retrieval ci-dessous sont désactivés jusqu’à ce que vous l’activiez.'
+    description: 'Journalisez les tours de chat complétés et injectez les mémoires
+      récupérées dans le contexte du chat. Prend effet dès le prochain message.'
+    disabledCaption: 'La mémoire est désactivée — les contrôles de retrieval
+      ci-dessous sont désactivés jusqu’à ce que vous l’activiez.'
   shortTerm:
     title: 'Court terme & retrieval'
     badge: 'Câblé'
-    note: 'topK borne le nombre de mémoires récupérées injectées par prompt (1–20). Le classement retrieval combine similarité sémantique (poids 0.75) et chevauchement lexical (poids 0.25) dans anima-core ; le pipeline de chat le consomme tant que la mémoire est activée.'
+    note: 'topK borne le nombre de mémoires récupérées injectées par prompt (1–20).
+      Le classement retrieval combine similarité sémantique (poids 0.75) et
+      chevauchement lexical (poids 0.25) dans anima-core ; le pipeline de chat
+      le consomme tant que la mémoire est activée.'
   topK:
     label: 'Retrieval top-k'
     description: 'Combien de mémoires le retrieval peut injecter par prompt (1–20).'
@@ -464,8 +540,11 @@ memory:
     title: 'Journal long terme'
     refresh: 'Actualiser'
     emptyTitle: 'Aucune entrée de journal pour l’instant'
-    emptySubtitle: 'Aucune entrée de journal pour l’instant — la mémoire du chat les remplit à mesure que vous utilisez l’app.'
-  footer: 'La préférence et le journal vivent dans le coffre SQLite d’anima-store (airi.sqlite) pour ce profil. La mémoire augmente le contexte du chat — rien ne quitte la machine sauf vers le fournisseur LLM configuré.'
+    emptySubtitle: 'Aucune entrée de journal pour l’instant — la mémoire du chat les
+      remplit à mesure que vous utilisez l’app.'
+  footer: 'La préférence et le journal vivent dans le coffre SQLite d’anima-store
+    (airi.sqlite) pour ce profil. La mémoire augmente le contexte du chat — rien
+    ne quitte la machine sauf vers le fournisseur LLM configuré.'
   saveError: 'Échec de l’enregistrement — voir la ligne de statut pour les détails.'
   time:
     justNow: 'à l’instant'
@@ -477,34 +556,47 @@ hearing:
   description: 'Entrée micro et préférences d’écoute pour votre compagnon.'
   enable:
     title: 'Activer l’audition'
-    description: 'Enregistre que vous voulez qu’Anima vous entende. Prend effet quand le pipeline de capture arrivera — persister ceci n’ouvre pas votre micro.'
+    description: 'Enregistre que vous voulez qu’Anima vous entende. Prend effet
+      quand le pipeline de capture arrivera — persister ceci n’ouvre pas votre
+      micro.'
   mode:
     title: 'Mode d’écoute'
-    caption: 'Auto écoute en continu (nécessite le pipeline de capture) ; PTT n’écoute que tant que la touche est maintenue.'
+    caption: 'Auto écoute en continu (nécessite le pipeline de capture) ; PTT
+      n’écoute que tant que la touche est maintenue.'
     auto: 'Auto'
     ptt: 'Pousse-pour-parler'
   hotkey:
     title: 'Raccourci'
     placeholder: 'Ctrl+Space'
-    caption: 'L’enregistrement du raccourci global n’est pas câblé dans ce build — la valeur est enregistrée mais aucun raccourci n’est actif pour l’instant.'
+    caption: 'L’enregistrement du raccourci global n’est pas câblé dans ce build —
+      la valeur est enregistrée mais aucun raccourci n’est actif pour
+      l’instant.'
   device:
     title: 'Périphérique d’entrée'
-    caption: 'Choisissez le micro qu’Anima utilisera quand le pipeline de capture arrivera.'
+    caption: 'Choisissez le micro qu’Anima utilisera quand le pipeline de capture
+      arrivera.'
     emptyTitle: 'Aucun périphérique d’entrée énuméré'
-    emptySubtitle: 'Le build Slint ne peut pas encore lister les micros — la capture audio n’est pas câblée.'
+    emptySubtitle: 'Le build Slint ne peut pas encore lister les micros — la capture
+      audio n’est pas câblée.'
     useDefault: 'Défaut système'
-  footerWarning: 'Le pipeline de capture et Silero VAD ne sont pas câblés au chat dans ce build Slint. Ces réglages persistent seulement votre intention ; rien ici n’écoute.'
+  footerWarning: 'Le pipeline de capture et Silero VAD ne sont pas câblés au chat
+    dans ce build Slint. Ces réglages persistent seulement votre intention ;
+    rien ici n’écoute.'
   saveError: 'Échec de l’enregistrement — voir la ligne de statut pour les détails.'
   nav: 'Audition'
 speech:
   title: 'Parole'
-  description: 'Text-to-speech pour Anima. Choisissez un fournisseur du catalogue, réglez voix et vitesse, et écrivez un fichier d’échantillon pour vérifier. Le statut de port provient textuellement du registre speech Rust.'
+  description: 'Text-to-speech pour Anima. Choisissez un fournisseur du catalogue,
+    réglez voix et vitesse, et écrivez un fichier d’échantillon pour vérifier.
+    Le statut de port provient textuellement du registre speech Rust.'
   providers:
     caption: 'Fournisseur text-to-speech'
     empty: 'Le catalogue des fournisseurs n’a pas chargé — voir la console.'
   noDefaultEndpoint: 'pas d’endpoint par défaut (requis)'
   save: 'Enregistrer'
-  missingKey: 'Ce fournisseur exige une clé API et le store n’en a aucune pour lui. Les clés sont lues depuis le store fournisseurs (id = ce fournisseur) ; l’UI fournisseurs Slint n’écrit pas encore de crédentiels scopés speech.'
+  missingKey: 'Ce fournisseur exige une clé API et le store n’en a aucune pour
+    lui. Les clés sont lues depuis le store fournisseurs (id = ce fournisseur) ;
+    l’UI fournisseurs Slint n’écrit pas encore de crédentiels scopés speech.'
   status:
     ported: 'Porté'
     partial: 'Partiel'
@@ -517,26 +609,39 @@ speech:
     label: 'Vitesse'
   sample:
     caption: 'Synthèse d’échantillon'
-    description: 'Synthétise un court échantillon avec le fournisseur sélectionné et l’écrit dans un nouveau fichier sous votre répertoire de profil. Utilise l’endpoint par défaut du fournisseur ; rien n’est joué.'
+    description: 'Synthétise un court échantillon avec le fournisseur sélectionné et
+      l’écrit dans un nouveau fichier sous votre répertoire de profil. Utilise
+      l’endpoint par défaut du fournisseur ; rien n’est joué.'
     label: 'Texte d’échantillon'
     placeholder: 'Bonjour, je suis Anima.'
     button: 'Synthétiser l’échantillon'
     written: 'Échantillon écrit :'
-    notPlayable: 'Les fichiers d’échantillon sont écrits sur le disque et ne sont pas jouables in-app pour l’instant — ouvrez-les avec votre lecteur système.'
+    notPlayable: 'Les fichiers d’échantillon sont écrits sur le disque et ne sont
+      pas jouables in-app pour l’instant — ouvrez-les avec votre lecteur
+      système.'
   stt:
     caption: 'Speech-to-text'
     title: 'La speech-to-text vit ailleurs (non câblée ici)'
-    body: 'anima-stt porte les clients STT : Whisper (en processus, whisper-rs), un client OpenAI-compatible /audio/transcriptions, un client Deepgram streaming et Aliyun NLS (streaming, token pré-émis requis). La surface audition Slint qui les piloterait n’existe pas encore — cette page configure uniquement text-to-speech.'
+    body: 'anima-stt porte les clients STT : Whisper (en processus, whisper-rs), un
+      client OpenAI-compatible /audio/transcriptions, un client Deepgram
+      streaming et Aliyun NLS (streaming, token pré-émis requis). La surface
+      audition Slint qui les piloterait n’existe pas encore — cette page
+      configure uniquement text-to-speech.'
 awareness:
   title: 'Awareness'
   badge: 'Preview'
-  caption: 'État, commutateurs par source, kill switch et journal d’audit local pour le daemon awareness opt-in. Rien ici n’agit de son propre chef.'
+  caption: 'État, commutateurs par source, kill switch et journal d’audit local
+    pour le daemon awareness opt-in. Rien ici n’agit de son propre chef.'
   daemonDownTitle: 'anima-daemon n’est pas en cours d’exécution'
-  daemonDownSubtitle: 'Le daemon awareness est un service de session utilisateur opt-in. Instructions de dev-run : packaging/README.md.'
+  daemonDownSubtitle: 'Le daemon awareness est un service de session utilisateur
+    opt-in. Instructions de dev-run : packaging/README.md.'
   retry: 'Réessayer'
   killSwitch:
     title: 'Awareness activée'
-    caption: 'Met TOUS les observers en pause instantanément — votre pause gagne le réarmement après verrouillage ou veille. L’observation n’a lieu que tant qu’awareness est activée ; le verrouillage et la veille désarment tous les observers temporairement de toute façon.'
+    caption: 'Met TOUS les observers en pause instantanément — votre pause gagne le
+      réarmement après verrouillage ou veille. L’observation n’a lieu que tant
+      qu’awareness est activée ; le verrouillage et la veille désarment tous les
+      observers temporairement de toute façon.'
   sources:
     title: 'Sources'
     sleep:
@@ -544,7 +649,8 @@ awareness:
       caption: 'Événements de veille et reprise de la machine (logind).'
     lock:
       title: 'Verrouillage écran'
-      caption: 'Verrouillage/déverrouillage via le service d’économiseur du bureau (au mieux selon le bureau).'
+      caption: 'Verrouillage/déverrouillage via le service d’économiseur du bureau (au
+        mieux selon le bureau).'
     media:
       title: 'Lecture média'
       caption: 'Changements lecture/pause signalés par les lecteurs multimédia (MPRIS).'
@@ -557,12 +663,22 @@ awareness:
   screen:
     title: 'Awareness d’écran (AT-SPI)'
     masterTitle: 'Awareness d’écran'
-    masterCaption: 'Le même canal que les lecteurs d’écran. Le contenu n’est jamais persisté — les audits n’enregistrent que les noms d’apps et de fenêtres. Preview le calcule en direct, rien d’autre.'
+    masterCaption: 'Le même canal que les lecteurs d’écran. Le contenu n’est jamais
+      persisté — les audits n’enregistrent que les noms d’apps et de fenêtres.
+      Preview le calcule en direct, rien d’autre.'
     unavailableTitle: 'Awareness d’écran indisponible'
-    unavailableSubtitle: 'AT-SPI n’est pas disponible sur ce bureau (le bus a11y n’a pas répondu). L’awareness d’écran est inerte ici — le reste d’Awareness n’est pas affecté.'
+    unavailableSubtitle: 'AT-SPI n’est pas disponible sur ce bureau (le bus a11y n’a
+      pas répondu). L’awareness d’écran est inerte ici — le reste d’Awareness
+      n’est pas affecté.'
     exclusionsTitle: 'Apps exclues'
-    exclusionsCaption: 'Sous-chaînes insensibles à la casse du nom de l’app. Les exclusions s’appliquent avant que quoi que ce soit soit affiché ou journalisé.'
-    exclusionsSessionNote: 'Le daemon n’expose pas la liste d’exclusions courante, donc elle démarre vide. Enregistrer remplace la liste entière du daemon par celle-ci. Les exclusions intégrées des gestionnaires d’identifiants (keepass, 1password, bitwarden, secret-service) sont toujours actives et ne sont pas affichées ici.'
+    exclusionsCaption: 'Sous-chaînes insensibles à la casse du nom de l’app. Les
+      exclusions s’appliquent avant que quoi que ce soit soit affiché ou
+      journalisé.'
+    exclusionsSessionNote: 'Le daemon n’expose pas la liste d’exclusions courante,
+      donc elle démarre vide. Enregistrer remplace la liste entière du daemon
+      par celle-ci. Les exclusions intégrées des gestionnaires d’identifiants
+      (keepass, 1password, bitwarden, secret-service) sont toujours actives et
+      ne sont pas affichées ici.'
     exclusionsPlaceholder: 'Nom d’app ou sous-chaîne…'
     exclusionsAdd: 'Ajouter'
     exclusionsRemove: 'Retirer'
@@ -574,7 +690,8 @@ awareness:
     digestChars: 'caractères'
     digestPasswordSkipped: 'nœuds de champ de mot de passe ignorés'
     digestTruncated: '… (tronqué)'
-    digestFooter: 'Entièrement local — rien ne quitte la machine ; le contenu n’est jamais écrit dans le journal d’audit.'
+    digestFooter: 'Entièrement local — rien ne quitte la machine ; le contenu n’est
+      jamais écrit dans le journal d’audit.'
     digestClose: 'Fermer'
 
   audit:
@@ -582,8 +699,11 @@ awareness:
     refresh: 'Actualiser'
     clear: 'Effacer…'
     emptyTitle: 'Aucun événement awareness pour l’instant'
-    emptySubtitle: 'Aucun événement awareness pour l’instant — activez une source et voyez ce que la machine murmure.'
-    footer: 'Local uniquement — stocké en awareness-audit.jsonl dans le répertoire de données de l’app (rétention 7 jours, masqué). Rien ne quitte la machine.'
+    emptySubtitle: 'Aucun événement awareness pour l’instant — activez une source et
+      voyez ce que la machine murmure.'
+    footer: 'Local uniquement — stocké en awareness-audit.jsonl dans le répertoire
+      de données de l’app (rétention 7 jours, masqué). Rien ne quitte la
+      machine.'
   confirmClear:
     title: 'Effacer le journal d’audit ?'
     body: 'Effacer le journal d’audit ? Cette action est irréversible.'
@@ -591,97 +711,134 @@ awareness:
     cancel: 'Annuler'
   wake:
     title: 'Briefing au réveil'
-    caption: 'Une fiche de faits d’une ligne sur votre bureau après chaque reprise : durée de veille et pannes d’unités depuis. Entièrement déterministe — sans LLM, sans tokens, sans réseau.'
-    pausedNote: 'Ne s’affiche que si awareness est activé et le daemon en cours d’exécution ; rien ne s’affiche en pause.'
+    caption: 'Une fiche de faits d’une ligne sur votre bureau après chaque reprise :
+      durée de veille et pannes d’unités depuis. Entièrement déterministe — sans
+      LLM, sans tokens, sans réseau.'
+    pausedNote: 'Ne s’affiche que si awareness est activé et le daemon en cours
+      d’exécution ; rien ne s’affiche en pause.'
 widgets:
   title: 'Widgets'
   previewBadge: 'Aperçu'
   catalogTitle: 'Composants de widget connus'
   samplePropsCaption: "componentProps d'exemple"
-  missingId: 'Identifiant de widget manquant. Lancez cette fenêtre via un appel de composant (widgets.render) pour peupler la vue.'
+  missingId: 'Identifiant de widget manquant. Lancez cette fenêtre via un appel de
+    composant (widgets.render) pour peupler la vue.'
   refresh: 'Actualiser'
   closeWidget: 'Fermer le widget'
-  deferredNotice: "La build Slint n'a pas encore de pont de widgets (widgets.fetch / render / update / remove / clear) ni de registre de rendu Slint. Tout ce qui suit sont des données d'aperçu statiques."
-  deferredTip: 'Nécessite le pont de widgets (fetch + événements render/update/remove/clear) dans la build Slint.'
+  deferredNotice: "La build Slint n'a pas encore de pont de widgets (widgets.fetch
+    / render / update / remove / clear) ni de registre de rendu Slint. Tout ce
+    qui suit sont des données d'aperçu statiques."
+  deferredTip: 'Nécessite le pont de widgets (fetch + événements
+    render/update/remove/clear) dans la build Slint.'
   kinds:
     weather:
       name: 'Météo'
-      description: 'Conditions actuelles et prévisions, résolues pour la localisation du compagnon.'
+      description: 'Conditions actuelles et prévisions, résolues pour la localisation
+        du compagnon.'
     map:
       name: 'Carte'
-      description: 'Instantané de carte interactive pour un lieu à propos duquel le compagnon a posé une question.'
+      description: 'Instantané de carte interactive pour un lieu à propos duquel le
+        compagnon a posé une question.'
     artistry:
       name: 'Artistique'
-      description: 'Œuvre générée depuis le pipeline artistry (ComfyUI / génération d’images).'
+      description: 'Œuvre générée depuis le pipeline artistry (ComfyUI / génération
+        d’images).'
     comfy:
       name: 'Comfy'
       description: 'Alias d’artistry — la vue de génération adossée à ComfyUI.'
     sticker:
       name: 'Sticker'
-      description: 'Sticker ou image de réaction que le compagnon choisit pour la conversation.'
+      description: 'Sticker ou image de réaction que le compagnon choisit pour la
+        conversation.'
     generic:
       name: 'Générique'
       description: 'Dump JSON de secours pour les noms de composants non enregistrés.'
 
 data:
   title: 'Données'
-  description: "Tout ce qu'Anima stocke localement sur cet appareil — exportez-le, importez-le ou purgez l'historique lourd."
+  description: "Tout ce qu'Anima stocke localement sur cet appareil — exportez-le,
+    importez-le ou purgez l'historique lourd."
   status:
     notWired: "L'export n'est pas encore câblé à un backend Rust — voir la note de phase"
-    actionNotWired: "Cette action n'est pas encore câblée à un backend Rust — voir la note de phase"
+    actionNotWired: "Cette action n'est pas encore câblée à un backend Rust — voir
+      la note de phase"
     imported: 'Import terminé.'
-    placeholderCopied: 'Manifeste de remplissage copié dans le presse-papier — il ne contient aucune donnée utilisateur.'
+    placeholderCopied: 'Manifeste de remplissage copié dans le presse-papier — il ne
+      contient aucune donnée utilisateur.'
     scrubDone: 'Purge terminée.'
-    importDone: 'Import terminé — chats et souvenirs restaurés (existant prioritaire) ; les cartes et identifiants n’ont pas été appliqués.'
+    importDone: 'Import terminé — chats et souvenirs restaurés (existant
+      prioritaire) ; les cartes et identifiants n’ont pas été appliqués.'
     exportDone: 'Export terminé.'
   vault:
     title: 'Coffre de données : archive et import universel'
-    description: 'Archives ZIP sélectives et lisibles pour tous les piliers de mémoire, ou restaurer des données avec liaison automatique des compagnons.'
+    description: 'Archives ZIP sélectives et lisibles pour tous les piliers de
+      mémoire, ou restaurer des données avec liaison automatique des
+      compagnons.'
     import: 'Import universel'
     export: "Exporter l'archive"
   sync:
     title: 'Cloud Sync : sauvegarde continue sans garde'
-    description: 'Réplication continue vers votre bucket S3-compatible personnel ou un partage local.'
+    description: 'Réplication continue vers votre bucket S3-compatible personnel ou
+      un partage local.'
     badge: 'Pas encore câblé'
     enable: "Activer l'auto-synchro"
     active: 'Auto-synchro active'
     syncNow: 'Synchroniser maintenant'
     openSettings: 'Ouvrir les réglages Cloud Sync'
     zeroCustodyTitle: 'Réplication automatique sans garde :'
-    zeroCustodyBody: 'Cloud Sync réplique en continu vos conversations, compagnons, résumés quotidiens de mémoire et réglages vers un stockage que vous contrôlez (AWS S3, buckets S3-compatibles ou Local Share). Nous ne voyons ni ne gardons jamais vos données.'
+    zeroCustodyBody: 'Cloud Sync réplique en continu vos conversations, compagnons,
+      résumés quotidiens de mémoire et réglages vers un stockage que vous
+      contrôlez (AWS S3, buckets S3-compatibles ou Local Share). Nous ne voyons
+      ni ne gardons jamais vos données.'
     avatarsTitle: 'Avatars Live2D, VRM, Spine et MMD :'
-    avatarsBody: "Les modèles d'avatar sont de gros assets binaires, il n'existe donc pas d'export en un seul fichier ; Cloud Sync est le seul mécanisme de sauvegarde automatisé pour eux."
+    avatarsBody: "Les modèles d'avatar sont de gros assets binaires, il n'existe
+      donc pas d'export en un seul fichier ; Cloud Sync est le seul mécanisme de
+      sauvegarde automatisé pour eux."
     activeTarget: 'Cible active'
     lastSynced: 'Dernière synchronisation'
     notConfigured: 'Non configuré'
     never: 'Jamais'
   scrub:
     title: 'Optimisation et purge des médias de session'
-    description: "Extrait les chaînes d'image base64 en ligne et les payloads d'outils ayant fui de votre historique de chat vers un stockage local persistant, évitant l'emballement de tokens LLM."
+    description: "Extrait les chaînes d'image base64 en ligne et les payloads
+      d'outils ayant fui de votre historique de chat vers un stockage local
+      persistant, évitant l'emballement de tokens LLM."
     button: "Nettoyer et résoudre l'historique"
   scrubHistory:
     title: 'Historique des purges'
     description: "Rapports des exécutions d'optimisation passées."
     emptyTitle: 'Aucune purge enregistrée pour l’instant'
-    emptySubtitle: "L'historique des purges apparaîtra ici quand le backend arrivera et que vous exécuterez votre première optimisation."
+    emptySubtitle: "L'historique des purges apparaîtra ici quand le backend arrivera
+      et que vous exécuterez votre première optimisation."
   scrubDialog:
     title: 'Purger et résoudre les médias de session'
-    subtitle: "Extrait les images lourdes en ligne vers le stockage pour éliminer l'emballement de tokens."
-    promptBody: "Ce processus analyse toutes les conversations pour trouver les URL de données d'image base64 et les payloads d'image d'outils bruts. Chaque image détectée est déplacée en toute sécurité vers votre galerie locale d'arrière-plans et remplacée dans votre historique par un pointeur d'asset léger."
+    subtitle: "Extrait les images lourdes en ligne vers le stockage pour éliminer
+      l'emballement de tokens."
+    promptBody: "Ce processus analyse toutes les conversations pour trouver les URL
+      de données d'image base64 et les payloads d'image d'outils bruts. Chaque
+      image détectée est déplacée en toute sécurité vers votre galerie locale
+      d'arrière-plans et remplacée dans votre historique par un pointeur d'asset
+      léger."
     currentChatSize: 'Taille totale actuelle du chat'
     sizeUnknown: 'Inconnu — backend non câblé'
     safetyTitle: 'Confirmation de sécurité :'
-    safetyBody: 'Par sécurité, voulez-vous créer une archive de sauvegarde complète de vos compagnons et conversations avant de continuer ?'
+    safetyBody: 'Par sécurité, voulez-vous créer une archive de sauvegarde complète
+      de vos compagnons et conversations avant de continuer ?'
     cancel: 'Annuler'
     scrubWithoutBackup: 'Purger sans sauvegarde'
     backupAndScrub: 'Créer une sauvegarde et purger'
-    waveNote: 'Les fichiers sélectionnés sont inspectés à l’import. Les chats et souvenirs sont restaurés (existant prioritaire) ; les cartes et identifiants fournisseurs ne sont pas appliqués.'
+    waveNote: 'Les fichiers sélectionnés sont inspectés à l’import. Les chats et
+      souvenirs sont restaurés (existant prioritaire) ; les cartes et
+      identifiants fournisseurs ne sont pas appliqués.'
   unlinked:
     title: 'Conversations et souvenirs non liés'
-    description: 'Récupère les historiques de chat et les souvenirs abandonnés par des compagnons supprimés ou renommés.'
+    description: 'Récupère les historiques de chat et les souvenirs abandonnés par
+      des compagnons supprimés ou renommés.'
     badge: 'Pas encore câblé'
     emptyTitle: "La détection des données orphelines n'est pas encore câblée"
-    emptySubtitle: 'Détecter les sessions orphelines nécessite le pont de données (vague ④). Une fois en place, les groupes que vous pouvez recréer ou fusionner seront listés ici.'
+    emptySubtitle: 'Détecter les sessions orphelines nécessite le pont de données
+      (vague ④). Une fois en place, les groupes que vous pouvez recréer ou
+      fusionner seront listés ici.'
   legacy:
     title: 'Outils par domaine (JSON hérité mono-fichier)'
     show: 'Afficher'
@@ -689,7 +846,8 @@ data:
     chatsTitle: 'Sessions de chat'
     chatsDescription: 'Exportez ou purgez toutes les sessions de chat dans un seul fichier JSON.'
     charactersTitle: 'Compagnons et cartes'
-    charactersDescription: 'Exportez ou importez toutes les cartes de personnage dans un seul fichier JSON.'
+    charactersDescription: 'Exportez ou importez toutes les cartes de personnage
+      dans un seul fichier JSON.'
     memoryTitle: 'Souvenirs et journaux'
     memoryDescription: 'Exportez ou importez souvenirs, résumés quotidiens et entrées de journal.'
     backgroundsTitle: 'Arrière-plans'
@@ -699,7 +857,8 @@ data:
     deleteChats: 'Supprimer toutes les sessions de chat'
   models:
     title: 'Modèles téléchargés'
-    description: 'Supprime tous les fichiers de modèles VRM/MMD/Spine/Live2D téléchargés de cet appareil.'
+    description: 'Supprime tous les fichiers de modèles VRM/MMD/Spine/Live2D
+      téléchargés de cet appareil.'
     delete: 'Supprimer tous les modèles'
   modules:
     title: 'Réglages des modules'
@@ -709,23 +868,27 @@ data:
     title: 'Zone de danger'
     description: 'Ces actions sont irréversibles.'
     providersTitle: 'Fournisseurs et identifiants'
-    providersDescription: 'Réinitialise la configuration des fournisseurs et les identifiants stockés.'
+    providersDescription: 'Réinitialise la configuration des fournisseurs et les
+      identifiants stockés.'
     providersReset: 'Réinitialiser les fournisseurs'
     allTitle: 'Toutes les données utilisateur'
     allDescription: 'Supprime tout — sessions, souvenirs, cartes, réglages. Irréversible.'
     allDelete: 'Supprimer toutes les données'
   desktop:
     title: "État de l'application de bureau"
-    description: 'Réinitialise le placement des fenêtres, la barre et les autres états du shell de bureau (build desktop uniquement).'
+    description: 'Réinitialise le placement des fenêtres, la barre et les autres
+      états du shell de bureau (build desktop uniquement).'
     reset: 'Réinitialiser l’état de bureau'
   confirm:
     title: 'Êtes-vous sûr ?'
-    notWiredBody: "Cette action n'est pas encore câblée à un backend Rust — confirmer n'affichera qu'un avis, rien ne sera supprimé ni réinitialisé."
+    notWiredBody: "Cette action n'est pas encore câblée à un backend Rust —
+      confirmer n'affichera qu'un avis, rien ne sera supprimé ni réinitialisé."
     confirm: 'Confirmer'
     cancel: 'Annuler'
   exportDialog:
     title: "Exporter l'archive de données"
-    subtitle: 'Sélectionnez les domaines de données à empaqueter dans une archive ZIP standard.'
+    subtitle: 'Sélectionnez les domaines de données à empaqueter dans une archive
+      ZIP standard.'
     characters: 'Compagnons et cartes'
     charactersHint: 'Prompts, garde-robe, avatars'
     chats: 'Historiques et frises de chat'
@@ -736,7 +899,8 @@ data:
     providersHint: 'Fournisseurs configurés et préférences (~2 Ko)'
     backgrounds: 'Arrière-plans de scène personnalisés'
     backgroundsHint: "Fonds d'écran enregistrés"
-    linkageWarning: "Compagnons et cartes n'est pas sélectionné. Nous recommandons de l'inclure pour que chats et souvenirs restent liés à la restauration."
+    linkageWarning: "Compagnons et cartes n'est pas sélectionné. Nous recommandons
+      de l'inclure pour que chats et souvenirs restent liés à la restauration."
     estimatedSize: "Taille estimée de l'archive :"
     sizeUnknown: 'Inconnu — backend non câblé'
     cancel: 'Annuler'
@@ -744,12 +908,16 @@ data:
     copyPlaceholder: 'Copier le manifeste de remplissage'
   importDialog:
     title: 'Import universel de données'
-    subtitle: 'Restaurez depuis une archive ZIP, un JSON de sauvegarde hérité ou une carte de personnage.'
+    subtitle: 'Restaurez depuis une archive ZIP, un JSON de sauvegarde hérité ou une
+      carte de personnage.'
     dropTitle: 'Cliquez ou déposez des fichiers ici pour importer'
-    dropSubtitle: 'Prend en charge les archives .zip, les JSON de chat/mémoire et les cartes PNG (glisser-déposer multiple supporté)'
+    dropSubtitle: 'Prend en charge les archives .zip, les JSON de chat/mémoire et
+      les cartes PNG (glisser-déposer multiple supporté)'
     browse: 'Parcourir les fichiers…'
     selectedTitle: 'Fichiers sélectionnés :'
-    waveNote: "L'inspection des fichiers, la liaison des compagnons et l'import lui-même arrivent avec le pont du coffre (vague ④). Rien n'est encore écrit."
+    waveNote: "L'inspection des fichiers, la liaison des compagnons et l'import
+      lui-même arrivent avec le pont du coffre (vague ④). Rien n'est encore
+      écrit."
     filterVault: 'Archives et sauvegardes du coffre (*.zip *.json *.png)'
     filterAll: 'Tous les fichiers (*)'
     cancel: 'Annuler'
@@ -757,9 +925,15 @@ data:
 
 mcp:
   title: 'Serveurs & outils MCP'
-  description: 'Connectez et gérez les serveurs Model Context Protocol (MCP) pour donner à Anima des capacités d’outils extensibles.'
-  deferredTip: 'Pas encore câblé — le client MCP arrive sur un autre chantier (anima-mcp). Cet aperçu montre seulement la mise en page ; rien ici ne lit ou n’écrit votre configuration.'
-  deferredNotice: 'Le pont MCP n’est pas encore câblé. Les serveurs affichés sont les valeurs par défaut documentées d’Electron, pas votre configuration — chaque contrôle ci-dessous est inerte jusqu’à l’arrivée du chantier anima-mcp.'
+  description: 'Connectez et gérez les serveurs Model Context Protocol (MCP) pour
+    donner à Anima des capacités d’outils extensibles.'
+  deferredTip: 'Pas encore câblé — le client MCP arrive sur un autre chantier
+    (anima-mcp). Cet aperçu montre seulement la mise en page ; rien ici ne lit
+    ou n’écrit votre configuration.'
+  deferredNotice: 'Le pont MCP n’est pas encore câblé. Les serveurs affichés sont
+    les valeurs par défaut documentées d’Electron, pas votre configuration —
+    chaque contrôle ci-dessous est inerte jusqu’à l’arrivée du chantier
+    anima-mcp.'
   notWiredBadge: 'Pas encore câblé'
   tabs:
     manage: 'Gérer'
@@ -768,23 +942,29 @@ mcp:
   manage:
     runtimeStatus: 'État du runtime'
     storageLabel: 'Stockage (non câblé)'
-    configPathHint: "La valeur par défaut d’Electron est app.getPath('appData') + '/airi/mcp.json' ; le pont Slint suivrait la même convention. Le chemin affiché est illustratif, il n’est pas lu depuis le disque."
+    configPathHint: "La valeur par défaut d’Electron est app.getPath('appData') +
+      '/airi/mcp.json' ; le pont Slint suivrait la même convention. Le chemin
+      affiché est illustratif, il n’est pas lu depuis le disque."
     configuredServers: 'Serveurs configurés'
     documentedExample: 'Exemple de documentation'
-    exampleNote: 'Affiché comme documentation — c’est la configuration par défaut intégrée à Anima Desktop (Electron main), pas un serveur auquel Anima s’est connecté.'
+    exampleNote: 'Affiché comme documentation — c’est la configuration par défaut
+      intégrée à Anima Desktop (Electron main), pas un serveur auquel Anima
+      s’est connecté.'
     serverStateUnknown: 'Inconnu'
     transportStdio: 'Stdio local'
     toolsNone: '0 outil'
     endpointLabel: 'Endpoint / Commande'
     toolsLabel: 'Outils découverts'
-    toolsPending: 'Les outils apparaissent ici quand le pont les liste. Aucun signalé pour le moment.'
+    toolsPending: 'Les outils apparaissent ici quand le pont les liste. Aucun
+      signalé pour le moment.'
     envCaption: 'Environnement par défaut (Electron main, open-websearch)'
     testConnection: 'Tester la connexion'
     delete: 'Supprimer'
     disable: 'Désactiver'
     addSection: 'Ajouter un serveur'
     addRemoteTitle: 'Ajouter un serveur distant'
-    addRemoteDescription: 'Connectez un serveur MCP HTTP streamable distant (URL d’endpoint + en-tête Authorization facultatif).'
+    addRemoteDescription: 'Connectez un serveur MCP HTTP streamable distant (URL
+      d’endpoint + en-tête Authorization facultatif).'
     nameLabel: 'Identifiant du serveur'
     namePlaceholder: 'ex. weather-api'
     urlLabel: 'URL de l’endpoint'
@@ -805,16 +985,22 @@ mcp:
     addDefault: 'Ajouter le défaut open-websearch'
     serverStateEnabled: 'Activé'
     serverStateDisabled: 'Désactivé'
-    emptyBody: 'Aucun serveur pour l’instant. Ajoutez le défaut documenté ci-dessous (il lance npx -y open-websearch@latest), ou ajoutez votre propre serveur stdio.'
+    emptyBody: 'Aucun serveur pour l’instant. Ajoutez le défaut documenté ci-dessous
+      (il lance npx -y open-websearch@latest), ou ajoutez votre propre serveur
+      stdio.'
     probing: 'Sondage…'
   discover:
     searchPlaceholder: 'Rechercher dans le registre MCP (ex. fetch, weather, remote)…'
     emptyTitle: 'La découverte du registre n’est pas encore câblée'
-    emptySubtitle: 'Chercher dans le registre MCP nécessite le pont Slint et un client de registre (registry.modelcontextprotocol.io). En attendant, ajoutez les serveurs manuellement sur l’onglet Gérer.'
+    emptySubtitle: 'Chercher dans le registre MCP nécessite le pont Slint et un
+      client de registre (registry.modelcontextprotocol.io). En attendant,
+      ajoutez les serveurs manuellement sur l’onglet Gérer.'
   test:
     sectionCaption: 'Tester la connexion'
     title: 'Banc de test de connexion MCP'
-    description: 'Sondez brièvement un serveur MCP sur stdio ou HTTP streamable pour vérifier la connectivité, mesurer la latence aller-retour et inspecter les signatures des outils exposés.'
+    description: 'Sondez brièvement un serveur MCP sur stdio ou HTTP streamable pour
+      vérifier la connectivité, mesurer la latence aller-retour et inspecter les
+      signatures des outils exposés.'
     targetLabel: 'Serveur cible'
     targetDescription: 'Sélectionnez un serveur configuré à sonder.'
     targetExample: 'open-websearch (Stdio local)'
@@ -822,7 +1008,8 @@ mcp:
     runProbe: 'Lancer le sonde'
     toolsCaption: 'Outils découverts'
     emptyToolsTitle: 'Aucun outil signalé'
-    emptyToolsSubtitle: 'Une fois le pont câblé, les outils exposés par le serveur sélectionné apparaîtront ici après un sonde.'
+    emptyToolsSubtitle: 'Une fois le pont câblé, les outils exposés par le serveur
+      sélectionné apparaîtront ici après un sonde.'
     callCaption: 'Appeler un outil'
     toolNameLabel: 'Nom de l’outil'
     toolNamePlaceholder: 'ex. search'
@@ -832,9 +1019,14 @@ mcp:
 
 discord:
   title: 'Discord'
-  description: 'Pont de messagerie entre votre compagnon Anima et les serveurs et messages directs Discord.'
-  deferredNotice: 'Le module Discord n’est pas encore câblé à une passerelle en Rust. Connexion du bot, comportement de relais et routage d’accès sont présentés en aperçu structurel — chaque action est désactivée jusqu’à l’arrivée du pont de passerelle.'
-  deferredTip: 'Nécessite le pont de passerelle Discord (cycle de vie websocket, magasin de jetons, service Rust) dans la build Slint.'
+  description: 'Pont de messagerie entre votre compagnon Anima et les serveurs et
+    messages directs Discord.'
+  deferredNotice: 'Le module Discord n’est pas encore câblé à une passerelle en
+    Rust. Connexion du bot, comportement de relais et routage d’accès sont
+    présentés en aperçu structurel — chaque action est désactivée jusqu’à
+    l’arrivée du pont de passerelle.'
+  deferredTip: 'Nécessite le pont de passerelle Discord (cycle de vie websocket,
+    magasin de jetons, service Rust) dans la build Slint.'
   tabs:
     bot: 'Connexion du bot'
     acl: 'Accès & routage'
@@ -846,7 +1038,9 @@ discord:
     tokenDescription: 'Votre jeton de bot Discord depuis le Developer Portal.'
     tokenPlaceholder: 'Collez votre jeton de bot…'
     ownerLabel: 'Propriétaire du bot / Nom d’utilisateur principal'
-    ownerDescription: 'Votre identifiant Discord (ex. dasilva333). Anima résout automatiquement l’ID de votre compte pour les privilèges de propriétaire et la synchronisation de la mémoire.'
+    ownerDescription: 'Votre identifiant Discord (ex. dasilva333). Anima résout
+      automatiquement l’ID de votre compte pour les privilèges de propriétaire
+      et la synchronisation de la mémoire.'
     ownerPlaceholder: 'ex. dasilva333'
     ownerIdPending: 'ID du propriétaire résolu : non résolu — pont de passerelle requis.'
     connect: 'Connecter'
@@ -854,13 +1048,17 @@ discord:
   controls:
     title: 'Contrôles & modalités'
     vision: 'Vision écran & images'
-    visionDescription: 'Laissez le bot analyser les images et captures publiées sur Discord via le pipeline de vision.'
+    visionDescription: 'Laissez le bot analyser les images et captures publiées sur
+      Discord via le pipeline de vision.'
     dms: 'Autoriser les messages directs (DM)'
-    dmsDescription: 'Activez ou désactivez les interactions du bot (commandes et chat) en messages directs privés.'
+    dmsDescription: 'Activez ou désactivez les interactions du bot (commandes et
+      chat) en messages directs privés.'
   presence:
     title: 'Présence active'
     emptyTitle: 'Serveurs et salons indisponibles'
-    emptySubtitle: 'Les listes de serveurs et de salons se rempliront quand le pont de passerelle arrivera et que le bot se connectera. Rien n’est affiché d’ici là.'
+    emptySubtitle: 'Les listes de serveurs et de salons se rempliront quand le pont
+      de passerelle arrivera et que le bot se connectera. Rien n’est affiché
+      d’ici là.'
     bridgeBadge: 'Pont requis'
   debug:
     title: 'Actions de débogage'
@@ -869,15 +1067,24 @@ discord:
     restart: 'Redémarrer la passerelle'
   devConsole:
     title: 'Console développeur'
-    empty: 'Aucun événement — le journal des événements arrive avec le pont de passerelle.'
+    empty: 'Aucun événement — le journal des événements arrive avec le pont de
+      passerelle.'
     clearLog: 'Effacer le journal'
   acl:
     demoBadge: 'À TITRE DE DÉMONSTRATION UNIQUEMENT'
     previewBadge: 'APERÇU D’ACCÈS ANTICIPÉ'
     previewTitle: 'Aperçu de l’interface de routage des accès et du contexte'
-    previewBody: 'Cette matrice de routage et cette interface de contrôle d’accès aux salons sont un aperçu architectural précoce présenté uniquement à des fins de démonstration et de retour. Le pipeline de routage multicanal sous-jacent et les couches d’isolation contextuelle sont activement affinés. Nous avons rendu ces contrôles de configuration visibles tôt afin que vous puissiez explorer le flux proposé et donner votre avis sur la pertinence de cette mise en page avant l’implémentation du moteur de routage en direct.'
+    previewBody: 'Cette matrice de routage et cette interface de contrôle d’accès
+      aux salons sont un aperçu architectural précoce présenté uniquement à des
+      fins de démonstration et de retour. Le pipeline de routage multicanal
+      sous-jacent et les couches d’isolation contextuelle sont activement
+      affinés. Nous avons rendu ces contrôles de configuration visibles tôt afin
+      que vous puissiez explorer le flux proposé et donner votre avis sur la
+      pertinence de cette mise en page avant l’implémentation du moteur de
+      routage en direct.'
     linkLabel: 'Discord'
-    linkTip: 'Les liens externes ne sont pas disponibles dans la build Slint — ouvrez discord.gg dans votre navigateur.'
+    linkTip: 'Les liens externes ne sont pas disponibles dans la build Slint —
+      ouvrez discord.gg dans votre navigateur.'
     fallbackTitle: 'Mode de secours global'
     fallbackIgnoreTitle: 'Secours strict (ignorer)'
     fallbackIgnoreBody: 'Les salons non mappés sont ignorés. (Par défaut / le plus sûr)'
@@ -889,43 +1096,70 @@ discord:
     matrixTitle: 'Table de routage contextuel salons & DM'
     addMapping: '+ Ajouter un mappage de salon'
     matrixEmptyTitle: 'Aucun mappage de salon'
-    matrixEmptySubtitle: 'La table de routage se remplira quand le pont de passerelle arrivera. Les lignes simulées de l’aperçu en amont ne sont volontairement pas rendues.'
+    matrixEmptySubtitle: 'La table de routage se remplira quand le pont de
+      passerelle arrivera. Les lignes simulées de l’aperçu en amont ne sont
+      volontairement pas rendues.'
 
   live:
     badge: 'Envoi uniquement (REST)'
-    banner: 'Le module Discord peut envoyer et (strictement sur opt-in) recevoir : Enregistrer et vérifier teste votre token de bot ; l’envoi du message que vous tapez passe par l’API REST ; la réception vit dans la carte « Gateway events (opt-in) » et ne démarre que lorsque vous appuyez sur Démarrer — rien n’est jamais envoyé automatiquement, et les messages reçus restent en mémoire uniquement.'
+    banner: 'Le module Discord peut envoyer et (strictement sur opt-in) recevoir :
+      Enregistrer et vérifier teste votre token de bot ; l’envoi du message que
+      vous tapez passe par l’API REST ; la réception vit dans la carte « Gateway
+      events (opt-in) » et ne démarre que lorsque vous appuyez sur Démarrer —
+      rien n’est jamais envoyé automatiquement, et les messages reçus restent en
+      mémoire uniquement.'
     statusUnconfigured: 'Non configuré'
     statusVerified: 'Vérifié'
     statusError: 'Erreur'
     tokenPlaceholderReplace: 'Collez le token pour le remplacer'
     channelIdLabel: 'ID du salon'
-    channelIdDescription: 'Le salon Discord auquel votre message de test est envoyé. Activez le mode développeur dans Discord, faites un clic droit sur le salon et choisissez Copier l’ID du salon.'
+    channelIdDescription: 'Le salon Discord auquel votre message de test est envoyé.
+      Activez le mode développeur dans Discord, faites un clic droit sur le
+      salon et choisissez Copier l’ID du salon.'
     channelIdPlaceholder: 'ex. 123456789012345678'
     configPathLabel: 'Emplacement de la config'
-    configPathHint: 'Token stocké dans discord.json dans ce dossier avec permissions owner-only (0600). Le token n’est jamais affiché dans l’app.'
+    configPathHint: 'Token stocké dans discord.json dans ce dossier avec permissions
+      owner-only (0600). Le token n’est jamais affiché dans l’app.'
     saveAndVerify: 'Enregistrer et vérifier'
     configuredAs: 'Configuré en tant que %1 (id %2)'
     configuredUnverified: 'Configuré — pas encore vérifié'
     clearToken: 'Effacer le token'
     clearConfirmTitle: 'Effacer le token stocké ?'
-    clearConfirmBody: 'Cela supprime discord.json de votre profil (token et infos de bot en cache). Vos autres paramètres restent intacts. Vous pouvez coller un nouveau token à tout moment.'
+    clearConfirmBody: 'Cela supprime discord.json de votre profil (token et infos de
+      bot en cache). Vos autres paramètres restent intacts. Vous pouvez coller
+      un nouveau token à tout moment.'
     clearConfirmCancel: 'Annuler'
     clearConfirmConfirm: 'Effacer le token'
     verifyOk: 'Vérifié en tant que %1 (id %2)'
     verifySectionTitle: 'Vérifier la connexion'
-    gatewayDisplayOnly: 'Affichage uniquement. Ceci appelle GET /gateway/bot pour montrer l’URL du gateway et le budget IDENTIFY restant du bot. Cela ne connecte pas au gateway ; utilisez la carte « Gateway events (opt-in) » pour recevoir des messages.'
+    gatewayDisplayOnly: 'Affichage uniquement. Ceci appelle GET /gateway/bot pour
+      montrer l’URL du gateway et le budget IDENTIFY restant du bot. Cela ne
+      connecte pas au gateway ; utilisez la carte « Gateway events (opt-in) »
+      pour recevoir des messages.'
     fetchGatewayInfo: 'Récupérer les infos du gateway'
     gatewayUrlLabel: 'URL du gateway'
     gatewayShardsLabel: 'Shards recommandés'
     gatewayRemainingLabel: 'Budget IDENTIFY restant'
     sendTitle: 'Envoyer un message de test'
-    sendDescription: 'Envoie exactement ce que vous tapez, une fois, au salon ci-dessus — uniquement quand vous appuyez sur Envoyer. Rien n’est jamais envoyé automatiquement.'
+    sendDescription: 'Envoie exactement ce que vous tapez, une fois, au salon
+      ci-dessus — uniquement quand vous appuyez sur Envoyer. Rien n’est jamais
+      envoyé automatiquement.'
     sendPlaceholder: 'Tapez un message à envoyer…'
     send: 'Envoyer'
     sentOk: 'Envoyé (id %1)'
   gateway:
     title: 'Gateway events (opt-in)'
-    description: 'Recevez les messages que votre bot peut voir — strictement sur opt-in et piloté humainement. Appuyer sur Démarrer ouvre une connexion en lecture seule au gateway Discord ; les messages reçus restent en mémoire uniquement (100 max, du plus récent au plus ancien), ne sont jamais persistés, journalisés ni transférés, et sont effacés quand vous appuyez sur Arrêter ou Effacer. Cette carte est une boîte de réception, pas un processeur de commandes : aucune commande n’est jamais analysée ou exécutée, et aucune réponse n’est jamais envoyée automatiquement. Nécessite l’intent privilégié MESSAGE_CONTENT (Discord Developer Portal → Bot → Privileged Gateway Intents → Message Content). Sans lui, les événements arrivent toujours mais avec un champ content vide.'
+    description: 'Recevez les messages que votre bot peut voir — strictement sur
+      opt-in et piloté humainement. Appuyer sur Démarrer ouvre une connexion en
+      lecture seule au gateway Discord ; les messages reçus restent en mémoire
+      uniquement (100 max, du plus récent au plus ancien), ne sont jamais
+      persistés, journalisés ni transférés, et sont effacés quand vous appuyez
+      sur Arrêter ou Effacer. Cette carte est une boîte de réception, pas un
+      processeur de commandes : aucune commande n’est jamais analysée ou
+      exécutée, et aucune réponse n’est jamais envoyée automatiquement.
+      Nécessite l’intent privilégié MESSAGE_CONTENT (Discord Developer Portal →
+      Bot → Privileged Gateway Intents → Message Content). Sans lui, les
+      événements arrivent toujours mais avec un champ content vide.'
     statusRunning: 'En cours'
     statusStopped: 'Arrêté'
     statusError: 'Erreur'
@@ -933,15 +1167,23 @@ discord:
     stop: 'Arrêter'
     clearEvents: 'Effacer les événements'
     emptyTitle: 'Aucun événement pour l’instant'
-    emptySubtitle: 'L’écoute est arrêtée, ou aucun message n’est encore arrivé. Appuyez sur Démarrer pour écouter — les messages reçus apparaissent ici et ne quittent jamais cette machine.'
+    emptySubtitle: 'L’écoute est arrêtée, ou aucun message n’est encore arrivé.
+      Appuyez sur Démarrer pour écouter — les messages reçus apparaissent ici et
+      ne quittent jamais cette machine.'
     botBadge: 'Bot'
-    needToken: 'Enregistrez d’abord un token de bot (onglet Bot Connection) pour activer l’écoute.'
+    needToken: 'Enregistrez d’abord un token de bot (onglet Bot Connection) pour
+      activer l’écoute.'
 cloudSync:
   title: 'Cloud Sync'
-  description: 'Sauvegarde et synchronise vos bases de données, cartes de personnage, segments de mémoire et assets multimédias entre appareils.'
+  description: 'Sauvegarde et synchronise vos bases de données, cartes de
+    personnage, segments de mémoire et assets multimédias entre appareils.'
   notWiredBadge: 'Pas encore câblé'
-  deferredNotice: "Le module Cloud Sync n'est pas encore câblé à un moteur de synchronisation dans la build Slint. Cibles de sync, identifiants, planification et restauration sont présentés en aperçu structurel — chaque action est désactivée jusqu'à l'arrivée du moteur."
-  deferredTip: 'Nécessite le moteur de synchronisation (transports S3 / local-FS, instantanés IndexedDB, garde anti-conflits) dans la build Slint.'
+  deferredNotice: "Le module Cloud Sync n'est pas encore câblé à un moteur de
+    synchronisation dans la build Slint. Cibles de sync, identifiants,
+    planification et restauration sont présentés en aperçu structurel — chaque
+    action est désactivée jusqu'à l'arrivée du moteur."
+  deferredTip: 'Nécessite le moteur de synchronisation (transports S3 / local-FS,
+    instantanés IndexedDB, garde anti-conflits) dans la build Slint.'
   storage:
     title: 'Cible de stockage'
     notWiredState: 'Non câblé'
@@ -951,7 +1193,8 @@ cloudSync:
     providerLocalFs: 'Système de fichiers local / Partage Samba'
     s3Caption: 'Paramètres compatibles S3'
     endpointLabel: "URL d'endpoint"
-    endpointDescription: "L'URL d'endpoint de base de votre fournisseur S3 (ex. https://s3.amazonaws.com)."
+    endpointDescription: "L'URL d'endpoint de base de votre fournisseur S3 (ex.
+      https://s3.amazonaws.com)."
     endpointPlaceholder: 'https://s3.amazonaws.com'
     bucketLabel: 'Nom du bucket'
     bucketDescription: 'Le nom de votre bucket cloud.'
@@ -966,10 +1209,13 @@ cloudSync:
     secretKeyDescription: 'Le secret Secret Access Key S3.'
     secretKeyPlaceholder: 'Saisissez le Secret Access Key'
     pathStyleLabel: 'Accès style path'
-    pathStyleDescription: 'Force les URLs de bucket style path (https://host/bucket). Requis pour MinIO et la plupart des stockages S3 auto-hébergés.'
+    pathStyleDescription: 'Force les URLs de bucket style path
+      (https://host/bucket). Requis pour MinIO et la plupart des stockages S3
+      auto-hébergés.'
     localCaption: 'Paramètres du partage local'
     localPathLabel: 'Chemin du répertoire de sauvegarde'
-    localPathDescription: 'Le chemin absolu vers votre dossier de synchro local ou votre lecteur réseau monté (NAS / partage Samba).'
+    localPathDescription: 'Le chemin absolu vers votre dossier de synchro local ou
+      votre lecteur réseau monté (NAS / partage Samba).'
     localPathPlaceholder: '/Volumes/Anima-Backup-Share'
     testConnection: 'Tester la connexion'
   sync:
@@ -980,18 +1226,23 @@ cloudSync:
     intervalDescription: 'Délai entre les cycles automatiques de synchro en arrière-plan.'
     intervalValue: '30 min'
     conflictLabel: 'Stratégie de résolution des conflits'
-    conflictDescription: 'Comment un conflit est résolu quand les données divergent sur plusieurs appareils.'
+    conflictDescription: 'Comment un conflit est résolu quand les données divergent
+      sur plusieurs appareils.'
     conflictLww: 'Dernier écrivain gagnant (LWW)'
     conflictRemoteWins: 'Distant gagnant (écraser les conflits)'
     conflictLocalWins: 'Local gagnant (garder la copie locale)'
     selectiveLabel: 'Synchro sélective'
-    selectiveDescription: 'Ne synchroniser que les personnages, historiques de chat et modèles d’affichage sélectionnés.'
+    selectiveDescription: 'Ne synchroniser que les personnages, historiques de chat
+      et modèles d’affichage sélectionnés.'
   scope:
     title: 'Ce qui est synchronisé'
     coreLabel: 'Noyau de la base & paramètres'
-    coreDescription: 'Requis — les paramètres de l’app, les configurations fournisseurs, la base de cartes de personnage et la mémoire à court terme sont toujours synchronisés en amont.'
+    coreDescription: 'Requis — les paramètres de l’app, les configurations
+      fournisseurs, la base de cartes de personnage et la mémoire à court terme
+      sont toujours synchronisés en amont.'
     avatarLabel: 'Synchro avatar & modèle d’affichage'
-    avatarDescription: 'Avatars de cartes de personnage et modèles d’affichage Live2D / VRM / MMD (airi-cards).'
+    avatarDescription: 'Avatars de cartes de personnage et modèles d’affichage
+      Live2D / VRM / MMD (airi-cards).'
     memoryLabel: 'Synchro mémoire & journal'
     memoryDescription: 'Résumés mémoire à court terme, journal texte et chips d’écho (memory/*).'
     chatLabel: 'Synchro historique de chat'
@@ -999,7 +1250,9 @@ cloudSync:
   mesh:
     title: 'Synchro maillage local'
     enableLabel: 'Activer la synchro maillage libp2p'
-    enableDescription: 'Synchronisez mémoire, identifiants du coffre et cartes compagnons directement avec d’autres instances Anima sur votre réseau local.'
+    enableDescription: 'Synchronisez mémoire, identifiants du coffre et cartes
+      compagnons directement avec d’autres instances Anima sur votre réseau
+      local.'
     memoryLabel: 'Mémoire (STMM / LTMM / Event Ledger)'
     vaultLabel: 'Coffre (identifiants BYOS)'
     companionsLabel: 'Compagnons (cartes de personnage)'
@@ -1011,25 +1264,36 @@ cloudSync:
     selectiveSync: 'Synchro sélective…'
     syncNow: 'Synchroniser maintenant'
     pruneTitle: 'Élaguer les modèles locaux non liés'
-    pruneDescription: 'Libérez de l’espace disque en supprimant en toute sécurité les modèles non associés à une carte de personnage. Vérifiés contre les sauvegardes cloud avant suppression.'
+    pruneDescription: 'Libérez de l’espace disque en supprimant en toute sécurité
+      les modèles non associés à une carte de personnage. Vérifiés contre les
+      sauvegardes cloud avant suppression.'
     pruneButton: 'Élaguer les modèles…'
     restoreSettingsTitle: 'Restaurer les réglages seulement'
-    restoreSettingsDescription: "Restaurez configurations et réglages d'UI sans toucher aux assets de personnage."
+    restoreSettingsDescription: "Restaurez configurations et réglages d'UI sans
+      toucher aux assets de personnage."
     restoreSettingsButton: 'Restaurer les réglages…'
     restoreBackupTitle: 'Restaurer la sauvegarde distante'
-    restoreBackupDescription: 'Effacer les données locales et forcer la restauration complète depuis le distant.'
+    restoreBackupDescription: 'Effacer les données locales et forcer la restauration
+      complète depuis le distant.'
     restoreBackupButton: 'Restaurer la sauvegarde…'
   conflicts:
     title: 'Conflits de synchronisation'
     emptyTitle: 'Aucun conflit à examiner'
-    emptySubtitle: "Le moteur de synchro n'est pas câblé dans cette build, donc les conflits du garde anti-contraction ne peuvent se produire. Quand il arrivera, les fichiers bloqués à l'écrasement auto apparaîtront ici — vous garderez le local, le distant, ou fusionnerez."
+    emptySubtitle: "Le moteur de synchro n'est pas câblé dans cette build, donc les
+      conflits du garde anti-contraction ne peuvent se produire. Quand il
+      arrivera, les fichiers bloqués à l'écrasement auto apparaîtront ici — vous
+      garderez le local, le distant, ou fusionnerez."
 
   live:
-    notice: 'Le moteur de synchro n’est que partiellement là : les instantanés de dossier local fonctionnent (créer, vérifier, restaurer). S3, planification, synchro sélective, outils de conflit et synchro mesh ne sont pas encore implémentés, ils restent donc désactivés.'
+    notice: 'Le moteur de synchro n’est que partiellement là : les instantanés de
+      dossier local fonctionnent (créer, vérifier, restaurer). S3,
+      planification, synchro sélective, outils de conflit et synchro mesh ne
+      sont pas encore implémentés, ils restent donc désactivés.'
     partialBadge: 'Dossier local uniquement'
     stateConfigured: 'Dossier cible configuré'
     stateNotConfigured: 'Aucun dossier cible configuré'
-    s3PendingTip: 'Le stockage compatible S3 n’est pas encore implémenté — seule une cible dossier local est disponible.'
+    s3PendingTip: 'Le stockage compatible S3 n’est pas encore implémenté — seule une
+      cible dossier local est disponible.'
     save: 'Enregistrer'
     configSaved: 'Dossier cible enregistré.'
     probeOk: 'Cible OK — instantané de sonde %1 créé et vérifié.'
@@ -1039,7 +1303,8 @@ cloudSync:
     lastSnapshot: 'Dernier instantané : %1'
     snapshotsTitle: 'Instantanés enregistrés'
     snapshotsEmpty: 'Aucun instantané pour l’instant'
-    snapshotsEmptyHint: 'Appuyez sur Synchroniser maintenant pour créer le premier instantané dans le dossier cible.'
+    snapshotsEmptyHint: 'Appuyez sur Synchroniser maintenant pour créer le premier
+      instantané dans le dossier cible.'
     fileCount: '%1 fichiers'
     verify: 'Vérifier'
     verifyOk: 'Instantané intact — %1 fichiers, %2 re-hashés.'
@@ -1047,23 +1312,32 @@ cloudSync:
     verifyFailed: 'Instantané corrompu — %1 manquants, %2 différents.'
     restore: 'Restaurer…'
     restoreTitle: 'Restaurer un instantané'
-    restoreSubtitle: 'Plan contre le répertoire de données actuel (exécution sèche — rien n’est écrit tant que vous ne confirmez pas) :'
+    restoreSubtitle: 'Plan contre le répertoire de données actuel (exécution sèche —
+      rien n’est écrit tant que vous ne confirmez pas) :'
     restoreCreate: 'Créer %1 fichier(s) manquant(s)'
     restoreOverwrite: 'Écraser %1 fichier(s) modifié(s) avec la copie de l’instantané'
     restoreUnchanged: 'Laisser %1 fichier(s) identique(s) intact(s)'
     restoreKeep: 'Conserver %1 fichier(s) existant(s) (jamais supprimés)'
     restorePlanError: 'Impossible de calculer le plan de restauration.'
-    restoreDirtyHint: 'Certains fichiers de données ont été modifiés depuis l’instantané ; une restauration sûre refuse de les écraser. Choisissez Écraser quand même uniquement si c’est bien votre intention.'
+    restoreDirtyHint: 'Certains fichiers de données ont été modifiés depuis
+      l’instantané ; une restauration sûre refuse de les écraser. Choisissez
+      Écraser quand même uniquement si c’est bien votre intention.'
     restoreConfirm: 'Restaurer'
     restoreOverwriteAnyway: 'Écraser quand même'
     restoreDone: 'Restauration terminée.'
     cancel: 'Annuler'
 pluginHost:
   title: 'Plugin Host'
-  description: 'Inspectez et gérez les plugins Anima : manifestes découverts, activation, sessions chargées et capacités annoncées.'
+  description: 'Inspectez et gérez les plugins Anima : manifestes découverts,
+    activation, sessions chargées et capacités annoncées.'
   notWiredBadge: 'Pas encore câblé'
-  deferredTip: 'Pas encore câblé — aucun hôte de plugins n’existe dans la build Slint. Cet aperçu montre seulement la mise en page ; rien ici ne découvre, charge ou persiste de plugins.'
-  deferredNotice: 'L’hôte de plugins n’est pas câblé dans cette build. Aucun manifeste n’est découvert depuis le disque, aucun plugin n’est chargé, et chaque contrôle ci-dessous est inerte jusqu’à l’arrivée d’un hôte de plugins Slint (ou d’un pont style Electron).'
+  deferredTip: 'Pas encore câblé — aucun hôte de plugins n’existe dans la build
+    Slint. Cet aperçu montre seulement la mise en page ; rien ici ne découvre,
+    charge ou persiste de plugins.'
+  deferredNotice: 'L’hôte de plugins n’est pas câblé dans cette build. Aucun
+    manifeste n’est découvert depuis le disque, aucun plugin n’est chargé, et
+    chaque contrôle ci-dessous est inerte jusqu’à l’arrivée d’un hôte de plugins
+    Slint (ou d’un pont style Electron).'
   stats:
     discovered: 'Découverts'
     enabled: 'Activés'
@@ -1079,18 +1353,25 @@ pluginHost:
     configLabel: 'Magasin d’activation'
     portLabel: 'Port'
     portValue: 'Aucun — hôte dans le processus'
-    portHint: 'L’hôte de plugins d’Electron s’exécute dans le processus principal et n’a pas de port TCP. Le port 6121 appartient au serveur de canal Anima (SERVER_CHANNEL_PORT) et n’a rien à voir avec l’hôte de plugins.'
+    portHint: 'L’hôte de plugins d’Electron s’exécute dans le processus principal et
+      n’a pas de port TCP. Le port 6121 appartient au serveur de canal Anima
+      (SERVER_CHANNEL_PORT) et n’a rien à voir avec l’hôte de plugins.'
   installed:
     section: 'Plugins installés'
     emptyTitle: 'Aucun plugin installé dans cette build'
-    emptySubtitle: 'Rien ici ne découvre ou ne charge de plugins pour l’instant. Quand un hôte arrivera, les manifestes trouvés dans la racine apparaîtront dans cette liste.'
+    emptySubtitle: 'Rien ici ne découvre ou ne charge de plugins pour l’instant.
+      Quand un hôte arrivera, les manifestes trouvés dans la racine apparaîtront
+      dans cette liste.'
   examples:
     section: 'Exemple de documentation — non installé'
     badge: 'Exemple de documentation'
     chipNotWired: 'Non câblé'
     load: 'Charger'
     unload: 'Décharger'
-    note: 'Ce sont des paquets d’intégration du dépôt sous integrations/, montrés pour documenter à quoi ressemble un plugin. Aucun ne livre un manifeste d’hôte de plugins aujourd’hui, et cette build ne découvre rien depuis le disque.'
+    note: 'Ce sont des paquets d’intégration du dépôt sous integrations/, montrés
+      pour documenter à quoi ressemble un plugin. Aucun ne livre un manifeste
+      d’hôte de plugins aujourd’hui, et cette build ne découvre rien depuis le
+      disque.'
   filter:
     placeholder: 'Filtrer les plugins découverts…'
   actions:
@@ -1105,46 +1386,66 @@ pluginHost:
   capabilities:
     section: 'Capacités'
     emptyTitle: 'Aucune capacité annoncée'
-    emptySubtitle: 'Les capacités apparaissent ici quand un hôte est câblé et que les plugins annoncent des entrées module:contribute:capability sur le bus de plugins.'
+    emptySubtitle: 'Les capacités apparaissent ici quand un hôte est câblé et que
+      les plugins annoncent des entrées module:contribute:capability sur le bus
+      de plugins.'
   hostSettings:
     section: 'Réglages de l’hôte de plugins (non câblé)'
     portLabel: 'Port'
-    portDescription: 'Le port hypothétique de l’hôte. L’hôte réel est dans le processus et n’en a pas.'
+    portDescription: 'Le port hypothétique de l’hôte. L’hôte réel est dans le
+      processus et n’en a pas.'
     portPlaceholder: 'Non câblé'
-    portHint: 'Le port 6121 est le serveur de canal Anima (SERVER_CHANNEL_PORT), pas l’hôte de plugins. Toute valeur ici serait fictive.'
+    portHint: 'Le port 6121 est le serveur de canal Anima (SERVER_CHANNEL_PORT), pas
+      l’hôte de plugins. Toute valeur ici serait fictive.'
     logLevelLabel: 'Niveau de log'
     pluginDirLabel: 'Répertoire des plugins'
     pluginDirPlaceholder: '<userData>/plugins/v1'
-    pluginDirHint: 'Les manifestes sont lus depuis <pluginDir>/<plugin>/*.json ; l’activation est persistée dans plugins-v1.json à côté de la configuration de l’app.'
+    pluginDirHint: 'Les manifestes sont lus depuis <pluginDir>/<plugin>/*.json ;
+      l’activation est persistée dans plugins-v1.json à côté de la configuration
+      de l’app.'
     save: 'Sauvegarder et redémarrer l’hôte'
 
 capture:
   title: "Capture d'écran"
   badge: 'Écran principal'
-  description: "Capturez l'écran principal en PNG, enregistrée dans le dossier captures de l'app. Les captures enregistrées sont listées ci-dessous — cliquez-en une pour l'ouvrir dans la visionneuse d'images du système."
+  description: "Capturez l'écran principal en PNG, enregistrée dans le dossier
+    captures de l'app. Les captures enregistrées sont listées ci-dessous —
+    cliquez-en une pour l'ouvrir dans la visionneuse d'images du système."
   errorTitle: "Impossible de terminer l'action de capture"
   captureButton: "Capturer l'écran"
   refresh: 'Actualiser'
   clearAll: 'Effacer toutes les captures'
-  openHint: "Cliquez sur une vignette pour l'ouvrir dans la visionneuse d'images du système."
+  openHint: "Cliquez sur une vignette pour l'ouvrir dans la visionneuse d'images
+    du système."
   capturesSection: 'Captures enregistrées'
   emptyTitle: "Aucune capture pour l'instant"
-  emptySubtitle: "Appuyez sur Capturer l'écran pour saisir l'écran principal. Les captures arrivent dans le dossier captures et sont listées ici."
+  emptySubtitle: "Appuyez sur Capturer l'écran pour saisir l'écran principal. Les
+    captures arrivent dans le dossier captures et sont listées ici."
   clearConfirmTitle: 'Effacer toutes les captures'
-  clearConfirmBody: "Supprimer définitivement %1 fichier(s) de capture du dossier captures. Seuls les fichiers correspondant à capture-*.png sont supprimés — rien d'autre n'est touché. Ceci est irréversible."
+  clearConfirmBody: "Supprimer définitivement %1 fichier(s) de capture du dossier
+    captures. Seuls les fichiers correspondant à capture-*.png sont supprimés —
+    rien d'autre n'est touché. Ceci est irréversible."
   clearConfirmCancel: 'Annuler'
   clearConfirmConfirm: 'Supprimer'
 
   portal:
     button: 'Capturer via le portail (Wayland)'
     busy: 'En attente du consentement…'
-    pendingHint: 'Le portail ouvre un dialogue de consentement système. Approuvez-le pour enregistrer la capture — il le demande à chaque fois, par design.'
+    pendingHint: 'Le portail ouvre un dialogue de consentement système. Approuvez-le
+      pour enregistrer la capture — il le demande à chaque fois, par design.'
     unavailable: 'Portail indisponible sur ce bureau — captures uniquement via X11.'
-    consentNote: 'Le chemin portail demande votre consentement (un dialogue système) à chaque fois — c’est voulu, pas un bug.'
+    consentNote: 'Le chemin portail demande votre consentement (un dialogue système)
+      à chaque fois — c’est voulu, pas un bug.'
 acp:
   title: 'Agents ACP'
-  description: 'Connectez-vous à des agents ACP (Agent Client Protocol) exécutés en sous-processus. Promptez-les, regardez leur travail, et approuvez ou rejetez leurs appels d’outils.'
-  notice: 'Les agents tournent en sous-processus live sur stdio. Seuls les tours de prompt et les demandes de permission sont câblés — fs/* et terminal/* ne sont pas implémentés, donc les agents qui veulent lire ou écrire des fichiers ou lancer des terminaux demanderont d’abord (ou seront refusés par votre politique de permission).'
+  description: 'Connectez-vous à des agents ACP (Agent Client Protocol) exécutés
+    en sous-processus. Promptez-les, regardez leur travail, et approuvez ou
+    rejetez leurs appels d’outils.'
+  notice: 'Les agents tournent en sous-processus live sur stdio. Seuls les tours
+    de prompt et les demandes de permission sont câblés — fs/* et terminal/* ne
+    sont pas implémentés, donc les agents qui veulent lire ou écrire des
+    fichiers ou lancer des terminaux demanderont d’abord (ou seront refusés par
+    votre politique de permission).'
   state:
     running: 'En cours'
     stopped: 'Arrêté'
@@ -1152,14 +1453,16 @@ acp:
   agents:
     caption: 'Agents configurés'
     emptyTitle: 'Aucun agent configuré'
-    emptySubtitle: 'Ajoutez votre premier agent ACP — commande, args et une politique de permission.'
+    emptySubtitle: 'Ajoutez votre premier agent ACP — commande, args et une
+      politique de permission.'
     start: 'Démarrer'
     stop: 'Arrêter'
     delete: 'Supprimer'
   addAgent:
     caption: 'Ajouter un agent stdio'
     title: 'Ajouter un agent stdio'
-    description: 'Lance un agent local sur stdio (ACP). Exemple : commande npx, args ["-y", "some-acp-agent"].'
+    description: 'Lance un agent local sur stdio (ACP). Exemple : commande npx, args
+      ["-y", "some-acp-agent"].'
     nameLabel: "Nom de l'agent"
     namePlaceholder: 'ex. claude-agent'
     commandLabel: 'Commande'

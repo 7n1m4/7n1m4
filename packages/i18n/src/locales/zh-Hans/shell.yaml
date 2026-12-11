@@ -369,7 +369,7 @@ notice:
     confirm: '知道了'
     dontShowAgain: '不再显示'
     previewTitle: '教程预览'
-    previewNote: '淡出悬停演示视频随 stage-tamagotchi 渲染器资产一起发布。打包它需要 Slint 版本尚未具备的资产注册流程。'
+    previewNote: ''
 
 modules:
   title: '模块'
@@ -389,16 +389,20 @@ modules:
   entries:
     memory:
       blurb: '为你的伙伴提供短期与长期记忆、日志与检索。'
-      reason: 'Slint 中就绪——路由由设置导航处理；后端已落地 anima-core memory（日志、检索、向量嵌入）；设置界面在本 wave 到达。'
+      reason: 'Slint 中就绪——路由由设置导航处理；后端已落地 anima-core memory（日志、检索、向量嵌入）；设置界面在本 wave
+        到达。'
     speech:
       blurb: '为你的伙伴提供文本转语音输出。'
-      reason: 'Slint 中就绪——后端已落地 anima-speech（26 个 TTS 定义 + Kokoro）；Slint TTS/STT 设置界面在本 wave 到达。'
+      reason: 'Slint 中就绪——后端已落地 anima-speech（26 个 TTS 定义 + Kokoro）；Slint TTS/STT
+        设置界面在本 wave 到达。'
     hearing:
       blurb: '麦克风输入、语音活动检测与转录。'
-      reason: 'Slint 中就绪——后端已落地 anima-stt（采集、Silero VAD、Deepgram/Aliyun/whisper-local）；Slint 听觉设置界面在本 wave 到达。'
+      reason: 'Slint 中就绪——后端已落地 anima-stt（采集、Silero
+        VAD、Deepgram/Aliyun/whisper-local）；Slint 听觉设置界面在本 wave 到达。'
     vision:
       blurb: '屏幕与摄像头视觉感知。'
-      reason: '延期——Slint 无 vision 栈（moondream/blip/apple-core-ai 不在 Rust 注册表中）；目前存在于 Electron 应用。'
+      reason: '延期——Slint 无 vision 栈（moondream/blip/apple-core-ai 不在 Rust 注册表中）；目前存在于
+        Electron 应用。'
     consciousness:
       blurb: '性格、推理与模型基础行为。'
       reason: '延期——Slint 无对应实现；目前存在于 Electron 应用。'
@@ -451,7 +455,8 @@ memory:
   shortTerm:
     title: '短期与检索'
     badge: '已接线'
-    note: 'topK 限制每次注入提示词的检索记忆数（1–20）。检索排序在 anima-core 中混合语义相似度（权重 0.75）与词汇重合（权重 0.25）；记忆启用期间，聊天管线会消费它。'
+    note: 'topK 限制每次注入提示词的检索记忆数（1–20）。检索排序在 anima-core 中混合语义相似度（权重 0.75）与词汇重合（权重
+      0.25）；记忆启用期间，聊天管线会消费它。'
   topK:
     label: 'Retrieval top-k'
     description: '每次提示词检索可注入的记忆数（1–20）。'
@@ -464,7 +469,8 @@ memory:
     refresh: '刷新'
     emptyTitle: '还没有日志条目'
     emptySubtitle: '还没有日志条目——聊天记忆会随着你使用应用逐步填充。'
-  footer: '偏好与日志保存在此配置文件的 anima-store SQLite 保险库（airi.sqlite）中。记忆丰富聊天上下文——除已配置的 LLM 提供商外，一切都不会离开这台机器。'
+  footer: '偏好与日志保存在此配置文件的 anima-store SQLite 保险库（airi.sqlite）中。记忆丰富聊天上下文——除已配置的
+    LLM 提供商外，一切都不会离开这台机器。'
   saveError: '保存失败——详情见状态行。'
   time:
     justNow: '刚刚'
@@ -503,7 +509,8 @@ speech:
     empty: '提供商目录加载失败——请查看控制台。'
   noDefaultEndpoint: '无默认端点（必填）'
   save: '保存'
-  missingKey: '该提供商需要 API 密钥，而 store 中没有它的密钥。密钥从 provider store 读取（id = 该提供商）；Slint 的提供商 UI 尚不写入 speech 范围的凭据。'
+  missingKey: '该提供商需要 API 密钥，而 store 中没有它的密钥。密钥从 provider store 读取（id =
+    该提供商）；Slint 的提供商 UI 尚不写入 speech 范围的凭据。'
   status:
     ported: '已移植'
     partial: '部分'
@@ -525,7 +532,9 @@ speech:
   stt:
     caption: '语音识别'
     title: '语音识别在别处（此处未接线）'
-    body: 'anima-stt 移植了 STT 客户端：Whisper（进程内，whisper-rs）、一个 OpenAI 兼容 /audio/transcriptions 客户端、一个 Deepgram streaming 客户端，以及 Aliyun NLS（streaming，需预先签发的令牌）。驱动它们的 Slint 听觉界面尚不存在——本页仅配置文本转语音。'
+    body: 'anima-stt 移植了 STT 客户端：Whisper（进程内，whisper-rs）、一个 OpenAI 兼容
+      /audio/transcriptions 客户端、一个 Deepgram streaming 客户端，以及 Aliyun
+      NLS（streaming，需预先签发的令牌）。驱动它们的 Slint 听觉界面尚不存在——本页仅配置文本转语音。'
 awareness:
   title: 'Awareness'
   badge: 'Preview'
@@ -535,7 +544,8 @@ awareness:
   retry: '重试'
   killSwitch:
     title: 'Awareness 已启用'
-    caption: '立即暂停所有 observer——你的暂停优先于锁屏或休眠后的重新启用。仅在 awareness 启用期间进行观察；锁屏和休眠无论如何都会暂时解除所有 observer。'
+    caption: '立即暂停所有 observer——你的暂停优先于锁屏或休眠后的重新启用。仅在 awareness
+      启用期间进行观察；锁屏和休眠无论如何都会暂时解除所有 observer。'
   sources:
     title: '来源'
     sleep:
@@ -600,7 +610,8 @@ widgets:
   missingId: '缺少小组件 id。请通过组件调用 (widgets.render) 打开此窗口以填充视图。'
   refresh: '刷新'
   closeWidget: '关闭小组件'
-  deferredNotice: 'Slint 版本尚未有小组件桥（widgets.fetch / render / update / remove / clear 事件），也没有 Slint 渲染器注册表。以下内容均为静态预览数据。'
+  deferredNotice: 'Slint 版本尚未有小组件桥（widgets.fetch / render / update / remove /
+    clear 事件），也没有 Slint 渲染器注册表。以下内容均为静态预览数据。'
   deferredTip: '需要 Slint 版本中的小组件桥（fetch + render/update/remove/clear 事件）。'
   kinds:
     weather:
@@ -647,7 +658,8 @@ data:
     syncNow: '立即同步'
     openSettings: '打开 Cloud Sync 设置'
     zeroCustodyTitle: '零保管自动复制：'
-    zeroCustodyBody: 'Cloud Sync 会持续将你的对话、伙伴、每日记忆摘要和设置镜像到你控制的存储（AWS S3、S3 兼容存储桶或 Local Share）。我们从不查看或保管你的数据。'
+    zeroCustodyBody: 'Cloud Sync 会持续将你的对话、伙伴、每日记忆摘要和设置镜像到你控制的存储（AWS S3、S3 兼容存储桶或
+      Local Share）。我们从不查看或保管你的数据。'
     avatarsTitle: 'Live2D、VRM、Spine 与 MMD 头像：'
     avatarsBody: '头像模型是大型二进制资产，因此没有单文件导出；Cloud Sync 是它们唯一的自动备份机制。'
     activeTarget: '当前目标'
@@ -666,7 +678,8 @@ data:
   scrubDialog:
     title: '清理并处理会话媒体'
     subtitle: '将沉重的内联图片提取到存储中，消除令牌膨胀。'
-    promptBody: '此过程扫描所有聊天对话中的嵌入式 base64 图片数据 URL 和原始工具图片负载。检测到的每张图片都会安全移至你的本地背景画廊，并在历史中替换为轻量资产指针。'
+    promptBody: '此过程扫描所有聊天对话中的嵌入式 base64 图片数据 URL
+      和原始工具图片负载。检测到的每张图片都会安全移至你的本地背景画廊，并在历史中替换为轻量资产指针。'
     currentChatSize: '当前聊天总大小'
     sizeUnknown: '未知 —— 后端未连接'
     safetyTitle: '安全确认：'
@@ -758,7 +771,8 @@ mcp:
   title: 'MCP 服务器和工具'
   description: '连接和管理 Model Context Protocol (MCP) 服务器，为 Anima 提供可扩展的工具能力。'
   deferredTip: '尚未连接 —— MCP 客户端将在独立通道 (anima-mcp) 交付。此预览仅显示布局，不会读取或写入你的配置。'
-  deferredNotice: 'MCP 桥尚未连接。所示服务器是 Electron 文档化的默认值，不是你的配置 —— 在 anima-mcp 通道交付前，下面所有控件都处于惰性状态。'
+  deferredNotice: 'MCP 桥尚未连接。所示服务器是 Electron 文档化的默认值，不是你的配置 —— 在 anima-mcp
+    通道交付前，下面所有控件都处于惰性状态。'
   notWiredBadge: '尚未连接'
   tabs:
     manage: '管理'
@@ -767,7 +781,8 @@ mcp:
   manage:
     runtimeStatus: '运行时状态'
     storageLabel: '存储（未连接）'
-    configPathHint: "Electron 默认值是 app.getPath('appData') + '/airi/mcp.json'；Slint 桥将遵循同样的约定。所示路径仅为示例，不会从磁盘读取。"
+    configPathHint: "Electron 默认值是 app.getPath('appData') + '/airi/mcp.json'；Slint
+      桥将遵循同样的约定。所示路径仅为示例，不会从磁盘读取。"
     configuredServers: '已配置的服务器'
     documentedExample: '文档示例'
     exampleNote: '作为文档展示 —— 这是 Anima Desktop (Electron main) 内置的默认配置，并非 Anima 已连接的服务器。'
@@ -809,7 +824,8 @@ mcp:
   discover:
     searchPlaceholder: '搜索 MCP 注册表（例如 fetch、weather、remote）…'
     emptyTitle: '注册表发现尚未连接'
-    emptySubtitle: '搜索 MCP 注册表需要 Slint 桥和一个注册表客户端 (registry.modelcontextprotocol.io)。在此之前，请在管理标签页手动添加服务器。'
+    emptySubtitle: '搜索 MCP 注册表需要 Slint 桥和一个注册表客户端
+      (registry.modelcontextprotocol.io)。在此之前，请在管理标签页手动添加服务器。'
   test:
     sectionCaption: '测试连接'
     title: 'MCP 连接测试台'
@@ -892,7 +908,9 @@ discord:
 
   live:
     badge: '仅发送（REST）'
-    banner: 'Discord 模块可以发送和（严格可选加入）接收：保存并验证会检查你的 bot 令牌；你输入的消息会通过 REST API 发送；接收功能在“Gateway events (opt-in)”卡片中，只有你按下“开始”才会启动 —— 绝不会自动发送任何内容，接收到的消息只保留在内存中。'
+    banner: 'Discord 模块可以发送和（严格可选加入）接收：保存并验证会检查你的 bot 令牌；你输入的消息会通过 REST API
+      发送；接收功能在“Gateway events (opt-in)”卡片中，只有你按下“开始”才会启动 ——
+      绝不会自动发送任何内容，接收到的消息只保留在内存中。'
     statusUnconfigured: '未配置'
     statusVerified: '已验证'
     statusError: '错误'
@@ -912,7 +930,8 @@ discord:
     clearConfirmConfirm: '清除令牌'
     verifyOk: '已验证为 %1（id %2）'
     verifySectionTitle: '验证连接'
-    gatewayDisplayOnly: '仅显示。此操作调用 GET /gateway/bot 以显示 gateway URL 和 bot 剩余的 IDENTIFY 配额。不会连接到 gateway；如需接收消息，请使用“Gateway events (opt-in)”卡片。'
+    gatewayDisplayOnly: '仅显示。此操作调用 GET /gateway/bot 以显示 gateway URL 和 bot 剩余的
+      IDENTIFY 配额。不会连接到 gateway；如需接收消息，请使用“Gateway events (opt-in)”卡片。'
     fetchGatewayInfo: '获取 gateway 信息'
     gatewayUrlLabel: 'Gateway URL'
     gatewayShardsLabel: '建议分片数'
@@ -924,7 +943,11 @@ discord:
     sentOk: '已发送（id %1）'
   gateway:
     title: 'Gateway events (opt-in)'
-    description: '接收你的 bot 能看到的消息 —— 严格可选加入、由人驱动。按下“开始”会打开到 Discord gateway 的只读连接；接收到的消息只保留在内存中（最多 100 条，最新的在前），绝不持久化、记录日志或转发到任何地方，按“停止”或“清除”即被抹除。此卡片是收件箱，不是命令处理器：绝不会解析或执行任何命令，也绝不会自动发送任何回复。需要特权 intent MESSAGE_CONTENT（Discord Developer Portal → Bot → Privileged Gateway Intents → Message Content）。没有它，事件仍会到达，但 content 字段为空。'
+    description: '接收你的 bot 能看到的消息 —— 严格可选加入、由人驱动。按下“开始”会打开到 Discord gateway
+      的只读连接；接收到的消息只保留在内存中（最多 100
+      条，最新的在前），绝不持久化、记录日志或转发到任何地方，按“停止”或“清除”即被抹除。此卡片是收件箱，不是命令处理器：绝不会解析或执行任何命令，也绝不会自动发送任何回复。需要特权
+      intent MESSAGE_CONTENT（Discord Developer Portal → Bot → Privileged Gateway
+      Intents → Message Content）。没有它，事件仍会到达，但 content 字段为空。'
     statusRunning: '运行中'
     statusStopped: '已停止'
     statusError: '错误'
@@ -939,7 +962,8 @@ cloudSync:
   title: 'Cloud Sync'
   description: '在多设备间备份并同步你的数据库、角色卡、记忆分段与媒体资产。'
   notWiredBadge: '尚未连接'
-  deferredNotice: 'Cloud Sync 模块尚未连接到 Slint 版本的同步引擎。同步目标、凭据、调度与恢复均作为结构预览展示 —— 在同步引擎交付之前，所有操作均处于禁用状态。'
+  deferredNotice: 'Cloud Sync 模块尚未连接到 Slint 版本的同步引擎。同步目标、凭据、调度与恢复均作为结构预览展示 ——
+    在同步引擎交付之前，所有操作均处于禁用状态。'
   deferredTip: '需要 Slint 版本中的同步引擎（S3 / local-FS 传输、IndexedDB 快照、冲突守卫）。'
   storage:
     title: '存储目标'
@@ -1062,7 +1086,8 @@ pluginHost:
   description: '检查并管理 Anima 插件：已发现的清单、启用状态、已加载会话与已公布能力。'
   notWiredBadge: '尚未连接'
   deferredTip: '尚未连接 —— Slint 版本中不存在插件宿主。此预览仅显示布局；此处不会发现、加载或持久化任何插件。'
-  deferredNotice: '此版本尚未连接插件宿主。不会从磁盘发现任何清单、不会加载任何插件，在 Slint 插件宿主（或 Electron 式桥）交付之前，下方所有控件均处于惰性状态。'
+  deferredNotice: '此版本尚未连接插件宿主。不会从磁盘发现任何清单、不会加载任何插件，在 Slint 插件宿主（或 Electron
+    式桥）交付之前，下方所有控件均处于惰性状态。'
   stats:
     discovered: '已发现'
     enabled: '已启用'
@@ -1078,7 +1103,8 @@ pluginHost:
     configLabel: '启用存储'
     portLabel: '端口'
     portValue: '无 —— 进程内宿主'
-    portHint: 'Electron 插件宿主在主进程内运行，没有 TCP 端口。端口 6121 属于 Anima 通道服务器（SERVER_CHANNEL_PORT），与插件宿主无关。'
+    portHint: 'Electron 插件宿主在主进程内运行，没有 TCP 端口。端口 6121 属于 Anima
+      通道服务器（SERVER_CHANNEL_PORT），与插件宿主无关。'
   installed:
     section: '已安装插件'
     emptyTitle: '此版本未安装任何插件'
@@ -1143,7 +1169,8 @@ capture:
 acp:
   title: 'ACP 智能体'
   description: '连接以子进程运行的 ACP（Agent Client Protocol）智能体。向它们发送提示、观察工作并批准或拒绝它们的工具调用。'
-  notice: '智能体作为 stdio 上的实时子进程运行。仅提示回合与权限请求已接入 —— fs/* 与 terminal/* 尚未实现，因此想要读写文件或生成终端的智能体会先询问（或被你的权限策略拒绝）。'
+  notice: '智能体作为 stdio 上的实时子进程运行。仅提示回合与权限请求已接入 —— fs/* 与 terminal/*
+    尚未实现，因此想要读写文件或生成终端的智能体会先询问（或被你的权限策略拒绝）。'
   state:
     running: '运行中'
     stopped: '已停止'

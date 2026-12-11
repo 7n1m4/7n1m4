@@ -42,7 +42,8 @@ chat:
   card-picker:
     none: Không có thẻ
     empty-title: Chưa có thẻ nhân vật
-    empty-subtitle: Nhập thẻ nhân vật CCv2/CCv3 (png hoặc json) để trò chuyện với một nhân cách.
+    empty-subtitle: Nhập thẻ nhân vật CCv2/CCv3 (png hoặc json) để trò chuyện với
+      một nhân cách.
     import: Nhập thẻ…
     import-error: 'Không thể nhập thẻ — không phải thẻ CCv2/CCv3 hợp lệ (png hoặc json).'
 settings:
@@ -106,7 +107,8 @@ settings:
   live2d:
     title: Live2D
     description: Hành vi Live2D cho bạn đồng hành trên sân khấu.
-    deferredNotice: Trình render Live2D được hoãn lại cho đến sau Spine. Các chỉnh sửa được lưu nhưng chưa ảnh hưởng đến việc render.
+    deferredNotice: Trình render Live2D được hoãn lại cho đến sau Spine. Các chỉnh
+      sửa được lưu nhưng chưa ảnh hưởng đến việc render.
     disableFocus: Tắt tiêu điểm
     idleAnimation: Hoạt ảnh chờ
     autoBlink: Tự động chớp mắt
@@ -125,7 +127,8 @@ providers:
   search-empty: Không có nhà cung cấp nào khớp với bộ lọc.
   enabled: Bật
   not-available: Chưa khả dụng
-  not-available-hint: Engine của nhà cung cấp này sẽ có ở giai đoạn sau. Cấu hình được lưu nhưng chưa thể dùng cho chat.
+  not-available-hint: Engine của nhà cung cấp này sẽ có ở giai đoạn sau. Cấu hình
+    được lưu nhưng chưa thể dùng cho chat.
   configured: Đã lưu
   test: Kiểm tra kết nối
   test-success: Kết nối thành công — nhà cung cấp đã phản hồi.
@@ -136,7 +139,8 @@ providers:
   save-failed: Không thể lưu cấu hình.
   delete: Xoá
   models-refresh: Lấy danh sách model
-  models-empty: Chưa có model — lưu thông tin xác thực rồi lấy danh sách, hoặc nhập tên model.
+  models-empty: Chưa có model — lưu thông tin xác thực rồi lấy danh sách, hoặc
+    nhập tên model.
   kind:
     open-ai-compatible: Tương thích OpenAI
     anthropic: Anthropic
@@ -155,8 +159,10 @@ about:
   title: Anima — Giới thiệu
   app-name: Anima
   tagline: Người bạn đồng hành AI của bạn, ngay trên desktop.
-  body: Anima là một người bạn đồng hành AI trên desktop — một thực thể kỹ thuật số biết nói, nhìn và phản ứng. Được xây dựng bằng Rust và Slint.
-  license: Giấy phép GPL-3.0-or-later. Slint được sử dụng theo các điều khoản GPL của nó.
+  body: Anima là một người bạn đồng hành AI trên desktop — một thực thể kỹ thuật
+    số biết nói, nhìn và phản ứng. Được xây dựng bằng Rust và Slint.
+  license: Giấy phép GPL-3.0-or-later. Slint được sử dụng theo các điều khoản GPL
+    của nó.
   source-label: Mã nguồn
   source-url: https://github.com/moeru-ai/airi
   credit: Được tạo ra bởi Neko Ayaka và các cộng tác viên Anima.
@@ -174,7 +180,8 @@ stage:
   boundsResetNotice: Đã xóa vị trí — sân khấu sẽ căn giữa khi mở lại.
   modelSection:
     title: Mô hình
-    hint: Tệp VRM dùng cho bạn đồng hành trên sân khấu. Chọn một mô hình bên dưới, nhập .vrm hoặc duyệt tới đường dẫn tuyệt đối.
+    hint: Tệp VRM dùng cho bạn đồng hành trên sân khấu. Chọn một mô hình bên dưới,
+      nhập .vrm hoặc duyệt tới đường dẫn tuyệt đối.
   modelListEmpty: Không tìm thấy mô hình .vrm — nhập bên dưới hoặc duyệt tìm
   modelNone: Chưa chọn mô hình
   browseModel: Duyệt…
@@ -233,7 +240,8 @@ audio:
   inputDevicePlaceholder: dán ID thiết bị (vd. từ `pactl list sources short`)
   outputDevice: ID thiết bị đầu ra
   outputDevicePlaceholder: dán ID thiết bị (vd. từ `pactl list sinks short`)
-  deviceHint: Bản dựng này chưa liệt kê được thiết bị — hãy dán ID thủ công. Để trống để dùng mặc định của hệ thống.
+  deviceHint: Bản dựng này chưa liệt kê được thiết bị — hãy dán ID thủ công. Để
+    trống để dùng mặc định của hệ thống.
   save: Lưu
   saveError: Không thể lưu. Thử lại.
 profile:
@@ -246,7 +254,8 @@ profile:
   voiceProfileId: ID hồ sơ giọng nói
   voiceProfileIdPlaceholder: vd. hồ sơ giọng nói từ nhà cung cấp TTS của bạn
   promptSection: Prompt hệ thống
-  promptHint: Ghi đè tùy chọn cho prompt hệ thống gửi đến mô hình. Để trống để dùng mặc định.
+  promptHint: Ghi đè tùy chọn cho prompt hệ thống gửi đến mô hình. Để trống để
+    dùng mặc định.
   promptPlaceholder: Bạn là…
   save: Lưu
   saveError: Không thể lưu. Thử lại.
@@ -310,7 +319,8 @@ cards:
 models:
   explore:
     title: Khám phá Avatar
-    description: Khám phá các kho lưu trữ cộng đồng, kho bên ngoài và thư viện model miễn phí cho VRM, Live2D, Spine và MMD.
+    description: Khám phá các kho lưu trữ cộng đồng, kho bên ngoài và thư viện model
+      miễn phí cho VRM, Live2D, Spine và MMD.
     suggestSite: Đề xuất trang web
     filterLabel: Định dạng
     featuredFree: Avatar miễn phí nổi bật
@@ -324,7 +334,8 @@ models:
     paid: Trả phí / Hoa hồng
     visit: Truy cập
     knowRepository: Bạn biết kho model tuyệt vời nào khác không?
-    knowRepositoryHint: Giúp cộng đồng Anima phát triển bằng cách đề cử thêm nhiều kho, công cụ hoặc lưu trữ miễn phí.
+    knowRepositoryHint: Giúp cộng đồng Anima phát triển bằng cách đề cử thêm nhiều
+      kho, công cụ hoặc lưu trữ miễn phí.
     submitOnGithub: Đề xuất trên GitHub
     formats:
       all: Mọi định dạng
@@ -334,14 +345,20 @@ models:
       mmd: MMD
 
 onboarding:
-  deferredNotice: 'Việc hoàn tất khởi chạy lần đầu chưa được nối trong bản dựng Slint này — các màn hình chỉ mang tính trình bày. Các nút hoàn tất hoặc bỏ qua trình hướng dẫn sẽ mở khoá khi store onboarding có mặt.'
+  deferredNotice: 'Việc hoàn tất khởi chạy lần đầu chưa được nối trong bản dựng
+    Slint này — các màn hình chỉ mang tính trình bày. Các nút hoàn tất hoặc bỏ
+    qua trình hướng dẫn sẽ mở khoá khi store onboarding có mặt.'
   deferredTip: 'Chưa được nối — store onboarding lần đầu sẽ kích hoạt hành động này.'
   v3:
     brand: 'Thiết lập bạn đồng hành Anima'
     stageReady: 'Sân khấu sẵn sàng'
     heroTitle: 'Chào mừng đến với Anima'
-    heroSubtitle: 'Sân khấu của bạn đồng hành — thiết lập trong vài phút, 100% trên máy của bạn.'
-    companionQuote: 'Xin chào! Mình là bạn đồng hành kỹ thuật số tự chủ của bạn. Dù bạn muốn trò chuyện bằng giọng nói, biểu diễn sân khấu sáng tạo hay một sự hiện diện nhẹ nhàng trên desktop, mình sẵn sàng thích nghi với thế giới của bạn.'
+    heroSubtitle: 'Sân khấu của bạn đồng hành — thiết lập trong vài phút, 100% trên
+      máy của bạn.'
+    companionQuote: 'Xin chào! Mình là bạn đồng hành kỹ thuật số tự chủ của bạn. Dù
+      bạn muốn trò chuyện bằng giọng nói, biểu diễn sân khấu sáng tạo hay một sự
+      hiện diện nhẹ nhàng trên desktop, mình sẵn sàng thích nghi với thế giới
+      của bạn.'
     pillWebgpu: 'Lõi WebGPU cục bộ'
     pillOffline: '100% ngoại tuyến & riêng tư'
     pillSouls: 'Pha trộn linh hồn + thân thể'
@@ -351,35 +368,47 @@ onboarding:
 
 notice:
   previewBadge: 'Bản xem trước'
-  deferredTip: 'Cần cầu nối hành động của cửa sổ thông báo (windowAction / pageMounted / pageUnmounted), vốn chưa tồn tại trong bản dựng Slint.'
+  deferredTip: 'Cần cầu nối hành động của cửa sổ thông báo (windowAction /
+    pageMounted / pageUnmounted), vốn chưa tồn tại trong bản dựng Slint.'
   index:
     title: 'Thông báo'
-    subtitle: 'Tiến trình chính của Anima hiển thị các cửa sổ thông báo tạm thời cho các lời nhắc một lần. Trang này liệt kê các thông báo mà ứng dụng desktop đi kèm.'
+    subtitle: 'Tiến trình chính của Anima hiển thị các cửa sổ thông báo tạm thời cho
+      các lời nhắc một lần. Trang này liệt kê các thông báo mà ứng dụng desktop
+      đi kèm.'
     surfaces: 'Bề mặt thông báo'
     fadeOnHoverTitle: 'Hướng dẫn Fade on Hover'
     fadeOnHoverSubtitle: 'Giải thích hành vi tự ẩn làm mờ nhân vật khi con trỏ đến gần.'
     routeFadeOnHover: '/notice/fade-on-hover'
-    deferredNotice: 'Bản dựng Slint chưa có host cho cửa sổ thông báo. Các bề mặt này sẽ mở dưới dạng cửa sổ thông báo không khung được điều khiển bởi store yêu cầu đang chờ khi nó có mặt.'
+    deferredNotice: 'Bản dựng Slint chưa có host cho cửa sổ thông báo. Các bề mặt
+      này sẽ mở dưới dạng cửa sổ thông báo không khung được điều khiển bởi store
+      yêu cầu đang chờ khi nó có mặt.'
     footnote: 'Trong bản build Electron, nó nằm ở /notice/fade-on-hover.'
   fadeOnHover:
     badge: 'Hướng dẫn'
     title: 'Fade on Hover'
-    intro: 'Tự động làm mờ nhân vật khi con trỏ đến gần. Nó giúp giảm xao nhãng trong khi vẫn giữ nhân vật hiển thị.'
-    opacityLine: 'Sau khi bật, độ mờ giảm xuống 0 cho cả nhân vật và giao diện khi con trỏ ở gần.'
-    toggleLine: 'Bạn có thể tắt nó bằng cách di chuột lên Controls Island, rồi nhấn biểu tượng mắt-gạch-chéo một lần nữa.'
+    intro: 'Tự động làm mờ nhân vật khi con trỏ đến gần. Nó giúp giảm xao nhãng
+      trong khi vẫn giữ nhân vật hiển thị.'
+    opacityLine: 'Sau khi bật, độ mờ giảm xuống 0 cho cả nhân vật và giao diện khi
+      con trỏ ở gần.'
+    toggleLine: 'Bạn có thể tắt nó bằng cách di chuột lên Controls Island, rồi nhấn
+      biểu tượng mắt-gạch-chéo một lần nữa.'
     confirm: 'Đã hiểu'
     dontShowAgain: 'Không hiện lại'
     previewTitle: 'Xem trước hướng dẫn'
-    previewNote: 'Video hướng dẫn fade-on-hover đi kèm với asset của renderer stage-tamagotchi. Đóng gói nó cần một lượt đăng ký asset chưa có trong bản dựng Slint.'
+    previewNote: ''
 
 modules:
   title: 'Modules'
   overviewBadge: 'Tổng quan'
-  notice: 'Tổng quan tĩnh của dòng modules — trạng thái được xác minh thủ công khi trang này được phát hành; không có gì ở đây là trực tiếp. Điều hướng cài đặt cung cấp các tuyến; các mục hoãn lại bị tắt.'
+  notice: 'Tổng quan tĩnh của dòng modules — trạng thái được xác minh thủ công khi
+    trang này được phát hành; không có gì ở đây là trực tiếp. Điều hướng cài đặt
+    cung cấp các tuyến; các mục hoãn lại bị tắt.'
   indexNow: 'Lập chỉ mục trí nhớ ngay'
-  indexHint: 'Nhúng các mục journal chưa được lập chỉ mục bằng nhà cung cấp đã cấu hình — một yêu cầu theo lô cho tất cả các mục còn thiếu.'
+  indexHint: 'Nhúng các mục journal chưa được lập chỉ mục bằng nhà cung cấp đã cấu
+    hình — một yêu cầu theo lô cho tất cả các mục còn thiếu.'
 
-  footer: 'Module bị hoãn sẽ bị tắt. Trang này không bật/tắt, kết nối hay lưu trữ bất cứ thứ gì.'
+  footer: 'Module bị hoãn sẽ bị tắt. Trang này không bật/tắt, kết nối hay lưu trữ
+    bất cứ thứ gì.'
   sectionChat: 'Chat & Trí tuệ'
   sectionIntegrations: 'Tích hợp'
   sectionRenderers: 'Trình render'
@@ -390,69 +419,97 @@ modules:
   entries:
     memory:
       blurb: 'Trí nhớ ngắn/dài hạn, journal và retrieval cho companion của bạn.'
-      reason: 'Sẵn sàng trong Slint — tuyến do điều hướng cài đặt lo; backend đã đưa vào anima-core memory (journal, retrieval, embeddings); bề mặt cài đặt đến trong wave này.'
+      reason: 'Sẵn sàng trong Slint — tuyến do điều hướng cài đặt lo; backend đã đưa
+        vào anima-core memory (journal, retrieval, embeddings); bề mặt cài đặt
+        đến trong wave này.'
     speech:
       blurb: 'Đầu ra giọng nói text-to-speech cho companion của bạn.'
-      reason: 'Sẵn sàng trong Slint — backend đã đưa vào anima-speech (26 định nghĩa TTS + Kokoro); bề mặt cài đặt TTS/STT của Slint đến trong wave này.'
+      reason: 'Sẵn sàng trong Slint — backend đã đưa vào anima-speech (26 định nghĩa
+        TTS + Kokoro); bề mặt cài đặt TTS/STT của Slint đến trong wave này.'
     hearing:
       blurb: 'Đầu vào mic, phát hiện hoạt động giọng nói và chuyển lời thành văn bản.'
-      reason: 'Sẵn sàng trong Slint — backend đã đưa vào anima-stt (capture, Silero VAD, Deepgram/Aliyun/whisper-local); bề mặt cài đặt hearing của Slint đến trong wave này.'
+      reason: 'Sẵn sàng trong Slint — backend đã đưa vào anima-stt (capture, Silero
+        VAD, Deepgram/Aliyun/whisper-local); bề mặt cài đặt hearing của Slint
+        đến trong wave này.'
     vision:
       blurb: 'Nhận thức thị giác màn hình và camera.'
-      reason: 'Hoãn lại — không có vision stack trong Slint (moondream/blip/apple-core-ai không có trong Rust registry); hiện sống trong ứng dụng Electron.'
+      reason: 'Hoãn lại — không có vision stack trong Slint
+        (moondream/blip/apple-core-ai không có trong Rust registry); hiện sống
+        trong ứng dụng Electron.'
     consciousness:
       blurb: 'Tính cách, lý luận và hành vi nền của model.'
       reason: 'Hoãn lại — không có đối tác Slint; hiện sống trong ứng dụng Electron.'
     agenticOs:
       blurb: 'Hành vi tự chủ dẫn dắt bởi presence và các hook tự động hóa OS.'
-      reason: 'Hoãn lại — không có backend Slint (presence, companion scopes, event log); hiện sống trong ứng dụng Electron.'
+      reason: 'Hoãn lại — không có backend Slint (presence, companion scopes, event
+        log); hiện sống trong ứng dụng Electron.'
     textToMotion:
       blurb: 'Sinh animation thủ tục từ văn bản (đầu ra VRMA).'
-      reason: 'Hoãn lại — không có đối tác Slint (FlowMDM / VRMA); kề cận P10; hiện sống trong ứng dụng Electron.'
+      reason: 'Hoãn lại — không có đối tác Slint (FlowMDM / VRMA); kề cận P10; hiện
+        sống trong ứng dụng Electron.'
     discord:
       blurb: 'Bot Discord: gửi tin nhắn và theo dõi gateway chỉ-nhận.'
-      reason: 'Đã nối — REST chỉ-gửi + gateway nhận opt-in trong bộ nhớ; không lệnh bot; Electron giữ đường lệnh bot đầy đủ.'
+      reason: 'Đã nối — REST chỉ-gửi + gateway nhận opt-in trong bộ nhớ; không lệnh
+        bot; Electron giữ đường lệnh bot đầy đủ.'
     mcp:
       blurb: 'Máy chủ và bộ công cụ Model Context Protocol.'
-      reason: 'Đã nối — client MCP (stdio + streamable-HTTP) với cấu hình mcp.json; Discover chưa được nối.'
+      reason: 'Đã nối — client MCP (stdio + streamable-HTTP) với cấu hình mcp.json;
+        Discover chưa được nối.'
     acp:
       blurb: 'Phiên Agent Client Protocol với quyền HITL.'
       reason: 'Đã nối — cầu ACP; lời nhắc quyền HITL hoạt động trên Slint.'
     cloudSync:
       blurb: 'Sao lưu snapshot tới kho lưu trữ của riêng bạn (BYOS).'
-      reason: 'Đã nối — mục tiêu thư mục cục bộ, xác minh/khôi phục snapshot; S3/mesh/chọn lọc chưa được nối.'
+      reason: 'Đã nối — mục tiêu thư mục cục bộ, xác minh/khôi phục snapshot;
+        S3/mesh/chọn lọc chưa được nối.'
     pluginHost:
       blurb: 'Host cho gói plugin Anima.'
-      reason: 'Chỉ scaffold — không discovery/bật/tắt/capability bus; miễn trừ cho Slint v1; main process Electron host plugin.'
+      reason: 'Chỉ scaffold — không discovery/bật/tắt/capability bus; miễn trừ cho
+        Slint v1; main process Electron host plugin.'
     vrm:
       blurb: 'Render model VRM và cảnh stage.'
-      reason: 'Sẵn sàng trong Slint — stage VRM renders (VrmMtoonMaterial + stage scene); xác minh smoke.'
+      reason: 'Sẵn sàng trong Slint — stage VRM renders (VrmMtoonMaterial + stage
+        scene); xác minh smoke.'
     spine:
       blurb: 'Model animation xương 2D Spine.'
       reason: 'Sẵn sàng trong Slint — SpineStage + SpineSettingsPage; xác minh smoke.'
     mmd:
       blurb: 'Model MikuMikuDance (.pmx/.pmd).'
-      reason: 'Thử nghiệm — rest pose chỉ xác minh bằng fixture tổng hợp; chưa từng chạy .pmx thật có license.'
+      reason: 'Thử nghiệm — rest pose chỉ xác minh bằng fixture tổng hợp; chưa từng
+        chạy .pmx thật có license.'
     live2d:
       blurb: 'Model Live2D Cubism.'
-      reason: 'Hoãn lại — license; không runtime Cubism cho Slint; Electron renders Live2D.'
+      reason: 'Hoãn lại — license; không runtime Cubism cho Slint; Electron renders
+        Live2D.'
     cardAiStudio:
       blurb: 'Studio tạo character card bằng AI.'
-      reason: 'Hoãn lại — miễn trừ cho Slint v1, dự kiến v1.1; hiện sống trong ứng dụng Electron.'
+      reason: 'Hoãn lại — miễn trừ cho Slint v1, dự kiến v1.1; hiện sống trong ứng
+        dụng Electron.'
 memory:
   title: 'Trí nhớ'
   badge: 'Thông tin'
-  infoTip: 'Trí nhớ làm giàu ngữ cảnh chat: các lượt hoàn thành được ghi vào journal, và các lượt trước liên quan có thể được tiêm vào prompt. Tóm tắt hằng ngày ngắn hạn chưa được nối.'
-  description: 'Tóm tắt hằng ngày ngắn hạn và một journal văn bản dài hạn. Trí nhớ làm giàu ngữ cảnh chat — không gì rời khỏi máy ngoại trừ tới nhà cung cấp LLM đã cấu hình.'
-  experimentalNotice: 'Trí nhớ đang ở giai đoạn thử nghiệm. Khi bật, mỗi lượt chat hoàn thành được ghi vào journal và các lượt trước liên quan có thể được tiêm vào ngữ cảnh chat. Chỉ nhà cung cấp LLM đã cấu hình mới nhận dữ liệu.'
+  infoTip: 'Trí nhớ làm giàu ngữ cảnh chat: các lượt hoàn thành được ghi vào
+    journal, và các lượt trước liên quan có thể được tiêm vào prompt. Tóm tắt
+    hằng ngày ngắn hạn chưa được nối.'
+  description: 'Tóm tắt hằng ngày ngắn hạn và một journal văn bản dài hạn. Trí nhớ
+    làm giàu ngữ cảnh chat — không gì rời khỏi máy ngoại trừ tới nhà cung cấp
+    LLM đã cấu hình.'
+  experimentalNotice: 'Trí nhớ đang ở giai đoạn thử nghiệm. Khi bật, mỗi lượt chat
+    hoàn thành được ghi vào journal và các lượt trước liên quan có thể được tiêm
+    vào ngữ cảnh chat. Chỉ nhà cung cấp LLM đã cấu hình mới nhận dữ liệu.'
   enable:
     title: 'Bật trí nhớ'
-    description: 'Ghi các lượt chat hoàn thành vào journal và tiêm trí nhớ được truy xuất vào ngữ cảnh chat. Có hiệu lực từ tin nhắn tiếp theo.'
-    disabledCaption: 'Trí nhớ đang tắt — các điều khiển retrieval bên dưới bị tắt cho đến khi bạn bật nó.'
+    description: 'Ghi các lượt chat hoàn thành vào journal và tiêm trí nhớ được truy
+      xuất vào ngữ cảnh chat. Có hiệu lực từ tin nhắn tiếp theo.'
+    disabledCaption: 'Trí nhớ đang tắt — các điều khiển retrieval bên dưới bị tắt
+      cho đến khi bạn bật nó.'
   shortTerm:
     title: 'Ngắn hạn & retrieval'
     badge: 'Đã nối'
-    note: 'topK giới hạn số trí nhớ được lấy tiêm vào mỗi prompt (1–20). Xếp hạng retrieval pha trộn tương đồng ngữ nghĩa (trọng số 0.75) với trùng lặp từ vựng (trọng số 0.25) trong anima-core; pipeline chat tiêu thụ điều này khi trí nhớ bật.'
+    note: 'topK giới hạn số trí nhớ được lấy tiêm vào mỗi prompt (1–20). Xếp hạng
+      retrieval pha trộn tương đồng ngữ nghĩa (trọng số 0.75) với trùng lặp từ
+      vựng (trọng số 0.25) trong anima-core; pipeline chat tiêu thụ điều này khi
+      trí nhớ bật.'
   topK:
     label: 'Retrieval top-k'
     description: 'Số trí nhớ retrieval có thể tiêm mỗi prompt (1–20).'
@@ -465,7 +522,9 @@ memory:
     refresh: 'Làm mới'
     emptyTitle: 'Chưa có mục journal nào'
     emptySubtitle: 'Chưa có mục journal nào — trí nhớ chat sẽ lấp đầy khi bạn dùng ứng dụng.'
-  footer: 'Tùy chọn và journal nằm trong vault SQLite anima-store (airi.sqlite) của hồ sơ này. Trí nhớ làm giàu ngữ cảnh chat — không gì rời khỏi máy ngoại trừ tới nhà cung cấp LLM đã cấu hình.'
+  footer: 'Tùy chọn và journal nằm trong vault SQLite anima-store (airi.sqlite)
+    của hồ sơ này. Trí nhớ làm giàu ngữ cảnh chat — không gì rời khỏi máy ngoại
+    trừ tới nhà cung cấp LLM đã cấu hình.'
   saveError: 'Lưu thất bại — xem dòng trạng thái để biết chi tiết.'
   time:
     justNow: 'vừa xong'
@@ -477,34 +536,43 @@ hearing:
   description: 'Đầu vào mic và tùy chọn lắng nghe cho companion của bạn.'
   enable:
     title: 'Bật thính giác'
-    description: 'Ghi nhận rằng bạn muốn Anima nghe bạn. Có hiệu lực khi pipeline capture đến — lưu điều này không mở mic của bạn.'
+    description: 'Ghi nhận rằng bạn muốn Anima nghe bạn. Có hiệu lực khi pipeline
+      capture đến — lưu điều này không mở mic của bạn.'
   mode:
     title: 'Chế độ lắng nghe'
-    caption: 'Auto nghe liên tục (cần pipeline capture); PTT chỉ nghe khi giữ phím nóng.'
+    caption: 'Auto nghe liên tục (cần pipeline capture); PTT chỉ nghe khi giữ phím
+      nóng.'
     auto: 'Auto'
     ptt: 'Nhấn để nói'
   hotkey:
     title: 'Phím nóng'
     placeholder: 'Ctrl+Space'
-    caption: 'Đăng ký phím nóng toàn cục chưa được nối trong build này — giá trị được lưu nhưng chưa có phím tắt nào hoạt động.'
+    caption: 'Đăng ký phím nóng toàn cục chưa được nối trong build này — giá trị
+      được lưu nhưng chưa có phím tắt nào hoạt động.'
   device:
     title: 'Thiết bị đầu vào'
     caption: 'Chọn microphone mà Anima sẽ dùng sau khi pipeline capture đến.'
     emptyTitle: 'Không liệt kê được thiết bị đầu vào'
     emptySubtitle: 'Build Slint chưa thể liệt kê microphone — capture audio chưa được nối.'
     useDefault: 'Mặc định của hệ thống'
-  footerWarning: 'Pipeline capture và Silero VAD chưa được nối vào chat trong build Slint này. Các cài đặt này chỉ lưu ý định của bạn; không có gì nghe ở đây.'
+  footerWarning: 'Pipeline capture và Silero VAD chưa được nối vào chat trong
+    build Slint này. Các cài đặt này chỉ lưu ý định của bạn; không có gì nghe ở
+    đây.'
   saveError: 'Lưu thất bại — xem dòng trạng thái để biết chi tiết.'
   nav: 'Thính giác'
 speech:
   title: 'Giọng nói'
-  description: 'Chuyển văn bản thành giọng nói cho Anima. Chọn một nhà cung cấp từ danh mục, chỉnh giọng và tốc độ, rồi ghi một tệp mẫu để kiểm tra. Trạng thái port lấy từ registry speech Rust nguyên văn.'
+  description: 'Chuyển văn bản thành giọng nói cho Anima. Chọn một nhà cung cấp từ
+    danh mục, chỉnh giọng và tốc độ, rồi ghi một tệp mẫu để kiểm tra. Trạng thái
+    port lấy từ registry speech Rust nguyên văn.'
   providers:
     caption: 'Nhà cung cấp text-to-speech'
     empty: 'Danh mục nhà cung cấp không tải được — xem console.'
   noDefaultEndpoint: 'không có endpoint mặc định (bắt buộc)'
   save: 'Lưu'
-  missingKey: 'Nhà cung cấp này yêu cầu API key và store không có cho nó. Key được đọc từ store provider (id = nhà cung cấp này); UI provider của Slint chưa ghi credential scoped speech.'
+  missingKey: 'Nhà cung cấp này yêu cầu API key và store không có cho nó. Key được
+    đọc từ store provider (id = nhà cung cấp này); UI provider của Slint chưa
+    ghi credential scoped speech.'
   status:
     ported: 'Đã port'
     partial: 'Một phần'
@@ -517,26 +585,36 @@ speech:
     label: 'Tốc độ'
   sample:
     caption: 'Tổng hợp mẫu'
-    description: 'Tổng hợp một mẫu ngắn với nhà cung cấp đã chọn và ghi vào một tệp mới trong thư mục hồ sơ của bạn. Dùng endpoint mặc định của nhà cung cấp; không phát lại gì.'
+    description: 'Tổng hợp một mẫu ngắn với nhà cung cấp đã chọn và ghi vào một tệp
+      mới trong thư mục hồ sơ của bạn. Dùng endpoint mặc định của nhà cung cấp;
+      không phát lại gì.'
     label: 'Văn bản mẫu'
     placeholder: 'Xin chào, tôi là Anima.'
     button: 'Tổng hợp mẫu'
     written: 'Đã ghi mẫu:'
-    notPlayable: 'Các tệp mẫu được ghi xuống đĩa và chưa phát được trong ứng dụng — hãy mở bằng trình phát hệ thống của bạn.'
+    notPlayable: 'Các tệp mẫu được ghi xuống đĩa và chưa phát được trong ứng dụng —
+      hãy mở bằng trình phát hệ thống của bạn.'
   stt:
     caption: 'Nhận dạng giọng nói'
     title: 'Nhận dạng giọng nói sống ở nơi khác (chưa nối tại đây)'
-    body: 'anima-stt port các client STT: Whisper (in-process, whisper-rs), client OpenAI-compatible /audio/transcriptions, client Deepgram streaming và Aliyun NLS (streaming, cần token cấp trước). Bề mặt hearing Slint sẽ điều khiển chúng chưa tồn tại — trang này chỉ cấu hình text-to-speech.'
+    body: 'anima-stt port các client STT: Whisper (in-process, whisper-rs), client
+      OpenAI-compatible /audio/transcriptions, client Deepgram streaming và
+      Aliyun NLS (streaming, cần token cấp trước). Bề mặt hearing Slint sẽ điều
+      khiển chúng chưa tồn tại — trang này chỉ cấu hình text-to-speech.'
 awareness:
   title: 'Awareness'
   badge: 'Preview'
-  caption: 'Trạng thái, công tắc từng nguồn, kill switch và nhật ký kiểm toán cục bộ cho daemon awareness opt-in. Không có gì ở đây tự hành động.'
+  caption: 'Trạng thái, công tắc từng nguồn, kill switch và nhật ký kiểm toán cục
+    bộ cho daemon awareness opt-in. Không có gì ở đây tự hành động.'
   daemonDownTitle: 'anima-daemon chưa chạy'
-  daemonDownSubtitle: 'Daemon awareness là dịch vụ phiên người dùng opt-in. Hướng dẫn dev-run: packaging/README.md.'
+  daemonDownSubtitle: 'Daemon awareness là dịch vụ phiên người dùng opt-in. Hướng
+    dẫn dev-run: packaging/README.md.'
   retry: 'Thử lại'
   killSwitch:
     title: 'Awareness bật'
-    caption: 'Tạm dừng TẤT CẢ observer ngay lập tức — tạm dừng của bạn thắng việc kích hoạt lại sau khoá hoặc ngủ. Việc quan sát chỉ xảy ra khi awareness bật; khoá và ngủ vẫn tạm ngắt mọi observer tạm thời như bình thường.'
+    caption: 'Tạm dừng TẤT CẢ observer ngay lập tức — tạm dừng của bạn thắng việc
+      kích hoạt lại sau khoá hoặc ngủ. Việc quan sát chỉ xảy ra khi awareness
+      bật; khoá và ngủ vẫn tạm ngắt mọi observer tạm thời như bình thường.'
   sources:
     title: 'Nguồn'
     sleep:
@@ -544,7 +622,8 @@ awareness:
       caption: 'Sự kiện ngủ và đánh thức máy (logind).'
     lock:
       title: 'Khoá màn hình'
-      caption: 'Khoá/mở khoá màn hình qua dịch vụ screensaver của desktop (best effort theo desktop).'
+      caption: 'Khoá/mở khoá màn hình qua dịch vụ screensaver của desktop (best effort
+        theo desktop).'
     media:
       title: 'Phát media'
       caption: 'Thay đổi play/pause do trình phát media báo cáo (MPRIS).'
@@ -557,12 +636,21 @@ awareness:
   screen:
     title: 'Awareness màn hình (AT-SPI)'
     masterTitle: 'Awareness màn hình'
-    masterCaption: 'Kênh giống các trình đọc màn hình. Nội dung không bao giờ được lưu — audit chỉ ghi tên ứng dụng và cửa sổ. Preview chỉ tính toán trực tiếp, không hơn.'
+    masterCaption: 'Kênh giống các trình đọc màn hình. Nội dung không bao giờ được
+      lưu — audit chỉ ghi tên ứng dụng và cửa sổ. Preview chỉ tính toán trực
+      tiếp, không hơn.'
     unavailableTitle: 'Awareness màn hình không khả dụng'
-    unavailableSubtitle: 'AT-SPI không khả dụng trên desktop này (bus a11y không trả lời). Awareness màn hình vô hiệu tại đây — phần Awareness còn lại không bị ảnh hưởng.'
+    unavailableSubtitle: 'AT-SPI không khả dụng trên desktop này (bus a11y không trả
+      lời). Awareness màn hình vô hiệu tại đây — phần Awareness còn lại không bị
+      ảnh hưởng.'
     exclusionsTitle: 'Ứng dụng bị loại trừ'
-    exclusionsCaption: 'Chuỗi con không phân biệt hoa/thường của tên ứng dụng. Loại trừ áp dụng trước khi bất cứ thứ gì được hiển thị hoặc ghi log.'
-    exclusionsSessionNote: 'Daemon không trả về danh sách loại trừ hiện tại, nên danh sách bắt đầu trống. Lưu sẽ thay thế toàn bộ danh sách người dùng của daemon bằng danh sách này. Loại trừ tích hợp sẵn cho trình quản lý thông tin đăng nhập (keepass, 1password, bitwarden, secret-service) luôn bật và không hiển thị ở đây.'
+    exclusionsCaption: 'Chuỗi con không phân biệt hoa/thường của tên ứng dụng. Loại
+      trừ áp dụng trước khi bất cứ thứ gì được hiển thị hoặc ghi log.'
+    exclusionsSessionNote: 'Daemon không trả về danh sách loại trừ hiện tại, nên
+      danh sách bắt đầu trống. Lưu sẽ thay thế toàn bộ danh sách người dùng của
+      daemon bằng danh sách này. Loại trừ tích hợp sẵn cho trình quản lý thông
+      tin đăng nhập (keepass, 1password, bitwarden, secret-service) luôn bật và
+      không hiển thị ở đây.'
     exclusionsPlaceholder: 'Tên ứng dụng hoặc chuỗi con…'
     exclusionsAdd: 'Thêm'
     exclusionsRemove: 'Xoá'
@@ -574,7 +662,8 @@ awareness:
     digestChars: 'ký tự'
     digestPasswordSkipped: 'đã bỏ qua nút trường mật khẩu'
     digestTruncated: '… (bị cắt)'
-    digestFooter: 'Hoàn toàn cục bộ — không gì rời khỏi máy; nội dung không bao giờ được ghi vào log audit.'
+    digestFooter: 'Hoàn toàn cục bộ — không gì rời khỏi máy; nội dung không bao giờ
+      được ghi vào log audit.'
     digestClose: 'Đóng'
 
   audit:
@@ -583,7 +672,8 @@ awareness:
     clear: 'Xoá…'
     emptyTitle: 'Chưa có sự kiện awareness'
     emptySubtitle: 'Chưa có sự kiện awareness — bật một nguồn và nghe máy thì thầm.'
-    footer: 'Chỉ cục bộ — lưu dạng awareness-audit.jsonl trong thư mục dữ liệu ứng dụng (lưu 7 ngày, đã gỡ thông tin nhạy cảm). Không gì rời khỏi máy.'
+    footer: 'Chỉ cục bộ — lưu dạng awareness-audit.jsonl trong thư mục dữ liệu ứng
+      dụng (lưu 7 ngày, đã gỡ thông tin nhạy cảm). Không gì rời khỏi máy.'
   confirmClear:
     title: 'Xoá nhật ký kiểm toán?'
     body: 'Xoá nhật ký kiểm toán? Không thể hoàn tác.'
@@ -591,18 +681,25 @@ awareness:
     cancel: 'Huỷ'
   wake:
     title: 'Bản tóm tắt khi thức dậy'
-    caption: 'Một dòng dữ kiện trên desktop sau mỗi lần thức: bạn đã ngủ bao lâu và các lỗi unit từ đó. Hoàn toàn tất định — không LLM, không token, không mạng.'
-    pausedNote: 'Chỉ hiện khi awareness bật và daemon đang chạy; không hiển thị gì khi tạm dừng.'
+    caption: 'Một dòng dữ kiện trên desktop sau mỗi lần thức: bạn đã ngủ bao lâu và
+      các lỗi unit từ đó. Hoàn toàn tất định — không LLM, không token, không
+      mạng.'
+    pausedNote: 'Chỉ hiện khi awareness bật và daemon đang chạy; không hiển thị gì
+      khi tạm dừng.'
 widgets:
   title: 'Tiện ích'
   previewBadge: 'Bản xem trước'
   catalogTitle: 'Các thành phần widget đã biết'
   samplePropsCaption: 'componentProps mẫu'
-  missingId: 'Thiếu widget id. Hãy mở cửa sổ này qua một lời gọi component (widgets.render) để điền view.'
+  missingId: 'Thiếu widget id. Hãy mở cửa sổ này qua một lời gọi component
+    (widgets.render) để điền view.'
   refresh: 'Làm mới'
   closeWidget: 'Đóng widget'
-  deferredNotice: 'Bản dựng Slint chưa có cầu nối widget (widgets.fetch / render / update / remove / clear) và chưa có registry renderer Slint. Mọi thứ bên dưới là dữ liệu xem trước tĩnh.'
-  deferredTip: 'Cần cầu nối widget (fetch + sự kiện render/update/remove/clear) trong bản dựng Slint.'
+  deferredNotice: 'Bản dựng Slint chưa có cầu nối widget (widgets.fetch / render /
+    update / remove / clear) và chưa có registry renderer Slint. Mọi thứ bên
+    dưới là dữ liệu xem trước tĩnh.'
+  deferredTip: 'Cần cầu nối widget (fetch + sự kiện render/update/remove/clear)
+    trong bản dựng Slint.'
   kinds:
     weather:
       name: 'Thời tiết'
@@ -625,63 +722,82 @@ widgets:
 
 data:
   title: 'Dữ liệu'
-  description: 'Mọi thứ Anima lưu cục bộ trên thiết bị này — xuất, nhập hoặc dọn lịch sử nặng.'
+  description: 'Mọi thứ Anima lưu cục bộ trên thiết bị này — xuất, nhập hoặc dọn
+    lịch sử nặng.'
   status:
     notWired: 'Chưa nối xuất dữ liệu với backend Rust — xem ghi chú giai đoạn'
     actionNotWired: 'Hành động này chưa được nối với backend Rust — xem ghi chú giai đoạn'
     imported: 'Nhập hoàn tất.'
-    placeholderCopied: 'Manifest placeholder đã được sao chép vào clipboard — nó không chứa dữ liệu người dùng.'
+    placeholderCopied: 'Manifest placeholder đã được sao chép vào clipboard — nó
+      không chứa dữ liệu người dùng.'
     scrubDone: 'Dọn hoàn tất.'
-    importDone: 'Nhập hoàn tất — chat và ký ức đã được khôi phục (ưu tiên hàng hiện có); thẻ và thông tin xác thực không được áp dụng.'
+    importDone: 'Nhập hoàn tất — chat và ký ức đã được khôi phục (ưu tiên hàng hiện
+      có); thẻ và thông tin xác thực không được áp dụng.'
     exportDone: 'Xuất hoàn tất.'
   vault:
     title: 'Data Vault: Lưu trữ & Nhập Universal'
-    description: 'Các kho lưu trữ ZIP chọn lọc, dễ đọc cho mọi trụ cột bộ nhớ, hoặc khôi phục dữ liệu với liên kết companion tự động.'
+    description: 'Các kho lưu trữ ZIP chọn lọc, dễ đọc cho mọi trụ cột bộ nhớ, hoặc
+      khôi phục dữ liệu với liên kết companion tự động.'
     import: 'Nhập Universal'
     export: 'Xuất kho lưu trữ'
   sync:
     title: 'Cloud Sync: Sao lưu liên tục không lưu trữ dữ liệu'
-    description: 'Nhân bản liên tục tới bucket S3-compatible cá nhân hoặc thư mục chia sẻ trong mạng nội bộ.'
+    description: 'Nhân bản liên tục tới bucket S3-compatible cá nhân hoặc thư mục
+      chia sẻ trong mạng nội bộ.'
     badge: 'Chưa nối'
     enable: 'Bật Auto-Sync'
     active: 'Auto-Sync đang bật'
     syncNow: 'Đồng bộ ngay'
     openSettings: 'Mở cài đặt Cloud Sync'
     zeroCustodyTitle: 'Nhân bản tự động không lưu trữ dữ liệu:'
-    zeroCustodyBody: 'Cloud Sync liên tục sao chép các cuộc trò chuyện, companion, tóm tắt bộ nhớ hằng ngày và cài đặt của bạn tới bộ lưu trữ do bạn kiểm soát (AWS S3, bucket S3-compatible hoặc Local Share). Chúng tôi không bao giờ thấy hoặc giữ dữ liệu của bạn.'
+    zeroCustodyBody: 'Cloud Sync liên tục sao chép các cuộc trò chuyện, companion,
+      tóm tắt bộ nhớ hằng ngày và cài đặt của bạn tới bộ lưu trữ do bạn kiểm
+      soát (AWS S3, bucket S3-compatible hoặc Local Share). Chúng tôi không bao
+      giờ thấy hoặc giữ dữ liệu của bạn.'
     avatarsTitle: 'Avatar Live2D, VRM, Spine & MMD:'
-    avatarsBody: 'Model avatar là asset nhị phân lớn nên không có xuất file đơn; Cloud Sync là cơ chế sao lưu tự động duy nhất cho chúng.'
+    avatarsBody: 'Model avatar là asset nhị phân lớn nên không có xuất file đơn;
+      Cloud Sync là cơ chế sao lưu tự động duy nhất cho chúng.'
     activeTarget: 'Đích hiện tại'
     lastSynced: 'Lần đồng bộ gần nhất'
     notConfigured: 'Chưa cấu hình'
     never: 'Chưa từng'
   scrub:
     title: 'Tối ưu & dọn media phiên'
-    description: 'Trích xuất các chuỗi ảnh base64 nội tuyến và payload công cụ rò rỉ từ lịch sử chat vào bộ lưu trữ cục bộ bền vững, ngăn LLM phình token.'
+    description: 'Trích xuất các chuỗi ảnh base64 nội tuyến và payload công cụ rò rỉ
+      từ lịch sử chat vào bộ lưu trữ cục bộ bền vững, ngăn LLM phình token.'
     button: 'Dọn & xử lý lịch sử'
   scrubHistory:
     title: 'Lịch sử dọn'
     description: 'Báo cáo từ các lần tối ưu trước.'
     emptyTitle: 'Chưa có lần dọn nào'
-    emptySubtitle: 'Lịch sử dọn sẽ xuất hiện ở đây sau khi backend dọn có mặt và bạn chạy lần tối ưu đầu tiên.'
+    emptySubtitle: 'Lịch sử dọn sẽ xuất hiện ở đây sau khi backend dọn có mặt và bạn
+      chạy lần tối ưu đầu tiên.'
   scrubDialog:
     title: 'Dọn & xử lý media phiên'
     subtitle: 'Trích xuất ảnh nội tuyến nặng vào bộ lưu trữ để loại bỏ phình token.'
-    promptBody: 'Quy trình này quét mọi cuộc trò chuyện chat để tìm URL dữ liệu ảnh base64 và payload ảnh tool thô. Mỗi ảnh được phát hiện sẽ được chuyển an toàn tới thư viện ảnh nền cục bộ và thay bằng một con trỏ asset nhẹ trong lịch sử.'
+    promptBody: 'Quy trình này quét mọi cuộc trò chuyện chat để tìm URL dữ liệu ảnh
+      base64 và payload ảnh tool thô. Mỗi ảnh được phát hiện sẽ được chuyển an
+      toàn tới thư viện ảnh nền cục bộ và thay bằng một con trỏ asset nhẹ trong
+      lịch sử.'
     currentChatSize: 'Tổng kích thước chat hiện tại'
     sizeUnknown: 'Không rõ — backend chưa nối'
     safetyTitle: 'Xác nhận an toàn:'
-    safetyBody: 'Để chắc chắn, bạn có muốn tạo một kho lưu trữ sao lưu đầy đủ của companion và các cuộc trò chuyện trước khi tiếp tục không?'
+    safetyBody: 'Để chắc chắn, bạn có muốn tạo một kho lưu trữ sao lưu đầy đủ của
+      companion và các cuộc trò chuyện trước khi tiếp tục không?'
     cancel: 'Hủy'
     scrubWithoutBackup: 'Dọn không sao lưu'
     backupAndScrub: 'Tạo sao lưu & dọn'
-    waveNote: 'Các file đã chọn được kiểm tra khi nhập. Chat và ký ức được khôi phục (ưu tiên hàng hiện có); thẻ và thông tin xác thực nhà cung cấp không được áp dụng.'
+    waveNote: 'Các file đã chọn được kiểm tra khi nhập. Chat và ký ức được khôi phục
+      (ưu tiên hàng hiện có); thẻ và thông tin xác thực nhà cung cấp không được
+      áp dụng.'
   unlinked:
     title: 'Cuộc trò chuyện & ký ức chưa liên kết'
-    description: 'Khôi phục lịch sử chat và ký ức bị bỏ lại bởi companion đã xóa hoặc đổi tên.'
+    description: 'Khôi phục lịch sử chat và ký ức bị bỏ lại bởi companion đã xóa
+      hoặc đổi tên.'
     badge: 'Chưa nối'
     emptyTitle: 'Phát hiện dữ liệu mồ côi chưa được nối'
-    emptySubtitle: 'Phát hiện phiên mồ côi cần cầu nối dữ liệu (wave ④). Khi có mặt, các nhóm bạn có thể tạo lại hoặc gộp sẽ được liệt kê ở đây.'
+    emptySubtitle: 'Phát hiện phiên mồ côi cần cầu nối dữ liệu (wave ④). Khi có mặt,
+      các nhóm bạn có thể tạo lại hoặc gộp sẽ được liệt kê ở đây.'
   legacy:
     title: 'Công cụ theo miền (JSON đơn lẻ cũ)'
     show: 'Hiện'
@@ -716,11 +832,13 @@ data:
     allDelete: 'Xóa mọi dữ liệu'
   desktop:
     title: 'Trạng thái ứng dụng desktop'
-    description: 'Đặt lại vị trí cửa sổ, khay và trạng thái shell desktop khác (chỉ bản desktop).'
+    description: 'Đặt lại vị trí cửa sổ, khay và trạng thái shell desktop khác (chỉ
+      bản desktop).'
     reset: 'Đặt lại trạng thái desktop'
   confirm:
     title: 'Chắc chắn chứ?'
-    notWiredBody: 'Hành động này chưa được nối với backend Rust — xác nhận sẽ chỉ hiển thị thông báo, không có gì bị xóa hoặc đặt lại.'
+    notWiredBody: 'Hành động này chưa được nối với backend Rust — xác nhận sẽ chỉ
+      hiển thị thông báo, không có gì bị xóa hoặc đặt lại.'
     confirm: 'Xác nhận'
     cancel: 'Hủy'
   exportDialog:
@@ -736,7 +854,8 @@ data:
     providersHint: 'Nhà cung cấp đã cấu hình & tùy chọn (~2 KB)'
     backgrounds: 'Nền cảnh tùy chỉnh'
     backgroundsHint: 'Hình nền đã lưu'
-    linkageWarning: 'Companion & Thẻ chưa được chọn. Chúng tôi khuyên nên bao gồm nó để chat và ký ức vẫn được liên kết khi khôi phục.'
+    linkageWarning: 'Companion & Thẻ chưa được chọn. Chúng tôi khuyên nên bao gồm nó
+      để chat và ký ức vẫn được liên kết khi khôi phục.'
     estimatedSize: 'Kích thước kho ước tính:'
     sizeUnknown: 'Không rõ — backend chưa nối'
     cancel: 'Hủy'
@@ -749,7 +868,8 @@ data:
     dropSubtitle: 'Hỗ trợ file .zip, JSON chat/ký ức và thẻ PNG (hỗ trợ thả nhiều file)'
     browse: 'Duyệt file…'
     selectedTitle: 'File đã chọn:'
-    waveNote: 'Việc kiểm tra file, liên kết companion và chính việc nhập sẽ đến cùng cầu nối vault (wave ④). Chưa có gì được ghi.'
+    waveNote: 'Việc kiểm tra file, liên kết companion và chính việc nhập sẽ đến cùng
+      cầu nối vault (wave ④). Chưa có gì được ghi.'
     filterVault: 'Kho vault và sao lưu (*.zip *.json *.png)'
     filterAll: 'Mọi file (*)'
     cancel: 'Hủy'
@@ -757,9 +877,14 @@ data:
 
 mcp:
   title: 'Máy chủ & Công cụ MCP'
-  description: 'Kết nối và quản lý các máy chủ Model Context Protocol (MCP) để trao cho Anima các khả năng công cụ mở rộng.'
-  deferredTip: 'Chưa nối — máy khách MCP sẽ có ở làn riêng (anima-mcp). Bản xem trước này chỉ hiển thị bố cục; không có gì ở đây đọc hay ghi cấu hình của bạn.'
-  deferredNotice: 'Cầu nối MCP chưa được nối. Các máy chủ hiển thị là mặc định được ghi trong Electron, không phải cấu hình của bạn — mọi điều khiển bên dưới đều vô hiệu cho đến khi làn anima-mcp tới.'
+  description: 'Kết nối và quản lý các máy chủ Model Context Protocol (MCP) để
+    trao cho Anima các khả năng công cụ mở rộng.'
+  deferredTip: 'Chưa nối — máy khách MCP sẽ có ở làn riêng (anima-mcp). Bản xem
+    trước này chỉ hiển thị bố cục; không có gì ở đây đọc hay ghi cấu hình của
+    bạn.'
+  deferredNotice: 'Cầu nối MCP chưa được nối. Các máy chủ hiển thị là mặc định
+    được ghi trong Electron, không phải cấu hình của bạn — mọi điều khiển bên
+    dưới đều vô hiệu cho đến khi làn anima-mcp tới.'
   notWiredBadge: 'Chưa nối'
   tabs:
     manage: 'Quản lý'
@@ -768,23 +893,29 @@ mcp:
   manage:
     runtimeStatus: 'Trạng thái runtime'
     storageLabel: 'Lưu trữ (chưa nối)'
-    configPathHint: "Mặc định của Electron là app.getPath('appData') + '/airi/mcp.json'; cầu nối Slint sẽ theo cùng quy ước. Đường dẫn hiển thị chỉ mang tính minh họa, không được đọc từ đĩa."
+    configPathHint: "Mặc định của Electron là app.getPath('appData') +
+      '/airi/mcp.json'; cầu nối Slint sẽ theo cùng quy ước. Đường dẫn hiển thị
+      chỉ mang tính minh họa, không được đọc từ đĩa."
     configuredServers: 'Máy chủ đã cấu hình'
     documentedExample: 'Ví dụ tài liệu'
-    exampleNote: 'Hiển thị như tài liệu — đây là cấu hình mặc định được tích hợp trong Anima Desktop (Electron main), không phải máy chủ mà Anima đã kết nối.'
+    exampleNote: 'Hiển thị như tài liệu — đây là cấu hình mặc định được tích hợp
+      trong Anima Desktop (Electron main), không phải máy chủ mà Anima đã kết
+      nối.'
     serverStateUnknown: 'Không rõ'
     transportStdio: 'Stdio cục bộ'
     toolsNone: '0 công cụ'
     endpointLabel: 'Endpoint / Lệnh'
     toolsLabel: 'Công cụ phát hiện được'
-    toolsPending: 'Công cụ sẽ xuất hiện ở đây khi cầu nối liệt kê chúng. Chưa có công cụ nào.'
+    toolsPending: 'Công cụ sẽ xuất hiện ở đây khi cầu nối liệt kê chúng. Chưa có
+      công cụ nào.'
     envCaption: 'Môi trường mặc định (Electron main, open-websearch)'
     testConnection: 'Kiểm tra kết nối'
     delete: 'Xóa'
     disable: 'Vô hiệu hóa'
     addSection: 'Thêm máy chủ'
     addRemoteTitle: 'Thêm máy chủ từ xa'
-    addRemoteDescription: 'Kết nối máy chủ MCP HTTP streamable từ xa (URL endpoint + header Authorization tùy chọn).'
+    addRemoteDescription: 'Kết nối máy chủ MCP HTTP streamable từ xa (URL endpoint +
+      header Authorization tùy chọn).'
     nameLabel: 'Định danh máy chủ'
     namePlaceholder: 'vd. weather-api'
     urlLabel: 'URL endpoint'
@@ -793,7 +924,8 @@ mcp:
     authHeaderPlaceholder: 'Bearer token…'
     addRemote: 'Thêm máy chủ từ xa'
     addStdioTitle: 'Thêm máy chủ stdio'
-    addStdioDescription: 'Khởi chạy tiến trình máy chủ MCP cục bộ qua stdio (file thực thi + đối số).'
+    addStdioDescription: 'Khởi chạy tiến trình máy chủ MCP cục bộ qua stdio (file
+      thực thi + đối số).'
     commandLabel: 'Lệnh thực thi'
     commandPlaceholder: 'npx'
     argsLabel: 'Đối số lệnh'
@@ -805,16 +937,22 @@ mcp:
     addDefault: 'Thêm mặc định open-websearch'
     serverStateEnabled: 'Đã bật'
     serverStateDisabled: 'Đã tắt'
-    emptyBody: 'Chưa có máy chủ nào. Thêm mặc định được ghi trong tài liệu bên dưới (chạy npx -y open-websearch@latest), hoặc thêm máy chủ stdio của riêng bạn.'
+    emptyBody: 'Chưa có máy chủ nào. Thêm mặc định được ghi trong tài liệu bên dưới
+      (chạy npx -y open-websearch@latest), hoặc thêm máy chủ stdio của riêng
+      bạn.'
     probing: 'Đang thăm dò…'
   discover:
     searchPlaceholder: 'Tìm registry MCP (vd. fetch, weather, remote)…'
     emptyTitle: 'Khám phá registry chưa được nối'
-    emptySubtitle: 'Tìm trong registry MCP cần cầu nối Slint và một máy khách registry (registry.modelcontextprotocol.io). Cho đến lúc đó, hãy thêm máy chủ thủ công ở tab Quản lý.'
+    emptySubtitle: 'Tìm trong registry MCP cần cầu nối Slint và một máy khách
+      registry (registry.modelcontextprotocol.io). Cho đến lúc đó, hãy thêm máy
+      chủ thủ công ở tab Quản lý.'
   test:
     sectionCaption: 'Kiểm tra kết nối'
     title: 'Băng thử kết nối MCP'
-    description: 'Thăm dò nhanh một máy chủ MCP qua stdio hoặc HTTP streamable để xác minh kết nối, đo độ trễ round-trip và kiểm tra chữ ký công cụ được phơi bày.'
+    description: 'Thăm dò nhanh một máy chủ MCP qua stdio hoặc HTTP streamable để
+      xác minh kết nối, đo độ trễ round-trip và kiểm tra chữ ký công cụ được
+      phơi bày.'
     targetLabel: 'Máy chủ đích'
     targetDescription: 'Chọn một máy chủ đã cấu hình để thăm dò.'
     targetExample: 'open-websearch (stdio cục bộ)'
@@ -822,7 +960,8 @@ mcp:
     runProbe: 'Chạy thăm dò'
     toolsCaption: 'Công cụ phát hiện được'
     emptyToolsTitle: 'Chưa có công cụ nào'
-    emptyToolsSubtitle: 'Khi cầu nối được nối, các công cụ mà máy chủ đã chọn phơi bày sẽ xuất hiện ở đây sau khi thăm dò.'
+    emptyToolsSubtitle: 'Khi cầu nối được nối, các công cụ mà máy chủ đã chọn phơi
+      bày sẽ xuất hiện ở đây sau khi thăm dò.'
     callCaption: 'Gọi công cụ'
     toolNameLabel: 'Tên công cụ'
     toolNamePlaceholder: 'vd. search'
@@ -832,9 +971,13 @@ mcp:
 
 discord:
   title: 'Discord'
-  description: 'Cầu nối nhắn tin giữa bạn đồng hành Anima của bạn với các máy chủ Discord và tin nhắn trực tiếp.'
-  deferredNotice: 'Module Discord chưa được nối với gateway Rust. Kết nối bot, hành vi relay và định tuyến truy cập được hiển thị như một bản xem trước cấu trúc — mọi hành động đều bị vô hiệu hóa cho đến khi cầu nối gateway có mặt.'
-  deferredTip: 'Cần cầu nối gateway Discord (vòng đời websocket, kho token, dịch vụ Rust) trong bản dựng Slint.'
+  description: 'Cầu nối nhắn tin giữa bạn đồng hành Anima của bạn với các máy chủ
+    Discord và tin nhắn trực tiếp.'
+  deferredNotice: 'Module Discord chưa được nối với gateway Rust. Kết nối bot,
+    hành vi relay và định tuyến truy cập được hiển thị như một bản xem trước cấu
+    trúc — mọi hành động đều bị vô hiệu hóa cho đến khi cầu nối gateway có mặt.'
+  deferredTip: 'Cần cầu nối gateway Discord (vòng đời websocket, kho token, dịch
+    vụ Rust) trong bản dựng Slint.'
   tabs:
     bot: 'Kết nối Bot'
     acl: 'Truy cập & Định tuyến'
@@ -846,7 +989,8 @@ discord:
     tokenDescription: 'Token bot Discord của bạn từ Developer Portal.'
     tokenPlaceholder: 'Dán token bot…'
     ownerLabel: 'Chủ bot / Tên người dùng chính'
-    ownerDescription: 'Handle Discord của bạn (vd. dasilva333). Anima tự động phân giải ID tài khoản của bạn cho đặc quyền chủ bot & đồng bộ trí nhớ.'
+    ownerDescription: 'Handle Discord của bạn (vd. dasilva333). Anima tự động phân
+      giải ID tài khoản của bạn cho đặc quyền chủ bot & đồng bộ trí nhớ.'
     ownerPlaceholder: 'vd. dasilva333'
     ownerIdPending: 'ID Chủ bot đã phân giải: chưa — cần cầu nối gateway.'
     connect: 'Kết nối'
@@ -854,13 +998,16 @@ discord:
   controls:
     title: 'Điều khiển & Phương thức'
     vision: 'Tầm nhìn Màn hình & Hình ảnh'
-    visionDescription: 'Cho phép bot phân tích hình ảnh và ảnh chụp màn hình đăng trên Discord bằng pipeline vision.'
+    visionDescription: 'Cho phép bot phân tích hình ảnh và ảnh chụp màn hình đăng
+      trên Discord bằng pipeline vision.'
     dms: 'Cho phép Tin nhắn trực tiếp (DM)'
-    dmsDescription: 'Bật hoặc tắt tương tác bot (lệnh và chat) trong tin nhắn trực tiếp riêng tư.'
+    dmsDescription: 'Bật hoặc tắt tương tác bot (lệnh và chat) trong tin nhắn trực
+      tiếp riêng tư.'
   presence:
     title: 'Hiện diện chủ động'
     emptyTitle: 'Máy chủ & kênh không khả dụng'
-    emptySubtitle: 'Danh sách máy chủ và kênh sẽ được điền khi cầu nối gateway có mặt và bot kết nối. Cho đến lúc đó không hiển thị gì.'
+    emptySubtitle: 'Danh sách máy chủ và kênh sẽ được điền khi cầu nối gateway có
+      mặt và bot kết nối. Cho đến lúc đó không hiển thị gì.'
     bridgeBadge: 'Cần cầu nối'
   debug:
     title: 'Hành động Debug'
@@ -875,9 +1022,16 @@ discord:
     demoBadge: 'CHỈ NHẰM VIỄN CẢNH TRÌNH DIỄN'
     previewBadge: 'XEM TRƯỚC TRUY CẬP SỚM'
     previewTitle: 'Xem trước Giao diện Định tuyến Truy cập & Ngữ cảnh'
-    previewBody: 'Ma trận định tuyến và giao diện kiểm soát truy cập kênh này là một bản xem trước kiến trúc sớm chỉ được trình bày cho mục đích trình diễn và phản hồi. Pipeline định tuyến đa kênh nền tảng và các lớp cô lập theo ngữ cảnh đang được tinh chỉnh tích cực. Chúng tôi đã đưa các điều khiển cấu hình này lên sớm để bạn có thể khám phá quy trình đề xuất và cho phản hồi về việc bố cục này có đáp ứng nhu cầu của bạn không trước khi công cụ định tuyến trực tiếp được triển khai.'
+    previewBody: 'Ma trận định tuyến và giao diện kiểm soát truy cập kênh này là một
+      bản xem trước kiến trúc sớm chỉ được trình bày cho mục đích trình diễn và
+      phản hồi. Pipeline định tuyến đa kênh nền tảng và các lớp cô lập theo ngữ
+      cảnh đang được tinh chỉnh tích cực. Chúng tôi đã đưa các điều khiển cấu
+      hình này lên sớm để bạn có thể khám phá quy trình đề xuất và cho phản hồi
+      về việc bố cục này có đáp ứng nhu cầu của bạn không trước khi công cụ định
+      tuyến trực tiếp được triển khai.'
     linkLabel: 'Discord'
-    linkTip: 'Liên kết ngoài không khả dụng trong bản dựng Slint — mở discord.gg trong trình duyệt.'
+    linkTip: 'Liên kết ngoài không khả dụng trong bản dựng Slint — mở discord.gg
+      trong trình duyệt.'
     fallbackTitle: 'Chế độ Fallback Toàn cục'
     fallbackIgnoreTitle: 'Fallback Nghiêm ngặt (Bỏ qua)'
     fallbackIgnoreBody: 'Các kênh không được ánh xạ sẽ bị loại bỏ. (Mặc định / An toàn nhất)'
@@ -889,43 +1043,63 @@ discord:
     matrixTitle: 'Bảng định tuyến ngữ cảnh Kênh & DM'
     addMapping: '+ Thêm ánh xạ kênh'
     matrixEmptyTitle: 'Chưa có ánh xạ kênh'
-    matrixEmptySubtitle: 'Bảng định tuyến sẽ được điền khi cầu nối gateway có mặt. Các hàng giả từ bản xem trước upstream cố tình không được render.'
+    matrixEmptySubtitle: 'Bảng định tuyến sẽ được điền khi cầu nối gateway có mặt.
+      Các hàng giả từ bản xem trước upstream cố tình không được render.'
 
   live:
     badge: 'Chỉ gửi (REST)'
-    banner: 'Module Discord có thể gửi và (strictly opt-in) nhận: Lưu & Xác minh kiểm tra token bot của bạn; việc gửi tin nhắn bạn gõ đi qua REST API; việc nhận nằm trong thẻ "Gateway events (opt-in)" và chỉ bắt đầu khi bạn nhấn Bắt đầu — không bao giờ có gì được gửi tự động, và tin nhắn nhận được chỉ ở trong bộ nhớ.'
+    banner: 'Module Discord có thể gửi và (strictly opt-in) nhận: Lưu & Xác minh
+      kiểm tra token bot của bạn; việc gửi tin nhắn bạn gõ đi qua REST API; việc
+      nhận nằm trong thẻ "Gateway events (opt-in)" và chỉ bắt đầu khi bạn nhấn
+      Bắt đầu — không bao giờ có gì được gửi tự động, và tin nhắn nhận được chỉ
+      ở trong bộ nhớ.'
     statusUnconfigured: 'Chưa cấu hình'
     statusVerified: 'Đã xác minh'
     statusError: 'Lỗi'
     tokenPlaceholderReplace: 'Dán token để thay thế'
     channelIdLabel: 'ID kênh'
-    channelIdDescription: 'Kênh Discord nơi tin nhắn thử được gửi tới. Bật Developer Mode trong Discord, nhấp chuột phải vào kênh và chọn Copy Channel ID.'
+    channelIdDescription: 'Kênh Discord nơi tin nhắn thử được gửi tới. Bật Developer
+      Mode trong Discord, nhấp chuột phải vào kênh và chọn Copy Channel ID.'
     channelIdPlaceholder: 'vd. 123456789012345678'
     configPathLabel: 'Vị trí cấu hình'
-    configPathHint: 'Token được lưu trong discord.json ở thư mục này với quyền chỉ chủ sở hữu (0600). Token không bao giờ hiển thị trong app.'
+    configPathHint: 'Token được lưu trong discord.json ở thư mục này với quyền chỉ
+      chủ sở hữu (0600). Token không bao giờ hiển thị trong app.'
     saveAndVerify: 'Lưu & Xác minh'
     configuredAs: 'Đã cấu hình là %1 (id %2)'
     configuredUnverified: 'Đã cấu hình — chưa xác minh'
     clearToken: 'Xóa token'
     clearConfirmTitle: 'Xóa token đã lưu?'
-    clearConfirmBody: 'Thao tác này xóa discord.json khỏi hồ sơ của bạn (token và thông tin bot đã lưu đệm). Các cài đặt khác không bị ảnh hưởng. Bạn có thể dán token mới bất cứ lúc nào.'
+    clearConfirmBody: 'Thao tác này xóa discord.json khỏi hồ sơ của bạn (token và
+      thông tin bot đã lưu đệm). Các cài đặt khác không bị ảnh hưởng. Bạn có thể
+      dán token mới bất cứ lúc nào.'
     clearConfirmCancel: 'Hủy'
     clearConfirmConfirm: 'Xóa token'
     verifyOk: 'Đã xác minh là %1 (id %2)'
     verifySectionTitle: 'Xác minh kết nối'
-    gatewayDisplayOnly: 'Chỉ hiển thị. Lệnh gọi GET /gateway/bot để hiển thị URL gateway và ngân sách IDENTIFY còn lại của bot. Không kết nối tới gateway; dùng thẻ "Gateway events (opt-in)" để nhận tin nhắn.'
+    gatewayDisplayOnly: 'Chỉ hiển thị. Lệnh gọi GET /gateway/bot để hiển thị URL
+      gateway và ngân sách IDENTIFY còn lại của bot. Không kết nối tới gateway;
+      dùng thẻ "Gateway events (opt-in)" để nhận tin nhắn.'
     fetchGatewayInfo: 'Lấy thông tin gateway'
     gatewayUrlLabel: 'URL Gateway'
     gatewayShardsLabel: 'Số shard khuyến nghị'
     gatewayRemainingLabel: 'Ngân sách IDENTIFY còn lại'
     sendTitle: 'Gửi tin nhắn thử'
-    sendDescription: 'Gửi chính xác những gì bạn gõ, một lần, tới kênh ở trên — chỉ khi bạn nhấn Gửi. Không bao giờ có gì được gửi tự động.'
+    sendDescription: 'Gửi chính xác những gì bạn gõ, một lần, tới kênh ở trên — chỉ
+      khi bạn nhấn Gửi. Không bao giờ có gì được gửi tự động.'
     sendPlaceholder: 'Nhập tin nhắn để gửi…'
     send: 'Gửi'
     sentOk: 'Đã gửi (id %1)'
   gateway:
     title: 'Gateway events (opt-in)'
-    description: 'Nhận các tin nhắn mà bot của bạn xem được — strictly opt-in và do con người điều khiển. Nhấn Bắt đầu mở một kết nối chỉ đọc tới Discord gateway; tin nhắn nhận được chỉ ở trong bộ nhớ (tối đa 100, mới nhất trước), không bao giờ được lưu, ghi log hay chuyển đi đâu cả, và bị xóa khi bạn nhấn Dừng hoặc Xóa. Thẻ này là hộp thư đến, không phải bộ xử lý lệnh: không lệnh nào bao giờ được phân tích hay chạy, và không bao giờ có phản hồi nào được gửi tự động. Cần privileged intent MESSAGE_CONTENT (Discord Developer Portal → Bot → Privileged Gateway Intents → Message Content). Nếu không có, events vẫn đến nhưng với field content trống.'
+    description: 'Nhận các tin nhắn mà bot của bạn xem được — strictly opt-in và do
+      con người điều khiển. Nhấn Bắt đầu mở một kết nối chỉ đọc tới Discord
+      gateway; tin nhắn nhận được chỉ ở trong bộ nhớ (tối đa 100, mới nhất
+      trước), không bao giờ được lưu, ghi log hay chuyển đi đâu cả, và bị xóa
+      khi bạn nhấn Dừng hoặc Xóa. Thẻ này là hộp thư đến, không phải bộ xử lý
+      lệnh: không lệnh nào bao giờ được phân tích hay chạy, và không bao giờ có
+      phản hồi nào được gửi tự động. Cần privileged intent MESSAGE_CONTENT
+      (Discord Developer Portal → Bot → Privileged Gateway Intents → Message
+      Content). Nếu không có, events vẫn đến nhưng với field content trống.'
     statusRunning: 'Đang chạy'
     statusStopped: 'Đã dừng'
     statusError: 'Lỗi'
@@ -933,15 +1107,22 @@ discord:
     stop: 'Dừng'
     clearEvents: 'Xóa events'
     emptyTitle: 'Chưa có event nào'
-    emptySubtitle: 'Đang dừng lắng nghe, hoặc chưa có tin nhắn nào đến. Nhấn Bắt đầu để lắng nghe — tin nhắn nhận được xuất hiện ở đây và không bao giờ rời khỏi máy này.'
+    emptySubtitle: 'Đang dừng lắng nghe, hoặc chưa có tin nhắn nào đến. Nhấn Bắt đầu
+      để lắng nghe — tin nhắn nhận được xuất hiện ở đây và không bao giờ rời
+      khỏi máy này.'
     botBadge: 'Bot'
     needToken: 'Lưu token bot trước (tab Bot Connection) để bật lắng nghe.'
 cloudSync:
   title: 'Cloud Sync'
-  description: 'Sao lưu và đồng bộ cơ sở dữ liệu, thẻ nhân vật, phân đoạn bộ nhớ và tài sản media giữa các thiết bị.'
+  description: 'Sao lưu và đồng bộ cơ sở dữ liệu, thẻ nhân vật, phân đoạn bộ nhớ
+    và tài sản media giữa các thiết bị.'
   notWiredBadge: 'Chưa nối'
-  deferredNotice: 'Module Cloud Sync chưa được nối với một công cụ đồng bộ trong bản dựng Slint. Các đích đồng bộ, thông tin xác thực, lịch trình và phục hồi được hiển thị như một bản xem trước cấu trúc — mọi hành động đều bị vô hiệu hóa cho đến khi công cụ đồng bộ có mặt.'
-  deferredTip: 'Cần công cụ đồng bộ (transport S3 / local-FS, snapshotting IndexedDB, người canh xung đột) trong bản dựng Slint.'
+  deferredNotice: 'Module Cloud Sync chưa được nối với một công cụ đồng bộ trong
+    bản dựng Slint. Các đích đồng bộ, thông tin xác thực, lịch trình và phục hồi
+    được hiển thị như một bản xem trước cấu trúc — mọi hành động đều bị vô hiệu
+    hóa cho đến khi công cụ đồng bộ có mặt.'
+  deferredTip: 'Cần công cụ đồng bộ (transport S3 / local-FS, snapshotting
+    IndexedDB, người canh xung đột) trong bản dựng Slint.'
   storage:
     title: 'Đích Lưu trữ'
     notWiredState: 'Chưa nối'
@@ -951,7 +1132,8 @@ cloudSync:
     providerLocalFs: 'Hệ thống tệp cục bộ / Chia sẻ Samba'
     s3Caption: 'Cài đặt tương thích S3'
     endpointLabel: 'URL Endpoint'
-    endpointDescription: 'URL endpoint cơ sở của nhà cung cấp S3 của bạn (vd. https://s3.amazonaws.com).'
+    endpointDescription: 'URL endpoint cơ sở của nhà cung cấp S3 của bạn (vd.
+      https://s3.amazonaws.com).'
     endpointPlaceholder: 'https://s3.amazonaws.com'
     bucketLabel: 'Tên Bucket'
     bucketDescription: 'Tên bucket đám mây của bạn.'
@@ -966,10 +1148,12 @@ cloudSync:
     secretKeyDescription: 'Thông tin xác thực S3 Secret Access Key.'
     secretKeyPlaceholder: 'Nhập Secret Access Key'
     pathStyleLabel: 'Truy cập kiểu Path'
-    pathStyleDescription: 'Ép URL bucket kiểu path (https://host/bucket). Cần cho MinIO và hầu hết các kho S3 self-hosted.'
+    pathStyleDescription: 'Ép URL bucket kiểu path (https://host/bucket). Cần cho
+      MinIO và hầu hết các kho S3 self-hosted.'
     localCaption: 'Cài đặt Chia sẻ Cục bộ'
     localPathLabel: 'Đường dẫn Thư mục Sao lưu'
-    localPathDescription: 'Đường dẫn tuyệt đối tới thư mục đồng bộ cục bộ hoặc ổ mạng đã mount (NAS / chia sẻ Samba).'
+    localPathDescription: 'Đường dẫn tuyệt đối tới thư mục đồng bộ cục bộ hoặc ổ
+      mạng đã mount (NAS / chia sẻ Samba).'
     localPathPlaceholder: '/Volumes/Anima-Backup-Share'
     testConnection: 'Kiểm tra kết nối'
   sync:
@@ -989,7 +1173,8 @@ cloudSync:
   scope:
     title: 'Những Gì Được Đồng bộ'
     coreLabel: 'Lõi Cơ sở dữ liệu & Cài đặt'
-    coreDescription: 'Bắt buộc — cài đặt app, cấu hình nhà cung cấp, cơ sở dữ liệu thẻ nhân vật và trí nhớ ngắn hạn luôn được đồng bộ lên.'
+    coreDescription: 'Bắt buộc — cài đặt app, cấu hình nhà cung cấp, cơ sở dữ liệu
+      thẻ nhân vật và trí nhớ ngắn hạn luôn được đồng bộ lên.'
     avatarLabel: 'Đồng bộ Avatar & Model Hiển thị'
     avatarDescription: 'Avatar thẻ nhân vật và model hiển thị Live2D / VRM / MMD (airi-cards).'
     memoryLabel: 'Đồng bộ Bộ nhớ & Nhật ký'
@@ -999,7 +1184,8 @@ cloudSync:
   mesh:
     title: 'Đồng bộ Mesh Cục bộ'
     enableLabel: 'Bật Đồng bộ Mesh libp2p'
-    enableDescription: 'Đồng bộ bộ nhớ, thông tin xác thực vault và thẻ companion trực tiếp với các instance Anima khác trên mạng cục bộ.'
+    enableDescription: 'Đồng bộ bộ nhớ, thông tin xác thực vault và thẻ companion
+      trực tiếp với các instance Anima khác trên mạng cục bộ.'
     memoryLabel: 'Bộ nhớ (STMM / LTMM / Event Ledger)'
     vaultLabel: 'Vault (thông tin xác thực BYOS)'
     companionsLabel: 'Companion (thẻ nhân vật)'
@@ -1011,7 +1197,9 @@ cloudSync:
     selectiveSync: 'Đồng bộ Chọn lọc…'
     syncNow: 'Đồng bộ Ngay'
     pruneTitle: 'Cắt tỉa Model Cục bộ Không được Liên kết'
-    pruneDescription: 'Giải phóng dung lượng đĩa cục bộ bằng cách gỡ bỏ an toàn các model không gắn với thẻ nhân vật nào. Được xác minh với bản sao lưu đám mây trước khi gỡ.'
+    pruneDescription: 'Giải phóng dung lượng đĩa cục bộ bằng cách gỡ bỏ an toàn các
+      model không gắn với thẻ nhân vật nào. Được xác minh với bản sao lưu đám
+      mây trước khi gỡ.'
     pruneButton: 'Cắt tỉa Model…'
     restoreSettingsTitle: 'Khôi phục Chỉ Cài đặt'
     restoreSettingsDescription: 'Khôi phục cấu hình và cài đặt UI mà không chạm vào tài sản nhân vật.'
@@ -1022,10 +1210,15 @@ cloudSync:
   conflicts:
     title: 'Xung đột Đồng bộ'
     emptyTitle: 'Không có xung đột để xem xét'
-    emptySubtitle: 'Công cụ đồng bộ chưa được nối trong bản dựng này, nên xung đột của người canh co rút không thể xảy ra. Khi nó có mặt, các tệp bị chặn khỏi ghi đè tự động sẽ xuất hiện ở đây — bạn sẽ giữ bản cục bộ, giữ bản remote hoặc gộp.'
+    emptySubtitle: 'Công cụ đồng bộ chưa được nối trong bản dựng này, nên xung đột
+      của người canh co rút không thể xảy ra. Khi nó có mặt, các tệp bị chặn
+      khỏi ghi đè tự động sẽ xuất hiện ở đây — bạn sẽ giữ bản cục bộ, giữ bản
+      remote hoặc gộp.'
 
   live:
-    notice: 'Công cụ đồng bộ mới có một phần: ảnh chụp thư mục cục bộ hoạt động (tạo, xác minh, phục hồi). S3, lên lịch, đồng bộ chọn lọc, công cụ xung đột và mesh chưa được triển khai, nên vẫn bị vô hiệu hóa.'
+    notice: 'Công cụ đồng bộ mới có một phần: ảnh chụp thư mục cục bộ hoạt động
+      (tạo, xác minh, phục hồi). S3, lên lịch, đồng bộ chọn lọc, công cụ xung
+      đột và mesh chưa được triển khai, nên vẫn bị vô hiệu hóa.'
     partialBadge: 'Chỉ thư mục cục bộ'
     stateConfigured: 'Đã cấu hình thư mục đích'
     stateNotConfigured: 'Chưa cấu hình thư mục đích'
@@ -1047,23 +1240,31 @@ cloudSync:
     verifyFailed: 'Ảnh chụp hỏng — %1 thiếu, %2 lệch.'
     restore: 'Phục hồi…'
     restoreTitle: 'Phục hồi ảnh chụp'
-    restoreSubtitle: 'Kế hoạch với thư mục dữ liệu hiện tại (chạy khô — không có gì được ghi cho đến khi bạn xác nhận):'
+    restoreSubtitle: 'Kế hoạch với thư mục dữ liệu hiện tại (chạy khô — không có gì
+      được ghi cho đến khi bạn xác nhận):'
     restoreCreate: 'Tạo %1 tệp thiếu'
     restoreOverwrite: 'Ghi đè %1 tệp đã sửa với bản sao trong ảnh chụp'
     restoreUnchanged: 'Để nguyên %1 tệp giống hệt'
     restoreKeep: 'Giữ %1 tệp hiện có (không bao giờ bị xóa)'
     restorePlanError: 'Không thể tính kế hoạch phục hồi.'
-    restoreDirtyHint: 'Một số tệp dữ liệu đã thay đổi kể từ ảnh chụp; phục hồi an toàn từ chối ghi đè chúng. Chỉ chọn Vẫn ghi đè nếu bạn thực sự muốn.'
+    restoreDirtyHint: 'Một số tệp dữ liệu đã thay đổi kể từ ảnh chụp; phục hồi an
+      toàn từ chối ghi đè chúng. Chỉ chọn Vẫn ghi đè nếu bạn thực sự muốn.'
     restoreConfirm: 'Phục hồi'
     restoreOverwriteAnyway: 'Vẫn ghi đè'
     restoreDone: 'Phục hồi hoàn tất.'
     cancel: 'Hủy'
 pluginHost:
   title: 'Plugin Host'
-  description: 'Kiểm tra và quản lý plugin Anima: manifest được phát hiện, kích hoạt, phiên đã tải và các capability được công bố.'
+  description: 'Kiểm tra và quản lý plugin Anima: manifest được phát hiện, kích
+    hoạt, phiên đã tải và các capability được công bố.'
   notWiredBadge: 'Chưa nối'
-  deferredTip: 'Chưa nối — không có host plugin nào tồn tại trong bản dựng Slint. Bản xem trước này chỉ hiển thị bố cục; không có gì ở đây khám phá, tải hoặc lưu plugin.'
-  deferredNotice: 'Host plugin không được nối trong bản dựng này. Không có manifest nào được phát hiện từ đĩa, không có plugin nào được tải, và mọi điều khiển bên dưới đều vô hiệu cho đến khi một host plugin Slint (hoặc một cầu nối kiểu Electron) đến.'
+  deferredTip: 'Chưa nối — không có host plugin nào tồn tại trong bản dựng Slint.
+    Bản xem trước này chỉ hiển thị bố cục; không có gì ở đây khám phá, tải hoặc
+    lưu plugin.'
+  deferredNotice: 'Host plugin không được nối trong bản dựng này. Không có
+    manifest nào được phát hiện từ đĩa, không có plugin nào được tải, và mọi
+    điều khiển bên dưới đều vô hiệu cho đến khi một host plugin Slint (hoặc một
+    cầu nối kiểu Electron) đến.'
   stats:
     discovered: 'Đã phát hiện'
     enabled: 'Đã kích hoạt'
@@ -1079,18 +1280,23 @@ pluginHost:
     configLabel: 'Kho kích hoạt'
     portLabel: 'Cổng'
     portValue: 'Không có — host trong tiến trình'
-    portHint: 'Host plugin của Electron chạy trong tiến trình chính và không có cổng TCP. Cổng 6121 thuộc về server kênh Anima (SERVER_CHANNEL_PORT) và không liên quan gì đến host plugin.'
+    portHint: 'Host plugin của Electron chạy trong tiến trình chính và không có cổng
+      TCP. Cổng 6121 thuộc về server kênh Anima (SERVER_CHANNEL_PORT) và không
+      liên quan gì đến host plugin.'
   installed:
     section: 'Plugin Đã cài'
     emptyTitle: 'Không có plugin nào được cài trong bản dựng này'
-    emptySubtitle: 'Không có gì ở đây khám phá hay tải plugin. Khi một host đến, các manifest tìm thấy trong gốc manifest sẽ xuất hiện trong danh sách này.'
+    emptySubtitle: 'Không có gì ở đây khám phá hay tải plugin. Khi một host đến, các
+      manifest tìm thấy trong gốc manifest sẽ xuất hiện trong danh sách này.'
   examples:
     section: 'Ví dụ Tài liệu — Chưa cài'
     badge: 'Ví dụ tài liệu'
     chipNotWired: 'Chưa nối'
     load: 'Tải'
     unload: 'Gỡ'
-    note: 'Đây là các gói tích hợp của repo dưới integrations/, được hiển thị để tài liệu hóa hình hài một plugin. Không gói nào kèm manifest host plugin hôm nay, và bản dựng này không phát hiện gì từ đĩa.'
+    note: 'Đây là các gói tích hợp của repo dưới integrations/, được hiển thị để tài
+      liệu hóa hình hài một plugin. Không gói nào kèm manifest host plugin hôm
+      nay, và bản dựng này không phát hiện gì từ đĩa.'
   filter:
     placeholder: 'Lọc plugin đã phát hiện…'
   actions:
@@ -1105,23 +1311,29 @@ pluginHost:
   capabilities:
     section: 'Capability'
     emptyTitle: 'Chưa có capability nào được công bố'
-    emptySubtitle: 'Các capability xuất hiện ở đây khi một host được nối và các plugin công bố các mục module:contribute:capability qua bus plugin.'
+    emptySubtitle: 'Các capability xuất hiện ở đây khi một host được nối và các
+      plugin công bố các mục module:contribute:capability qua bus plugin.'
   hostSettings:
     section: 'Cài đặt Host Plugin (Chưa nối)'
     portLabel: 'Cổng'
-    portDescription: 'Cổng giả tưởng của host. Host thật chạy trong tiến trình và không có cổng nào.'
+    portDescription: 'Cổng giả tưởng của host. Host thật chạy trong tiến trình và
+      không có cổng nào.'
     portPlaceholder: 'Chưa nối'
-    portHint: 'Cổng 6121 là server kênh Anima (SERVER_CHANNEL_PORT), không phải host plugin. Bất kỳ giá trị nào ở đây cũng là hư cấu.'
+    portHint: 'Cổng 6121 là server kênh Anima (SERVER_CHANNEL_PORT), không phải host
+      plugin. Bất kỳ giá trị nào ở đây cũng là hư cấu.'
     logLevelLabel: 'Mức Log'
     pluginDirLabel: 'Thư mục Plugin'
     pluginDirPlaceholder: '<userData>/plugins/v1'
-    pluginDirHint: 'Manifest được đọc từ <pluginDir>/<plugin>/*.json; việc kích hoạt được lưu vào plugins-v1.json bên cạnh cấu hình app.'
+    pluginDirHint: 'Manifest được đọc từ <pluginDir>/<plugin>/*.json; việc kích hoạt
+      được lưu vào plugins-v1.json bên cạnh cấu hình app.'
     save: 'Lưu & Khởi động lại Host'
 
 capture:
   title: 'Chụp màn hình'
   badge: 'Màn hình chính'
-  description: 'Chụp màn hình chính thành PNG, lưu trong thư mục captures của ứng dụng. Các ảnh đã lưu được liệt kê bên dưới — bấm vào để mở trong trình xem ảnh hệ thống.'
+  description: 'Chụp màn hình chính thành PNG, lưu trong thư mục captures của ứng
+    dụng. Các ảnh đã lưu được liệt kê bên dưới — bấm vào để mở trong trình xem
+    ảnh hệ thống.'
   errorTitle: 'Không thể hoàn tất hành động chụp'
   captureButton: 'Chụp màn hình'
   refresh: 'Làm mới'
@@ -1129,22 +1341,32 @@ capture:
   openHint: 'Bấm vào một hình thu nhỏ để mở trong trình xem ảnh hệ thống.'
   capturesSection: 'Ảnh đã lưu'
   emptyTitle: 'Chưa có ảnh chụp nào'
-  emptySubtitle: 'Nhấn Chụp màn hình để chụp màn hình chính. Ảnh chụp vào thư mục captures và được liệt kê ở đây.'
+  emptySubtitle: 'Nhấn Chụp màn hình để chụp màn hình chính. Ảnh chụp vào thư mục
+    captures và được liệt kê ở đây.'
   clearConfirmTitle: 'Xóa tất cả ảnh chụp'
-  clearConfirmBody: 'Xóa vĩnh viễn %1 tệp ảnh chụp khỏi thư mục captures. Chỉ các tệp khớp với capture-*.png mới bị xóa — không có gì khác bị chạm vào. Thao tác này không thể hoàn tác.'
+  clearConfirmBody: 'Xóa vĩnh viễn %1 tệp ảnh chụp khỏi thư mục captures. Chỉ các
+    tệp khớp với capture-*.png mới bị xóa — không có gì khác bị chạm vào. Thao
+    tác này không thể hoàn tác.'
   clearConfirmCancel: 'Hủy'
   clearConfirmConfirm: 'Xóa'
 
   portal:
     button: 'Chụp qua portal (Wayland)'
     busy: 'Đang chờ người dùng đồng ý…'
-    pendingHint: 'Portal sẽ mở hộp thoại đồng ý của hệ thống. Phê duyệt để lưu ảnh chụp — hỏi mỗi lần là chủ ý.'
+    pendingHint: 'Portal sẽ mở hộp thoại đồng ý của hệ thống. Phê duyệt để lưu ảnh
+      chụp — hỏi mỗi lần là chủ ý.'
     unavailable: 'Portal không khả dụng trên desktop này — chỉ chụp qua X11.'
-    consentNote: 'Đường portal yêu cầu sự đồng ý của bạn (hộp thoại hệ thống) mỗi lần — đây là chủ ý, không phải lỗi.'
+    consentNote: 'Đường portal yêu cầu sự đồng ý của bạn (hộp thoại hệ thống) mỗi
+      lần — đây là chủ ý, không phải lỗi.'
 acp:
   title: 'Tác tử ACP'
-  description: 'Kết nối tới các tác tử ACP (Agent Client Protocol) chạy như tiến trình con. Gửi prompt, theo dõi công việc và chấp thuận hoặc từ chối các lời gọi công cụ của chúng.'
-  notice: 'Các tác tử chạy như tiến trình con live qua stdio. Chỉ các lượt prompt và yêu cầu quyền được nối — fs/* và terminal/* chưa được triển khai, nên tác tử muốn đọc/ghi tệp hoặc sinh terminal sẽ hỏi trước (hoặc bị từ chối bởi chính sách quyền của bạn).'
+  description: 'Kết nối tới các tác tử ACP (Agent Client Protocol) chạy như tiến
+    trình con. Gửi prompt, theo dõi công việc và chấp thuận hoặc từ chối các lời
+    gọi công cụ của chúng.'
+  notice: 'Các tác tử chạy như tiến trình con live qua stdio. Chỉ các lượt prompt
+    và yêu cầu quyền được nối — fs/* và terminal/* chưa được triển khai, nên tác
+    tử muốn đọc/ghi tệp hoặc sinh terminal sẽ hỏi trước (hoặc bị từ chối bởi
+    chính sách quyền của bạn).'
   state:
     running: 'Đang chạy'
     stopped: 'Đã dừng'
@@ -1159,7 +1381,8 @@ acp:
   addAgent:
     caption: 'Thêm Tác tử stdio'
     title: 'Thêm Tác tử stdio'
-    description: 'Chạy một tác tử cục bộ qua stdio (ACP). Ví dụ: lệnh npx, args ["-y", "some-acp-agent"].'
+    description: 'Chạy một tác tử cục bộ qua stdio (ACP). Ví dụ: lệnh npx, args
+      ["-y", "some-acp-agent"].'
     nameLabel: 'Tên Tác tử'
     namePlaceholder: 'vd. claude-agent'
     commandLabel: 'Lệnh'

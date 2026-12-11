@@ -29,23 +29,12 @@ for (const locale of locales) {
   const settings = yaml.parse(fs.readFileSync(path.join(localeDir, 'settings.yaml'), 'utf8'))
   const stage = yaml.parse(fs.readFileSync(path.join(localeDir, 'stage.yaml'), 'utf8'))
 
-  const tamagotchiDir = path.join(localeDir, 'tamagotchi')
-  const tamagotchiStage = yaml.parse(fs.readFileSync(path.join(tamagotchiDir, 'stage.yaml'), 'utf8'))
-  const tamagotchiSettings = yaml.parse(fs.readFileSync(path.join(tamagotchiDir, 'settings.yaml'), 'utf8'))
-  const tamagotchiTray = yaml.parse(fs.readFileSync(path.join(tamagotchiDir, 'electron', 'tray.yaml'), 'utf8'))
 
   allMessages[locale] = {
     base,
     onboarding,
     settings,
     stage,
-    tamagotchi: {
-      stage: tamagotchiStage,
-      settings: tamagotchiSettings,
-      electron: {
-        tray: tamagotchiTray,
-      },
-    },
   }
 }
 
