@@ -438,8 +438,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/providers/provider-model-browser.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-validation-alerts.vue`
 `packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue`
-`packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue`
-`packages/stage-ui/src/components/scenarios/stickers/sticker-widget.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-pwa-update-ready.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-root.vue`
 `packages/stage-ui/src/components/scenarios/widgets/MicroAppCatalog.vue`
@@ -822,3 +820,4 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
   Provider fates:
   - `scenes.ts`: `createScenesHint` = live daemon leg (`chat.send` sceneHint), rides T-final with the payload. `createScenesContext` = local-only, gated, dies T3-2b. Barrel survives while the hint lives.
   - `stickers.ts` (context-providers): envelope gated now; no daemon carrier exists. Dies T3-2b. The `stickers.ts` store Stays (daemon CRUD per T3-3).
+- `d979f919` feat(parity)!: terminal T3-3 stickers render unmount — 5 paths (−164, verified `git show --stat d979f919`): 3 deletions struck from lane Owned lists (misc-purge 2: `packages/stage-ui/src/components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue`; verified `git show --name-status --diff-filter=D d979f919` = exactly these 3 + `scenarios/stickers/index.ts` barrel, never a census target — mismatch noted, not struck); adjuncts: scenarios barrel strip (`scenarios/index.ts`, required — barrel would dangle) + `RendererStage.vue` import/mount removal (sole mount). `packages/stage-ui/src/stores/stickers.ts` STAYS in Owned (settings-purge, no strike — daemon CRUD + refresh leg). Placements ephemeral R-017, nothing added; supersedes the `sticker-stack`/`sticker-widget` HOLDs above (placement rendering now has the Flutter leg; bg-removal cutout gap unchanged does not block the render unmount). Gates: stage-ui typecheck 6-pre-existing only, zero in touched files; stickers + context-providers suites 37 tests green (plan's 22+13 = 35, suites grew past plan); post-delete grep zero TS/Vue (`StickerStack`/`sticker-stack`/`sticker-widget` — Flutter comment + card-tab prop residuals noted, the latter dies T3-4a). Next T3-4a (foundry/guided + tab set + model-selector cluster; sequencing note: plan assumes after T3-5a tam death OR tray strip rides — execution decides). Pins/blob lines above untouched.
