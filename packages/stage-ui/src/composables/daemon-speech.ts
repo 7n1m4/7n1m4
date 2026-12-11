@@ -131,6 +131,24 @@ export async function synthesizeViaDaemon(options: SynthesizeViaDaemonOptions): 
   if (pitch !== undefined)
     payload.pitch = pitch
 
+  // ElevenLabs native path (scoped): the daemon ElevenLabs client reads
+  // provider-level `voiceSettings` from `extra` (its typed stability /
+  // similarity fields are not settable from this payload; see
+  // `client_elevenlabs.rs`). Per the registry contract
+  // (`supportsSSML: true` for elevenlabs), flag SSML-wrapped input so
+  // the daemon knows the text is SSML, not plain prose. Every other
+  // provider keeps the no-extra default above.
+  if (options.providerId === 'elevenlabs' || options.providerId === 'elevenlabs-native') {
+    const extra: Record<string, unknown> = {}
+    const voiceSettings = config.voiceSettings ?? config.voice_settings
+    if (voiceSettings && typeof voiceSettings === 'object')
+      extra.voiceSettings = voiceSettings
+    if (options.input.trimStart().startsWith('<speak'))
+      extra.supportsSSML = true
+    if (Object.keys(extra).length > 0)
+      payload.extra = extra
+  }
+
   const reply = await request<{ audio?: unknown }>(
     'speech.synthesize',
     payload,

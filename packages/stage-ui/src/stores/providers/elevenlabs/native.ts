@@ -17,15 +17,17 @@ export interface NativeElevenLabsOptions {
  * To bridge this without a custom proxy server, we must intercept the payload via a custom `fetch`.
  */
 
-// Residual BLOCKED (daemon synthesis): `speech.synthesize` admits
-// `elevenlabs` (alias `elevenlabs-native->elevenlabs`), but the native
-// ElevenLabs wire shape (voice in the URL path, `text`, `model_id`,
-// `voice_settings`) needs a daemon-native handler that does not exist —
-// the daemon's generic OpenAI-compatible speech leg cannot express it.
-// This factory therefore stays client-side: its custom fetch intercept
-// below is the offline fallback and is behavior-identical when no daemon
-// answers. The daemon-first catalog leg lives in `./list-models.ts`.
-// Do not fake synthesis support here.
+// Daemon synthesis (native handler exists): `speech.synthesize` admits
+// `elevenlabs` (alias `elevenlabs-native` -> `elevenlabs`) and the
+// daemon's ElevenLabs client is a faithful port of this factory (voice
+// in the URL path, `text`, `model_id`, `voice_settings`). The seam
+// (`composables/daemon-speech.ts`) forwards provider `voiceSettings`
+// as daemon `extra`, plus `supportsSSML` for SSML-wrapped input (per
+// the registry `supportsSSML` capability), on the elevenlabs path
+// only. This factory stays the offline fallback when no daemon
+// answers or the provider is not admitted; its custom fetch intercept
+// below is behavior-identical in that case. The daemon-first catalog
+// leg lives in `./list-models.ts`.
 export function createNativeElevenLabsProvider(
   apiKey: string,
   baseUrl: string,

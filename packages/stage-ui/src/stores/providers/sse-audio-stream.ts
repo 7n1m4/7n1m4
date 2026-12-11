@@ -3,12 +3,13 @@
  * Used by MiniMax Speech, OpenAI-compatible streaming TTS, and related voice engines.
  */
 
-// Residual BLOCKED (daemon synthesis streaming): `speech.synthesize` is
-// request/response only — there is no daemon SSE-streaming audio verb, so
-// MiniMax / OpenAI-compatible streaming TTS keeps consuming its SSE body
-// client-side exactly as below. `hexToBytes` / `readSSEAudioStream` are
-// pure transport utilities: no daemon repoint applies, behavior is
-// identical with or without a daemon. Do not fake a streaming verb here.
+// Daemon-first (MiniMax): the daemon Minimax client collects its SSE
+// stream internally, so the MiniMax registry fetch now tries
+// `speech.synthesize` first and uses this utility only as the local
+// fallback leg. `hexToBytes` / `readSSEAudioStream` remain pure
+// transport utilities for that fallback. Playback timing is unchanged:
+// this leg already concatenated the full stream before returning a
+// Response, so no incremental-playback callback existed to lose.
 
 /**
  * Converts a hexadecimal string to a Uint8Array of bytes.

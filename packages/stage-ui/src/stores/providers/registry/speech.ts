@@ -38,6 +38,7 @@ import {
 } from '../../../constants/voices/starter-voice-catalog'
 import { getKokoroAdapter } from '../../../libs/inference/adapters/kokoro'
 import { getDefaultKokoroModel, getKokoroVoiceList, KOKORO_MODELS, kokoroModelsToModelInfo } from '../../../workers/kokoro/constants'
+import { synthesizeViaDaemon } from '../../../composables/daemon-speech'
 import { listElevenLabsModelsViaDaemon } from '../elevenlabs/list-models'
 import { createNativeElevenLabsProvider } from '../elevenlabs/native'
 import { logWarn, toProviderRootBaseUrl, toV1SpeechBaseUrl, validateProviderBaseUrl } from '../helpers'
@@ -3291,6 +3292,27 @@ export function createSpeechMetadata(t: ComposerTranslation): Record<string, Pro
                 throw new Error('Invalid request body')
 
               const body = JSON.parse(init.body) as { input?: string, voice?: string, model?: string }
+
+              // Daemon-first: the daemon Minimax client collects its SSE
+              // stream internally, so no client-side SSE consumption is
+              // needed here (and none was incremental — the local leg
+              // below already concatenated the full stream before
+              // returning). Fall through to that leg on any daemon miss.
+              try {
+                const audio = await synthesizeViaDaemon({
+                  providerId: 'minimax-speech',
+                  model: body.model,
+                  input: body.input ?? '',
+                  voice: body.voice,
+                  config: { apiKey, baseUrl, model: body.model, voice: body.voice },
+                  signal: init.signal ?? undefined,
+                })
+                return new Response(audio, { headers: { 'content-type': 'audio/mpeg' } })
+              }
+              catch (error) {
+                if (init?.signal?.aborted)
+                  throw error
+              }
               const response = await fetch(`${baseUrl}/v1/t2a_v2`, {
                 method: 'POST',
                 headers: {
