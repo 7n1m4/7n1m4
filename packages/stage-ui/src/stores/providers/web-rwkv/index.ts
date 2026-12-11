@@ -9,7 +9,7 @@ import type { ChatProvider } from '@xsai-ext/providers/utils'
 import type { WebRwkvGenerateRequest } from '../../../libs/inference/contract'
 import type { ChatMessage } from './format'
 
-import { DEFAULT_WEB_RWKV_MODEL, PRESETS, WEB_RWKV_MODELS } from '../../../libs/inference'
+import { DEFAULT_WEB_RWKV_MODEL, WEB_RWKV_MODELS } from '../../../libs/inference'
 import { getWebRwkvAdapter, resolveWebRwkvQuantization } from '../../../libs/inference/adapters/web-rwkv'
 import { useAiriCardStore } from '../../modules/airi-card'
 import { buildRwkvPrompt, createThinkPrefixStripper, openAIChatChunk, openAIChatCompletion, SSE_DONE } from './format'
@@ -116,15 +116,9 @@ export function createWebRwkvChatProvider(config: WebRwkvProviderConfig = {}): C
             recommendedTemp = rwkvConfig.recommendedTemperature
             recommendedTopP = rwkvConfig.recommendedTopP
 
-            // Fallback in-situ synthesis corpus from card conditioningTurns or catalog presets
+            // Fallback in-situ synthesis corpus from card conditioningTurns
             if (rwkvConfig.conditioningTurns && Array.isArray(rwkvConfig.conditioningTurns) && rwkvConfig.conditioningTurns.length > 0) {
               conditioningTexts = rwkvConfig.conditioningTurns
-            }
-            else if (rwkvConfig.archetype && rwkvConfig.archetype !== 'custom') {
-              const preset = PRESETS.find(p => p.id === rwkvConfig.archetype)
-              if (preset?.conditioningTurns) {
-                conditioningTexts = preset.conditioningTurns
-              }
             }
           }
         }
