@@ -367,4 +367,98 @@ describe('useDisplayModelsStore - daemon catalog mirror', () => {
     expect(local?.expressionCapabilities).toEqual([{ rawKey: 'Joy', label: 'Joy', usable: true }])
     expect(store.displayModels.find(m => m.id === 'display-model-daemon-2')?.name).toBe('Daemon Two')
   })
+
+  it('removeDisplayModel propagates the delete to the daemon catalog', async () => {
+    h.enabled = true
+    seedLocalModel()
+    h.rows = [{
+      id: 'display-model-local-1',
+      name: 'Daemon A',
+      format: 'vrm',
+      source: 'file',
+      file: 'a.vrm',
+      url: '',
+    }]
+
+    const store = useDisplayModelsStore()
+    await flush()
+    await store.loadDisplayModelsFromIndexedDB()
+    h.calls.length = 0
+
+    await store.removeDisplayModel('display-model-local-1')
+
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+    const set = h.calls.find(c => c.action === 'settings.set')
+    expect(set?.payload.section).toBe('stage-model')
+    expect(catalogFromSetCall(set).map(r => r.id)).not.toContain('display-model-local-1')
+    expect(h.rows.map(r => r.id)).not.toContain('display-model-local-1')
+    // Settings patch carries catalog only: modelId is preserved daemon-side.
+    expect(Object.keys(asRecord(set?.payload.settings))).toEqual(['catalog'])
+
+    // The deleted row must not resurrect on the next daemon seed.
+    h.calls.length = 0
+    await store.loadDisplayModelsFromIndexedDB()
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+  })
+
+  it('removeLocalCopy propagates the delete to the daemon catalog', async () => {
+    h.enabled = true
+    seedLocalModel()
+    h.rows = [{
+      id: 'display-model-local-1',
+      name: 'Daemon A',
+      format: 'vrm',
+      source: 'file',
+      file: 'a.vrm',
+      url: '',
+    }]
+
+    const store = useDisplayModelsStore()
+    await flush()
+    await store.loadDisplayModelsFromIndexedDB()
+    h.calls.length = 0
+
+    await store.removeLocalCopy('display-model-local-1', true)
+
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+    const set = h.calls.find(c => c.action === 'settings.set')
+    expect(set?.payload.section).toBe('stage-model')
+    expect(catalogFromSetCall(set).map(r => r.id)).not.toContain('display-model-local-1')
+    expect(h.rows.map(r => r.id)).not.toContain('display-model-local-1')
+
+    await store.loadDisplayModelsFromIndexedDB()
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+  })
+
+  it('daemon-down delete stays local-only and never fails the local delete', async () => {
+    h.enabled = true
+    h.failList = true
+    h.failSet = true
+    seedLocalModel()
+
+    const store = useDisplayModelsStore()
+    await flush()
+    await store.loadDisplayModelsFromIndexedDB()
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeTruthy()
+
+    await store.removeDisplayModel('display-model-local-1')
+
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+    expect(h.fora.has('display-model-local-1')).toBe(false)
+  })
+
+  it('no daemon (stage-web) delete skips the RPC plane entirely', async () => {
+    h.enabled = false
+    seedLocalModel()
+
+    const store = useDisplayModelsStore()
+    await flush()
+    h.calls.length = 0
+
+    await store.removeDisplayModel('display-model-local-1')
+
+    expect(store.displayModels.find(m => m.id === 'display-model-local-1')).toBeUndefined()
+    expect(h.calls).toHaveLength(0)
+    expect(vi.mocked(daemonRequest)).not.toHaveBeenCalled()
+  })
 })

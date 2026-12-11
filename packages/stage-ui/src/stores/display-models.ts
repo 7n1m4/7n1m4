@@ -266,6 +266,8 @@ let displayModelsEpoch = 0
 // `settings.set { section: 'stage-model', settings: { catalog } }`; the
 // daemon PATCH-merges, so `modelId` survives a catalog-only write and the
 // stage-model store's selection write-back keeps the mirrored catalog.
+// Deletes omit the row from that catalog via the same gated write, so a
+// locally-deleted model does not resurrect on the next daemon seed.
 // Daemon-down / unsigned (no auth token) / stage-web -> local-only; a mirror
 // failure never fails the local write (stickers precedent e10b4824).
 // ---------------------------------------------------------------------------
@@ -467,6 +469,30 @@ async function mirrorCatalogToDaemon(models: DisplayModel[]): Promise<void> {
   }
   catch (err) {
     console.error('[DisplayModels] Failed to mirror catalog to daemon:', err)
+  }
+}
+
+/**
+ * Best-effort daemon delete: re-read the catalog, omit `id`, and write the
+ * remainder back via gated `settings.set`. The row's absence is the delete
+ * (a `None` field must never delete — see merge rule). Daemon-down /
+ * `stage-web` / unknown id -> local-only; never throws, so it never fails
+ * the local delete (stickers precedent e10b4824). Preset rows are
+ * client-only fillers, never daemon-owned.
+ */
+async function removeFromDaemonCatalog(id: string): Promise<void> {
+  if (!hasDaemon() || !id || id.startsWith('preset-'))
+    return
+  try {
+    const daemonRows = await fetchDaemonCatalog()
+    if (!daemonRows || !daemonRows.some(row => row.id === id))
+      return
+    const catalog = daemonRows.filter(row => row.id !== id)
+    // `settings.set` is a PATCH: sending only `catalog` keeps `modelId`.
+    await daemonRequest('settings.set', { section: 'stage-model', settings: { catalog } })
+  }
+  catch (err) {
+    console.error('[DisplayModels] Failed to remove model from daemon catalog:', err)
   }
 }
 
@@ -2024,6 +2050,7 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
     // Track deletion for sync propagation
     await storage.setItemRaw(`local:sync-metadata/deleted-models/${id}`, true)
     displayModels.value = displayModels.value.filter(model => model.id !== id)
+    await removeFromDaemonCatalog(id)
     scheduleMetadataSync()
     broadcastModelsSync(Date.now())
   }
@@ -2088,6 +2115,9 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
 
       displayModels.value = displayModels.value.filter(model => model.id !== id)
       await syncMetadataCacheFromMemory()
+      // Drop the daemon catalog row too, else the next seed resurrects
+      // this copy as a binary-less row. Best-effort; never fails the delete.
+      await removeFromDaemonCatalog(id)
       broadcastModelsSync(Date.now())
       if (!silent) {
         toast.success('Local copy removed successfully')
