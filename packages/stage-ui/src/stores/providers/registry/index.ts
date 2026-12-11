@@ -68,7 +68,13 @@ export function createProviderRegistry(
     resolvedMetadata[providerId] = translated
   }
 
-  void applyDaemonRegistryFeed(resolvedMetadata).catch(() => {})
+  // Apply the resolved overlay back into this same record: `applyDaemonRegistryFeed` returns a fresh merged copy, so discarding it would leave every reader on the sync surface forever. Mutating the record in place keeps the store's captured reference (and all four cluster-(a) ends reading `providerMetadata`/`allProvidersMetadata`) daemon-first without a reactive rewrite; daemon-down leaves the sync rows untouched.
+  void applyDaemonRegistryFeed(resolvedMetadata)
+    .then(overlaid => {
+      for (const [providerId, entry] of Object.entries(overlaid))
+        resolvedMetadata[providerId] = entry
+    })
+    .catch(() => {})
 
   return resolvedMetadata
 }

@@ -409,13 +409,15 @@ export function convertRegistryRowToMetadata(row: {
   category?: unknown
   baseUrl?: unknown
   defaultModel?: unknown
-}): { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string } | null {
+  deployment?: unknown
+  pricing?: unknown
+}): { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string, deployment?: 'local' | 'cloud', pricing?: 'free' | 'paid' } | null {
   if (!row || typeof row.id !== 'string' || row.id.length === 0)
     return null
   const category = row.category === 'speech' || row.category === 'transcription' || row.category === 'vision' || row.category === 'embed' || row.category === 'system1'
     ? row.category
     : 'chat'
-  const out: { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string } = {
+  const out: { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string, deployment?: 'local' | 'cloud', pricing?: 'free' | 'paid' } = {
     id: row.id,
     category,
   }
@@ -425,6 +427,14 @@ export function convertRegistryRowToMetadata(row: {
     out.baseUrl = row.baseUrl
   if (typeof row.defaultModel === 'string' && row.defaultModel.length > 0)
     out.defaultModel = row.defaultModel
+  // R-053: registry rows stay definition-only — no *new* registry fields are
+  // invented here, but when a row does carry the closed `deployment`/`pricing`
+  // enums they map through, so the overlay never degrades them; unknown values
+  // are dropped (fail-closed gates keep their local rows).
+  if (row.deployment === 'local' || row.deployment === 'cloud')
+    out.deployment = row.deployment
+  if (row.pricing === 'free' || row.pricing === 'paid')
+    out.pricing = row.pricing
   return out
 }
 
@@ -460,6 +470,8 @@ export async function applyDaemonRegistryFeed(
         ...existing,
         category: mapped.category,
         ...(mapped.name ? { name: mapped.name } : {}),
+        ...(mapped.deployment ? { deployment: mapped.deployment } : {}),
+        ...(mapped.pricing ? { pricing: mapped.pricing } : {}),
       }
       if (mapped.baseUrl && !existing.defaultOptions?.().baseUrl) {
         const defaults = existing.defaultOptions?.() ?? {}
