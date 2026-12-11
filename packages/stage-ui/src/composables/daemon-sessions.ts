@@ -1,5 +1,8 @@
 import type { SessionCreateReply, SessionDeleteReply, SessionImportReply } from '../../../server-shared/src/types/generated/anima-channel'
 
+import { nanoid } from 'nanoid'
+
+import type { ChatHistoryItem } from '../types/chat'
 import { daemonRequest, hasDaemon } from './daemon-rpc'
 
 /**
@@ -215,6 +218,8 @@ export interface DaemonSessionMessageRow {
   id: string
   role: string
   content: string
+  /** Structured message fields carried in the daemon row's opaque `metadata` JSON by TS field name; absent on legacy rows. */
+  structured?: Record<string, unknown>
   createdAt: number
 }
 
@@ -229,11 +234,127 @@ export interface DaemonSessionExport {
 }
 
 /**
+ * Structured `ChatHistoryItem` fields carried through the daemon JSONL leg
+ * inside the message row's opaque `metadata` JSON, keyed by TS field name.
+ * The daemon persists `metadata` verbatim (`serde_json::Value` column) but
+ * drops unknown top-level message fields when decoding `StoredMessage`, so
+ * this is the only pass-through channel without a Rust schema change.
+ * Oversized inline `data:` images are stripped by the caller before
+ * serialization (message-sanitizer), mirroring the IDB write; small inline
+ * images and remote references ride along inside these values.
+ */
+const STRUCTURED_MESSAGE_FIELDS = [
+  'slices',
+  'tool_results',
+  'tool_calls',
+  'tool_call_id',
+  'name',
+  'reasoning_content',
+  'refusal',
+  'rawContent',
+  'categorization',
+  'grounding',
+  'error',
+  'cadenceBubbles',
+  'cadenceBubbleRanges',
+  'cadenceBeatsMs',
+  'cadenceTextDelaysMs',
+  'cadencePausesMs',
+  'context',
+  'intensity',
+  'title',
+  'prompt',
+  'target',
+] as const
+
+const HYDRATED_MESSAGE_FIELDS = [
+  'image',
+  'images',
+  'attachments',
+  'metadata',
+] as const
+
+function structuredMessageMetadata(message: ChatHistoryItem): Record<string, unknown> | undefined {
+  const record = message as unknown as Record<string, unknown>
+  let metadata: Record<string, unknown> | undefined
+  for (const field of STRUCTURED_MESSAGE_FIELDS) {
+    const value = record[field]
+    if (value !== undefined) {
+      metadata ??= {}
+      metadata[field] = value
+    }
+  }
+  return metadata
+}
+
+export function sessionToDaemonJsonl(meta: { sessionId: string, title?: string, createdAt: number, updatedAt: number, characterId: string, universeId?: string, napPeerId?: string }, messages: ChatHistoryItem[], newMessageId: () => string = nanoid): string {
+  const header = {
+    type: 'session',
+    session: {
+      id: meta.sessionId,
+      title: meta.title || 'New chat',
+      created_at: meta.createdAt,
+      updated_at: meta.updatedAt,
+      metadata: {
+        characterId: meta.characterId,
+        universeId: meta.universeId || 'global',
+        ...(meta.napPeerId ? { napPeerId: meta.napPeerId } : {}),
+        localSessionId: meta.sessionId,
+      },
+    },
+  }
+  const lines = messages.map((message) => {
+    const role = typeof message.role === 'string' && message.role ? message.role : 'user'
+    const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '')
+    return JSON.stringify({
+      type: 'message',
+      message: {
+        id: message.id || newMessageId(),
+        session_id: meta.sessionId,
+        role,
+        content,
+        created_at: message.createdAt ?? meta.createdAt,
+        metadata: structuredMessageMetadata(message) ?? {},
+      },
+    })
+  })
+  return [JSON.stringify(header), ...lines].join('\n') + '\n'
+}
+
+function parseStructuredContent(content: string): unknown {
+  try {
+    const parsed: unknown = JSON.parse(content)
+    return Array.isArray(parsed) ? parsed : undefined
+  }
+  catch {
+    return undefined
+  }
+}
+
+/** Map one exported daemon row back onto its `ChatHistoryItem` fields. */
+export function daemonToChatMessage(m: DaemonSessionMessageRow): Record<string, unknown> {
+  const message: Record<string, unknown> = {
+    id: m.id,
+    role: m.role,
+    content: parseStructuredContent(m.content) ?? m.content,
+    createdAt: m.createdAt,
+  }
+  const structured = m.structured ?? {}
+  for (const field of STRUCTURED_MESSAGE_FIELDS)
+    message[field] = structured[field]
+  for (const field of HYDRATED_MESSAGE_FIELDS)
+    message[field] = structured[field]
+  return message
+}
+
+/**
  * Parse a `sessions.export` JSONL snapshot (header `session` line plus
  * `message` lines). Tolerates blank/malformed lines by skipping them;
  * message lines without a role or content are skipped. Returns null
- * when no header parses. This is the read inverse of the store's
- * `sessionToDaemonJsonl` write shape (text content only).
+ * when no header parses. This is the read inverse of
+ * `sessionToDaemonJsonl`: structured fields ride the row's `metadata`
+ * JSON and come back on `DaemonSessionMessageRow.structured`; legacy
+ * rows without them parse to text-only messages.
  */
 export function parseDaemonSessionJsonl(jsonl: string): DaemonSessionExport | null {
   let header: DaemonSessionExport | null = null
@@ -270,10 +391,17 @@ export function parseDaemonSessionJsonl(jsonl: string): DaemonSessionExport | nu
       const content = message.content
       if (!role || typeof content !== 'string')
         continue
+      const metadata = asRecord(message.metadata)
+      const structured: Record<string, unknown> = {}
+      for (const field of STRUCTURED_MESSAGE_FIELDS) {
+        if (field in metadata)
+          structured[field] = metadata[field]
+      }
       messages.push({
         id: asString(message.id, ''),
         role,
         content,
+        ...(Object.keys(structured).length ? { structured } : {}),
         createdAt: asNumber(message.createdAt ?? message.created_at, 0),
       })
     }

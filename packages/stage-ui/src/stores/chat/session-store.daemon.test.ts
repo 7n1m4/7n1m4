@@ -167,6 +167,17 @@ function resetDaemon() {
 const userMsg = (content: string): ChatHistoryItem => ({ role: 'user', content })
 const assistantMsg = (content: string): ChatHistoryItem => ({ role: 'assistant', content, slices: [{ type: 'text', text: content }], tool_results: [] })
 
+const structuredAssistantMsg = (content: string): Extract<ChatHistoryItem, { role: 'assistant' }> => ({
+  role: 'assistant',
+  content,
+  slices: [{ type: 'text', text: content }],
+  tool_results: [{ id: 'tc1', result: 'pong' }],
+  rawContent: `<|ACTOR:solo|>${content}`,
+  categorization: { speech: content, reasoning: 'greeting' },
+  grounding: { queries: ['q'], hits: [{ id: 'h1', title: 'T', score: 0.5 }] },
+  cadenceBubbles: [content],
+})
+
 /** Mirrors are fire-and-forget; wait on the observable daemon effect, not a duration. */
 async function waitForMirrors(predicate: () => boolean) {
   await vi.waitFor(() => expect(predicate()).toBe(true))
@@ -431,6 +442,53 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
     expect(store.getSessionMeta('daemon-only-body')?.title).toBe('Daemon title')
     expect(store.getSessionMeta('daemon-only-body')?.universeId).toBe('u9')
     expect(store.getSessionMeta('daemon-only-body')?.messageCount).toBe(2)
+  })
+
+  it('crash after daemon import rehydrates structured fields from metadata', async () => {
+    daemonState.enabled = true
+    const store = useChatSessionStore()
+    store.index = { userId: 'local-user', characters: {} }
+
+    const source = structuredAssistantMsg('structured hello')
+    const id = await store.createSession('card-airi', { messages: [userMsg('question'), source] })
+    await waitForMirrors(() => (daemonState.rows.get(id)?.messages.length ?? 0) >= 2)
+
+    // The daemon row carries the structured fields in opaque metadata.
+    const daemonRow = daemonState.rows.get(id)!
+    const assistantRow = (daemonRow.messages as Array<Record<string, any>>).find(m => m.role === 'assistant')!
+    expect(assistantRow.metadata.slices).toEqual(source.slices)
+    expect(assistantRow.metadata.tool_results).toEqual(source.tool_results)
+    expect(assistantRow.metadata.categorization).toEqual(source.categorization)
+    expect(assistantRow.metadata.grounding).toEqual(source.grounding)
+    expect(assistantRow.metadata.rawContent).toBe(source.rawContent)
+
+    // Simulate the crash window: a fresh store/IDB cache that never saw the
+    // body save, while the index entry (persisted first) survives.
+    const stored = await chatSessionsRepo.getSession(id)
+    expect(stored).not.toBeNull()
+    await chatSessionsRepo.deleteSession(id)
+
+    setActivePinia(createPinia())
+    const fresh = useChatSessionStore()
+    fresh.index = store.index
+    await fresh.loadSession(id)
+
+    const loaded = fresh.sessionMessages[id] ?? []
+    expect(loaded).toHaveLength(2)
+    const restored = loaded.find(m => m.role === 'assistant') as Extract<ChatHistoryItem, { role: 'assistant' }>
+    expect(restored).toBeDefined()
+    expect(restored.content).toBe('structured hello')
+    expect(restored.slices).toEqual(source.slices)
+    expect(restored.tool_results).toEqual(source.tool_results)
+    expect(restored.categorization).toEqual(source.categorization)
+    expect(restored.grounding).toEqual(source.grounding)
+    expect(restored.rawContent).toBe(source.rawContent)
+    expect(restored.cadenceBubbles).toEqual(source.cadenceBubbles)
+
+    // The hydrate also rebuilt the IDB cache with the structured fields.
+    const cached = await chatSessionsRepo.getSession(id)
+    const cachedAssistant = cached?.messages.find(m => m.role === 'assistant') as Extract<ChatHistoryItem, { role: 'assistant' }> | undefined
+    expect(cachedAssistant?.slices).toEqual(source.slices)
   })
 
   it('persistSession awaits the daemon import inside the persist queue', async () => {

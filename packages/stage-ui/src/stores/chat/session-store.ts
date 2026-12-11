@@ -12,12 +12,14 @@ import {
   activateDaemonSession,
   autoTitleDaemonSession,
   createDaemonSession,
+  daemonToChatMessage,
   deleteDaemonSession,
   exportDaemonSession,
   forkDaemonSession,
   importDaemonSession,
   listDaemonSessions,
   parseDaemonSessionJsonl,
+  sessionToDaemonJsonl,
   setDaemonSessionUniverse,
 } from '../../composables/daemon-sessions'
 
@@ -221,9 +223,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // replay on the same init. The 'default'→'relu' record rewrite
   // below only updates such a pre-existing record in place and
   // cannot create an orphan. (2) Structured-field fidelity: daemon
-  // JSONL carries text only, so a crash after a daemon import but
-  // before the IDB cache save loses structured fields on rehydrate
-  // (text survives via sessions.export). (3) Direct IDB consumers:
+  // JSONL carries structured fields inside each message row's opaque
+  // metadata JSON (see sessionToDaemonJsonl), so a crash after a
+  // daemon import but before the IDB cache save rehydrates
+  // field-identical messages. (3) Direct IDB consumers:
   // 8 consumers read chatSessionsRepo records directly, bypassing
   // the daemon/index, so the IDB cache stays load-bearing even when
   // the daemon holds custody. (4) Stage-web: hasDaemon() is
@@ -391,41 +394,11 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // local nanoid ids cross only via sessions.import, which
   // preserves ids.
   const daemonMirroredSessionIds = new Set<string>()
-
-  function sessionToDaemonJsonl(meta: ChatSessionMeta, messages: ChatHistoryItem[]): string {
-    const header = {
-      type: 'session',
-      session: {
-        id: meta.sessionId,
-        title: meta.title || 'New chat',
-        created_at: meta.createdAt,
-        updated_at: meta.updatedAt,
-        metadata: {
-          characterId: meta.characterId,
-          universeId: meta.universeId || 'global',
-          ...(meta.napPeerId ? { napPeerId: meta.napPeerId } : {}),
-          localSessionId: meta.sessionId,
-        },
-      },
-    }
-    const lines = messages.map((message) => {
-      const role = typeof message.role === 'string' && message.role ? message.role : 'user'
-      const content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content ?? '')
-      return JSON.stringify({
-        type: 'message',
-        message: {
-          id: message.id || nanoid(),
-          session_id: meta.sessionId,
-          role,
-          content,
-          created_at: message.createdAt ?? meta.createdAt,
-          metadata: {},
-        },
-      })
-    })
-    return [JSON.stringify(header), ...lines].join('\n') + '\n'
-  }
-
+  // The daemon JSONL shape (`sessionToDaemonJsonl` in
+  // composables/daemon-sessions.ts) carries structured message fields
+  // inside each row's opaque `metadata` JSON, so a crash between the
+  // daemon import and the IDB cache save rehydrates field-identical
+  // messages. Oversized inline images are stripped before both writes.
   async function mirrorCreateToDaemon(meta: ChatSessionMeta): Promise<void> {
     if (!hasDaemon() || daemonMirroredSessionIds.has(meta.sessionId))
       return
@@ -893,17 +866,17 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           // row has index meta but no IDB payload. Fetch its body via
           // sessions.export, hydrate the IDB cache, then fall through
           // to the normal stored path below. Local index meta wins for
-          // title/character/universe; the export supplies text messages
-          // only (daemon JSONL is lossy by design). Any export failure
-          // keeps the previous index-only behavior.
+          // title/character/universe; the export supplies the messages
+          // with their structured fields (carried in each daemon row's
+          // opaque metadata JSON). Any export failure keeps the
+          // previous index-only behavior.
           if (hasDaemon()) {
             try {
               const exported = parseDaemonSessionJsonl(await exportDaemonSession(sessionId))
               if (exported) {
                 const hydratedMessages: ChatHistoryItem[] = exported.messages.map(m => ({
+                  ...daemonToChatMessage(m),
                   id: m.id || nanoid(),
-                  role: m.role,
-                  content: m.content,
                   createdAt: m.createdAt || indexMeta.createdAt,
                 } as ChatHistoryItem))
                 const hydratedMeta: ChatSessionMeta = {

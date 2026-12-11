@@ -1,16 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { ChatHistoryItem } from '../types/chat'
 import type { DaemonSessionsOptions, DaemonSessionsTransport } from './daemon-sessions'
 
 import {
   activateDaemonSession,
   autoTitleDaemonSession,
   createDaemonSession,
+  daemonToChatMessage,
   deleteDaemonSession,
   exportDaemonSession,
   forkDaemonSession,
   importDaemonSession,
   listDaemonSessions,
   parseDaemonSessionJsonl,
+  sessionToDaemonJsonl,
   setDaemonSessionUniverse,
 } from './daemon-sessions'
 
@@ -195,6 +198,84 @@ describe('parseDaemonSessionJsonl', () => {
     expect(parseDaemonSessionJsonl(JSON.stringify({ type: 'message', message: { role: 'user', content: 'hi' } }))).toBeNull()
   })
 })
+})
+
+const roundTripMeta = { sessionId: 's-rt', title: 'Round trip', createdAt: 100, updatedAt: 200, characterId: 'relu', universeId: 'u1' }
+
+describe('sessionToDaemonJsonl structured round-trip', () => {
+  it('carries structured fields through metadata and restores them field-identical', () => {
+    const original: ChatHistoryItem[] = [
+      {
+        id: 'm1',
+        role: 'assistant',
+        content: 'hello',
+        createdAt: 110,
+        slices: [
+          { type: 'text', text: 'hello' },
+          { type: 'tool-call', toolCall: { args: '{}', toolCallId: 'tc1', toolCallType: 'function', toolName: 'ping' }, state: 'done', result: 'pong' },
+        ],
+        tool_results: [{ id: 'tc1', result: 'pong' }],
+        rawContent: '<|ACTOR:solo|>hello',
+        categorization: { speech: 'hello', reasoning: 'greeting' },
+        grounding: { queries: ['q'], hits: [{ id: 'h1', title: 'T', score: 0.5 }] },
+        cadenceBubbles: ['hello'],
+        cadenceBubbleRanges: [{ start: 0, end: 5 }],
+      } as ChatHistoryItem,
+      {
+        id: 'm2',
+        role: 'tool',
+        content: 'tool output',
+        createdAt: 111,
+        tool_call_id: 'tc1',
+      } as unknown as ChatHistoryItem,
+    ]
+    const jsonl = sessionToDaemonJsonl(roundTripMeta, original, () => 'unused-id')
+    const lines = jsonl.trim().split('\n')
+    expect(lines).toHaveLength(3)
+    const firstMessage = JSON.parse(lines[1]).message
+    expect(firstMessage.role).toBe('assistant')
+    expect(firstMessage.content).toBe('hello')
+    expect(firstMessage.metadata.slices).toEqual((original[0] as unknown as Record<string, unknown>).slices)
+    expect(firstMessage.metadata.tool_results).toEqual((original[0] as unknown as Record<string, unknown>).tool_results)
+    expect(firstMessage.metadata.categorization).toEqual((original[0] as unknown as Record<string, unknown>).categorization)
+    expect(firstMessage.metadata.grounding).toEqual((original[0] as unknown as Record<string, unknown>).grounding)
+
+    const parsed = parseDaemonSessionJsonl(jsonl)
+    expect(parsed).not.toBeNull()
+    const restored = parsed!.messages.map(m => daemonToChatMessage(m))
+    expect(restored).toEqual(original.map(m => JSON.parse(JSON.stringify(m))))
+  })
+
+  it('legacy string-content lines without structured metadata still parse to text-only messages', () => {
+    const jsonl = [
+      JSON.stringify({ type: 'session', session: { id: 'legacy', title: 'Old', created_at: 1, updated_at: 2, metadata: {} } }),
+      JSON.stringify({ type: 'message', message: { id: 'lm1', session_id: 'legacy', role: 'user', content: 'plain text', created_at: 3, metadata: {} } }),
+    ].join('\n')
+    const parsed = parseDaemonSessionJsonl(jsonl)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.messages).toEqual([{ id: 'lm1', role: 'user', content: 'plain text', createdAt: 3 }])
+    expect(daemonToChatMessage(parsed!.messages[0])).toEqual({
+      id: 'lm1',
+      role: 'user',
+      content: 'plain text',
+      createdAt: 3,
+    })
+  })
+
+  it('non-string content parts survive as JSON content', () => {
+    const parts = [
+      { type: 'text', text: 'see this' },
+      { type: 'image_url', image_url: { url: 'https://example.test/a.png' } },
+    ]
+    const original: ChatHistoryItem[] = [
+      { id: 'pm1', role: 'user', content: parts, createdAt: 42 } as unknown as ChatHistoryItem,
+    ]
+    const jsonl = sessionToDaemonJsonl(roundTripMeta, original, () => 'unused-id')
+    const parsed = parseDaemonSessionJsonl(jsonl)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.messages[0].content).toBe(JSON.stringify(parts))
+    expect(daemonToChatMessage(parsed!.messages[0]).content).toEqual(parts)
+  })
 })
 
 describe('forkDaemonSession', () => {
