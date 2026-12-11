@@ -227,6 +227,24 @@ export type CatalogDescriptor = {
 	file: string,
 	/**  URL. */
 	url: string,
+	/**  Preview image URL, when the entry carries one. */
+	previewImage?: string | null,
+	/**  Tags assigned to the entry, when present. */
+	tags?: string[] | null,
+	/**  Groups the entry belongs to, when present. */
+	groups?: string[] | null,
+	/**  Whether the entry is marked NSFW, when known. */
+	nsfw?: boolean | null,
+	/**  External catalog identifier, when the entry came from one. */
+	externalCatalogId?: string | null,
+	/**  Expression capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present. */
+	expressionCapabilities?: unknown[] | null,
+	/**  Motion capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present. */
+	motionCapabilities?: unknown[] | null,
+	/**  Outfits (`AiriOutfit` rows) as verbatim JSON, when present. */
+	outfits?: unknown[] | null,
+	/**  VFX mappings as verbatim JSON, when present. */
+	vfxMappings?: unknown,
 };
 
 /**  Format of a catalog asset. */

@@ -1175,7 +1175,7 @@ pub enum CatalogFormat {
 }
 
 /// Descriptor of a catalog entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDescriptor {
     /// Stable catalog identifier.
@@ -1190,13 +1190,44 @@ pub struct CatalogDescriptor {
     pub file: String,
     /// URL.
     pub url: String,
+    /// Preview image URL, when the entry carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_image: Option<String>,
+    /// Tags assigned to the entry, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+    /// Groups the entry belongs to, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<String>>,
+    /// Whether the entry is marked NSFW, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nsfw: Option<bool>,
+    /// External catalog identifier, when the entry came from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_catalog_id: Option<String>,
+    /// Expression capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
+    pub expression_capabilities: Option<Vec<Value>>,
+    /// Motion capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
+    pub motion_capabilities: Option<Vec<Value>>,
+    /// Outfits (`AiriOutfit` rows) as verbatim JSON, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
+    pub outfits: Option<Vec<Value>>,
+    /// VFX mappings as verbatim JSON, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub vfx_mappings: Option<Value>,
 }
 
 /// Reply of `display-model.list`.
 ///
 /// Merge precedence (R-019): the daemon catalog wins on id conflict,
 /// client presets fill gaps; IndexedDB binaries never cross the wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayModelListReply {
     /// All catalog descriptors known to the daemon.
@@ -2142,6 +2173,90 @@ mod tests {
         assert_eq!(put.label.as_deref(), Some("smug"));
         assert_eq!(put.character_id.as_deref(), Some("lupin"));
         assert_eq!(put.mime_type.as_deref(), Some("image/png"));
+    }
+
+    #[test]
+    fn catalog_descriptor_metadata_is_optional_and_omitted_when_none() {
+        let bare = CatalogDescriptor {
+            id: "a".to_string(),
+            name: "A".to_string(),
+            format: CatalogFormat::Vrm,
+            source: "daemon".to_string(),
+            file: "a.vrm".to_string(),
+            url: String::new(),
+            preview_image: None,
+            tags: None,
+            groups: None,
+            nsfw: None,
+            external_catalog_id: None,
+            expression_capabilities: None,
+            motion_capabilities: None,
+            outfits: None,
+            vfx_mappings: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            json!({"id":"a","name":"A","format":"vrm","source":"daemon","file":"a.vrm","url":""})
+        );
+        let legacy: CatalogDescriptor = serde_json::from_value(json!({
+            "id":"a","name":"A","format":"vrm","source":"daemon","file":"a.vrm","url":""
+        }))
+        .unwrap();
+        assert_eq!(legacy.preview_image, None);
+        assert_eq!(legacy.tags, None);
+        assert_eq!(legacy.groups, None);
+        assert_eq!(legacy.nsfw, None);
+        assert_eq!(legacy.external_catalog_id, None);
+        assert_eq!(legacy.expression_capabilities, None);
+        assert_eq!(legacy.motion_capabilities, None);
+        assert_eq!(legacy.outfits, None);
+        assert_eq!(legacy.vfx_mappings, None);
+        let full: CatalogDescriptor = serde_json::from_value(json!({
+            "id":"a","name":"A","format":"vrm","source":"daemon","file":"a.vrm","url":"",
+            "previewImage":"https://example.invalid/a.png",
+            "tags":["humanoid"],"groups":["main"],"nsfw":false,
+            "externalCatalogId":"ext-1",
+            "expressionCapabilities":[{"rawKey":"Joy","label":"Joy","usable":true}],
+            "motionCapabilities":[{"rawKey":"Wave","label":"Wave","usable":true}],
+            "outfits":[{"id":"o1","name":"Casual"}],
+            "vfxMappings":{"sparkle":["star"]}
+        }))
+        .unwrap();
+        assert_eq!(
+            full.preview_image.as_deref(),
+            Some("https://example.invalid/a.png")
+        );
+        assert_eq!(
+            full.tags.as_deref(),
+            Some(["humanoid".to_string()].as_slice())
+        );
+        assert_eq!(
+            full.groups.as_deref(),
+            Some(["main".to_string()].as_slice())
+        );
+        assert_eq!(full.nsfw, Some(false));
+        assert_eq!(full.external_catalog_id.as_deref(), Some("ext-1"));
+        assert_eq!(
+            serde_json::to_value(&full.expression_capabilities).unwrap(),
+            json!([{"rawKey":"Joy","label":"Joy","usable":true}])
+        );
+        assert_eq!(
+            serde_json::to_value(&full.motion_capabilities).unwrap(),
+            json!([{"rawKey":"Wave","label":"Wave","usable":true}])
+        );
+        assert_eq!(
+            serde_json::to_value(&full.outfits).unwrap(),
+            json!([{"id":"o1","name":"Casual"}])
+        );
+        assert_eq!(
+            serde_json::to_value(&full.vfx_mappings).unwrap(),
+            json!({"sparkle":["star"]})
+        );
+        assert_eq!(
+            serde_json::from_value::<CatalogDescriptor>(serde_json::to_value(&full).unwrap())
+                .unwrap(),
+            full
+        );
     }
 
     #[test]
