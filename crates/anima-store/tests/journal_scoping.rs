@@ -94,7 +94,7 @@ fn migration_preserves_rows_with_none_scopes() {
     let version: i32 = db
         .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
         .expect("read user_version");
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     let repo = JournalRepo::new(db);
     let rows = repo
         .search_scoped(&JournalScope::all(), 10)

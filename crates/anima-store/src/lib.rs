@@ -30,7 +30,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v9: additive instance columns on `providers`; `dating_sim_state` + `echo_chips`.
 /// v10: wave-6 `stickers` (daemon-owned sticker bytes).
 /// v11: summaries gain nullable `character_id`/`universe_id` scoping columns.
-const SCHEMA_VERSION: i32 = 11;
+/// v12: stickers gain nullable `label`/`character_id`/`mime_type` columns.
+const SCHEMA_VERSION: i32 = 12;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -413,6 +414,34 @@ impl Database {
                 }
                 if !cols.iter().any(|c| c == "universe_id") {
                     tx.execute_batch("alter table summaries add column universe_id text;")?;
+                }
+            }
+        }
+        if current < 12 {
+            // Add nullable label/character/mime metadata columns to stickers
+            // (summaries-v11 precedent). Existing rows keep NULLs
+            // (legacy/global, readable by every scope). Guarded so a re-run
+            // is safe.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'stickers')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = tx.prepare("pragma table_info(stickers)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+                if !cols.iter().any(|c| c == "label") {
+                    tx.execute_batch("alter table stickers add column label text;")?;
+                }
+                if !cols.iter().any(|c| c == "character_id") {
+                    tx.execute_batch("alter table stickers add column character_id text;")?;
+                }
+                if !cols.iter().any(|c| c == "mime_type") {
+                    tx.execute_batch("alter table stickers add column mime_type text;")?;
                 }
             }
         }
@@ -3470,6 +3499,83 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(CardRepo::new(db).get("c1").unwrap().unwrap().name, "Card");
     }
+
+    // Contract (v12): label/character_id/mime_type round-trip and survive
+    // reopen. Legacy (v11) rows get NULLs and stay readable (globals).
+    #[test]
+    fn sticker_metadata_round_trips_and_survives_reopen() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("stickers.sqlite");
+        let db = Database::open(&path).expect("open db");
+        let repo = StickerRepo::new(db.clone());
+        let stored = repo
+            .put(
+                "s1",
+                "cat",
+                b"bytes",
+                Some("Cat"),
+                Some("hero"),
+                Some("image/png"),
+            )
+            .unwrap();
+        assert_eq!(stored.label.as_deref(), Some("Cat"));
+        assert_eq!(stored.character_id.as_deref(), Some("hero"));
+        assert_eq!(stored.mime_type.as_deref(), Some("image/png"));
+        drop(db);
+
+        let reopened = Database::open(&path).expect("reopen db");
+        let repo = StickerRepo::new(reopened);
+        let listed = repo.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].label.as_deref(), Some("Cat"));
+        assert_eq!(listed[0].character_id.as_deref(), Some("hero"));
+        assert_eq!(listed[0].mime_type.as_deref(), Some("image/png"));
+        let got = repo.get("s1").unwrap().unwrap();
+        assert_eq!(got.label.as_deref(), Some("Cat"));
+        // Round-trip through serde (store shape): set fields serialize,
+        // NULL fields omit their keys.
+        let json = serde_json::to_value(&got).unwrap();
+        assert_eq!(json["label"], "Cat");
+        assert_eq!(json["character_id"], "hero");
+        assert_eq!(json["mime_type"], "image/png");
+    }
+
+    #[test]
+    fn migration_v12_sticker_columns_default_legacy_rows_to_null() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("v11-stickers.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open raw conn");
+            conn.execute_batch(
+                "create table stickers (
+                    id text primary key,
+                    name text not null default '',
+                    data blob not null,
+                    created_at integer not null default 0,
+                    updated_at integer not null default 0
+                );
+                insert into stickers (id, name, data, created_at, updated_at)
+                values ('legacy', 'old', x'0102', 5, 5);",
+            )
+            .expect("seed v11 stickers");
+            conn.pragma_update(None, "user_version", 11_i32)
+                .expect("set v11");
+        }
+        let db = Database::open(&path).expect("reopen and migrate");
+        let version: i32 = db
+            .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+            .expect("read user_version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let repo = StickerRepo::new(db);
+        let got = repo.get("legacy").unwrap().unwrap();
+        assert!(got.label.is_none());
+        assert!(got.character_id.is_none());
+        assert!(got.mime_type.is_none());
+        let json = serde_json::to_value(&got).unwrap();
+        assert!(json.get("label").is_none());
+        assert!(json.get("character_id").is_none());
+        assert!(json.get("mime_type").is_none());
+    }
 }
 
 // ============================================================================
@@ -3811,6 +3917,15 @@ pub struct StoredSticker {
     pub created_at: i64,
     /// Updated timestamp (ms).
     pub updated_at: i64,
+    /// Display label; `None` = legacy/global row readable by every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Owning character id; `None` = legacy/global row readable by every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// MIME type of the payload; `None` when unknown (or legacy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 /// Sticker repository.
@@ -3829,7 +3944,7 @@ impl StickerRepo {
     pub fn list(&self) -> Result<Vec<StoredSticker>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, name, data, created_at, updated_at from stickers order by updated_at desc, rowid desc",
+            "select id, name, data, created_at, updated_at, label, character_id, mime_type from stickers order by updated_at desc, rowid desc",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((
@@ -3838,17 +3953,23 @@ impl StickerRepo {
                 row.get::<_, Vec<u8>>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, name, data, created_at, updated_at) = row?;
+            let (id, name, data, created_at, updated_at, label, character_id, mime_type) = row?;
             out.push(StoredSticker {
                 id,
                 name,
                 data,
                 created_at,
                 updated_at,
+                label,
+                character_id,
+                mime_type,
             });
         }
         Ok(out)
@@ -3859,7 +3980,7 @@ impl StickerRepo {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let row = conn
             .query_row(
-                "select id, name, data, created_at, updated_at from stickers where id = ?1",
+                "select id, name, data, created_at, updated_at, label, character_id, mime_type from stickers where id = ?1",
                 params![id],
                 |row| {
                     Ok(StoredSticker {
@@ -3868,6 +3989,9 @@ impl StickerRepo {
                         data: row.get(2)?,
                         created_at: row.get(3)?,
                         updated_at: row.get(4)?,
+                        label: row.get(5)?,
+                        character_id: row.get(6)?,
+                        mime_type: row.get(7)?,
                     })
                 },
             )
@@ -3876,13 +4000,21 @@ impl StickerRepo {
     }
 
     /// Insert or replace a sticker (upsert on id).
-    pub fn put(&self, id: &str, name: &str, data: &[u8]) -> Result<StoredSticker> {
+    pub fn put(
+        &self,
+        id: &str,
+        name: &str,
+        data: &[u8],
+        label: Option<&str>,
+        character_id: Option<&str>,
+        mime_type: Option<&str>,
+    ) -> Result<StoredSticker> {
         let ts = now_ms();
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into stickers (id, name, data, created_at, updated_at) values (?1, ?2, ?3, ?4, ?4)
-             on conflict(id) do update set name = excluded.name, data = excluded.data, updated_at = excluded.updated_at",
-            params![id, name, data, ts],
+            "insert into stickers (id, name, data, created_at, updated_at, label, character_id, mime_type) values (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7)
+             on conflict(id) do update set name = excluded.name, data = excluded.data, updated_at = excluded.updated_at, label = excluded.label, character_id = excluded.character_id, mime_type = excluded.mime_type",
+            params![id, name, data, ts, label, character_id, mime_type],
         )?;
         Ok(StoredSticker {
             id: id.to_string(),
@@ -3890,6 +4022,9 @@ impl StickerRepo {
             data: data.to_vec(),
             created_at: ts,
             updated_at: ts,
+            label: label.map(str::to_string),
+            character_id: character_id.map(str::to_string),
+            mime_type: mime_type.map(str::to_string),
         })
     }
 

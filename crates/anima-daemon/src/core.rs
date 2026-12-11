@@ -2467,9 +2467,9 @@ impl CoreService {
                 size: s.data.len() as u64,
                 created_at: s.created_at,
                 updated_at: s.updated_at,
-                label: None,
-                character_id: None,
-                mime_type: None,
+                label: s.label,
+                character_id: s.character_id,
+                mime_type: s.mime_type,
             })
             .collect();
         Ok(anima_channel::wire::StickerListReply { stickers })
@@ -2491,7 +2491,14 @@ impl CoreService {
                 .map_err(|_| "invalid dataB64".to_string())?;
         let repo = self.sticker_repo()?;
         let stored = repo
-            .put(id, &req.name, &data)
+            .put(
+                id,
+                &req.name,
+                &data,
+                req.label.as_deref(),
+                req.character_id.as_deref(),
+                req.mime_type.as_deref(),
+            )
             .map_err(|_| "store query failed".to_string())?;
         Ok(anima_channel::wire::StickerPutReply {
             ok: true,
@@ -2501,9 +2508,9 @@ impl CoreService {
                 size: stored.data.len() as u64,
                 created_at: stored.created_at,
                 updated_at: stored.updated_at,
-                label: req.label.clone(),
-                character_id: req.character_id.clone(),
-                mime_type: req.mime_type.clone(),
+                label: stored.label,
+                character_id: stored.character_id,
+                mime_type: stored.mime_type,
             },
         })
     }
@@ -5138,6 +5145,51 @@ mod tests {
         assert!(!speech_synthesize_admits("totally-bogus"));
         assert_eq!(normalize_speech_provider_id("kokoro"), "kokoro-local");
         assert_eq!(normalize_speech_provider_id("elevenlabs-native"), "elevenlabs");
+    }
+
+    #[test]
+    fn stickers_put_persists_metadata_and_list_returns_it() {
+        use base64::Engine;
+        let dir = tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let svc = CoreService::open(Some(path.clone()));
+        let req = anima_channel::wire::StickerPutRequest {
+            id: "s1".to_string(),
+            name: "cat".to_string(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(b"png-bytes"),
+            label: Some("Cat".to_string()),
+            character_id: Some("hero".to_string()),
+            mime_type: Some("image/png".to_string()),
+        };
+        let reply = svc.stickers_put(&req).unwrap();
+        assert!(reply.ok);
+        assert_eq!(reply.sticker.label.as_deref(), Some("Cat"));
+        assert_eq!(reply.sticker.character_id.as_deref(), Some("hero"));
+        assert_eq!(reply.sticker.mime_type.as_deref(), Some("image/png"));
+
+        let listed = svc.stickers_list().unwrap();
+        assert_eq!(listed.stickers.len(), 1);
+        assert_eq!(listed.stickers[0].label.as_deref(), Some("Cat"));
+        assert_eq!(listed.stickers[0].character_id.as_deref(), Some("hero"));
+        assert_eq!(listed.stickers[0].mime_type.as_deref(), Some("image/png"));
+        drop(svc);
+
+        // Metadata survives a store reopen; a bare put stores NULLs.
+        let reopened = CoreService::open(Some(path));
+        let listed = reopened.stickers_list().unwrap();
+        assert_eq!(listed.stickers[0].label.as_deref(), Some("Cat"));
+        let bare = anima_channel::wire::StickerPutRequest {
+            id: "s2".to_string(),
+            name: "bare".to_string(),
+            data_b64: base64::engine::general_purpose::STANDARD.encode(b"x"),
+            label: None,
+            character_id: None,
+            mime_type: None,
+        };
+        let reply = reopened.stickers_put(&bare).unwrap();
+        assert!(reply.sticker.label.is_none());
+        assert!(reply.sticker.character_id.is_none());
+        assert!(reply.sticker.mime_type.is_none());
     }
 
 }
