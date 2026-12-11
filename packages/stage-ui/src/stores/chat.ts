@@ -17,8 +17,9 @@ import { computed, reactive, ref, toRaw, unref, watch } from 'vue'
 
 import { useAnalytics } from '../composables'
 import { createLlmJsonInterceptor } from '../composables/llm-json-interceptor'
-import { useLlmmarkerParser } from '../composables/llm-marker-parser'
+import { hasDaemon, sendDaemonChatTurn } from '../composables/daemon-chat'
 import { categorizeResponse, createStreamingCategorizer } from '../composables/response-categoriser'
+import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
 import { useCompactionStore } from './chat/compaction'
 import { createDatetimeContext, createEternalRecordContext, createExpressionsContext, createScenesContext, createStickersContext } from './chat/context-providers'
@@ -65,7 +66,7 @@ import { parseBridgeArguments, recognizeToolMarker, tryParseLenientJson } from '
 import { useEventLogStore } from './event-log'
 import { useLLM } from './llm'
 import { useTextJournalStore } from './memory-text-journal'
-import { buildSystemPrompt, useAiriCardStore } from './modules/airi-card'
+import { buildPersonaPrompt, buildSystemPrompt, useAiriCardStore } from './modules/airi-card'
 import { useAutonomousArtistryStore } from './modules/artistry-autonomous'
 import { useConsciousnessStore } from './modules/consciousness'
 import { useLiveSessionStore } from './modules/live-session'
@@ -141,6 +142,10 @@ interface ActiveSendHandle {
   context: ChatStreamEventContext
   buildingMessage: ChatAssistantMessage
   getRawText: () => string
+  /** Daemon turn id once `chat.send` acked; `chat.cancel` keys on the session. */
+  daemonMessageId?: string
+  /** Fire `chat.cancel` for this turn; set only on the daemon-direct path. */
+  cancelDaemonTurn?: () => Promise<boolean>
 }
 const activeSendHandles = new Map<string, ActiveSendHandle>()
 
@@ -161,6 +166,10 @@ if (import.meta.hot) {
   import.meta.hot.dispose(() => {
     chatEpoch++
     for (const handle of activeSendHandles.values()) {
+      try {
+        void handle.cancelDaemonTurn?.()
+      }
+      catch {}
       try {
         handle.controller?.abort(new Error('[HMR] chat store re-evaluated during stream'))
       }
@@ -1685,6 +1694,92 @@ Format your output as a raw thought log.`
           }
         }
 
+
+        // NOTICE: Daemon-direct send (Wave-11 S2). When a daemon backs this
+        // stage, the turn runs on `chat.send` and streams back as
+        // `token.delta` events; the local LLM path stays the fallback for
+        // every turn the daemon cannot carry (daemon-down/unsigned, tool
+        // calls, image turns the daemon validates differently, cognition
+        // pre-pass). A failure BEFORE the ack means no daemon turn was
+        // accepted, so falling back cannot double-send; a failure after
+        // the ack rejects `done` and surfaces as a normal turn error.
+        // The daemon owns system/A2UI/grounding text: only the user text,
+        // card persona sections, and bounded image attachments cross.
+        const daemonTurnEligible = hasDaemon()
+          && !options.triggerOnly
+          && !effectiveTools
+          && !isVlmTurn
+          && !isCognitionEnabled
+          && !bridgedTurnsHistory.length
+          && buildingMessage.slices.length === 0
+          && (finalAttachments?.length ?? 0) <= 4
+          && (finalAttachments ?? []).every(a => a.type === 'image' && a.mimeType.startsWith('image/') && a.data.length <= 180_000)
+        let daemonTurn: Awaited<ReturnType<typeof sendDaemonChatTurn>> | undefined
+        if (daemonTurnEligible) {
+          try {
+            daemonTurn = await sendDaemonChatTurn({
+              sessionId,
+              content: sendingMessage,
+              persona: buildPersonaPrompt(activeCard.value),
+              genUi: true,
+              attachments: finalAttachments?.map(a => ({
+                mimeType: a.mimeType,
+                data: a.data,
+                ...(a.fileName ? { fileName: a.fileName } : {}),
+                ...(a.url ? { url: a.url } : {}),
+              })),
+            }, {
+              signal: abortController.signal,
+              timeoutMs: settingsChat.streamIdleTimeoutMs,
+              onDelta: async (delta) => {
+                resetStreamIdleTimeout()
+                if (delta.final) {
+                  if (delta.reason === 'error')
+                    throw new Error('Daemon chat turn failed')
+                  if (delta.reason === 'cancelled')
+                    abortController.abort(new Error('Generation stopped by user'))
+                  return
+                }
+                if (!delta.delta)
+                  return
+                const healedText = healMozibake(delta.delta)
+                fullText += healedText
+                rawFullText += healedText
+                turnRawContent += healedText
+                if (isCheckingNoReply) {
+                  noReplyBuffer += healedText
+                  if ('NO_REPLY'.startsWith(noReplyBuffer.trimStart()) || '[NO_REPLY]'.startsWith(noReplyBuffer.trimStart())) {
+                    return
+                  }
+                  isCheckingNoReply = false
+                  await parser.consume(noReplyBuffer)
+                  noReplyBuffer = ''
+                  return
+                }
+                await parser.consume(healedText)
+              },
+            })
+            const handle = activeSendHandles.get(sessionId)
+            if (handle) {
+              handle.daemonMessageId = daemonTurn.messageId
+              handle.cancelDaemonTurn = () => daemonTurn!.cancel()
+            }
+          }
+          catch (err) {
+            if (abortController.signal.aborted)
+              throw err
+            // No ack: the daemon never accepted the turn, so the local
+            // path below is the only send. Log and fall through.
+            debug('[ChatDaemon] daemon chat unavailable, falling back to local send', err)
+            daemonTurn = undefined
+          }
+        }
+        if (daemonTurn) {
+          await daemonTurn.done
+          activeSendHandles.get(sessionId)!.cancelDaemonTurn = undefined
+          activeSendHandles.get(sessionId)!.daemonMessageId = undefined
+        }
+        else {
         await llmStore.stream(effectiveModel, effectiveProvider, newMessages as Message[], {
           headers,
           tools: effectiveTools,
@@ -1792,6 +1887,7 @@ Format your output as a raw thought log.`
             }
           },
         })
+        }
 
         if (isCheckingNoReply && noReplyBuffer.trim().length > 0) {
           const rawTrimmed = (rawFullText || '').trim()
@@ -2285,6 +2381,9 @@ Format your output as a raw thought log.`
 
     // 3. Kill the HTTP stream. performSend's catch detects stale generation + aborted
     //    controller and exits without an error bubble or rethrow.
+    // Daemon-direct turns run server-side: closing the local socket does not
+    // stop them, so flag the session cancelled before aborting locally.
+    void handle.cancelDaemonTurn?.()
     handle.controller?.abort(new Error('Generation stopped by user'))
 
     // 4. Finalize: generation-stopped first so the speech host cancels the active intent
