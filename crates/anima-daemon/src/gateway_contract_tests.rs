@@ -503,6 +503,63 @@ mod tests {
     }
 
     #[test]
+    fn sessions_create_stamps_metadata_and_lists_row() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+
+        let reply = call(
+            &fixture,
+            "sessions.create",
+            serde_json::json!({
+                "title": "  nap time  ",
+                "character_id": "c1",
+                "universe_id": "u1",
+                "metadata": { "nap": true },
+            }),
+        );
+        let session_id = reply["sessionId"].as_str().unwrap().to_string();
+        assert!(!session_id.is_empty());
+        assert_eq!(reply["title"], "nap time");
+        assert_eq!(reply["metadata"]["characterId"], "c1");
+        assert_eq!(reply["metadata"]["universeId"], "u1");
+        assert_eq!(reply["metadata"]["nap"], true);
+        assert!(reply["createdAt"].as_i64().is_some());
+        assert!(reply["updatedAt"].as_i64().is_some());
+
+        // Blank/absent fields fall back to the default title, no stamps.
+        let bare = call(&fixture, "sessions.create", serde_json::json!({}));
+        assert_eq!(bare["title"], "New chat");
+        assert_eq!(bare["metadata"], serde_json::json!({}));
+
+        let list = call(
+            &fixture,
+            "sessions.list",
+            serde_json::json!({ "limit": 10 }),
+        );
+        let rows = list["sessions"].as_array().unwrap();
+        let created = rows
+            .iter()
+            .find(|s| s["id"].as_str() == Some(session_id.as_str()))
+            .expect("created session must appear in sessions.list");
+        assert_eq!(created["metadata"]["characterId"], "c1");
+        assert_eq!(created["metadata"]["universeId"], "u1");
+    }
+
+    #[test]
+    fn sessions_create_rejects_non_object_metadata() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call(
+                &fixture,
+                "sessions.create",
+                serde_json::json!({ "metadata": "nope" }),
+            )
+        }));
+        assert!(result.is_err(), "non-object metadata must be rejected");
+    }
+
+    #[test]
     fn session_delete_message_count_zero_after_delete() {
         let fixture = isolated_gateway();
         enable_actions(&fixture);

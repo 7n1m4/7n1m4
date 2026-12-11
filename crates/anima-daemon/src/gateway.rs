@@ -3508,6 +3508,64 @@ impl Gateway {
                 ),
             );
         }
+        {
+            let core = core.clone();
+            m.insert(
+                "sessions.create".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        // Typed wire DTO at the boundary (like sessions.delete):
+                        // optional title/character/universe/metadata stamped
+                        // into the new session's metadata object. The stamps
+                        // win over caller-supplied metadata keys.
+                        let req: anima_channel::wire::SessionCreateRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let mut metadata = match req.metadata {
+                            Some(v) if v.is_object() => v,
+                            Some(_) => return Err("invalid metadata".to_string()),
+                            None => serde_json::json!({}),
+                        };
+                        if let Some(character_id) = req
+                            .character_id
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            metadata["characterId"] =
+                                serde_json::Value::String(character_id);
+                        }
+                        if let Some(universe_id) = req
+                            .universe_id
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            // Same bound as `set_session_universe`.
+                            if universe_id.chars().count() > 128 {
+                                return Err("invalid universe_id".to_string());
+                            }
+                            metadata["universeId"] =
+                                serde_json::Value::String(universe_id);
+                        }
+                        let title = req
+                            .title
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| "New chat".to_string());
+                        let row = core.session_create(&uuid_v4(), &title, metadata)?;
+                        serde_json::to_value(anima_channel::wire::SessionCreateReply {
+                            session_id: row.id,
+                            title: row.title,
+                            created_at: row.created_at,
+                            updated_at: row.updated_at,
+                            metadata: row.metadata,
+                        })
+                        .map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
         // --- MCP bridge (daemon-RPC; see docs/decision-bridge-scope.md) ---
         {
             m.insert(

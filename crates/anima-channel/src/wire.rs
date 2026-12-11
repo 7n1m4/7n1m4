@@ -1426,6 +1426,44 @@ pub struct SessionImportReply {
     pub revision: i64,
 }
 
+/// Request payload for `sessions.create`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreateRequest {
+    /// Session title; defaults to "New chat" when absent or blank.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Character the session belongs to; stamped as `characterId` in metadata.
+    #[serde(default, alias = "character_id")]
+    pub character_id: Option<String>,
+    /// Universe the session belongs to; stamped as `universeId` in metadata.
+    #[serde(default, alias = "universe_id")]
+    pub universe_id: Option<String>,
+    /// Extra session metadata object, merged under the stamps above.
+    #[serde(default)]
+    #[specta(type = specta_typescript::Unknown)]
+    pub metadata: Option<Value>,
+}
+
+/// Reply payload for `sessions.create`: the new session id plus its row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreateReply {
+    /// New session id.
+    pub session_id: String,
+    /// Session title.
+    pub title: String,
+    /// Created timestamp (ms).
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: i64,
+    /// Updated timestamp (ms).
+    #[specta(type = specta_typescript::Number)]
+    pub updated_at: i64,
+    /// Stored metadata object (includes character/universe stamps).
+    #[specta(type = specta_typescript::Unknown)]
+    pub metadata: Value,
+}
+
 /// Vault statistics data.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -2057,6 +2095,8 @@ pub fn type_collection() -> specta::Types {
         .register::<SessionDeleteRequest>()
         .register::<SessionDeleteReply>()
         .register::<SessionImportReply>()
+        .register::<SessionCreateRequest>()
+        .register::<SessionCreateReply>()
         .register::<VaultStatsData>()
         .register::<DomainStatsData>()
         .register::<MemoryStatsData>()

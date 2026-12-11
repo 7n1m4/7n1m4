@@ -2697,6 +2697,40 @@ impl CoreService {
         Ok(())
     }
 
+    /// Create a session row with the given title and metadata object.
+    ///
+    /// Mirrors [`Self::ensure_chat_session`]'s lock + counts-refresh shape so
+    /// `sessions.create` rows are counted by `core.status` immediately.
+    pub fn session_create(
+        &self,
+        session_id: &str,
+        title: &str,
+        metadata: serde_json::Value,
+    ) -> Result<anima_store::StoredSession, String> {
+        let mut guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let sessions = anima_store::SessionRepo::new(core.db.clone());
+        let created = sessions
+            .create(session_id, title)
+            .map_err(|_| "session create failed".to_string())?;
+        let row = if metadata.as_object().is_some_and(|o| !o.is_empty()) {
+            sessions
+                .update(session_id, None, Some(&metadata))
+                .map_err(|_| "session create failed".to_string())?;
+            sessions
+                .get(session_id)
+                .map_err(|_| "session query failed".to_string())?
+                .unwrap_or(created)
+        } else {
+            created
+        };
+        Self::refresh_counts_locked(&mut guard);
+        Ok(row)
+    }
+
     /// Replay the persisted messages of a session from the daemon-owned store.
     #[allow(dead_code)] // lib/test API, never called by daemon bin
     pub fn chat_stream(&self, session_id: &str) -> Result<Vec<anima_store::StoredMessage>, String> {

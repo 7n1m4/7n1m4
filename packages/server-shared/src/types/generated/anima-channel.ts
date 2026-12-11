@@ -990,6 +990,40 @@ export type RuntimeStatusReply = {
 	protocol: string,
 };
 
+/**  Reply payload for `sessions.create`: the new session id plus its row. */
+export type SessionCreateReply = {
+	/**  New session id. */
+	sessionId: string,
+	/**  Session title. */
+	title: string,
+	/**  Created timestamp (ms). */
+	createdAt: number,
+	/**  Updated timestamp (ms). */
+	updatedAt: number,
+	/**  Stored metadata object (includes character/universe stamps). */
+	metadata: unknown,
+};
+
+/**  Request payload for `sessions.create`. */
+export type SessionCreateRequest = {
+	/**  Session title; defaults to "New chat" when absent or blank. */
+	title?: string | null,
+	/**  Extra session metadata object, merged under the stamps above. */
+	metadata?: unknown,
+} & ({
+	/**  Character the session belongs to; stamped as `characterId` in metadata. */
+	characterId?: string | null,
+} & {
+	/**  Character the session belongs to; stamped as `characterId` in metadata. */
+	character_id?: string | null,
+}) & ({
+	/**  Universe the session belongs to; stamped as `universeId` in metadata. */
+	universeId?: string | null,
+} & {
+	/**  Universe the session belongs to; stamped as `universeId` in metadata. */
+	universe_id?: string | null,
+});
+
 /**  Reply payload for `sessions.delete`. */
 export type SessionDeleteReply = {
 	/**  Whether the session was deleted. */
