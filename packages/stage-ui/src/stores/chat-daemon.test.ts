@@ -6,6 +6,7 @@ import { ref } from 'vue'
 import { useChatOrchestratorStore } from './chat'
 import { useChatSessionStore } from './chat/session-store'
 import { useLLM } from './llm'
+import { useStickersStore } from './stickers'
 
 /**
  * Wave-11 S2: chat send daemon-direct. The daemon transport is an
@@ -212,6 +213,10 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     expect(payload.contexts).toBeUndefined()
     expect(JSON.stringify(payload)).not.toContain('Current datetime:')
     expect(JSON.stringify(payload)).not.toContain('[ETERNAL RECORD]')
+    // T3-2a: stickers ingest is likewise gated off on daemon turns —
+    // the daemon payload carries no sticker context, so the labels must
+    // not cross in any field.
+    expect(JSON.stringify(payload)).not.toContain('Kawaii Sticker System')
 
     ackSend(socket, sessionId)
     emitDelta(socket, sessionId, 'msg-daemon-1', 'Daemon says hello, this is a long enough reply to stream.')
@@ -279,19 +284,34 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     const chatStore = useChatOrchestratorStore(pinia)
     const chatSession = useChatSessionStore(pinia)
     const llmStore = useLLM(pinia)
+    const fallbackStreamMessages: Array<{ content?: unknown }> = []
     llmStore.stream = vi.fn(async (_m: any, _p: any, _msgs: any, options: any) => {
+      fallbackStreamMessages.push(..._msgs)
       await options.onStreamEvent({ type: 'text-delta', text: 'Local fallback reply, long enough to pass the parser gates.' })
     })
 
     const sessionId = 'test-session-local-fallback'
     chatSession.activeSessionId = sessionId
     chatSession.setSessionMessages(sessionId, [])
+    // Seed the library so createStickersContext yields the gated
+    // envelope the fallback re-ingest must carry (global row: no
+    // characterId, visible to every character's currentLibrary).
+    useStickersStore(pinia).libraryMetadata.push({
+      id: 'test-sparkle',
+      label: 'sparkle',
+      addedAt: Date.now(),
+      originalName: 'sparkle.png',
+      mimeType: 'image/png',
+    })
 
     await chatStore.ingest('Hello local', { triggerOnly: false })
 
     expect(llmStore.stream).toHaveBeenCalled()
     const messages = chatSession.getSessionMessages(sessionId)
     expect(messages.find(m => m.role === 'assistant')?.content).toContain('Local fallback reply')
+    // T3-2a: the local fallback turn must still carry the stickers
+    // context block (gated ingest re-ingests exactly once pre-ack).
+    expect(fallbackStreamMessages.some(m => String(m.content ?? '').includes('Kawaii Sticker System'))).toBe(true)
   })
 
   it('daemon rpc failure before the ack falls back to local without double-sending', async () => {
@@ -299,13 +319,22 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     const chatStore = useChatOrchestratorStore(pinia)
     const chatSession = useChatSessionStore(pinia)
     const llmStore = useLLM(pinia)
+    const rpcFallbackStreamMessages: Array<{ content?: unknown }> = []
     llmStore.stream = vi.fn(async (_m: any, _p: any, _msgs: any, options: any) => {
+      rpcFallbackStreamMessages.push(..._msgs)
       await options.onStreamEvent({ type: 'text-delta', text: 'Recovered locally after the daemon refused the turn cleanly.' })
     })
 
     const sessionId = 'test-session-rpc-fail'
     chatSession.activeSessionId = sessionId
     chatSession.setSessionMessages(sessionId, [])
+    useStickersStore(pinia).libraryMetadata.push({
+      id: 'test-sparkle',
+      label: 'sparkle',
+      addedAt: Date.now(),
+      originalName: 'sparkle.png',
+      mimeType: 'image/png',
+    })
 
     const ingestPromise = chatStore.ingest('Will the daemon refuse?', { triggerOnly: false })
     await vi.waitFor(() => expect(daemonState.sockets.length).toBeGreaterThan(0))
@@ -322,6 +351,9 @@ describe('chat send daemon-direct (Wave-11 S2)', () => {
     const userMessages = messages.filter(m => m.role === 'user')
     expect(userMessages).toHaveLength(1)
     expect(messages.find(m => m.role === 'assistant')?.content).toContain('Recovered locally')
+    // T3-2a: pre-ack RPC refusal re-ingests the gated stickers envelope
+    // exactly once into the local fallback turn.
+    expect(rpcFallbackStreamMessages.some(m => String(m.content ?? '').includes('Kawaii Sticker System'))).toBe(true)
   })
 
   it('triggerOnly turn routes daemon-side with empty content and inserts no user row (regenerate)', async () => {

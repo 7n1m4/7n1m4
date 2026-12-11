@@ -640,8 +640,21 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       }
     }
 
+    // NOTICE (T3-2a): stickers ingest is gated on the same
+    // daemon-turn predicate as datetime/eternal/scenes above. The daemon
+    // payload carries no sticker context (no `createStickersContext`
+    // equivalent server-side), so on a daemon turn the local ingest would
+    // only leak a stale `stickers` snapshot into later ambient reads
+    // (producer/proactivity/text-journal) and, on pre-ack fallback, back
+    // into the local turn — double-including the block. The provider call
+    // itself still runs on every turn: `createStickersContext` awaits
+    // `stickersStore.refreshDaemonLibrary()` first (daemon-first list
+    // adoption), and that side effect must not be skipped on daemon turns
+    // or the library behind `spawnSticker` resolution would go stale.
+    // Only the ingest is gated; the pre-ack fallback block re-ingests the
+    // captured envelope exactly once before composing `newMessages`.
     const stickersContext = await createStickersContext()
-    if (stickersContext) {
+    if (stickersContext && !daemonTurnEligibleNow) {
       chatContext.ingestContextMessage(stickersContext)
     }
 
@@ -1868,6 +1881,15 @@ Format your output as a raw thought log.`
               text: scenesHint,
               createdAt: Date.now(),
             } satisfies ContextMessage)
+          }
+          // Sticker envelope captured at ingest time above was gated
+          // off on this daemon-eligible turn (T3-2a); re-ingest it
+          // exactly once so the local fallback turn sees the same
+          // labels the gated ingest would have provided. ReplaceSelf
+          // strategy on the `stickers` contextId makes this idempotent
+          // even if a stale snapshot already sits in the store.
+          if (stickersContext) {
+            chatContext.ingestContextMessage(stickersContext)
           }
           const fallbackSnapshot = chatContext.getContextsSnapshot()
           const fallbackEntries = Object.entries(fallbackSnapshot).map(([key, messages]) => {
