@@ -512,7 +512,9 @@ PresenceChangedData |
 /**  A `status.changed` health update. */
 StatusChangedData |
 /**  A `settings.changed` section update. */
-SettingsChangedData;
+SettingsChangedData |
+/**  A verbatim `live_session.*` relay frame. */
+LiveSessionFrameData;
 
 /**  Reply of `event.subscribe` / `event.unsubscribe`: the resulting topic set. */
 export type EventSubscriptionReply = {
@@ -538,7 +540,12 @@ export type EventTopic =
 /**  Coarse, secret-free core health change. */
 "status.changed" |
 /**  A settings section changed (client should reload that section). */
-"settings.changed";
+"settings.changed" |
+/**
+ *  One verbatim Gemini Bidi frame for a `live_session.*` relay.
+ *  Daemon→client only; see [`LiveSessionFrameData`].
+ */
+"live_session.frame";
 
 /**  Reply of `gaming.ping`: a single TCP connect probe result. */
 export type GamingPingReply = {
@@ -777,6 +784,85 @@ export type LipSyncRmsData = {
 	seq: number,
 	/**  Producer timestamp, unix epoch milliseconds (stamped by the bus). */
 	ts_ms: number,
+};
+
+/**
+ *  Reply payload of `live_session.close`. Closing an unknown session is a
+ *  success with `existed: false` (close is idempotent).
+ */
+export type LiveSessionCloseReply = {
+	/**  Relay session id from the request, echoed back. */
+	sessionId: string,
+	/**  Whether a live session was actually removed. */
+	existed: boolean,
+};
+
+/**  Request payload of `live_session.close`. */
+export type LiveSessionCloseRequest = {
+	/**  Relay session id to tear down. */
+	sessionId: string,
+};
+
+/**  Reply payload of `live_session.connect`. */
+export type LiveSessionConnectReply = {
+	/**  Relay session id from the request, echoed back. */
+	sessionId: string,
+	/**  Always `true` on success. */
+	connected: boolean,
+};
+
+/**
+ *  Request payload of `live_session.connect`.
+ *
+ *  Deliberately carries NO credential: the daemon reads the Google key from
+ *  its own provider store (`google-generative-ai`) and never accepts or
+ *  echoes a client-supplied key.
+ */
+export type LiveSessionConnectRequest = {
+	/**  Client-chosen relay session id; keys daemon-side relay state. */
+	sessionId: string,
+	/**
+	 *  Optional Bidi `setup` object forwarded verbatim to Google as the
+	 *  first upstream frame (the TS client owns its shape; the daemon only
+	 *  requires a JSON object).
+	 */
+	setup?: unknown,
+};
+
+/**
+ *  Payload of a `live_session.frame` event: one upstream Bidi frame,
+ *  verbatim, plus the relay session it belongs to. Errors caused by the
+ *  upstream socket itself travel as a frame whose `message` is
+ *  `{"error": "..."}` so clients see one uniform shape.
+ */
+export type LiveSessionFrameData = {
+	/**  Relay session id from `live_session.connect`. */
+	sessionId: string,
+	/**  Upstream frame, verbatim JSON text. */
+	message: string,
+	/**  Monotonic publication sequence (stamped by the bus). */
+	seq: number,
+	/**  Producer timestamp, unix epoch milliseconds (stamped by the bus). */
+	ts_ms: number,
+};
+
+/**  Reply payload of `live_session.send`. */
+export type LiveSessionSendReply = {
+	/**  Relay session id the frame was sent to. */
+	sessionId: string,
+	/**  Always `true` on success. */
+	sent: boolean,
+};
+
+/**
+ *  Request payload of `live_session.send`: one Bidi message forwarded
+ *  verbatim upstream (JSON text, or base64 PCM inside `inlineData`).
+ */
+export type LiveSessionSendRequest = {
+	/**  Relay session id opened by `live_session.connect`. */
+	sessionId: string,
+	/**  One Bidi message as raw JSON text. */
+	message: string,
 };
 
 /**  Memory domain statistics. */

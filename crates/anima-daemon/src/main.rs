@@ -32,6 +32,7 @@ mod gateway_contract_tests;
 #[cfg(test)]
 mod journal_retrieval_execution_tests;
 mod logging;
+mod live_relay;
 mod observe;
 mod redact;
 mod ring;

@@ -122,10 +122,12 @@ pub use wire::{
     AuthenticatedData, CapabilitiesReply, CardInfo, CardMetadataReply, CardMetadataSetRequest,
     ChatMessage, CoreStatusReply, CueKind, EmotionTagData, EventPayload, EventSubscriptionReply,
     EventTopic, GatewayAuthReply, GatewayClientFrame, GatewayConfigReply, GatewayEvent,
-    GatewayServerFrame, HeartbeatData, HeartbeatKind, JournalEntry, LipSyncRmsData, ModuleAuthData,
-    PresenceChangedData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionExportReply,
-    SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData, StmmSummary,
-    TokenDeltaData, CANONICAL_EMOTION_KEYS,
+    GatewayServerFrame, HeartbeatData, HeartbeatKind, JournalEntry, LipSyncRmsData,
+    LiveSessionCloseReply, LiveSessionCloseRequest, LiveSessionConnectReply,
+    LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply, LiveSessionSendRequest,
+    ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
+    SessionExportReply, SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData,
+    StmmSummary, TokenDeltaData, CANONICAL_EMOTION_KEYS,
 };
 pub use ws::{accept_key, encode_frame, Frame, FrameDecoder, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT};
 

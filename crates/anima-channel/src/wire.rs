@@ -1590,6 +1590,10 @@ pub enum EventTopic {
     /// A settings section changed (client should reload that section).
     #[serde(rename = "settings.changed")]
     SettingsChanged,
+    /// One verbatim Gemini Bidi frame for a `live_session.*` relay.
+    /// Daemon→client only; see [`LiveSessionFrameData`].
+    #[serde(rename = "live_session.frame")]
+    LiveSessionFrame,
 }
 
 impl EventTopic {
@@ -1601,6 +1605,7 @@ impl EventTopic {
         EventTopic::PresenceChanged,
         EventTopic::StatusChanged,
         EventTopic::SettingsChanged,
+        EventTopic::LiveSessionFrame,
     ];
 
     /// Stable dotted wire name.
@@ -1612,12 +1617,16 @@ impl EventTopic {
             EventTopic::PresenceChanged => "presence.changed",
             EventTopic::StatusChanged => "status.changed",
             EventTopic::SettingsChanged => "settings.changed",
+            EventTopic::LiveSessionFrame => "live_session.frame",
         }
     }
 
     /// True for high-rate sample topics that may be coalesced/dropped first.
     pub fn is_realtime(self) -> bool {
-        matches!(self, EventTopic::LipSyncRms | EventTopic::TokenDelta)
+        matches!(
+            self,
+            EventTopic::LipSyncRms | EventTopic::TokenDelta | EventTopic::LiveSessionFrame
+        )
     }
 
     /// True for low-rate control topics that are queued in preference to
@@ -1644,6 +1653,7 @@ impl std::str::FromStr for EventTopic {
             "presence.changed" => Ok(EventTopic::PresenceChanged),
             "status.changed" => Ok(EventTopic::StatusChanged),
             "settings.changed" => Ok(EventTopic::SettingsChanged),
+            "live_session.frame" => Ok(EventTopic::LiveSessionFrame),
             _ => Err(()),
         }
     }
@@ -1811,6 +1821,93 @@ pub struct SettingsChangedData {
     pub ts_ms: u64,
 }
 
+/// Request payload of `live_session.connect`.
+///
+/// Deliberately carries NO credential: the daemon reads the Google key from
+/// its own provider store (`google-generative-ai`) and never accepts or
+/// echoes a client-supplied key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionConnectRequest {
+    /// Client-chosen relay session id; keys daemon-side relay state.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Optional Bidi `setup` object forwarded verbatim to Google as the
+    /// first upstream frame (the TS client owns its shape; the daemon only
+    /// requires a JSON object).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub setup: Option<Value>,
+}
+
+/// Reply payload of `live_session.connect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionConnectReply {
+    /// Relay session id from the request, echoed back.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Always `true` on success.
+    pub connected: bool,
+}
+
+/// Request payload of `live_session.send`: one Bidi message forwarded
+/// verbatim upstream (JSON text, or base64 PCM inside `inlineData`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionSendRequest {
+    /// Relay session id opened by `live_session.connect`.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// One Bidi message as raw JSON text.
+    pub message: String,
+}
+
+/// Reply payload of `live_session.send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionSendReply {
+    /// Relay session id the frame was sent to.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Always `true` on success.
+    pub sent: bool,
+}
+
+/// Request payload of `live_session.close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionCloseRequest {
+    /// Relay session id to tear down.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+}
+
+/// Reply payload of `live_session.close`. Closing an unknown session is a
+/// success with `existed: false` (close is idempotent).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionCloseReply {
+    /// Relay session id from the request, echoed back.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Whether a live session was actually removed.
+    pub existed: bool,
+}
+
+/// Payload of a `live_session.frame` event: one upstream Bidi frame,
+/// verbatim, plus the relay session it belongs to. Errors caused by the
+/// upstream socket itself travel as a frame whose `message` is
+/// `{"error": "..."}` so clients see one uniform shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct LiveSessionFrameData {
+    /// Relay session id from `live_session.connect`.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Upstream frame, verbatim JSON text.
+    pub message: String,
+    /// Monotonic publication sequence (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub ts_ms: u64,
+}
+
 /// Typed payload of a `event` frame. Variants are `serde(untagged)` so the
 /// payload serializes as a flat JSON object; each payload struct has at least
 /// one unique required field, making deserialization unambiguous by shape.
@@ -1829,6 +1926,8 @@ pub enum EventPayload {
     StatusChanged(StatusChangedData),
     /// A `settings.changed` section update.
     SettingsChanged(SettingsChangedData),
+    /// A verbatim `live_session.*` relay frame.
+    LiveSessionFrame(LiveSessionFrameData),
 }
 
 impl EventPayload {
@@ -1841,6 +1940,7 @@ impl EventPayload {
             EventPayload::PresenceChanged(_) => EventTopic::PresenceChanged,
             EventPayload::StatusChanged(_) => EventTopic::StatusChanged,
             EventPayload::SettingsChanged(_) => EventTopic::SettingsChanged,
+            EventPayload::LiveSessionFrame(_) => EventTopic::LiveSessionFrame,
         }
     }
 
@@ -1853,6 +1953,7 @@ impl EventPayload {
             EventPayload::PresenceChanged(d) => d.seq = seq,
             EventPayload::StatusChanged(d) => d.seq = seq,
             EventPayload::SettingsChanged(d) => d.seq = seq,
+            EventPayload::LiveSessionFrame(d) => d.seq = seq,
         }
     }
 
@@ -1865,6 +1966,7 @@ impl EventPayload {
             EventPayload::PresenceChanged(d) => d.ts_ms = ts_ms,
             EventPayload::StatusChanged(d) => d.ts_ms = ts_ms,
             EventPayload::SettingsChanged(d) => d.ts_ms = ts_ms,
+            EventPayload::LiveSessionFrame(d) => d.ts_ms = ts_ms,
         }
     }
 }
@@ -2055,6 +2157,13 @@ pub fn type_collection() -> specta::Types {
         .register::<PresenceChangedData>()
         .register::<StatusChangedData>()
         .register::<SettingsChangedData>()
+        .register::<LiveSessionConnectRequest>()
+        .register::<LiveSessionConnectReply>()
+        .register::<LiveSessionSendRequest>()
+        .register::<LiveSessionSendReply>()
+        .register::<LiveSessionCloseRequest>()
+        .register::<LiveSessionCloseReply>()
+        .register::<LiveSessionFrameData>()
         .register::<RuntimePingReply>()
         .register::<RuntimeStatusReply>()
         .register::<CoreStatusReply>()

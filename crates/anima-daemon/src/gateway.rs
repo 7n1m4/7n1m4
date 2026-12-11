@@ -4423,6 +4423,126 @@ impl Gateway {
                 ),
             );
         }
+        {
+            // T-final T3-6 leg-1: daemon Gemini Live Bidi relay. One
+            // registry per handler map (scoped: rebind recreates it), keyed
+            // by the client-chosen sessionId — renderer handlers receive no
+            // connection identity (dispatch.rs), so true per-connection
+            // state is not available at this layer. The Google key is read
+            // from the daemon provider store on every connect; any
+            // client-supplied apiKey/api_key field is rejected outright.
+            let relay = crate::live_relay::LiveRelayRegistry::default();
+            let core = core.clone();
+            let publisher = publisher.clone();
+            let relay_connect = relay.clone();
+            m.insert(
+                "live_session.connect".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        if value.get("apiKey").is_some() || value.get("api_key").is_some() {
+                            return Err(
+                                "live_session: client-supplied API keys are not accepted; the daemon-held google-generative-ai key is used"
+                                    .to_string(),
+                            );
+                        }
+                        let req: anima_channel::wire::LiveSessionConnectRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.session_id.trim().is_empty() {
+                            return Err("live_session: missing sessionId".to_string());
+                        }
+                        let setup = match &req.setup {
+                            Some(v) if v.is_object() => Some(v.to_string()),
+                            Some(_) => {
+                                return Err(
+                                    "live_session: setup must be a JSON object".to_string()
+                                )
+                            }
+                            None => None,
+                        };
+                        let api_key = core.google_live_api_key()?;
+                        let publisher = publisher.clone();
+                        let relay = relay_connect.clone();
+                        let session_id = req.session_id.clone();
+                        crate::core::chat_runtime().block_on(async move {
+                            relay
+                                .connect(&session_id, &api_key, setup, &publisher)
+                                .await
+                        })?;
+                        Ok(serde_json::to_value(
+                            anima_channel::wire::LiveSessionConnectReply {
+                                session_id: req.session_id,
+                                connected: true,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?)
+                    },
+                ),
+            );
+            let relay_send = relay.clone();
+            m.insert(
+                "live_session.send".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::LiveSessionSendRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.session_id.trim().is_empty() {
+                            return Err("live_session: missing sessionId".to_string());
+                        }
+                        if req.message.trim().is_empty() {
+                            return Err("live_session: missing message".to_string());
+                        }
+                        if req.message.len() > 1024 * 1024 {
+                            return Err("live_session: message too large".to_string());
+                        }
+                        let relay = relay_send.clone();
+                        let session_id = req.session_id.clone();
+                        let message = req.message.clone();
+                        crate::core::chat_runtime()
+                            .block_on(async move { relay.send(&session_id, &message).await })?;
+                        Ok(serde_json::to_value(
+                            anima_channel::wire::LiveSessionSendReply {
+                                session_id: req.session_id,
+                                sent: true,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?)
+                    },
+                ),
+            );
+            let relay_close = relay.clone();
+            m.insert(
+                "live_session.close".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::LiveSessionCloseRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.session_id.trim().is_empty() {
+                            return Err("live_session: missing sessionId".to_string());
+                        }
+                        let relay = relay_close.clone();
+                        let session_id = req.session_id.clone();
+                        let existed = crate::core::chat_runtime()
+                            .block_on(async move { relay.close(&session_id).await });
+                        Ok(serde_json::to_value(
+                            anima_channel::wire::LiveSessionCloseReply {
+                                session_id: req.session_id,
+                                existed,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?)
+                    },
+                ),
+            );
+        }
         m
     }
 
@@ -9735,5 +9855,67 @@ mod tests {
             &serde_json::json!({ "content": "hi" }),
         )
         .expect("loopback + opt-in must allow mutating verbs");
+    }
+
+    #[test]
+    fn live_session_verbs_registered_and_gated() {
+        let (gateway, _tmp) = isolated_gateway();
+        // Fresh config is fail-closed (`allow_actions` off).
+        let handlers = handlers(&gateway);
+        for verb in ["live_session.connect", "live_session.send", "live_session.close"] {
+            let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({ "sessionId": "s1" }))
+                .expect_err("mutating relay verbs must stay gated");
+            assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
+        }
+    }
+
+    #[test]
+    fn live_session_connect_without_key_and_with_client_key_fail_cleanly() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let connect = handlers.get("live_session.connect").unwrap();
+        // No google-generative-ai row in the isolated store: typed error,
+        // no panic, no network attempt.
+        let err = connect(
+            "live_session.connect",
+            &serde_json::json!({ "sessionId": "s1" }),
+        )
+        .expect_err("absent key must fail cleanly");
+        assert!(err.contains("live_session:"), "unexpected error: {err}");
+        // A client-supplied key is never accepted.
+        let err = connect(
+            "live_session.connect",
+            &serde_json::json!({ "sessionId": "s1", "apiKey": "CLIENT-KEY" }),
+        )
+        .expect_err("client-supplied key must be rejected");
+        assert!(err.contains("not accepted"), "unexpected error: {err}");
+        assert!(!err.contains("CLIENT-KEY"), "client key must not echo: {err}");
+    }
+
+    #[test]
+    fn live_session_send_before_connect_and_close_idempotent() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let send_err = handlers.get("live_session.send").unwrap()(
+            "live_session.send",
+            &serde_json::json!({ "sessionId": "ghost", "message": "{}" }),
+        )
+        .expect_err("send before connect must be rejected");
+        assert!(send_err.contains("unknown session"), "unexpected: {send_err}");
+        let close = handlers.get("live_session.close").unwrap();
+        let reply = close(
+            "live_session.close",
+            &serde_json::json!({ "sessionId": "ghost" }),
+        )
+        .expect("close must be idempotent");
+        assert_eq!(reply["existed"], serde_json::json!(false));
+        let reply = close(
+            "live_session.close",
+            &serde_json::json!({ "sessionId": "ghost" }),
+        )
+        .expect("second close must stay idempotent");
+        assert_eq!(reply["existed"], serde_json::json!(false));
     }
 }

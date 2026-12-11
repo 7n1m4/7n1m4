@@ -458,6 +458,24 @@ impl EventPublisher {
             id,
         );
     }
+
+    /// Publish one verbatim `live_session.*` relay frame (daemon→client).
+    ///
+    /// The payload is one upstream Gemini Bidi message, forwarded
+    /// unchanged; upstream socket errors travel here too as
+    /// `{"error": "..."}` text so clients see one uniform shape.
+    pub fn live_session_frame(&self, session_id: impl Into<String>, message: impl Into<String>) {
+        self.publish(
+            EventTopic::LiveSessionFrame,
+            EventPayload::LiveSessionFrame(anima_channel::LiveSessionFrameData {
+                session_id: session_id.into(),
+                message: message.into(),
+                seq: 0,
+                ts_ms: 0,
+            }),
+            None,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -618,6 +636,7 @@ mod tests {
                 EventPayload::PresenceChanged(d) => (d.seq, d.ts_ms),
                 EventPayload::SettingsChanged(d) => (d.seq, d.ts_ms),
                 EventPayload::StatusChanged(d) => (d.seq, d.ts_ms),
+                EventPayload::LiveSessionFrame(d) => (d.seq, d.ts_ms),
             };
             assert_eq!(seq, i as u64);
             assert!(ts_ms > 0);

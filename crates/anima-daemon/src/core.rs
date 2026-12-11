@@ -2256,6 +2256,42 @@ impl CoreService {
         Ok(())
     }
 
+    /// Daemon-held Google API key for the `live_session.*` Bidi relay.
+    ///
+    /// Read from the daemon-owned `ProviderRepo` row
+    /// `google-generative-ai` (providers.save; the same row
+    /// `providers.get_instance` redacts on the wire). The relay never
+    /// accepts or echoes a client-supplied key; an absent/blank key is a
+    /// typed error, never a panic. The value is returned only to daemon
+    /// code, never serialized into an RPC reply.
+    pub fn google_live_api_key(&self) -> Result<String, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let row = core
+            .provider_repo()
+            .get("google-generative-ai")
+            .map_err(|_| "provider query failed".to_string())?
+            .ok_or_else(|| {
+                "live_session: no Google provider configured; save a `google-generative-ai` provider with an apiKey (providers.save) and retry"
+                    .to_string()
+            })?;
+        let key = row
+            .config
+            .get("api_key")
+            .or_else(|| row.config.get("apiKey"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "live_session: Google provider has no apiKey; set apiKey in its config (providers.save) and retry"
+                    .to_string()
+            })?;
+        Ok(key.to_string())
+    }
+
     /// Transcribe audio (WAV or raw s16le PCM, or a file path) to text using
     /// the local Whisper client.
     pub fn stt_transcribe(&self, value: &serde_json::Value) -> Result<String, String> {
@@ -3403,7 +3439,7 @@ impl CoreService {
 /// The process-wide Tokio runtime for background chat work (turns and cancels).
 ///
 /// Matches the gateway's chat runtime shape.
-fn chat_runtime() -> &'static tokio::runtime::Runtime {
+pub fn chat_runtime() -> &'static tokio::runtime::Runtime {
     use std::sync::OnceLock;
     static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RT.get_or_init(|| {
