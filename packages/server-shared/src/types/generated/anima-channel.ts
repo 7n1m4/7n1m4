@@ -1121,6 +1121,12 @@ export type StickerInfo = {
 	createdAt: number,
 	/**  Updated timestamp (ms). */
 	updatedAt: number,
+	/**  Optional display label; mirrors the TS `StickerMetadata.label`. */
+	label?: string | null,
+	/**  Owning character id, when the sticker is bound to a character. */
+	characterId?: string | null,
+	/**  MIME type of the stored payload (e.g. `image/png`), when known. */
+	mimeType?: string | null,
 };
 
 /**  Reply of `stickers.list`. */
@@ -1148,6 +1154,12 @@ export type StickerPutRequest = {
 	name: string,
 	/**  Standard base64 payload. */
 	dataB64: string,
+	/**  Optional display label; defaults to `name` when omitted. */
+	label?: string | null,
+	/**  Owning character id, when the sticker is bound to a character. */
+	characterId?: string | null,
+	/**  MIME type of the payload (e.g. `image/png`), when known. */
+	mimeType?: string | null,
 };
 
 /**  Request of `stickers.get` / `stickers.delete`. */

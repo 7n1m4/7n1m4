@@ -2467,6 +2467,9 @@ impl CoreService {
                 size: s.data.len() as u64,
                 created_at: s.created_at,
                 updated_at: s.updated_at,
+                label: None,
+                character_id: None,
+                mime_type: None,
             })
             .collect();
         Ok(anima_channel::wire::StickerListReply { stickers })
@@ -2498,6 +2501,9 @@ impl CoreService {
                 size: stored.data.len() as u64,
                 created_at: stored.created_at,
                 updated_at: stored.updated_at,
+                label: req.label.clone(),
+                character_id: req.character_id.clone(),
+                mime_type: req.mime_type.clone(),
             },
         })
     }

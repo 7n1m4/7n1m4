@@ -1242,6 +1242,15 @@ pub struct StickerInfo {
     /// Updated timestamp (ms).
     #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
+    /// Optional display label; mirrors the TS `StickerMetadata.label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Owning character id, when the sticker is bound to a character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// MIME type of the stored payload (e.g. `image/png`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 /// Reply of `stickers.list`.
@@ -1263,6 +1272,15 @@ pub struct StickerPutRequest {
     pub name: String,
     /// Standard base64 payload.
     pub data_b64: String,
+    /// Optional display label; defaults to `name` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Owning character id, when the sticker is bound to a character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// MIME type of the payload (e.g. `image/png`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 /// Reply of `stickers.put`.
@@ -2093,6 +2111,37 @@ mod tests {
             }),
             json!({ "type": "error", "error": { "code": "invalid_token", "message": "invalid token" } })
         );
+    }
+
+    #[test]
+    fn sticker_metadata_is_optional_and_omitted_when_none() {
+        let info = StickerInfo {
+            id: "a".to_string(),
+            name: "A".to_string(),
+            size: 3,
+            created_at: 1,
+            updated_at: 2,
+            label: None,
+            character_id: None,
+            mime_type: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&info).unwrap(),
+            json!({"id":"a","name":"A","size":3,"createdAt":1,"updatedAt":2})
+        );
+        let put: StickerPutRequest =
+            serde_json::from_value(json!({"id":"a","name":"A","dataB64":"AAA="})).unwrap();
+        assert_eq!(put.label, None);
+        assert_eq!(put.character_id, None);
+        assert_eq!(put.mime_type, None);
+        let put: StickerPutRequest = serde_json::from_value(json!({
+            "id":"a","name":"A","dataB64":"AAA=",
+            "label":"smug","characterId":"lupin","mimeType":"image/png"
+        }))
+        .unwrap();
+        assert_eq!(put.label.as_deref(), Some("smug"));
+        assert_eq!(put.character_id.as_deref(), Some("lupin"));
+        assert_eq!(put.mime_type.as_deref(), Some("image/png"));
     }
 
     #[test]
