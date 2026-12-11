@@ -393,3 +393,83 @@ export function convertProviderDefinitionsToMetadata(
 
   return translated
 }
+
+/**
+ * Map one daemon `providers.registry` row onto the local metadata fields the
+ * pure-read surfaces render (id/category/label-base). Daemon rows are
+ * definition-only (chat/speech/transcription, no configured flag, no
+ * secrets): they carry no `createProvider`/`capabilities`/`validators`
+ * factory, so a daemon-only id can never become a live `ProviderMetadata`
+ * entry. Callers overlay these fields onto the sync-registry entry for the
+ * same id instead (daemon wins where it speaks; local fills the rest).
+ */
+export function convertRegistryRowToMetadata(row: {
+  id?: unknown
+  label?: unknown
+  category?: unknown
+  baseUrl?: unknown
+  defaultModel?: unknown
+}): { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string } | null {
+  if (!row || typeof row.id !== 'string' || row.id.length === 0)
+    return null
+  const category = row.category === 'speech' || row.category === 'transcription' || row.category === 'vision' || row.category === 'embed' || row.category === 'system1'
+    ? row.category
+    : 'chat'
+  const out: { id: string, category: ProviderMetadata['category'], name?: string, baseUrl?: string, defaultModel?: string } = {
+    id: row.id,
+    category,
+  }
+  if (typeof row.label === 'string' && row.label.length > 0)
+    out.name = row.label
+  if (typeof row.baseUrl === 'string' && row.baseUrl.length > 0)
+    out.baseUrl = row.baseUrl
+  if (typeof row.defaultModel === 'string' && row.defaultModel.length > 0)
+    out.defaultModel = row.defaultModel
+  return out
+}
+
+/**
+ * Overlay daemon `providers.registry` rows onto sync-registry metadata.
+ * Daemon-first with local fallback: when no daemon answers (stage-web,
+ * daemon-down, malformed rows) this returns `metadata` untouched, and a
+ * daemon miss never fails a local read (same contract as
+ * `withDaemonModels` above). Only ids present in BOTH surfaces are
+ * overlaid; daemon-only definitions stay picker-only (no local factory).
+ */
+export async function applyDaemonRegistryFeed(
+  metadata: Record<string, ProviderMetadata>,
+  deps?: ConverterDaemonDeps,
+): Promise<Record<string, ProviderMetadata>> {
+  const daemon = deps ? createDaemonProviders(deps) : getDefaultDaemon()
+  if (!daemon.daemonAvailable())
+    return metadata
+  try {
+    const reply = await daemon.getRegistry()
+    const rows = reply?.providers
+    if (!Array.isArray(rows))
+      return metadata
+    const next = { ...metadata }
+    for (const raw of rows) {
+      const mapped = convertRegistryRowToMetadata(raw as Record<string, unknown>)
+      if (!mapped)
+        continue
+      const existing = next[mapped.id]
+      if (!existing)
+        continue
+      const overlaid: ProviderMetadata = {
+        ...existing,
+        category: mapped.category,
+        ...(mapped.name ? { name: mapped.name } : {}),
+      }
+      if (mapped.baseUrl && !existing.defaultOptions?.().baseUrl) {
+        const defaults = existing.defaultOptions?.() ?? {}
+        overlaid.defaultOptions = () => ({ ...defaults, baseUrl: mapped.baseUrl })
+      }
+      next[mapped.id] = overlaid
+    }
+    return next
+  }
+  catch {
+    return metadata
+  }
+}

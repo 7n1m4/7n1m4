@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProviderMetadata } from '../../../../../../stores/providers'
+import type { ProviderMetadata } from '../../../../../../stores/providers/types'
 
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'

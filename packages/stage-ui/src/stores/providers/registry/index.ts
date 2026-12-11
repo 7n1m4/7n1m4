@@ -6,14 +6,17 @@ import process from 'node:process'
 
 import { listProviders as listDefinedProviders } from '../../../libs/providers'
 import { convertProviderDefinitionsToMetadata } from '../converters'
+import { applyDaemonRegistryFeed } from '../converters'
 import { chatLocalMetadata } from './chat-local'
 import { localEngineMetadata } from './local-engines'
 import { createSpeechMetadata } from './speech'
 import { transcriptionMetadata } from './transcription'
 
-// NOTE (fix 4): daemon `providers.registry` rows have no standalone fetch
-// helper — the sync registry below is the production surface and daemon
-// catalog rows merge through the free-ai catalog store path instead.
+// Daemon-first feed (V-08): `providers.registry` rows overlay onto the sync
+// registry below by id (daemon-wins name/category, local factory/caps kept;
+// daemon-only ids stay picker-only). `applyDaemonRegistryFeed` is async, so
+// `createProviderRegistry` refreshes the overlay in place after the sync
+// compose; daemon-down/stage-web leave the sync surface untouched.
 
 const isTestRuntime = typeof process !== 'undefined'
   && typeof process.env === 'object'
@@ -64,6 +67,8 @@ export function createProviderRegistry(
     }
     resolvedMetadata[providerId] = translated
   }
+
+  void applyDaemonRegistryFeed(resolvedMetadata).catch(() => {})
 
   return resolvedMetadata
 }

@@ -10,6 +10,7 @@ import { describeMusicProvisionFailure, ensureMusicToolProvisioned } from '../..
 import { useTextToMotionStore } from '../../../../../../stores/modules/text-to-motion'
 import { useProvidersStore } from '../../../../../../stores/providers'
 import { useOnboardingV3Draft } from '../stores/useOnboardingV3Draft'
+import { createDaemonProviders } from '../../../../../../stores/providers/runtime/daemon-providers'
 
 const props = defineProps<{
   onNext: () => void
@@ -62,7 +63,22 @@ async function handleToggleMusic() {
   musicProvisioning.value = true
   musicError.value = ''
   try {
-    const providerBaseUrl = providersStore.getProviderConfig('airi-audio-server')?.baseUrl as string | undefined
+    // Daemon-first (providers.get_instance): the daemon's redacted row wins
+    // when present; local config is the untouched fallback (daemon-down never
+    // fails the toggle).
+    let providerBaseUrl = providersStore.getProviderConfig('airi-audio-server')?.baseUrl as string | undefined
+    try {
+      const daemon = createDaemonProviders()
+      if (daemon.daemonAvailable()) {
+        const row = await daemon.getInstance('airi-audio-server')
+        const cfg = row?.config as Record<string, unknown> | undefined
+        if (cfg && typeof cfg.baseUrl === 'string' && cfg.baseUrl)
+          providerBaseUrl = cfg.baseUrl
+      }
+    }
+    catch {
+      // Daemon miss: keep the local baseUrl above.
+    }
     const outcome = await ensureMusicToolProvisioned({ providerBaseUrl })
     if (!outcome.ok) {
       musicError.value = describeMusicProvisionFailure(outcome.reason)
