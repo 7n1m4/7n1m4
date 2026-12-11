@@ -325,3 +325,9 @@ Scope: `apps/stage-web/src/**`, `apps/stage-tamagotchi/src/main/**`, `.../render
 - closureJ: 14 remote-family → 0 READY / 3 repointed-or-held / 11 BLOCKED named gaps; no Owned strikes, pins/blob untouched
 - Gates: scoped tests 36 green; stage-ui typecheck 6 pre-existing only; no push
 - 2026-12-11 Wave-9 probe notes: foundry/guided KEEP-DEFERRED (R-041 stands — live tray entry to guided route, R-033 flow-parity unmet, tabs/modals are index-orphans not dependents); layouts trio NOT deletable (shared default is web implicit fallback, shared stage used by web index.vue — vendor-first or drop row); FlowMDM utils HELD (text-to-motion.ts live imports, needs motion ruling)
+- 2026-12-11 registry picker: `021f4c0b` feat(parity): providers registry picker (4 paths: providers_engine.dart providersRegistry() wrapper + providers_screen.dart on-demand Browse picker + 2 tests)
+- Picker: no boot fetch, chat rows only (speech/transcription rows correctly excluded), pick prefills id/baseUrl + save kind, credential fields as hint; sanitized error + recovery
+- Gates: 27 green; analyze 0 errors; post-commit inspection clean (providers_engine.dart diff empty — no restore needed); no push
+- 2026-12-11 purge v14 HOLD (no commit): R-036 verified in escrow; 17/18 files probe-clean; ROOT LIVES via `apps/stage-tamagotchi/src/renderer/pages/onboarding.vue:3,34` named barrel chain → whole tree deferred to terminal tamagotchi wave R-031
+- Re-dispatch correction: `onboarding/index.ts` strip is lines 1+3 (`OnboardingDialog` + `export * from './v2'`); barrel file stays on types+v3 (lines 2+4)
+- Coordinator decision: NO tam-shell edits in purge lanes; v14 re-rides the terminal wave; no Owned strikes, no strip applied; no push
