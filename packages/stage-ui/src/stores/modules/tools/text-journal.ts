@@ -4,8 +4,8 @@ import z from 'zod'
 
 import { tool } from '@xsai/tool'
 
+import { appendDaemonJournalEntry, searchDaemonJournal, type DaemonJournalEntry } from '../../../composables/daemon-memory'
 import { useShortTermMemoryStore } from '../../memory-short-term'
-import { useTextJournalStore } from '../../memory-text-journal'
 
 export interface TextJournalEvidenceItem {
   id: string
@@ -41,63 +41,41 @@ export async function executeCreateTextJournalEntry(params: {
     return 'Error: content is required for text_journal.create. Please provide the content you wish to save.'
 
   const resolvedTitle = titleCandidate || resolvedContent.slice(0, 40)
-  const store = useTextJournalStore()
-  const entry = await store.createEntry({
-    title: resolvedTitle,
-    content: resolvedContent,
-    source: 'tool',
-  })
+  const id = await appendDaemonJournalEntry(resolvedContent, 'note')
 
-  return `Saved text journal entry "${entry.title}" for ${entry.characterName}.`
+  return `Saved text journal entry "${resolvedTitle}"${id ? ` (id: ${id})` : ''}.`
 }
 
 export async function executeSearchTextJournalEntries(params: { query?: string, limit?: number }) {
   if (!params.query?.trim())
     return 'Error: query is required for text_journal.search. Please provide a keyword query to search.'
 
-  const longTermStore = useTextJournalStore()
-  await longTermStore.load()
-
   const limit = Math.max(1, Math.min(params.limit ?? 5, 10))
 
-  const entries = await longTermStore.searchEntries({
-    query: params.query,
-    limit,
-  })
+  let daemonEntries: DaemonJournalEntry[] = []
+  try {
+    daemonEntries = await searchDaemonJournal(params.query, limit)
+  }
+  catch {
+    daemonEntries = []
+  }
 
-  if (entries.length > 0) {
-    const evidenceList: TextJournalEvidenceItem[] = entries.map((entry) => {
-      const isKg = (entry as any).isKgClaim || entry.kind === 'kg_claim'
-      const layer: TextJournalEvidenceItem['layer'] = isKg
-        ? 'knowledge-graph'
-        : entry.kind === 'stmm'
-          ? 'short-term'
-          : entry.kind === 'raw'
-            ? 'dialogue'
-            : 'long-term'
+  if (daemonEntries.length > 0) {
+    const evidenceList: TextJournalEvidenceItem[] = daemonEntries.map((entry) => {
+      const layer: TextJournalEvidenceItem['layer'] = entry.kind === 'summary'
+        ? 'short-term'
+        : 'long-term'
 
-      let date = ''
-      const entryAny = entry as any
-      if (entryAny.dateInfo?.timestamp)
-        date = new Date(entryAny.dateInfo.timestamp).toISOString().split('T')[0]
-      else if (entryAny.timestamp)
-        date = entryAny.timestamp.includes('T') ? entryAny.timestamp.split('T')[0] : entryAny.timestamp
-      else if (entry.createdAt)
-        date = new Date(entry.createdAt).toISOString().split('T')[0]
-
-      const rawSubject = (entry as any).subject || entry.title?.replace(/^\[.*?\]\s*/, '') || ''
-      const fact = isKg
-        ? `${(entry as any).subject || ''} ${(entry as any).predicate || ''} ${(entry as any).object || ''}`.trim()
-        : (entry.title?.replace(/^\[.*?\]\s*/, '') || entry.content)
+      const date = entry.createdAt ? new Date(entry.createdAt).toISOString().split('T')[0] : ''
+      const fact = entry.content.trim().slice(0, 40)
 
       return {
         id: entry.id,
         layer,
         date,
-        subject: rawSubject || undefined,
+        subject: fact || undefined,
         fact: fact || entry.content,
         observed_text: entry.content,
-        relevanceScore: typeof entry.score === 'number' ? Number(entry.score.toFixed(3)) : undefined,
       }
     })
 

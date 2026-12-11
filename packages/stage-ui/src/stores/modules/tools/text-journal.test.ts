@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import type { DaemonJournalEntry } from '../../../composables/daemon-memory'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createTextJournalTool,
@@ -8,24 +9,21 @@ import {
   textJournalParams,
 } from './text-journal'
 
-const mockCreateEntry = vi.fn(async (payload: any) => ({
-  title: payload.title,
-  characterName: 'TestChar',
+const seams = vi.hoisted(() => ({
+  append: vi.fn(async (_content: string, _kind?: string) => 'entry-1'),
+  searchDaemon: vi.fn(async (_query: string, _limit?: number) => [] as DaemonJournalEntry[]),
+  searchBlocks: vi.fn(() => [] as unknown[]),
+  loadShortTerm: vi.fn(async () => {}),
 }))
+const mockAppend = seams.append
+const mockSearchDaemon = seams.searchDaemon
+const mockSearchBlocks = seams.searchBlocks
+const mockLoadShortTerm = seams.loadShortTerm
 
-const mockSearchEntries = vi.fn(async () => [] as any[])
-const mockLoadJournal = vi.fn(async () => {})
-const mockSearchBlocks = vi.fn(() => [] as any[])
-const mockLoadShortTerm = vi.fn(async () => {})
-
-vi.mock('../../memory-text-journal', () => ({
-  useTextJournalStore: () => ({
-    createEntry: mockCreateEntry,
-    load: mockLoadJournal,
-    searchEntries: mockSearchEntries,
-  }),
+vi.mock('../../../composables/daemon-memory', () => ({
+  appendDaemonJournalEntry: seams.append,
+  searchDaemonJournal: seams.searchDaemon,
 }))
-
 vi.mock('../../memory-short-term', () => ({
   useShortTermMemoryStore: () => ({
     load: mockLoadShortTerm,
@@ -33,105 +31,71 @@ vi.mock('../../memory-short-term', () => ({
   }),
 }))
 
-describe('text-journal module', () => {
-  it('creates entry from content', async () => {
+describe('text-journal module (daemon-direct)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockAppend.mockResolvedValue('entry-1')
+    mockSearchDaemon.mockResolvedValue([])
+    mockSearchBlocks.mockReturnValue([])
+  })
+
+  it('creates entry from content via journal.append', async () => {
     const res = await executeCreateTextJournalEntry({ content: 'hello world' })
-    expect(res).toBe('Saved text journal entry "hello world" for TestChar.')
-    expect(mockCreateEntry).toHaveBeenCalledWith({ title: 'hello world', content: 'hello world', source: 'tool' })
+    expect(mockAppend).toHaveBeenCalledWith('hello world', 'note')
+    expect(res).toBe('Saved text journal entry "hello world" (id: entry-1).')
   })
 
   it('creates entry using title when content missing', async () => {
     const res = await executeCreateTextJournalEntry({ title: 'My Title' })
-    expect(res).toBe('Saved text journal entry "My Title" for TestChar.')
+    expect(mockAppend).toHaveBeenCalledWith('My Title', 'note')
+    expect(res).toBe('Saved text journal entry "My Title" (id: entry-1).')
   })
 
-  it('returns error when no content', async () => {
+  it('returns Saved without id suffix when daemon omits id', async () => {
+    mockAppend.mockResolvedValueOnce('')
+    const res = await executeCreateTextJournalEntry({ content: 'hello world' })
+    expect(res).toBe('Saved text journal entry "hello world".')
+  })
+
+  it('returns error when no content and does not append', async () => {
     const res = await executeCreateTextJournalEntry({})
     expect(res).toContain('Error: content is required')
+    expect(mockAppend).not.toHaveBeenCalled()
   })
 
-  it('truncates title to 40 chars', async () => {
+  it('truncates title to 40 chars but appends full content', async () => {
     const long = 'a'.repeat(60)
-    await executeCreateTextJournalEntry({ content: long })
-    const call = mockCreateEntry.mock.calls.at(-1)?.[0]
-    expect(call.title).toBe(long.slice(0, 40))
+    const res = await executeCreateTextJournalEntry({ content: long })
+    expect(mockAppend).toHaveBeenCalledWith(long, 'note')
+    expect(res).toContain(`"${long.slice(0, 40)}"`)
   })
 
-  it('searches journal entries', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: '1', kind: 'journal', title: 'T', content: 'c', createdAt: '2024-01-02T00:00:00Z', score: 0.5 },
+  it('searches daemon journal entries', async () => {
+    mockSearchDaemon.mockResolvedValueOnce([
+      { id: '1', kind: 'note', content: 'c', createdAt: Date.parse('2024-01-02T00:00:00Z'), updatedAt: Date.parse('2024-01-02T00:00:00Z') },
     ])
     const res = await executeSearchTextJournalEntries({ query: 'q', limit: 3 })
     const parsed = JSON.parse(res)
+    expect(mockSearchDaemon).toHaveBeenCalledWith('q', 3)
     expect(parsed).toHaveLength(1)
     expect(parsed[0].layer).toBe('long-term')
     expect(parsed[0].date).toBe('2024-01-02')
-    expect(parsed[0].relevanceScore).toBe(0.5)
+    expect(parsed[0].fact).toBe('c')
+    expect(parsed[0].observed_text).toBe('c')
+    expect(parsed[0].relevanceScore).toBeUndefined()
   })
 
-  it('kg claim layer', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: '2', kind: 'kg_claim', isKgClaim: true, subject: 'S', predicate: 'P', object: 'O', content: 'c', createdAt: '2024-03-04T00:00:00Z' },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].layer).toBe('knowledge-graph')
-    expect(parsed[0].fact).toBe('S P O')
-  })
-  it('dateInfo timestamp branch', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: 'd1', kind: 'journal', title: 'T', content: 'c', dateInfo: { timestamp: '2024-09-10T00:00:00Z' }, score: 0.1 },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].date).toBe('2024-09-10')
-  })
-  it('timestamp branch', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: 'd2', kind: 'journal', title: 'T', content: 'c', timestamp: '2024-11-12', score: 0.1 },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].date).toBe('2024-11-12')
-  })
-  it('timestamp T branch', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: 'd3', kind: 'journal', title: 'T', content: 'c', timestamp: '2024-12-13T00:00:00Z', score: 0.1 },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].date).toBe('2024-12-13')
-  })
-  it('fallback createdAt branch', async () => {
-    mockSearchEntries.mockResolvedValueOnce([])
-    mockSearchBlocks.mockReturnValueOnce([
-      { id: 'b2', summary: 'sum2', createdAt: '2024-02-03T00:00:00Z' },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].date).toBe('2024-02-03')
-  })
-
-  it('short-term layer', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: '3', kind: 'stmm', title: 'T', content: 'c', createdAt: '2024-05-06T00:00:00Z' },
+  it('summary kind maps to short-term layer', async () => {
+    mockSearchDaemon.mockResolvedValueOnce([
+      { id: '3', kind: 'summary', content: 'c', createdAt: Date.parse('2024-05-06T00:00:00Z'), updatedAt: Date.parse('2024-05-06T00:00:00Z') },
     ])
     const res = await executeSearchTextJournalEntries({ query: 'q' })
     const parsed = JSON.parse(res)
     expect(parsed[0].layer).toBe('short-term')
   })
 
-  it('dialogue layer', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: '4', kind: 'raw', title: 'T', content: 'c', createdAt: '2024-07-08T00:00:00Z' },
-    ])
-    const res = await executeSearchTextJournalEntries({ query: 'q' })
-    const parsed = JSON.parse(res)
-    expect(parsed[0].layer).toBe('dialogue')
-  })
-
-  it('falls back to short-term blocks when no entries', async () => {
-    mockSearchEntries.mockResolvedValueOnce([])
+  it('falls back to short-term blocks when daemon returns no entries', async () => {
+    mockSearchDaemon.mockResolvedValueOnce([])
     mockSearchBlocks.mockReturnValueOnce([
       { id: 'b1', date: '2024-01-01', summary: 'sum', createdAt: '2024-01-01T00:00:00Z' },
     ])
@@ -140,20 +104,21 @@ describe('text-journal module', () => {
     expect(parsed).toHaveLength(1)
     expect(parsed[0].layer).toBe('short-term')
     expect(parsed[0].fact).toBe('sum')
+    expect(parsed[0].date).toBe('2024-01-01')
   })
-  it('entry without date or score branches', async () => {
-    mockSearchEntries.mockResolvedValueOnce([
-      { id: 'nd', kind: 'journal', title: '[tag] T', content: 'c' },
+
+  it('falls back to short-term blocks when daemon search throws', async () => {
+    mockSearchDaemon.mockRejectedValueOnce(new Error('daemon unreachable'))
+    mockSearchBlocks.mockReturnValueOnce([
+      { id: 'b2', summary: 'sum2', createdAt: '2024-02-03T00:00:00Z' },
     ])
     const res = await executeSearchTextJournalEntries({ query: 'q' })
     const parsed = JSON.parse(res)
-    expect(parsed[0].date).toBe('')
-    expect(parsed[0].relevanceScore).toBeUndefined()
-    expect(parsed[0].subject).toBe('T')
+    expect(parsed[0].date).toBe('2024-02-03')
   })
 
   it('short-term block without date or createdAt', async () => {
-    mockSearchEntries.mockResolvedValueOnce([])
+    mockSearchDaemon.mockResolvedValueOnce([])
     mockSearchBlocks.mockReturnValueOnce([
       { id: 'b3', summary: 'sum3' },
     ])
@@ -164,35 +129,38 @@ describe('text-journal module', () => {
   })
 
   it('returns empty array when no fallback', async () => {
-    mockSearchEntries.mockResolvedValueOnce([])
+    mockSearchDaemon.mockResolvedValueOnce([])
     mockSearchBlocks.mockReturnValueOnce([])
     const res = await executeSearchTextJournalEntries({ query: 'q' })
     expect(JSON.parse(res)).toEqual([])
   })
 
-  it('requires query', async () => {
+  it('requires query and does not search', async () => {
     const res = await executeSearchTextJournalEntries({})
     expect(res).toContain('Error: query is required')
+    expect(mockSearchDaemon).not.toHaveBeenCalled()
   })
 
   it('action dispatch create', async () => {
     const res = await executeTextJournalAction({ action: 'create', content: 'x' })
     expect(res).toContain('Saved')
+    expect(mockAppend).toHaveBeenCalledWith('x', 'note')
   })
 
   it('action dispatch search', async () => {
-    mockSearchEntries.mockResolvedValueOnce([])
+    mockSearchDaemon.mockResolvedValueOnce([])
     mockSearchBlocks.mockReturnValueOnce([])
     const res = await executeTextJournalAction({ action: 'search', query: 'q' })
     expect(JSON.parse(res)).toEqual([])
   })
+
   it('no-op message', async () => {
-    const res = await executeTextJournalAction({ action: 'nope' as any })
+    const res = await executeTextJournalAction({ action: 'nope' as never })
     expect(res).toBe('No text journal action performed.')
   })
 
   it('createTextJournalTool factory', async () => {
-    mockCreateEntry.mockResolvedValueOnce({ title: 'hello tool', characterName: 'Asuka' })
+    mockAppend.mockResolvedValueOnce('tool-1')
     const toolDef = await createTextJournalTool()
     expect(toolDef.function.name).toBe('text_journal')
     expect(typeof toolDef.execute).toBe('function')
