@@ -22,7 +22,7 @@ import { categorizeResponse, createStreamingCategorizer } from '../composables/r
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { appendActorAwareTextSlice, captureActorToken, createActorSliceState } from '../utils/chat-actor-slices'
 import { useCompactionStore } from './chat/compaction'
-import { createDatetimeContext, createEternalRecordContext, createExpressionsContext, createScenesContext, createStickersContext } from './chat/context-providers'
+import { createDatetimeContext, createEternalRecordContext, createScenesContext, createStickersContext } from './chat/context-providers'
 import { useChatContextStore } from './chat/context-store'
 import { formatChatError } from './chat/error-formatter'
 import {
@@ -603,15 +603,6 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
       chatContext.ingestContextMessage(scenesContext)
     }
 
-    // Skip expressions context if user cleared expression acting prompts
-    const acting = activeCard.value?.extensions?.airi?.acting
-    const hasExpressionPrompts = !acting || (acting.modelExpressionPrompt !== '' && acting.speechExpressionPrompt !== '')
-    if (hasExpressionPrompts) {
-      const expressionsContext = createExpressionsContext()
-      if (expressionsContext) {
-        chatContext.ingestContextMessage(expressionsContext)
-      }
-    }
 
     const eternalRecordContext = createEternalRecordContext(activeCard.value?.extensions?.airi?.eternal_record)
     if (eternalRecordContext) {

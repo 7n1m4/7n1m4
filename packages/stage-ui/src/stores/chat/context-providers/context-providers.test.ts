@@ -5,17 +5,9 @@ import { ref } from 'vue'
 
 import { getEventSourceKey } from '../../../utils/event-source'
 import { createDatetimeContext } from './datetime'
-import { createExpressionsContext } from './expressions'
 import { createScenesContext } from './scenes'
 import { createStickersContext } from './stickers'
 
-const mockLive2dStore = {
-  activeExpressions: null as Record<string, number> | null,
-}
-
-const mockVrmStore = {
-  activeExpressions: null as Record<string, number> | null,
-}
 
 const mockStickersStore = {
   currentLibrary: [] as Array<{ label: string }>,
@@ -36,13 +28,6 @@ const mockBackgroundStore = {
   entries: new Map<string, any>(),
 }
 
-vi.mock('@proj-anima/stage-ui-live2d', () => ({
-  useLive2d: () => mockLive2dStore,
-}))
-
-vi.mock('@proj-anima/stage-ui-three', () => ({
-  useModelStore: () => mockVrmStore,
-}))
 
 vi.mock('../../stickers', () => ({
   useStickersStore: () => mockStickersStore,
@@ -63,36 +48,9 @@ describe('chat context providers contracts', () => {
     const pinia = createTestingPinia({ createSpy: vi.fn, stubActions: false })
     setActivePinia(pinia)
 
-    mockLive2dStore.activeExpressions = null
-    mockVrmStore.activeExpressions = null
     mockStickersStore.currentLibrary = []
     mockActiveCardRef.value.extensions.airi.modules.activeBackgroundId = null
     mockBackgroundStore.entries.clear()
-  })
-
-  describe('createExpressionsContext', () => {
-    it('returns null when there are no active expressions', () => {
-      expect(createExpressionsContext()).toBeNull()
-    })
-
-    it('returns null when expressions have zero or low weights', () => {
-      mockLive2dStore.activeExpressions = { smile: 0.05, blush: 0 }
-      mockVrmStore.activeExpressions = { neutral: 0.1 }
-      expect(createExpressionsContext()).toBeNull()
-    })
-
-    it('returns formatted context with source="expressions" when expressions are active', () => {
-      mockLive2dStore.activeExpressions = { blush: 0.8 }
-      mockVrmStore.activeExpressions = { glasses: 1.0 }
-
-      const ctx = createExpressionsContext()
-      expect(ctx).not.toBeNull()
-      expect(ctx?.source).toBe('expressions')
-      expect(ctx?.contextId).toBe('system:expressions')
-      expect(ctx?.text).toContain('Active Visual Expressions/Props:')
-      expect(ctx?.text).toContain('blush')
-      expect(ctx?.text).toContain('glasses')
-    })
   })
 
   describe('createStickersContext', () => {
