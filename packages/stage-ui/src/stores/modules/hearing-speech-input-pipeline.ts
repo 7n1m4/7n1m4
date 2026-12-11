@@ -11,6 +11,7 @@ import vadWorkletUrl from '../../workers/vad/process.worklet?worker&url'
 
 import { useProvidersStore } from '../providers'
 import { streamWebSpeechAPITranscription } from '../providers/web-speech-api'
+import { transcribeViaDaemon } from '../providers/whisper-local'
 import { useHearingStore } from './hearing-store'
 import { useLiveSessionStore } from './live-session'
 
@@ -689,6 +690,24 @@ export const useHearingSpeechInputPipeline = defineStore('modules:hearing:speech
       hearingStore.isTranscribing = true
       if (recording && recording.size > 0) {
         const providerId = options?.providerId ?? activeTranscriptionProvider.value
+        // NOTICE: Daemon-first for the whisper-local recording leg only.
+        // The provider fetch already tries stt.transcribe, but routing here
+        // avoids instantiating the local worker before the daemon had a
+        // chance; on undefined (no daemon / error / malformed reply) fall
+        // through to the existing provider path. 'en' mirrors the whisper
+        // provider default; this pipeline has none. Non-whisper providers
+        // (e.g. Deepgram) keep their path unchanged.
+        if (providerId === 'whisper-local') {
+          const daemonText = await transcribeViaDaemon(recording, 'en')
+          if (daemonText !== undefined) {
+            if (!daemonText.trim()) {
+              error.value = 'No transcription result returned from provider'
+              return
+            }
+            return daemonText
+          }
+        }
+
         const provider = await providersStore.getProviderInstance<TranscriptionProviderWithExtraOptions<string, any>>(providerId)
         if (!provider) {
           throw new Error('Failed to initialize speech provider')
