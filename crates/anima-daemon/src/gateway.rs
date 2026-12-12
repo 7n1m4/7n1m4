@@ -2792,79 +2792,11 @@ impl Gateway {
             );
         }
         {
-            let core = core.clone();
-            m.insert(
-                "dating_sim.generate_choices".to_string(),
-                handler(move |_method: &str, value: &serde_json::Value| {
-                    let character_id = value
-                        .get("character_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    let context = value
-                        .get("context")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    // No LLM in the daemon: prefer parsing any choice payload
-                    // already present in the supplied context, then the stored
-                    // state for the character. When neither yields choices, fall
-                    // back to a deterministic four-option set so callers never
-                    // receive an "unimplemented" error.
-                    let mut choices: Vec<serde_json::Value> = Vec::new();
-                    let mut parsed = false;
-                    let try_raw = |raw: &str, choices: &mut Vec<serde_json::Value>| -> bool {
-                        if raw.trim().is_empty() {
-                            return false;
-                        }
-                        if let Ok(set) = anima_core::dating_sim_choices::parse_choices(raw) {
-                            for c in set.choices {
-                                choices.push(serde_json::json!({
-                                    "id": c.id,
-                                    "text": c.text,
-                                    "positiveScoreChange": c.positive_score_change,
-                                    "negativeScoreChange": c.negative_score_change,
-                                }));
-                            }
-                            if !choices.is_empty() {
-                                return true;
-                            }
-                        }
-                        false
-                    };
-                    if !context.is_empty() {
-                        parsed = try_raw(&context, &mut choices);
-                    }
-                    if !parsed && !character_id.is_empty() {
-                        if let Some(db) = core.db() {
-                            let svc = anima_core::DatingSimService::new(db);
-                            if let Ok(Some(state)) = svc.get_state(&character_id) {
-                                parsed = try_raw(&state, &mut choices);
-                            }
-                        }
-                    }
-                    if choices.is_empty() {
-                        for i in 0..4usize {
-                            choices.push(serde_json::json!({
-                                "id": format!("t{}", i),
-                                "text": format!("Choice {}", i + 1),
-                                "positiveScoreChange": 0.0,
-                                "negativeScoreChange": 0.0,
-                            }));
-                        }
-                    }
-                    Ok(serde_json::json!({ "choices": choices }))
-                }),
-            );
-        }
-        {
             // `dating_sim.generate_narrative`: daemon-owned prompt over a
             // daemon-resolved provider (chat-provider selection — no hints on
             // the wire, so resolution mirrors `llm.complete` minus the
             // request-hint branch). Client credentials rejected outright
-            // (live_session precedent). Supersedes the `generate_choices`
-            // stub above for narrative turns; that stub stays for back-compat.
+            // (live_session precedent).
             let core = core.clone();
             m.insert(
                 "dating_sim.generate_narrative".to_string(),

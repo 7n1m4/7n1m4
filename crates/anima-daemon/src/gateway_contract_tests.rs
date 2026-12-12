@@ -1930,20 +1930,6 @@ mod tests {
         );
         assert!(bad.is_err());
     }
-
-    #[test]
-    fn wave2_dating_sim_generate_choices_fallback() {
-        let fixture = isolated_gateway();
-        let reply = call(
-            &fixture,
-            "dating_sim.generate_choices",
-            serde_json::json!({}),
-        );
-        let choices = reply["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 4);
-        // auth gating: actions not required; still callable
-    }
-
     #[test]
     fn wave2_echo_upsert_list_delete() {
         let fixture = isolated_gateway();

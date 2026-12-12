@@ -1894,14 +1894,5 @@ void main() {
       reply(fake, request, <String, dynamic>{'ok': true});
       expect(await pending, true);
     }
-    {
-      final pending = client.datingSimGenerateChoices();
-      final request = lastRequest(fake);
-      expect(request['action'], 'dating_sim.generate_choices');
-      reply(fake, request, <String, dynamic>{
-        'choices': <dynamic>['a', 'b'],
-      });
-      expect(await pending, <dynamic>['a', 'b']);
-    }
   });
 }

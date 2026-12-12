@@ -1261,19 +1261,6 @@ class DaemonClient {
     return data is Map<String, dynamic> ? data : const <String, dynamic>{};
   }
 
-  /// Generate dating-sim choices (`dating_sim.generate_choices`).
-  Future<List<dynamic>> datingSimGenerateChoices() async {
-    final reply = await _callOk('dating_sim.generate_choices');
-    final raw = _field(reply, 'choices');
-    if (raw is! List) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid choices in dating_sim.generate_choices reply.',
-      );
-    }
-    return raw.toList();
-  }
-
   /// Generate the next dating-sim narrative (`dating_sim.generate_narrative`).
   /// [context] is required by the daemon (bounded to 8 KiB there); null
   /// optionals are omitted rather than sent as null.
