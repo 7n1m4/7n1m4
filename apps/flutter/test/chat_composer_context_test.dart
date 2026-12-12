@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Composer parity: chat context settings load through the typed settings.get
-// wrapper, and sends with attachments are refused with a visible warning
-// until the daemon's chat.send wire contract gains an attachments field.
+// wrapper, image attachments cross on chat.send within the daemon bounds,
+// and audio / oversized attachments are refused with the draft intact.
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -95,36 +96,100 @@ void main() {
     },
   );
 
-  test('sending with an attachment warns and keeps the draft intact', () async {
-    final client = FakeChatClient();
-    addTearDown(client.dispose);
-    final sends = <Map<String, dynamic>?>[];
-    client.onCall = (action, payload) {
-      if (action == 'chat.send') sends.add(payload);
-      return RpcReply(
-        action: action,
-        ok: true,
-        data: action == 'chat.send'
-            ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
-            : <String, dynamic>{},
+  test(
+    'sending with an image attachment carries descriptors on chat.send',
+    () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final sends = <Map<String, dynamic>?>[];
+      client.onCall = (action, payload) {
+        if (action == 'chat.send') sends.add(payload);
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: action == 'chat.send'
+              ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+              : <String, dynamic>{},
+        );
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final controller = ChatComposerController(client: client);
+      var committed = false;
+      controller.onMessageCommitted = (_) => committed = true;
+      controller.addAttachment(
+        'image',
+        '/tmp/a.png',
+        bytes: Uint8List.fromList(utf8.encode('hello')),
+        fileName: 'a.png',
       );
-    };
-    client.emitStatus(DaemonConnectionState.connected);
-    final controller = ChatComposerController(client: client);
-    var committed = false;
-    controller.onMessageCommitted = (_) => committed = true;
-    controller.addAttachment('image', 'asset://x');
-    controller.input.text = 'hi';
+      controller.input.text = 'hi';
 
-    expect(await controller.handleSend(), isNull);
-    expect(controller.error, isNotNull);
-    expect(controller.error, contains('attachment'));
-    expect(controller.attachments.map((a) => a.url), ['asset://x']);
-    expect(controller.input.text, 'hi');
-    expect(controller.isComposing, isFalse);
-    expect(sends, isEmpty);
-    expect(committed, isFalse);
-  });
+      expect(await controller.handleSend(), 'm-1');
+      expect(controller.error, isNull);
+      expect(controller.attachments, isEmpty);
+      expect(controller.input.text, isEmpty);
+      expect(committed, isTrue);
+      expect(sends, hasLength(1));
+      final payload = sends.single!;
+      expect(payload['content'], 'hi');
+      final attachments = (payload['attachments'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(attachments, hasLength(1));
+      expect(attachments.single.keys.toList(), [
+        'mimeType',
+        'data',
+        'fileName',
+        'url',
+      ]);
+      expect(attachments.single['mimeType'], 'image/png');
+      expect(attachments.single['fileName'], 'a.png');
+      expect(attachments.single['url'], '/tmp/a.png');
+      expect(
+        base64.decode(attachments.single['data'] as String),
+        utf8.encode('hello'),
+      );
+    },
+  );
+
+  test(
+    'sending with an audio attachment warns and keeps the draft intact',
+    () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final sends = <Map<String, dynamic>?>[];
+      client.onCall = (action, payload) {
+        if (action == 'chat.send') sends.add(payload);
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: action == 'chat.send'
+              ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+              : <String, dynamic>{},
+        );
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final controller = ChatComposerController(client: client);
+      var committed = false;
+      controller.onMessageCommitted = (_) => committed = true;
+      controller.addAttachment(
+        'audio',
+        'asset://x.mp3',
+        bytes: Uint8List.fromList(utf8.encode('audio')),
+        mimeType: 'audio/mpeg',
+        fileName: 'x.mp3',
+      );
+      controller.input.text = 'hi';
+
+      expect(await controller.handleSend(), isNull);
+      expect(controller.error, isNotNull);
+      expect(controller.error, contains('attachment'));
+      expect(controller.attachments.map((a) => a.url), ['asset://x.mp3']);
+      expect(controller.input.text, 'hi');
+      expect(controller.isComposing, isFalse);
+      expect(sends, isEmpty);
+      expect(committed, isFalse);
+    },
+  );
 
   test('sending with no attachments still commits the draft', () async {
     final client = FakeChatClient();

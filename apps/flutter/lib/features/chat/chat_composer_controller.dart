@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 
@@ -94,19 +96,33 @@ Map<String, dynamic>? personaFromCardDocument(Map<String, dynamic>? card) {
 
 /// A composer attachment.
 ///
-/// Local attachments queued for a send.
+/// Local attachments queued for a send. Images carry their picked bytes
+/// (bounded by the daemon's `chat.send` limits, see [ChatComposerController])
+/// and cross on send as an `AttachmentDescriptor`; audio and other non-image
+/// types stay refused because the daemon allowlist is image-only.
 class ChatComposerAttachment {
-  const ChatComposerAttachment({required this.type, required this.url});
+  const ChatComposerAttachment({
+    required this.type,
+    required this.url,
+    this.bytes,
+    this.mimeType,
+    this.fileName,
+  });
 
   /// `'image'` or `'audio'`.
   final String type;
   final String url;
+  final Uint8List? bytes;
+  final String? mimeType;
+  final String? fileName;
 }
 
 /// Draft, send/stop state and error restore for the chat composer.
 ///
-/// Attachments are local-only and refused on send until the daemon wire
-/// contract supports them.
+/// Image attachments cross on `chat.send` as bounded
+/// `AttachmentDescriptor`s (daemon allowlist png/jpeg/webp/gif; limits
+/// mirrored below). Audio and other non-image attachments stay refused
+/// locally — the daemon would reject them — and the draft stays intact.
 ///
 /// Mirrors `useChatComposer` (packages/stage-ui/src/composables/use-chat-composer.ts)
 /// and `WhisperComposerBar.onSubmit`: the draft is cleared only once a send is
@@ -197,6 +213,33 @@ class ChatComposerController extends ChangeNotifier {
     return value is String && validSendModes.contains(value)
         ? value
         : defaultSendMode;
+  }
+
+  // Mirrors the daemon `chat.send` attachment bounds in
+  // `crates/anima-daemon/src/gateway.rs` (`CHAT_ATTACHMENT_*`): oversized
+  // picks are refused locally with the same user-facing error surface,
+  // never truncated to fit.
+  static const int maxAttachmentCount = 4;
+  static const int maxAttachmentBytes = 128 * 1024;
+  static const int maxAttachmentTotalBytes = 3 * maxAttachmentBytes;
+  static const int maxAttachmentFileNameBytes = 256;
+  static const int maxAttachmentUrlBytes = 2048;
+  static const Set<String> allowedAttachmentMimeTypes = <String>{
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+  };
+
+  static String? _mimeTypeForFileName(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+      return 'image/jpeg';
+    }
+    if (lower.endsWith('.webp')) return 'image/webp';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    return null;
   }
 
   /// Attachments queued for the next send. Empty until the picker lands.
@@ -520,10 +563,24 @@ class ChatComposerController extends ChangeNotifier {
     _notify();
   }
 
-  void addAttachment(String type, String url) {
+  void addAttachment(
+    String type,
+    String url, {
+    Uint8List? bytes,
+    String? mimeType,
+    String? fileName,
+  }) {
     if (!{'image', 'audio'}.contains(type)) return;
     if (url.trim().isEmpty) return;
-    attachments.add(ChatComposerAttachment(type: type, url: url));
+    attachments.add(
+      ChatComposerAttachment(
+        type: type,
+        url: url,
+        bytes: bytes,
+        mimeType: mimeType,
+        fileName: fileName,
+      ),
+    );
     _notify();
   }
 
@@ -588,26 +645,87 @@ class ChatComposerController extends ChangeNotifier {
     }
   }
 
+  /// Build the daemon `AttachmentDescriptor` wire objects for queued images,
+  /// or set the user-facing [error] and return null when the send must be
+  /// refused: any non-image attachment, a non-allowlisted MIME type, or
+  /// bytes/count/filename/URL over the daemon bounds. Refusal never
+  /// truncates: the draft and attachments stay intact for the user to fix.
+  ///
+  /// Key order mirrors the golden fixture (`mimeType`, `data`, `fileName`,
+  /// `url`); `url`/`fileName` are omitted when absent so the wire matches
+  /// the daemon's `skip_serializing_if = "Option::is_none"`.
+  List<Map<String, dynamic>>? _buildAttachmentPayload() {
+    if (attachments.isEmpty) return null;
+    if (attachments.length > maxAttachmentCount) {
+      _fail('Too many attachments. Send at most $maxAttachmentCount images.');
+      return null;
+    }
+    var totalBytes = 0;
+    final payload = <Map<String, dynamic>>[];
+    for (final attachment in attachments) {
+      if (attachment.type != 'image' || attachment.bytes == null) {
+        _fail(
+          'Attachments are not supported by the daemon yet. Remove the '
+          'attachment to send this message.',
+        );
+        return null;
+      }
+      final mimeType =
+          attachment.mimeType?.toLowerCase() ??
+          (attachment.fileName == null
+              ? null
+              : _mimeTypeForFileName(attachment.fileName!));
+      if (mimeType == null || !allowedAttachmentMimeTypes.contains(mimeType)) {
+        _fail(
+          'Attachments are not supported by the daemon yet. Remove the '
+          'attachment to send this message.',
+        );
+        return null;
+      }
+      if (attachment.bytes!.length > maxAttachmentBytes) {
+        _fail('Attachment is too large to send.');
+        return null;
+      }
+      totalBytes += attachment.bytes!.length;
+      if (totalBytes > maxAttachmentTotalBytes) {
+        _fail('Attachments are too large to send.');
+        return null;
+      }
+      final fileName = attachment.fileName;
+      if (fileName != null &&
+          utf8.encode(fileName).length > maxAttachmentFileNameBytes) {
+        _fail('Attachment file name is too long.');
+        return null;
+      }
+      if (utf8.encode(attachment.url).length > maxAttachmentUrlBytes) {
+        _fail('Attachment URL is too long.');
+        return null;
+      }
+      payload.add(<String, dynamic>{
+        'mimeType': mimeType,
+        'data': base64Encode(attachment.bytes!),
+        if (fileName != null) 'fileName': fileName,
+        'url': attachment.url,
+      });
+    }
+    return payload;
+  }
+
   /// Commit the draft as a `chat.send` turn.
   ///
   /// Returns the acked message id, or null when no turn was started (empty
-  /// draft, attachments, already composing, disconnected, or the RPC failed).
-  /// The ack is early: the turn is still streaming, so [isComposing] stays
-  /// true until a final delta, a cancel ack or an error.
+  /// draft, refused attachments, already composing, disconnected, or the
+  /// RPC failed). The ack is early: the turn is still streaming, so
+  /// [isComposing] stays true until a final delta, a cancel ack or an error.
   Future<String?> handleSend() async {
     if (_sending) return null;
-    if (attachments.isNotEmpty) {
-      // chat.send carries text only. Silently dropping the attachment would
-      // lose the user's image/audio, so refuse the send and leave the draft
-      // (including attachments) untouched; the screen renders [error].
-      _fail(
-        'Attachments are not supported by the daemon yet. Remove the '
-        'attachment to send this message.',
-      );
+    final attachmentPayload = _buildAttachmentPayload();
+    if (attachmentPayload == null && attachments.isNotEmpty) return null;
+    final text = _input.text.trim();
+    if (text.isEmpty &&
+        (attachmentPayload == null || attachmentPayload.isEmpty)) {
       return null;
     }
-    final text = _input.text.trim();
-    if (text.isEmpty) return null;
     // A session switch during the RPC must not file a restored draft under the
     // session the user is now looking at. Pin the key the text was sent from.
     final draftKey = _draftKey;
@@ -642,6 +760,9 @@ class ChatComposerController extends ChangeNotifier {
         'genUi': true,
         // Legacy clients must round-trip: no card means no new wire field.
         if (persona != null) 'persona': persona,
+        // Absent on text-only sends so the legacy payload stays unchanged.
+        if (attachmentPayload != null && attachmentPayload.isNotEmpty)
+          'attachments': attachmentPayload,
       };
       final reply = await _client.call('chat.send', payload: payload);
       if (!reply.ok || reply.data is! Map<String, dynamic>) {
@@ -688,6 +809,9 @@ class ChatComposerController extends ChangeNotifier {
         _activeTurnId = null;
         _clearEarlyFrames();
         unawaited(restoreDraft());
+      }
+      if (attachmentPayload != null && attachmentPayload.isNotEmpty) {
+        attachments.clear();
       }
       _commitSentText();
       _notify();

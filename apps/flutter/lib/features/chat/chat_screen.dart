@@ -4,6 +4,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:intl/intl.dart';
@@ -257,7 +258,9 @@ class ChatScreenState extends State<ChatScreen> {
     // the owning ack binds; empty-id frames are never buffered. Dedup runs at
     // apply time (live or replay) so a pre-ack frame cannot advance the state
     // that would drop its own replay.
-    if (_composer.isComposing && mid.isNotEmpty && !_composer.isActiveTurn(mid)) {
+    if (_composer.isComposing &&
+        mid.isNotEmpty &&
+        !_composer.isActiveTurn(mid)) {
       if (mid.isNotEmpty) {
         _composer.bufferEarlyFrame(mid, data);
       }
@@ -653,6 +656,43 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
     unawaited(_composer.handleSend());
+  }
+
+  /// Pick an image and queue it for the next send. A read failure surfaces
+  /// through the composer's existing error path; the draft stays intact.
+  Future<void> _onPickImage() async {
+    final List<PlatformFile> picked;
+    try {
+      picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const <String>['png', 'jpg', 'jpeg', 'webp', 'gif'],
+      );
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() => _contextError = 'Could not read the attached file: $e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    for (final file in picked) {
+      try {
+        final bytes = await file.readAsBytes();
+        final url = file.path ?? file.uri.toString();
+        _composer.addAttachment(
+          'image',
+          url,
+          bytes: bytes,
+          fileName: file.name,
+        );
+      } on Object catch (e) {
+        if (mounted) {
+          setState(
+            () => _contextError = 'Could not read the attached file: $e',
+          );
+        }
+        return;
+      }
+    }
   }
 
   /// Composer key routing, mirroring `basic-text-area.vue:onKeyDown`.
@@ -1401,7 +1441,10 @@ class ChatScreenState extends State<ChatScreen> {
                   for (var i = 0; i < _composer.attachments.length; i++)
                     Chip(
                       key: Key('chat-attachment-$i'),
-                      label: Text(_composer.attachments[i].url),
+                      label: Text(
+                        _composer.attachments[i].fileName ??
+                            _composer.attachments[i].url,
+                      ),
                       onDeleted: () => _composer.removeAttachmentAt(i),
                     ),
                 ],
@@ -1435,6 +1478,13 @@ class ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  IconButton(
+                    key: const Key('chat-attach-image'),
+                    onPressed: sending ? null : () => unawaited(_onPickImage()),
+                    icon: const Icon(Icons.attach_file),
+                    tooltip: 'Attach image',
+                  ),
+                  const SizedBox(width: 4),
                   IconButton(
                     onPressed: _onSubmit,
                     icon: sending
