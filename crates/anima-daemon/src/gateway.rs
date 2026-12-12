@@ -3473,6 +3473,39 @@ impl Gateway {
         {
             let core = core.clone();
             m.insert(
+                "sessions.character.set".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        // Raw Value DTO like fork/activate: no wire type, so this
+                        // verb stays out of the specta drift check. Both spellings
+                        // of each id match the other session verbs.
+                        let session_id = value
+                            .get("session_id")
+                            .or_else(|| value.get("sessionId"))
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "missing session_id".to_string())?;
+                        let character_id = value
+                            .get("character_id")
+                            .or_else(|| value.get("characterId"))
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or_else(|| "missing character_id".to_string())?
+                            .trim();
+                        let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        set_session_character(&db, session_id, character_id)?;
+                        Ok(serde_json::json!({
+                            "ok": true,
+                            "session_id": session_id,
+                            "character_id": character_id,
+                        }))
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
                 "sessions.auto_title".to_string(),
                 gated(
                     config_path,
@@ -5257,6 +5290,70 @@ fn set_session_universe(
             .insert(
                 "universeId".to_string(),
                 serde_json::Value::String(universe_id.to_string()),
+            );
+        conn.execute(
+            "update sessions set metadata = ?1, updated_at = ?2 where id = ?3",
+            anima_store::params![
+                serde_json::to_string(&value)?,
+                crate::audit::now_ms() as i64,
+                session_id
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Set only the `characterId` key in a session's metadata blob, preserving
+/// every other key. Validation happens before any write so a bad character
+/// id or an unknown session leaves the stored metadata untouched; the
+/// read-modify-write is one transaction, mirroring [`set_session_universe`].
+/// Only the metadata column is touched — the message body is not rewritten
+/// and the session is not re-keyed; sibling artifacts are not retagged.
+fn set_session_character(
+    db: &anima_store::Database,
+    session_id: &str,
+    character_id: &str,
+) -> Result<(), String> {
+    const MAX_CHARACTER_ID_LEN: usize = 128;
+    let character_id = character_id.trim();
+    if character_id.is_empty() || character_id.chars().count() > MAX_CHARACTER_ID_LEN {
+        return Err("invalid character_id".to_string());
+    }
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let mut source = conn.prepare("select metadata from sessions where id = ?1")?;
+        let found = source
+            .query_map(anima_store::params![session_id], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let Some(metadata) = found.into_iter().next() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("unknown session: {session_id}"),
+            )
+            .into());
+        };
+        drop(source);
+
+        let mut value: serde_json::Value = serde_json::from_str(&metadata)?;
+        if !value.is_object() {
+            // Never coerce malformed stored metadata to {}: that would discard
+            // whatever was there before the character-id write.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "session metadata is not an object",
+            )
+            .into());
+        }
+        value
+            .as_object_mut()
+            .expect("metadata coerced to object above")
+            .insert(
+                "characterId".to_string(),
+                serde_json::Value::String(character_id.to_string()),
             );
         conn.execute(
             "update sessions set metadata = ?1, updated_at = ?2 where id = ?3",
@@ -9367,6 +9464,174 @@ mod tests {
             &serde_json::json!({ "session_id": "uni-4", "universe_id": "u" }),
         )
         .expect_err("universe set must be denied by default");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
+    }
+
+    // Contract: `sessions.character.set` rewrites only `characterId` in the
+    // session metadata blob; every sibling key survives and an existing value
+    // is overwritten. Snake_case argument spellings are accepted.
+    #[test]
+    fn sessions_character_set_overwrites_only_character_key() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let db = gateway.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db);
+        sessions.create("char-1", "character session").unwrap();
+        sessions
+            .update(
+                "char-1",
+                None,
+                Some(&serde_json::json!({
+                    "characterId": "old-c",
+                    "pinned": true,
+                    "tags": ["a", "b"],
+                })),
+            )
+            .unwrap();
+
+        let handlers = handlers(&gateway);
+        let set = handlers.get("sessions.character.set").unwrap();
+        let reply = set(
+            "sessions.character.set",
+            &serde_json::json!({ "session_id": "char-1", "character_id": "new-c" }),
+        )
+        .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["session_id"], "char-1");
+        assert_eq!(reply["character_id"], "new-c");
+
+        assert_eq!(
+            sessions.get("char-1").unwrap().unwrap().metadata,
+            serde_json::json!({
+                "characterId": "new-c",
+                "pinned": true,
+                "tags": ["a", "b"],
+            })
+        );
+    }
+
+    // Contract: camelCase argument spellings work too, including when the
+    // session opened with an empty metadata object.
+    #[test]
+    fn sessions_character_set_accepts_camel_case_arguments() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let db = gateway.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db);
+        sessions.create("char-2", "camel session").unwrap();
+
+        let handlers = handlers(&gateway);
+        let set = handlers.get("sessions.character.set").unwrap();
+        let reply = set(
+            "sessions.character.set",
+            &serde_json::json!({ "sessionId": "char-2", "characterId": "camel-c" }),
+        )
+        .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["character_id"], "camel-c");
+        assert_eq!(
+            sessions.get("char-2").unwrap().unwrap().metadata,
+            serde_json::json!({ "characterId": "camel-c" })
+        );
+    }
+
+    // Contract: an unknown session (or a bad character id) fails before any
+    // write, so metadata is left untouched.
+    #[test]
+    fn sessions_character_set_rejects_unknown_session_and_invalid_id() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let db = gateway.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db);
+        sessions.create("char-3", "guarded session").unwrap();
+        sessions
+            .update("char-3", None, Some(&serde_json::json!({ "keep": "me" })))
+            .unwrap();
+
+        let handlers = handlers(&gateway);
+        let set = handlers.get("sessions.character.set").unwrap();
+        let err = set(
+            "sessions.character.set",
+            &serde_json::json!({ "session_id": "missing", "character_id": "c" }),
+        )
+        .expect_err("unknown session must be rejected");
+        assert!(err.contains("unknown session"), "{err}");
+
+        for bad in ["", "   ", &"x".repeat(129)] {
+            set(
+                "sessions.character.set",
+                &serde_json::json!({ "session_id": "char-3", "character_id": bad }),
+            )
+            .expect_err("empty or over-long character id must be rejected");
+        }
+        assert_eq!(
+            sessions.get("char-3").unwrap().unwrap().metadata,
+            serde_json::json!({ "keep": "me" })
+        );
+    }
+
+    // Contract: a character write bumps updated_at (list ordering uses it),
+    // trims the id, and never coerces malformed stored metadata to an object.
+    #[test]
+    fn sessions_character_set_stamps_updated_at_and_guards_metadata() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let db = gateway.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db.clone());
+        sessions.create("char-5", "stamped session").unwrap();
+        sessions.create("char-6", "malformed session").unwrap();
+        sessions
+            .update("char-6", None, Some(&serde_json::json!([])))
+            .unwrap();
+        // A fresh row has created_at == updated_at, so >= would prove nothing.
+        // Force a stale stamp and require the character write to bump it.
+        db.with_connection(|conn| {
+            conn.execute(
+                "update sessions set updated_at = 1 where id = 'char-5'",
+                anima_store::params![],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let handlers = handlers(&gateway);
+        let set = handlers.get("sessions.character.set").unwrap();
+        let reply = set(
+            "sessions.character.set",
+            &serde_json::json!({ "session_id": "char-5", "character_id": "  spaced-c  " }),
+        )
+        .unwrap();
+        assert_eq!(reply["character_id"], "spaced-c");
+        let row = sessions.get("char-5").unwrap().unwrap();
+        assert_eq!(row.metadata["characterId"], "spaced-c");
+        assert!(row.updated_at > 1, "character write must stamp updated_at");
+
+        let err = set(
+            "sessions.character.set",
+            &serde_json::json!({ "session_id": "char-6", "character_id": "c" }),
+        )
+        .expect_err("non-object metadata must not be coerced away");
+        assert!(err.contains("not an object"), "{err}");
+        assert_eq!(
+            sessions.get("char-6").unwrap().unwrap().metadata,
+            serde_json::json!([])
+        );
+    }
+
+    // Contract: `sessions.character.set` is a write, so it stays denied until
+    // the operator opts in with `allowActions`.
+    #[test]
+    fn sessions_character_set_is_denied_without_actions_opt_in() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        let set = handlers
+            .get("sessions.character.set")
+            .expect("sessions.character.set must stay registered");
+        let err = set(
+            "sessions.character.set",
+            &serde_json::json!({ "session_id": "char-4", "character_id": "c" }),
+        )
+        .expect_err("character set must be denied by default");
         assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
     }
 

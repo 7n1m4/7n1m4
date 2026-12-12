@@ -1097,6 +1097,10 @@ mod tests {
                 "sessions.universe.set",
                 serde_json::json!({ "session_id": "s1", "universe_id": "u1" }),
             ),
+            (
+                "sessions.character.set",
+                serde_json::json!({ "session_id": "s1", "character_id": "c1" }),
+            ),
         ] {
             let err = dispatch(&fixture, method, &payload)
                 .expect_err(&format!("{method} must be denied without allowActions"));
