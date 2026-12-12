@@ -1,3 +1,4 @@
+import JSZip from 'jszip'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useDataMaintenance } from './use-data-maintenance'
@@ -13,6 +14,8 @@ const {
   mockStorage,
   mockBackgroundStore,
   mockSetDaemonSessionCharacter,
+  mockListDaemonSessions,
+  mockImportDaemonSession,
   mockHasDaemon,
 } = vi.hoisted(() => {
   return {
@@ -33,6 +36,7 @@ const {
     mockAiriCardStore: {
       cards: new Map<string, any>(),
       resetState: vi.fn(),
+      addCard: vi.fn(async () => 'imported-card'),
     },
     mockChatIndex: {
       userId: 'local',
@@ -51,6 +55,8 @@ const {
       addBackground: vi.fn(async () => 'bg-mock-entry-id'),
     },
     mockSetDaemonSessionCharacter: vi.fn(async () => {}),
+    mockListDaemonSessions: vi.fn(async (_input?: { limit?: number, cursor?: unknown }): Promise<{ sessions: Array<{ id: string, title: string, createdAt: number, updatedAt: number, metadata: Record<string, unknown> }>, truncated: boolean, cursor?: unknown }> => ({ sessions: [], truncated: false })),
+    mockImportDaemonSession: vi.fn(async (_jsonl?: string) => ({ status: 'applied', revision: 1 })),
     mockHasDaemon: vi.fn(() => false),
   }
 })
@@ -199,6 +205,8 @@ vi.mock('./daemon-sessions', async (importOriginal) => {
   return {
     ...actual,
     setDaemonSessionCharacter: mockSetDaemonSessionCharacter,
+    listDaemonSessions: mockListDaemonSessions,
+    importDaemonSession: mockImportDaemonSession,
   }
 })
 
@@ -510,6 +518,81 @@ describe('useDataMaintenance characterization tests', () => {
         { id: 'ltmm-keep', characterId: 'valid-char', text: 'Keep this' },
       ])
       expect(mockLifetimeMemoryRepo.delete).toHaveBeenCalledWith('orphan-junk', 'global')
+    })
+  })
+
+  describe('card zip session import (site-1 daemon-first)', () => {
+    async function buildCardZip(sessions: Record<string, unknown>): Promise<File> {
+      const zip = new JSZip()
+      zip.file('manifest.json', JSON.stringify({
+        format: 'airi-card-package',
+        card: { path: 'card.json', spec: 'chara_card_v3' },
+        resources: { memories: { chatSessions: { path: 'memories/chat_sessions.json' } } },
+      }))
+      zip.file('card.json', JSON.stringify({
+        spec: 'chara_card_v3',
+        data: { name: 'Imported Char' },
+      }))
+      zip.file('memories/chat_sessions.json', JSON.stringify({ sessions }))
+      return new File([await zip.generateAsync({ type: 'blob' })], 'card.zip')
+    }
+
+    const importedRecord = {
+      meta: { sessionId: 'sess-imported', characterId: 'old-card', title: 'Imported', createdAt: 1000, updatedAt: 1000 },
+      messages: [{ id: 'm-1', role: 'user', content: 'hello', createdAt: 1000 }],
+    }
+
+    it('re-keys a daemon-known id found by the full paginated scan and writes the re-keyed id daemon-first', async () => {
+      mockHasDaemon.mockReturnValue(true)
+      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+      mockListDaemonSessions
+        .mockResolvedValueOnce({ sessions: [{ id: 'other', title: '', createdAt: 0, updatedAt: 0, metadata: {} }], truncated: true, cursor: 'c1' })
+        .mockResolvedValueOnce({ sessions: [{ id: 'sess-imported', title: '', createdAt: 0, updatedAt: 0, metadata: {} }], truncated: false })
+
+      const { importCardZipPackage } = useDataMaintenance()
+      const result = await importCardZipPackage(await buildCardZip({ 'sess-imported': importedRecord }))
+
+      expect(result.importedSessionCount).toBe(1)
+      expect(result.warnings.some(w => w.includes('re-keyed on import'))).toBe(true)
+      expect(mockListDaemonSessions).toHaveBeenCalledTimes(2)
+      expect(mockImportDaemonSession).toHaveBeenCalledTimes(1)
+      const jsonl = mockImportDaemonSession.mock.calls[0][0] as string
+      const header = JSON.parse(jsonl.split('\n')[0])
+      expect(header.session.id).not.toBe('sess-imported')
+      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith(header.session.id, expect.objectContaining({
+        meta: expect.objectContaining({ sessionId: header.session.id }),
+      }))
+    })
+
+    it('falls back to local-only success when the daemon write fails', async () => {
+      mockHasDaemon.mockReturnValue(true)
+      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+      mockListDaemonSessions.mockResolvedValue({ sessions: [], truncated: false })
+      mockImportDaemonSession.mockRejectedValue(new Error('daemon down'))
+
+      const { importCardZipPackage } = useDataMaintenance()
+      const result = await importCardZipPackage(await buildCardZip({ 'sess-imported': importedRecord }))
+
+      expect(result.importedSessionCount).toBe(1)
+      expect(mockImportDaemonSession).toHaveBeenCalledTimes(1)
+      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-imported', expect.objectContaining({
+        meta: expect.objectContaining({ sessionId: 'sess-imported' }),
+      }))
+      expect(mockChatIndex.characters['imported-card'].sessions['sess-imported']).toBeDefined()
+    })
+
+    it('keeps the no-daemon path unchanged (no scan, no daemon write)', async () => {
+      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+
+      const { importCardZipPackage } = useDataMaintenance()
+      const result = await importCardZipPackage(await buildCardZip({ 'sess-imported': importedRecord }))
+
+      expect(result.importedSessionCount).toBe(1)
+      expect(mockListDaemonSessions).not.toHaveBeenCalled()
+      expect(mockImportDaemonSession).not.toHaveBeenCalled()
+      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-imported', expect.objectContaining({
+        meta: expect.objectContaining({ sessionId: 'sess-imported' }),
+      }))
     })
   })
 })

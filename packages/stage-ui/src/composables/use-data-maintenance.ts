@@ -40,7 +40,7 @@ import {
   inspectImportPayload,
 } from '../utils/data-vault'
 import { hasDaemon } from './daemon-rpc'
-import { deleteDaemonSession, getChatSessionRecordWithHydrate, setDaemonSessionCharacter } from './daemon-sessions'
+import { deleteDaemonSession, getChatSessionRecordWithHydrate, importDaemonSession, listDaemonSessions, sessionToDaemonJsonl, setDaemonSessionCharacter } from './daemon-sessions'
 
 export interface CardZipImportResult {
   cardId: string
@@ -416,13 +416,36 @@ export function useDataMaintenance() {
       index.characters[newCardId] = { activeSessionId: '', sessions: {} }
     const target = index.characters[newCardId]
 
+    // NOTICE: Daemon-backed exists-check is a FULL paginated scan
+    // (cursor walk), never the limit:200 window — a daemon-only row
+    // beyond that window would otherwise silently overwrite. Best-effort:
+    // a failed scan degrades to the local check only.
+    let daemonSessionIds: Set<string> | null = null
+    if (hasDaemon()) {
+      try {
+        daemonSessionIds = new Set<string>()
+        let cursor: unknown
+        for (;;) {
+          const page = await listDaemonSessions(cursor === undefined ? {} : { cursor })
+          for (const row of page.sessions)
+            daemonSessionIds.add(row.id)
+          if (!page.truncated || page.cursor === undefined)
+            break
+          cursor = page.cursor
+        }
+      }
+      catch {
+        daemonSessionIds = null
+      }
+    }
+
     let count = 0
     for (const [sessionId, record] of Object.entries(records) as [string, any][]) {
       if (!record?.messages || !Array.isArray(record.messages))
         continue
       let targetId = sessionId
       const exists = await chatSessionsRepo.getSession(sessionId).catch(() => null)
-      if (exists || chatStoreAny.sessionMetas[sessionId]) {
+      if (exists || chatStoreAny.sessionMetas[sessionId] || (daemonSessionIds?.has(sessionId) ?? false)) {
         targetId = nanoid()
         warnings.push(`Session ${sessionId.slice(0, 8)} re-keyed on import to avoid overwriting local history`)
       }
@@ -434,6 +457,19 @@ export function useDataMaintenance() {
         updatedAt: Date.now(),
       }
       const next = { meta, messages: record.messages }
+      // NOTICE: Daemon-first write via the store import path
+      // (sessions.import, LWW by header updated_at) with the possibly
+      // re-keyed id, mirroring session-store importSessions. A fresh
+      // re-keyed id applies clean; a preserved id that is daemon-known
+      // was re-keyed above, so no silent overwrite. Best-effort: daemon
+      // failure degrades to local-only, never fails the import.
+      if (daemonSessionIds !== null) {
+        try {
+          await importDaemonSession(sessionToDaemonJsonl(meta, record.messages))
+        }
+        catch {
+        }
+      }
       await chatSessionsRepo.saveSession(targetId, next)
       chatStoreAny.sessionMetas[targetId] = meta
       chatStoreAny.sessionMessages[targetId] = record.messages
