@@ -2920,14 +2920,21 @@ mod tests {
     fn control_strip_catalog_ids_match_ts_sources() {
         const STORE_TS: &str =
             include_str!("../../../packages/stage-ui/src/stores/settings/control-strip.ts");
-        const CUSTOMIZER_VUE: &str =
-            include_str!("../../../apps/stage-tamagotchi/src/renderer/pages/customizer.vue");
+        // The tam `customizer.vue` `DEFAULT_ORDER` half died with the
+        // stage-tamagotchi tree (T3-5a). Its surviving stage-ui successor
+        // is `CUSTOMIZER_CATALOG` — the full customizer item catalog the
+        // store merges against. That catalog is a superset of the desktop
+        // defaults (mobile/desktop-only items included) and its labels /
+        // `defaultOnStrip` flags differ by design, so only id presence and
+        // icon parity are asserted here; exact label/enabled parity stays
+        // pinned against `DEFAULT_BUTTONS` below.
+        const CUSTOMIZER_TS: &str =
+            include_str!("../../../packages/stage-ui/src/constants/control-customizer.ts");
 
         let store_buttons = slice_array_block(
             STORE_TS,
             "export const DEFAULT_BUTTONS: ControlStripButton[] = [",
         );
-        let customizer_order = slice_array_block(CUSTOMIZER_VUE, "const DEFAULT_ORDER = [");
 
         // Full ordered comparison: catches flipped enabled flags, removed or
         // reordered defaults, and TS-only additions instead of just presence.
@@ -2944,27 +2951,22 @@ mod tests {
             .collect();
         assert_eq!(parse_ts_buttons(store_buttons), expected);
 
-        // These three desktop defaults live only in the TS store's
-        // `DEFAULT_BUTTONS`; the customizer's `DEFAULT_ORDER` uses
-        // `actor-motions` instead of `actor-motion-playground`.
-        const CUSTOMIZER_ORDER_EXCEPTIONS: &[&str] =
-            &["actor-selfies", "workspace", "actor-motion-playground"];
-
-        let order = normalize_ts(customizer_order);
+        // Every desktop-catalog id must exist in the surviving stage-ui
+        // customizer catalog, with the same icon. `normalize_ts` strips
+        // double-quoted ids too, so a quote-style change cannot hide a
+        // missing id.
+        let customizer = normalize_ts(CUSTOMIZER_TS);
         for def in CONTROL_STRIP_BUTTON_CATALOG {
             let id = def.id;
-            let needle = format!("'{id}'");
-            if CUSTOMIZER_ORDER_EXCEPTIONS.contains(&def.id) {
-                assert!(
-                    !order.contains(&needle),
-                    "exception id `{id}` unexpectedly present in customizer.vue DEFAULT_ORDER; update CUSTOMIZER_ORDER_EXCEPTIONS"
-                );
-            } else {
-                assert!(
-                    order.contains(&needle),
-                    "catalog id `{id}` is missing from customizer.vue DEFAULT_ORDER"
-                );
-            }
+            assert!(
+                customizer.contains(&format!("id:'{id}'")),
+                "catalog id `{id}` is missing from stage-ui CUSTOMIZER_CATALOG"
+            );
+            assert!(
+                customizer.contains(&format!("icon:'{}'", def.icon)),
+                "catalog id `{id}` icon `{}` missing from stage-ui CUSTOMIZER_CATALOG",
+                def.icon
+            );
         }
     }
 
