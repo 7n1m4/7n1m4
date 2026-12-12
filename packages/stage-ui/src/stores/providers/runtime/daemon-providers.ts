@@ -145,8 +145,13 @@ export function createDaemonProviders(deps: DaemonProvidersDeps = {}) {
     return request<{ id: string }>('providers.save', payload)
   }
 
-  async function deleteProvider(id: string): Promise<{ deleted: boolean }> {
-    return request<{ deleted: boolean }>('providers.delete', { id })
+  async function deleteProvider(id: string, instanceId?: string): Promise<{ deleted: boolean }> {
+    return request<{ deleted: boolean }>('providers.delete', {
+      id,
+      // Present-but-undefined keeps the whole-family spelling; an explicit
+      // '' scopes to the primary row daemon-side.
+      ...(instanceId !== undefined ? { instanceId } : {}),
+    })
   }
 
   async function getInstance(providerId: string, instanceId?: string): Promise<ProviderInstanceRow> {

@@ -407,14 +407,23 @@ export function createProviderInstanceStore(
   }
 
 
-  // Residual BLOCKED: per-instance delete stays local-only. The daemon
-  // gateway hardcodes `providers.delete` to `instance_id=None` (whole
-  // family), so deleting one named instance over the wire would wipe its
-  // siblings. Only `removeAllInstances` (family delete) mirrors daemon-side.
+  // Per-instance delete mirrors to the daemon fail-soft after the local
+  // row is gone: the primary infix maps to the daemon's '' primary row,
+  // a named infix forwards itself, and an absent instanceId stays
+  // whole-family (back-compat with the pre-instance spelling).
   function removeInstance(providerId: string, instanceId?: string) {
     const snap = snapshot()
     const key = `${providerId}:${instanceId ?? PRIMARY_INSTANCE_INFIX}`
     delete snap.instancesByInstanceKey[key]
+
+    if (daemon.daemonAvailable()) {
+      const daemonInstanceId = instanceId === undefined
+        ? undefined
+        : instanceId === PRIMARY_INSTANCE_INFIX
+          ? ''
+          : cleanInfix(providerId, instanceId)
+      void daemon.deleteProvider(providerId, daemonInstanceId).catch(() => {})
+    }
 
     if (instanceId === undefined || instanceId === PRIMARY_INSTANCE_INFIX)
       return
@@ -439,9 +448,8 @@ export function createProviderInstanceStore(
       if (key.startsWith(prefix))
         delete snap.instancesByInstanceKey[key]
     }
-    // Family delete is the only delete the daemon supports today (its
-    // gateway hardcodes instance_id=None); per-instance teardown stays
-    // local — see residual note on `removeInstance`.
+    // Family delete stays whole-family; per-instance teardown mirrors
+    // scoped deletes in `removeInstance` above.
     if (daemon.daemonAvailable())
       void daemon.deleteProvider(providerId).catch(() => {})
   }

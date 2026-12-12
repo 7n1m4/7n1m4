@@ -124,7 +124,7 @@ describe('instance-store daemon sync (V-01 + ruling (a))', () => {
     expect(absent).not.toHaveBeenCalled()
   })
 
-  it('mirrors family delete and keeps per-instance delete local-only', async () => {
+  it('mirrors per-instance delete scoped and family delete whole-family', async () => {
     const request = vi.fn(async () => ({ deleted: true })) as unknown as DaemonRequest
     const { store } = boot(request)
     const calls = request as unknown as ReturnType<typeof vi.fn>
@@ -135,10 +135,27 @@ describe('instance-store daemon sync (V-01 + ruling (a))', () => {
 
     store.removeInstance('openai', 'work')
     await flushMicrotasks()
-    expect(calls.mock.calls.some(([a]) => a === 'providers.delete')).toBe(false)
+    const deleteCalls = calls.mock.calls.filter(([a]) => a === 'providers.delete')
+    expect(deleteCalls).toHaveLength(1)
+    expect(deleteCalls[0][1]).toMatchObject({ id: 'openai', instanceId: 'work' })
+
+    store.removeInstance('openai')
+    await flushMicrotasks()
+    const familyCalls = calls.mock.calls.filter(([a]) => a === 'providers.delete')
+    expect(familyCalls).toHaveLength(2)
+    expect(familyCalls[1][1]).toEqual({ id: 'openai' })
 
     store.removeAllInstances('openai')
     await flushMicrotasks()
-    expect(calls.mock.calls.some(([a]) => a === 'providers.delete')).toBe(true)
+    expect(calls.mock.calls.filter(([a]) => a === 'providers.delete')).toHaveLength(3)
+  })
+
+  it('keeps per-instance delete local when the daemon mirror fails', async () => {
+    const request = vi.fn(async () => { throw new Error('daemon down') }) as unknown as DaemonRequest
+    const { store } = boot(request)
+
+    expect(() => store.removeInstance('openai', '*')).not.toThrow()
+    await flushMicrotasks()
+    expect(store.listInstances('openai')).toHaveLength(0)
   })
 })

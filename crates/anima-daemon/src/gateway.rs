@@ -974,11 +974,25 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let id = value
+                            .get("id")
+                            .or_else(|| value.get("providerId"))
+                            .or_else(|| value.get("provider_id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
                         if id.is_empty() {
                             return Err("missing id".to_string());
                         }
-                        let deleted = core.providers_delete(id, None).map_err(|e| e.to_string())?;
+                        // Present-but-empty scopes to the primary row
+                        // (stored as instance_id ''); absent keeps the
+                        // whole-family delete for back-compat.
+                        let instance_id = value
+                            .get("instanceId")
+                            .or_else(|| value.get("instance_id"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim);
+                        let deleted =
+                            core.providers_delete(id, instance_id).map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
                 ),
@@ -8795,6 +8809,75 @@ mod tests {
             delete("providers.delete", &serde_json::json!({})).is_err(),
             "a delete without an id must fail"
         );
+    }
+    // Contract (R-053 residual): an instance-scoped delete removes only the
+    // row whose instance_id matches; a mismatch is a no-op report, never a
+    // family wipe. Absent instanceId keeps the whole-family behavior above.
+    #[test]
+    fn providers_delete_instance_scoped_removes_only_matching_instance() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let save = handlers.get("providers.save").unwrap();
+        save(
+            "providers.save",
+            &serde_json::json!({
+                "id": "multi",
+                "kind": "open-ai-compatible",
+                "model": "gpt-x",
+                "instanceId": "work",
+            }),
+        )
+        .unwrap();
+
+        let delete = handlers.get("providers.delete").unwrap();
+        let miss = delete(
+            "providers.delete",
+            &serde_json::json!({ "id": "multi", "instanceId": "personal" }),
+        )
+        .unwrap();
+        assert_eq!(miss["ok"], true);
+        assert_eq!(miss["deleted"], false, "non-matching instance must not delete");
+
+        let db = gateway.core.db().unwrap();
+        let repo = anima_store::ProviderRepo::new(db);
+        assert!(
+            repo.get_instance("multi", "work").unwrap().is_some(),
+            "sibling instance row must survive an instance-scoped miss"
+        );
+
+        let hit = delete(
+            "providers.delete",
+            &serde_json::json!({ "providerId": "multi", "instance_id": "work" }),
+        )
+        .unwrap();
+        assert_eq!(hit["ok"], true);
+        assert_eq!(hit["deleted"], true);
+        assert!(
+            repo.get_instance("multi", "work").unwrap().is_none(),
+            "matching instance row must be removed"
+        );
+
+        // Present-but-empty instanceId scopes to the primary row (''):
+        // it removes only a primary row, never a named-instance row.
+        save(
+            "providers.save",
+            &serde_json::json!({
+                "id": "multi",
+                "kind": "open-ai-compatible",
+                "model": "gpt-x",
+                "instanceId": "",
+                "setPrimary": true,
+            }),
+        )
+        .unwrap();
+        let primary_hit = delete(
+            "providers.delete",
+            &serde_json::json!({ "id": "multi", "instanceId": "" }),
+        )
+        .unwrap();
+        assert_eq!(primary_hit["deleted"], true);
+        assert!(repo.get("multi").unwrap().is_none());
     }
 
     #[test]
