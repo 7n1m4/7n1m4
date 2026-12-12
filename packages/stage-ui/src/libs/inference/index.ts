@@ -1,7 +1,5 @@
 export { createLocalVisionAdapter } from './adapters/blip'
 export type { LocalVisionAdapter } from './adapters/blip'
-export { createLayaAdapter, getLayaAdapter } from './adapters/laya'
-export type { LayaAdapter, LayaDecideOptions, LayaPrecision } from './adapters/laya'
 export { createLocalMoondreamAdapter, getMoondreamAdapter } from './adapters/moondream'
 export type { LocalMoondreamAdapter } from './adapters/moondream'
 export { createNeedleClient, needleClient } from './adapters/needle-client'
@@ -9,10 +7,8 @@ export type { NeedleClient } from './adapters/needle-client'
 export { createWebRwkvAdapter, getWebRwkvAdapter } from './adapters/web-rwkv'
 export type { WebRwkvAdapter, WebRwkvGenerateOptions } from './adapters/web-rwkv'
 export {
-  clearLayaCache,
   clearModelCache,
   clearNeedleCache,
-  clearOpenJevCache,
   clearSingleModelCache,
   clearWdTaggerCache,
   clearWebLlmCache,
@@ -23,20 +19,15 @@ export {
   evictOtherWhisperModels,
   formatBytes,
   getDetailedModelCacheMap,
-  getLayaCacheSize,
   getModelCacheSize,
   getNeedleCacheSize,
-  getOpenJevCacheSize,
   getWebLlmCacheSize,
-  isLayaModelCached,
   isModelCached,
   isNeedleModelCached,
-  isOpenJevModelCached,
   isStateCached,
   isWdTaggerCached,
   isWebLlmModelCached,
   isWebRwkvSlotOccupied,
-  LAYA_CACHE_NAME,
 } from './cache-utils'
 export type { ModelCacheItemStatus, ModelCacheStatusMap } from './cache-utils'
 export {
@@ -86,24 +77,6 @@ export type {
   GpuWorkerHostOptions,
   WorkerHostPhase,
 } from './gpu-worker-host'
-export {
-  deleteLayaModel,
-  downloadLayaModel,
-  ensureOrtConfigured,
-  isLayaDownloaded,
-  loadLayaSession,
-  loadLayaTokenizer,
-  resetLayaSession,
-  runLayaSystemOne,
-  terminateLayaWorker,
-} from './laya-engine'
-export type { LayaDownloadProgress, LayaSessionOptions } from './laya-engine'
-export {
-  getDecisionModelSpec,
-  LAYA_MODEL_SPECS,
-  OPENJEV_MODEL_SPECS,
-} from './laya-models'
-export type { DecisionModelSpec, LayaModelSpec } from './laya-models'
 export {
   classifyError,
   createRequestId,

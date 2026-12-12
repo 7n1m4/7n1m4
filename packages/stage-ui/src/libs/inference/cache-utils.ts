@@ -14,7 +14,6 @@ const MING3_OPFS_DIR_NAME = 'ming-tts-parts'
 // `cacheBackend` is `"cache"`; see `createScopedArtifactCache` in the library).
 const WEBLLM_CACHE_NAMES = ['webllm/model', 'webllm/wasm', 'webllm/config'] as const
 export const NEEDLE_CACHE_NAME = 'needle-cache'
-export const LAYA_CACHE_NAME = 'laya-cache'
 export const BG_REMOVAL_CACHE_NAME = 'bg-removal-cache'
 
 async function getDirectorySizeRecursive(dirHandle: FileSystemDirectoryHandle): Promise<number> {
@@ -410,7 +409,7 @@ async function isOpfsModelCached(modelUrl: string): Promise<boolean> {
  * Returns 0 if no caches exist or all are empty.
  */
 export async function getModelCacheSize(): Promise<number> {
-  const [transformersSize, opfsSize, mossSize, pocketSize, ming3Size, webLlmSize, needleSize, layaSize, openjevSize, nativeSize] = await Promise.all([
+  const [transformersSize, opfsSize, mossSize, pocketSize, ming3Size, webLlmSize, needleSize, nativeSize] = await Promise.all([
     getTransformersCacheSize(),
     getOpfsCacheSize(),
     getMossOpfsCacheSize(),
@@ -418,12 +417,10 @@ export async function getModelCacheSize(): Promise<number> {
     getMing3OpfsCacheSize(),
     getWebLlmCacheSize(),
     getNeedleCacheSize(),
-    getLayaCacheSize(),
-    getOpenJevCacheSize(),
     NativeAI.listCachedModels().then(res => res.totalSizeBytes).catch(() => 0),
   ])
 
-  return transformersSize + opfsSize + mossSize + pocketSize + ming3Size + webLlmSize + needleSize + layaSize + openjevSize + nativeSize
+  return transformersSize + opfsSize + mossSize + pocketSize + ming3Size + webLlmSize + needleSize + nativeSize
 }
 
 async function getTransformersCacheSize(): Promise<number> {
@@ -470,7 +467,6 @@ export async function clearModelCache(): Promise<void> {
     clearMing3OpfsCache(),
     clearWebLlmCache(),
     clearNeedleCache(),
-    clearLayaCache(),
     NativeAI.listCachedModels().then(async (res) => {
       for (const m of res.models) {
         await NativeAI.deleteCachedModel({ modelId: m.modelId }).catch(() => {})
@@ -505,14 +501,6 @@ export async function clearSingleModelCache(modelId: string): Promise<void> {
   }
   if (modelId === 'needle-2' || modelId.includes('needle2') || modelId.includes('needle')) {
     await clearNeedleCache()
-    return
-  }
-  if (modelId.includes('openjev') || modelId.includes('rlcd-modernbert')) {
-    await clearOpenJevCache()
-    return
-  }
-  if (modelId.includes('laya')) {
-    await clearLayaCache()
     return
   }
   if (modelId.includes('isnet') || modelId.includes('jellybox')) {
@@ -841,172 +829,6 @@ export async function isNeedleModelCached(): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------
-// Laya & OpenJev System 1 Models (Cache Storage API, `laya-cache` scope)
-// ---------------------------------------------------------------------------
-
-function isOpenJevRequest(url: string): boolean {
-  return url.includes('rlcd-modernbert-151m') || url.includes('ModernBERT-base') || url.includes('heman10x')
-}
-
-function isLayaRequest(url: string): boolean {
-  return url.includes('laya-int8') || url.includes('laya-ONNX') || url.includes('ModernBERT-large') || url.includes('bgoldfarb93') || url.includes('tozp')
-}
-
-export async function getLayaCacheSize(): Promise<number> {
-  if (typeof caches === 'undefined')
-    return 0
-
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return 0
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    let totalSize = 0
-    for (const request of keys) {
-      if (!isLayaRequest(request.url))
-        continue
-      const response = await cache.match(request)
-      if (response) {
-        const cl = response.headers.get('content-length')
-        if (cl) {
-          totalSize += Number.parseInt(cl, 10)
-        }
-        else {
-          const blob = await response.blob()
-          totalSize += blob.size
-        }
-      }
-    }
-    return totalSize
-  }
-  catch (error) {
-    console.warn('[cache-utils] failed to get Laya cache size', error)
-    return 0
-  }
-}
-
-export async function getOpenJevCacheSize(): Promise<number> {
-  if (typeof caches === 'undefined')
-    return 0
-
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return 0
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    let totalSize = 0
-    for (const request of keys) {
-      if (!isOpenJevRequest(request.url))
-        continue
-      const response = await cache.match(request)
-      if (response) {
-        const cl = response.headers.get('content-length')
-        if (cl) {
-          totalSize += Number.parseInt(cl, 10)
-        }
-        else {
-          const blob = await response.blob()
-          totalSize += blob.size
-        }
-      }
-    }
-    return totalSize
-  }
-  catch (error) {
-    console.warn('[cache-utils] failed to get OpenJev cache size', error)
-    return 0
-  }
-}
-
-export async function clearLayaCache(): Promise<void> {
-  if (typeof caches === 'undefined')
-    return
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    let remaining = 0
-    for (const request of keys) {
-      if (isLayaRequest(request.url)) {
-        await cache.delete(request)
-      }
-      else {
-        remaining++
-      }
-    }
-    if (remaining === 0) {
-      await caches.delete(LAYA_CACHE_NAME)
-    }
-  }
-  catch (error) {
-    console.warn('[cache-utils] failed to clear Laya cache', error)
-  }
-}
-
-export async function clearOpenJevCache(): Promise<void> {
-  if (typeof caches === 'undefined')
-    return
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    let remaining = 0
-    for (const request of keys) {
-      if (isOpenJevRequest(request.url)) {
-        await cache.delete(request)
-      }
-      else {
-        remaining++
-      }
-    }
-    if (remaining === 0) {
-      await caches.delete(LAYA_CACHE_NAME)
-    }
-  }
-  catch (error) {
-    console.warn('[cache-utils] failed to clear OpenJev cache', error)
-  }
-}
-
-export async function isLayaModelCached(): Promise<boolean> {
-  if (typeof caches === 'undefined')
-    return false
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return false
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    return keys.some(k => isLayaRequest(k.url))
-  }
-  catch {
-    return false
-  }
-}
-
-export async function isOpenJevModelCached(): Promise<boolean> {
-  if (typeof caches === 'undefined')
-    return false
-  try {
-    const has = await caches.has(LAYA_CACHE_NAME)
-    if (!has)
-      return false
-    const cache = await caches.open(LAYA_CACHE_NAME)
-    const keys = await cache.keys()
-    return keys.some(k => isOpenJevRequest(k.url))
-  }
-  catch {
-    return false
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Background removal / IS-Net anime (Cache Storage API, `bg-removal-cache` scope)
 // ---------------------------------------------------------------------------
 
@@ -1093,12 +915,6 @@ export async function isModelCached(modelId: string): Promise<boolean> {
   }
   if (modelId === 'needle-2' || modelId.includes('needle2') || modelId.includes('needle')) {
     return isNeedleModelCached()
-  }
-  if (modelId.includes('openjev') || modelId.includes('rlcd-modernbert')) {
-    return isOpenJevModelCached()
-  }
-  if (modelId.includes('laya')) {
-    return isLayaModelCached()
   }
   if (modelId === 'web-rwkv') {
     return isWebRwkvSlotOccupied()
@@ -1224,26 +1040,6 @@ export async function getDetailedModelCacheMap(): Promise<ModelCacheStatusMap> {
   }
   catch {
     result['needle-2'] = { cached: false, sizeBytes: 0 }
-  }
-
-  // 6. Laya (Cache Storage API)
-  try {
-    const layaCached = await isLayaModelCached()
-    const layaSize = layaCached ? await getLayaCacheSize() : 0
-    result['tozp/laya-onnx'] = { cached: layaCached, sizeBytes: layaSize }
-  }
-  catch {
-    result['tozp/laya-onnx'] = { cached: false, sizeBytes: 0 }
-  }
-
-  // 7. OpenJev (Cache Storage API)
-  try {
-    const openjevCached = await isOpenJevModelCached()
-    const openjevSize = openjevCached ? await getOpenJevCacheSize() : 0
-    result['heman10x/rlcd-modernbert-151m'] = { cached: openjevCached, sizeBytes: openjevSize }
-  }
-  catch {
-    result['heman10x/rlcd-modernbert-151m'] = { cached: false, sizeBytes: 0 }
   }
 
   // 8. Background removal / IS-Net anime (Cache Storage API)
