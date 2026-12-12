@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { useTextToMotionStore } from '@proj-anima/stage-ui/stores/modules/text-to-motion'
-import { RouterLink } from 'vue-router'
 
 const textToMotionStore = useTextToMotionStore()
 
@@ -11,13 +10,6 @@ const modes = [
     description: 'Parses LLM motion and expression tags in real-time to drive character pose parameters. Zero GPU memory overhead.',
     icon: 'i-solar:code-square-bold-duotone',
     badge: 'Lightweight',
-  },
-  {
-    id: 'flowmdm',
-    title: 'FlowMDM (Local WebGPU Diffusion)',
-    description: 'On-device 3D motion diffusion model generating smooth skeletal motion tensors directly from text prompts using WebGPU.',
-    icon: 'i-solar:cpu-bold-duotone',
-    badge: 'WebGPU 3D',
   },
 ]
 </script>
@@ -82,26 +74,6 @@ const modes = [
       </div>
     </div>
 
-    <!-- Playground Quick Link Card -->
-    <div class="border border-neutral-200 rounded-2xl bg-white p-6 dark:border-neutral-800 dark:bg-neutral-900/40">
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <h4 class="text-sm text-neutral-800 font-bold dark:text-neutral-100">
-            FlowMDM Provider Playground
-          </h4>
-          <p class="mt-0.5 text-xs text-neutral-400 dark:text-neutral-500">
-            Test custom text prompts, preview motion tensor outputs, and export animation files (.vrma, .vmd, .json).
-          </p>
-        </div>
-        <RouterLink
-          to="/settings/providers/motion/flowmdm"
-          class="flex items-center gap-2 rounded-xl bg-neutral-100 px-4 py-2 text-xs text-neutral-700 font-medium transition-colors dark:bg-neutral-800 hover:bg-neutral-200 dark:text-neutral-200 dark:hover:bg-neutral-700"
-        >
-          <span>Open Playground</span>
-          <div class="i-solar:alt-arrow-right-bold" />
-        </RouterLink>
-      </div>
-    </div>
   </div>
 </template>
 
