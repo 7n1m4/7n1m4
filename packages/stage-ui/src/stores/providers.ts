@@ -1,13 +1,8 @@
 // Structure, module seams and runtime flow: ./providers/README.md.
 import type {
-  BracketAction,
   ModelInfo,
   ProviderMetadata,
   ProviderRuntimeState,
-  ProviderValidationResult,
-  SpeechCapabilitiesInfo,
-  VoiceInfo,
-  VoiceProfile,
 } from './providers/types'
 
 import { detectWebGPU } from '@proj-anima/stage-shared/webgpu'
@@ -24,17 +19,6 @@ import { createProviderModels } from './providers/runtime/models'
 import { createProviderValidation } from './providers/runtime/validation'
 import { createProvidersAvailabilitySelectors } from './providers/selectors/availability'
 import { createProvidersConfigSelectors } from './providers/selectors/config'
-
-export type {
-  BracketAction,
-  ModelInfo,
-  ProviderMetadata,
-  ProviderRuntimeState,
-  ProviderValidationResult,
-  SpeechCapabilitiesInfo,
-  VoiceInfo,
-  VoiceProfile,
-}
 
 export const useProvidersStore = defineStore('providers', () => {
   const instanceStore = createProviderInstanceStore()

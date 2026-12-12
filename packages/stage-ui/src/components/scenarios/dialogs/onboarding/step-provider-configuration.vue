@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ProviderMetadata } from '../../../../stores/providers'
+import type { ProviderMetadata } from '../../../../stores/providers/types'
 import type { OnboardingStepNextHandler, OnboardingStepPrevHandler } from './types'
 
 import { Button, Callout, FieldInput } from '@proj-anima/ui'

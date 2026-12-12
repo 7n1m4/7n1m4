@@ -1,6 +1,6 @@
 import type { SpeechProviderWithExtraOptions } from '@xsai-ext/providers/utils'
 
-import type { BracketAction, VoiceInfo, VoiceProfile } from '../providers'
+import type { BracketAction, VoiceInfo, VoiceProfile } from '../providers/types'
 
 import { useLocalStorageManualReset } from '@proj-anima/stage-shared/composables'
 import { refManualReset } from '@vueuse/core'

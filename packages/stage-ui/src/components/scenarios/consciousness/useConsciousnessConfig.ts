@@ -1,7 +1,7 @@
 import type { WebLlmLoadTarget } from '../../../libs/inference/adapters/web-llm'
 import type { WebLlmModelInfo } from '../../../libs/inference/constants'
 import type { ProgressPayload } from '../../../libs/inference/protocol'
-import type { ProviderMetadata } from '../../../stores/providers'
+import type { ProviderMetadata } from '../../../stores/providers/types'
 
 import { isApplePlatform, isStageTamagotchi, isStageWeb } from '@proj-anima/stage-shared'
 import { detectWebGPU } from '@proj-anima/stage-shared/webgpu'

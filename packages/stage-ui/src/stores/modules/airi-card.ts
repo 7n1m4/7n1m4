@@ -1,7 +1,7 @@
 import type { Card, ccv3 } from '@proj-anima/ccc'
 
 import type { AiriCadence, AiriCognition, AiriPacing, CardCustomSticker, CharacterCueAllowlist } from '../../types/card.schema'
-import type { VoiceProfile } from '../providers'
+import type { VoiceProfile } from '../providers/types'
 
 import { debug } from '@proj-anima/stage-shared'
 import { useLocalStorageManualReset } from '@proj-anima/stage-shared/composables'

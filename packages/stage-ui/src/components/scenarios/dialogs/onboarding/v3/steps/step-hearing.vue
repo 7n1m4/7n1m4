@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { MicToggleHotkey } from '@proj-anima/stage-shared/shortcuts'
 
-import type { ProviderMetadata } from '../../../../../../stores/providers'
+import type { ProviderMetadata } from '../../../../../../stores/providers/types'
 import type { ProgressPayload } from '../whisper-loader'
 
 import { useElectronEventaInvoke } from '@proj-anima/electron-vueuse'
