@@ -7,10 +7,15 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [features]
-default = [ "local-llm" ]
-# Native in-process llama.cpp GGUF provider (anima-local-llm → llama-cpp-2,
-# native C++ build). Native GGUF is on by default; disable with
-# --no-default-features to drop the llama.cpp native build.
+# Default OFF: anima-daemon (the sole anima-core consumer) links anima-stt
+# (whisper-rs-sys), which vendors its own ggml; enabling local-llm here
+# unifies llama-cpp-sys-2's vendored ggml into that binary under a
+# workspace build and fails to link with duplicate ggml symbols.
+# The daemon already opts out (default-features = false); keep the default
+# off so a plain --workspace build does not re-enable it. Native in-process
+# llama.cpp GGUF provider (anima-local-llm -> llama-cpp-2, native C++ build)
+# is opt-in: cargo test -p anima-core --features local-llm.
+default = []
 local-llm = [ "dep:anima-local-llm" ]
 
 [dependencies]
