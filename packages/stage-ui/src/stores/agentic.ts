@@ -600,10 +600,6 @@ export const useAgenticStore = defineStore('agentic', () => {
     if (!providers.configuredProviders[activeProviderId]) {
       return { executed: false, detail: `no-provider: Active LLM provider "${activeProviderId}" is not configured or offline` }
     }
-    const providerInstance = await providers.getProviderInstance(activeProviderId)
-    if (!providerInstance) {
-      return { executed: false, detail: `no-provider: Failed to instantiate LLM provider "${activeProviderId}"` }
-    }
 
     // The autonomous turn's user message is the intention itself, framed so the
     // companion speaks from its own memory rather than narrating a command.

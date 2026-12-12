@@ -270,13 +270,6 @@ export const useCompactionStore = defineStore('chat-compaction', () => {
 
         const providerId = card.extensions?.airi?.modules?.consciousness?.provider || consciousnessStore.activeProvider
         const modelId = card.extensions?.airi?.modules?.consciousness?.model || consciousnessStore.activeModel
-        const provider = await providersStore.getProviderInstance<any>(providerId!)
-
-        if (isStale()) {
-          debug('[Compaction] Aborting orphaned compaction after HMR reload (post-provider).')
-          toast.dismiss(toastId)
-          return
-        }
 
         if (modelId) {
          let daemonHandled = false
@@ -296,7 +289,14 @@ export const useCompactionStore = defineStore('chat-compaction', () => {
            }
          }
 
-         if (!daemonHandled && provider && modelId) {
+         if (!daemonHandled && providerId && modelId) {
+           const provider = await providersStore.getProviderInstance<any>(providerId!)
+           if (isStale()) {
+             debug('[Compaction] Aborting orphaned compaction after HMR reload (post-provider).')
+             toast.dismiss(toastId)
+             return
+           }
+           if (provider) {
           // Window-bounded gap filling:
           // Generate day buckets only for completed days present in toCompact
           const buckets = new Map<string, { date: string, lines: string[], messageCount: number, sessionIds: Set<string> }>()
@@ -377,6 +377,7 @@ export const useCompactionStore = defineStore('chat-compaction', () => {
             await shortTermMemory.persist(existingBlocks)
           }
         }
+      }
       }
       }
 
