@@ -65,6 +65,9 @@ class ChatScreenState extends State<ChatScreen> {
   String? _cardArchetypeKey;
   bool _sessionPanelOpen = false;
   String? _contextError;
+  bool _sessionActionBusy = false;
+  String? _sessionActionStatus;
+  String? _sessionActionError;
   ({String id, bool liked, bool bookmarked})? _cardMetadata;
   String? _metadataError;
   bool _metadataReadBusy = false;
@@ -1027,8 +1030,78 @@ class ChatScreenState extends State<ChatScreen> {
       _resetTranscript();
       _composer.sessionId = id;
       _sessionPanelOpen = false;
+      _sessionActionStatus = null;
+      _sessionActionError = null;
     });
+    // Mirror the switch to the daemon's single global active session.
+    // Per TS setActiveSession this is a hint only: a failure must not
+    // block the local open, so it lands in the panel status instead.
+    try {
+      await widget.client.sessionsActivate(id);
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _sessionActionError = e.message);
+    }
     await _loadHistory();
+  }
+
+  /// Fork the open session through its [messageIndex]-th message
+  /// (inclusive), mirroring the TS per-message fork actions, then open
+  /// the fork on this screen. A failed fork leaves the transcript alone.
+  Future<void> _forkFromMessage(int messageIndex) async {
+    final sourceId = _composer.sessionId;
+    if (sourceId == null || sourceId.isEmpty || _sessionActionBusy) return;
+    setState(() {
+      _sessionActionBusy = true;
+      _sessionPanelOpen = false;
+      _sessionActionStatus = null;
+      _sessionActionError = null;
+    });
+    try {
+      final newId = await widget.client.sessionsFork(
+        sourceId,
+        atIndex: messageIndex + 1,
+      );
+      if (!mounted) return;
+      setState(() {
+        _resetTranscript();
+        _composer.sessionId = newId;
+        _sessionActionStatus = 'Forked session $sourceId into $newId';
+      });
+      await _loadHistory();
+      if (mounted) await _loadContext();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _sessionActionError = e.message);
+    } finally {
+      if (mounted) setState(() => _sessionActionBusy = false);
+    }
+  }
+
+  /// Fork the whole open session from the session panel, then open the
+  /// fork. Same failure contract as [_forkFromMessage].
+  Future<void> _forkOpenSession() async {
+    final sourceId = _composer.sessionId;
+    if (sourceId == null || sourceId.isEmpty || _sessionActionBusy) return;
+    setState(() {
+      _sessionActionBusy = true;
+      _sessionActionStatus = null;
+      _sessionActionError = null;
+    });
+    try {
+      final newId = await widget.client.sessionsFork(sourceId);
+      if (!mounted) return;
+      setState(() {
+        _resetTranscript();
+        _composer.sessionId = newId;
+        _sessionPanelOpen = false;
+        _sessionActionStatus = 'Forked session $sourceId into $newId';
+      });
+      await _loadHistory();
+      if (mounted) await _loadContext();
+    } on DaemonClientException catch (e) {
+      if (mounted) setState(() => _sessionActionError = e.message);
+    } finally {
+      if (mounted) setState(() => _sessionActionBusy = false);
+    }
   }
 
   Future<void> _manageSessions() async {
@@ -1130,6 +1203,16 @@ class ChatScreenState extends State<ChatScreen> {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                    if (_composer.sessionId != null &&
+                        _composer.sessionId!.isNotEmpty)
+                      IconButton(
+                        key: const Key('chat-fork-session'),
+                        icon: const Icon(Icons.call_split),
+                        tooltip: 'Fork session',
+                        onPressed: _sessionActionBusy
+                            ? null
+                            : () => unawaited(_forkOpenSession()),
+                      ),
                     const SizedBox(width: 8),
                     DropdownButton<String?>(
                       key: const Key('chat-character-dropdown'),
@@ -1216,6 +1299,29 @@ class ChatScreenState extends State<ChatScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         ),
                     ],
+                  ),
+                ),
+              if (_sessionActionStatus != null)
+                Padding(
+                  key: const Key('chat-session-action-status'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  child: Text(_sessionActionStatus!),
+                ),
+              if (_sessionActionError != null)
+                Padding(
+                  key: const Key('chat-session-action-error'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    _sessionActionError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
                   ),
                 ),
               if (_sessionPanelOpen)
@@ -1344,18 +1450,40 @@ class ChatScreenState extends State<ChatScreen> {
                           ),
                         Align(
                           alignment: Alignment.centerRight,
-                          child: IconButton(
-                            key: Key('chat-copy-$messageIndex'),
-                            icon: const Icon(Icons.copy_all_outlined, size: 18),
-                            tooltip: 'Copy source',
-                            // Copy the source, not the fence-balanced
-                            // display: synthetic closers are not authored
-                            // by the model (or the user).
-                            onPressed: () => Clipboard.setData(
-                              ClipboardData(
-                                text: m.isUser ? m.text : stripMarkers(m.text),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              if (_composer.sessionId != null &&
+                                  _composer.sessionId!.isNotEmpty)
+                                IconButton(
+                                  key: Key('chat-fork-$messageIndex'),
+                                  icon: const Icon(Icons.call_split, size: 18),
+                                  tooltip: 'Fork from here',
+                                  onPressed: _sessionActionBusy
+                                      ? null
+                                      : () => unawaited(
+                                          _forkFromMessage(messageIndex),
+                                        ),
+                                ),
+                              IconButton(
+                                key: Key('chat-copy-$messageIndex'),
+                                icon: const Icon(
+                                  Icons.copy_all_outlined,
+                                  size: 18,
+                                ),
+                                tooltip: 'Copy source',
+                                // Copy the source, not the fence-balanced
+                                // display: synthetic closers are not authored
+                                // by the model (or the user).
+                                onPressed: () => Clipboard.setData(
+                                  ClipboardData(
+                                    text: m.isUser
+                                        ? m.text
+                                        : stripMarkers(m.text),
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                         for (final surfaceId in m.surfaceIds)

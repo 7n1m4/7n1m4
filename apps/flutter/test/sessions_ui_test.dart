@@ -5,6 +5,7 @@
 // without writing session state from the client.
 
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -24,6 +25,9 @@ class _SessionsUiClient extends FakeChatClient {
   final List<String> actions = <String>[];
   final List<Map<String, dynamic>?> listPayloads = <Map<String, dynamic>?>[];
   int listCalls = 0;
+  final List<Map<String, dynamic>?> forkPayloads = <Map<String, dynamic>?>[];
+  final List<Map<String, dynamic>?> activatePayloads =
+      <Map<String, dynamic>?>[];
 
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
     final handler = onCall;
@@ -86,14 +90,36 @@ class _SessionsUiClient extends FakeChatClient {
         },
       );
     }
+    if (action == 'sessions.fork') {
+      forkPayloads.add(payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'session_id': '${payload?['session_id']}-fork'},
+      );
+    }
+    if (action == 'sessions.activate') {
+      activatePayloads.add(payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'ok': true,
+          'session_id': payload?['session_id'],
+        },
+      );
+    }
     return RpcReply(action: action, ok: true, data: <String, dynamic>{});
   }
 }
+
 Future<_SessionsUiClient> _pump(tester) async {
   final client = _SessionsUiClient();
   addTearDown(client.dispose);
   await tester.pumpWidget(
-    MaterialApp(home: Scaffold(body: SessionsScreen(client: client))),
+    MaterialApp(
+      home: Scaffold(body: SessionsScreen(client: client)),
+    ),
   );
   await tester.pump();
   await tester.pump();
@@ -103,10 +129,7 @@ Future<_SessionsUiClient> _pump(tester) async {
 void main() {
   testWidgets('filter narrows sessions by title and id', (tester) async {
     await _pump(tester);
-    await tester.enterText(
-      find.byKey(const Key('sessions-filter')),
-      'Beta',
-    );
+    await tester.enterText(find.byKey(const Key('sessions-filter')), 'Beta');
     await tester.pump();
 
     expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
@@ -115,10 +138,7 @@ void main() {
 
   testWidgets('a filter with no matches reports no matches', (tester) async {
     await _pump(tester);
-    await tester.enterText(
-      find.byKey(const Key('sessions-filter')),
-      'missing',
-    );
+    await tester.enterText(find.byKey(const Key('sessions-filter')), 'missing');
     await tester.pump();
 
     expect(find.text('No sessions match the filter'), findsOneWidget);
@@ -128,7 +148,9 @@ void main() {
     tester,
   ) async {
     final client = await _pump(tester);
-    tester.widget<IconButton>(find.byKey(const Key('sessions-new-chat'))).onPressed!();
+    tester
+        .widget<IconButton>(find.byKey(const Key('sessions-new-chat')))
+        .onPressed!();
     await tester.pumpAndSettle();
 
     expect(find.byType(ChatScreen), findsOneWidget);
@@ -147,8 +169,10 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(client.listPayloads.last?['cursor'],
-        <String, dynamic>{'updatedAt': 200, 'rowId': 11});
+    expect(client.listPayloads.last?['cursor'], <String, dynamic>{
+      'updatedAt': 200,
+      'rowId': 11,
+    });
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(ListTile, 'Gamma session'), findsOneWidget);
@@ -159,18 +183,26 @@ void main() {
     final client = await _pump(tester);
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
-    tester.widget<TextButton>(find.byKey(const Key('sessions-load-more'))).onPressed!();
+    tester
+        .widget<TextButton>(find.byKey(const Key('sessions-load-more')))
+        .onPressed!();
     await tester.pump();
     await tester.pump();
     await tester.pump();
-    final titles = tester.widgetList<ListTile>(find.byType(ListTile))
+    final titles = tester
+        .widgetList<ListTile>(find.byType(ListTile))
         .map((tile) => (tile.title as Text).data)
         .toList();
-    expect(titles.indexOf('Alpha session'), lessThan(titles.indexOf('Gamma session')));
+    expect(
+      titles.indexOf('Alpha session'),
+      lessThan(titles.indexOf('Gamma session')),
+    );
     expect(client.listCalls, 2);
   });
 
-  testWidgets('a refresh during load-more discards the stale page', (tester) async {
+  testWidgets('a refresh during load-more discards the stale page', (
+    tester,
+  ) async {
     final client = await _pump(tester);
     final oldPage = Completer<RpcReply>();
     client.onCall = (action, payload) {
@@ -196,27 +228,39 @@ void main() {
     };
     addTearDown(() {
       if (!oldPage.isCompleted) {
-        oldPage.complete(const RpcReply(action: 'sessions.list', ok: true, data: <String, dynamic>{}));
+        oldPage.complete(
+          const RpcReply(
+            action: 'sessions.list',
+            ok: true,
+            data: <String, dynamic>{},
+          ),
+        );
       }
     });
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
-    tester.widget<TextButton>(find.byKey(const Key('sessions-load-more'))).onPressed!();
+    tester
+        .widget<TextButton>(find.byKey(const Key('sessions-load-more')))
+        .onPressed!();
     await tester.pump();
     unawaited(
-      tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh!(),
+      tester
+          .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+          .onRefresh!(),
     );
     await tester.pump();
-    oldPage.complete(RpcReply(
-      action: 'sessions.list',
-      ok: true,
-      data: <String, dynamic>{
-        'sessions': <Map<String, dynamic>>[
-          <String, dynamic>{'id': 'gamma', 'title': 'Gamma session'},
-        ],
-        'truncated': false,
-      },
-    ));
+    oldPage.complete(
+      RpcReply(
+        action: 'sessions.list',
+        ok: true,
+        data: <String, dynamic>{
+          'sessions': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'gamma', 'title': 'Gamma session'},
+          ],
+          'truncated': false,
+        },
+      ),
+    );
     await tester.pump();
     await tester.pump();
 
@@ -263,7 +307,9 @@ void main() {
       return RpcReply(action: action, ok: true, data: <String, dynamic>{});
     };
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: SessionsScreen(client: client))),
+      MaterialApp(
+        home: Scaffold(body: SessionsScreen(client: client)),
+      ),
     );
     await tester.pump();
     await tester.pump();
@@ -301,5 +347,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(client.actions, contains('sessions.universe.set'));
     expect(find.textContaining('Set universe for'), findsOneWidget);
+  });
+
+  testWidgets('fork action calls sessions.fork and refreshes the list', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    await tester.tap(find.byTooltip('Fork session').first);
+    await tester.pumpAndSettle();
+
+    expect(client.forkPayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'session_id': 'alpha'},
+    ]);
+    expect(
+      find.textContaining('Forked session alpha into alpha-fork'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('activate action calls sessions.activate', (tester) async {
+    final client = await _pump(tester);
+    await tester.tap(find.byTooltip('Activate session').first);
+    await tester.pumpAndSettle();
+
+    expect(client.activatePayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'session_id': 'alpha'},
+    ]);
+    expect(find.textContaining('Activated session alpha'), findsOneWidget);
   });
 }

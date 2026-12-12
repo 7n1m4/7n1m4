@@ -28,6 +28,11 @@ class _ChatContextClient extends FakeChatClient {
   int cardsGetCalls = 0;
   final List<Map<String, dynamic>?> sentPayloads = <Map<String, dynamic>?>[];
   final List<Completer<RpcReply>> heldSends = <Completer<RpcReply>>[];
+  final List<Map<String, dynamic>?> forkPayloads = <Map<String, dynamic>?>[];
+  final List<Map<String, dynamic>?> activatePayloads =
+      <Map<String, dynamic>?>[];
+  bool forkFails = false;
+  bool activateFails = false;
 
   @override
   Future<Map<String, dynamic>?> cardsGet(String id) async {
@@ -140,6 +145,38 @@ class _ChatContextClient extends FakeChatClient {
           'truncated': true,
           'cursor': <String, dynamic>{'createdAt': 20, 'rowId': 7},
         },
+      );
+    }
+    if (action == 'sessions.activate') {
+      activatePayloads.add(payload);
+      if (activateFails) {
+        throw const DaemonClientException(
+          kind: DaemonFailureKind.rpc,
+          message: 'activate unavailable',
+        );
+      }
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'ok': true,
+          'session_id': payload?['session_id'],
+        },
+      );
+    }
+    if (action == 'sessions.fork') {
+      forkPayloads.add(payload);
+      if (forkFails) {
+        throw const DaemonClientException(
+          kind: DaemonFailureKind.rpc,
+          message: 'fork unavailable',
+        );
+      }
+      final source = (payload?['session_id'] as String?) ?? 's1';
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'session_id': '$source-fork'},
       );
     }
     return RpcReply(action: action, ok: true, data: <String, dynamic>{});
@@ -1276,5 +1313,89 @@ void main() {
 
     expect(replayedMids, hasLength(64));
     expect(replayedMids, isNot(contains('m-C')));
+  });
+
+  testWidgets('opening a session from the panel mirrors sessions.activate', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    await tester.tap(find.byKey(const Key('chat-sessions-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second session').first);
+    await tester.pumpAndSettle();
+
+    expect(client.activatePayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'session_id': 's2'},
+    ]);
+    expect(client.openedSessions, contains('s2'));
+    expect(find.textContaining('Session s2'), findsOneWidget);
+  });
+
+  testWidgets('a failed activate mirror still opens the session', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    client.activateFails = true;
+    await tester.tap(find.byKey(const Key('chat-sessions-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second session').first);
+    await tester.pumpAndSettle();
+
+    expect(client.openedSessions, contains('s2'));
+    expect(find.byKey(const Key('chat-session-action-error')), findsOneWidget);
+    expect(find.textContaining('activate unavailable'), findsOneWidget);
+  });
+
+  testWidgets('fork-session button forks the open session and opens the fork', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-fork-session')));
+    await tester.pumpAndSettle();
+
+    expect(client.forkPayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'session_id': 's1'},
+    ]);
+    expect(client.openedSessions, contains('s1-fork'));
+    expect(
+      find.textContaining('Forked session s1 into s1-fork'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('fork-from-here forks through the tapped message inclusively', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    client.singlePageHistory = true;
+    await tester.pumpAndSettle();
+    expect(find.text('old message'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('chat-fork-0')));
+    await tester.pumpAndSettle();
+
+    expect(client.forkPayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'session_id': 's1', 'at_index': 1},
+    ]);
+    expect(
+      find.textContaining('Forked session s1 into s1-fork'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a failed fork leaves the open session and transcript in place', (
+    tester,
+  ) async {
+    final client = await _pump(tester, initialSessionId: 's1');
+    client.forkFails = true;
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('chat-fork-session')));
+    await tester.pumpAndSettle();
+
+    expect(client.forkPayloads, hasLength(1));
+    expect(client.openedSessions, isNot(contains('s1-fork')));
+    expect(find.textContaining('Session s1'), findsOneWidget);
+    expect(find.textContaining('fork unavailable'), findsOneWidget);
   });
 }
