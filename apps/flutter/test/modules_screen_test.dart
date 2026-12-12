@@ -4,8 +4,6 @@
 // daemon-registered section, preserve unrelated keys, reject invalid numbers
 // locally, and surface RPC failures as sanitized messages.
 
-import 'dart:convert';
-
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -595,16 +593,29 @@ void main() {
     );
   });
 
-  testWidgets('non-empty JSON fields round-trip through the editor', (
+  testWidgets('voice profiles and advanced options round-trip structured', (
     tester,
   ) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     final sections = moduleSections();
     final voiceProfiles = <dynamic>[
-      <String, dynamic>{'id': 'aria-en', 'language': 'en-US'},
+      <String, dynamic>{
+        'id': 'aria-en',
+        'name': 'Aria',
+        'baseProvider': 'piper',
+        'baseVoice': 'aria',
+        'effects': <String, dynamic>{'pitch': 1.1},
+        'futureKey': 'keep-profile',
+      },
     ];
-    final activeAdvanced = <String, dynamic>{'temperature': 0.5, 'topP': 0.9};
+    final activeAdvanced = <String, dynamic>{
+      'detail': 'low',
+      'temperature': 0.5,
+      'topP': 0.9,
+      'maxTokens': 100,
+      'seed': 7,
+    };
     sections['speech']!['voiceProfiles'] = voiceProfiles;
     sections['vision']!['activeAdvanced'] = activeAdvanced;
     Map<String, dynamic>? saved;
@@ -613,23 +624,80 @@ void main() {
     await tester.pumpWidget(screenWith(sections, client));
     await tester.pumpAndSettle();
 
-    // Loaded JSON must be re-serialized as JSON, not Dart's toString(), or
-    // jsonDecode rejects it on save and the non-empty value cannot be kept.
-    expect(
-      tester
-          .widget<TextField>(
-            find.byKey(const Key('modules-speech-voiceProfiles')),
-          )
-          .controller!
-          .text,
-      jsonEncode(voiceProfiles),
-    );
-
+    // Untouched saves write the loaded JSON back verbatim.
     await saveSection(tester, 'Speech');
     expect(saved!['voiceProfiles'], voiceProfiles);
 
     await saveSection(tester, 'Vision');
     expect(saved!['activeAdvanced'], activeAdvanced);
+
+    // Edits write canonical keys; unknown keys survive.
+    await tester.enterText(
+      find.byKey(const Key('modules-speech-voiceProfiles-row-0-name')),
+      'Aria EN',
+    );
+    await saveSection(tester, 'Speech');
+    expect(saved!['voiceProfiles'], <dynamic>[
+      <String, dynamic>{
+        'id': 'aria-en',
+        'name': 'Aria EN',
+        'baseProvider': 'piper',
+        'baseModel': '',
+        'baseVoice': 'aria',
+        'effects': <String, dynamic>{'pitch': 1.1},
+        'futureKey': 'keep-profile',
+      },
+    ]);
+
+    await tester.enterText(
+      find.byKey(const Key('modules-vision-activeAdvanced-temperature')),
+      '0.7',
+    );
+    await saveSection(tester, 'Vision');
+    expect(saved!['activeAdvanced'], <String, dynamic>{
+      'detail': 'low',
+      'temperature': 0.7,
+      'topP': 0.9,
+      'maxTokens': 100,
+      'seed': 7,
+    });
+  });
+
+  testWidgets('invalid advanced value fails closed before settings.set', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final sections = moduleSections();
+    sections['vision']!['activeAdvanced'] = <String, dynamic>{
+      'temperature': 'warm',
+    };
+    await tester.pumpWidget(screenWith(sections, client));
+    await tester.pumpAndSettle();
+
+    await saveSection(tester, 'Vision');
+
+    expect(client.lastSettingsWritten, isNull);
+    expect(
+      find.text('Advanced options temperature must be a number.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('empty voice profile ID never reaches the daemon', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(screenWith(moduleSections(), client));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('modules-speech-voiceProfiles-add')));
+    await tester.pumpAndSettle();
+    await saveSection(tester, 'Speech');
+
+    expect(client.lastSettingsWritten, isNull);
+    expect(find.text('Voice profiles IDs cannot be empty.'), findsOneWidget);
   });
 
   testWidgets('empty hearing provider ID never reaches the daemon', (

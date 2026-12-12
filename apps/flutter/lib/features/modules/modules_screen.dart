@@ -7,7 +7,6 @@
 // keep an honest, narrow notice instead of client-only state that looks saved.
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
@@ -25,8 +24,8 @@ enum _FieldKind {
   integer,
   boolean,
   choice,
-  jsonList,
-  jsonMap,
+  voiceProfilesList,
+  visionAdvancedMap,
   hearingDeviceMap,
 }
 
@@ -144,9 +143,8 @@ const List<_ModuleSection> _sections = <_ModuleSection>[
       _ModuleField('language', 'Language', kind: _FieldKind.text),
       _ModuleField(
         'voiceProfiles',
-        'Voice profiles (JSON array)',
-        kind: _FieldKind.jsonList,
-        maxLines: 3,
+        'Voice profiles',
+        kind: _FieldKind.voiceProfilesList,
       ),
     ],
   ),
@@ -209,9 +207,8 @@ const List<_ModuleSection> _sections = <_ModuleSection>[
     ),
     _ModuleField(
       'activeAdvanced',
-      'Advanced options (JSON object)',
-      kind: _FieldKind.jsonMap,
-      maxLines: 3,
+      'Advanced options',
+      kind: _FieldKind.visionAdvancedMap,
     ),
     _ModuleField(
       'promptShim',
@@ -327,11 +324,7 @@ class _ModulesScreenState extends State<ModulesScreen> {
   }
 
   static bool _isTextLike(_FieldKind kind) => switch (kind) {
-    _FieldKind.text ||
-    _FieldKind.number ||
-    _FieldKind.integer ||
-    _FieldKind.jsonList ||
-    _FieldKind.jsonMap => true,
+    _FieldKind.text || _FieldKind.number || _FieldKind.integer => true,
     _ => false,
   };
 
@@ -407,14 +400,8 @@ class _ModulesScreenState extends State<ModulesScreen> {
           for (final field in section.fields) {
             if (_isTextLike(field.kind)) {
               final value = draft.values[field.key];
-              _controllers[fieldId(section.key, field)]!.text = switch (field
-                  .kind) {
-                // Dart's toString() is not JSON (unquoted keys, single quotes),
-                // so a loaded non-empty container could never be re-saved.
-                _FieldKind.jsonList ||
-                _FieldKind.jsonMap => value == null ? '' : jsonEncode(value),
-                _ => value?.toString() ?? '',
-              };
+              _controllers[fieldId(section.key, field)]!.text =
+                  value?.toString() ?? '';
             }
           }
         }
@@ -451,30 +438,20 @@ class _ModulesScreenState extends State<ModulesScreen> {
         case _FieldKind.boolean:
         case _FieldKind.choice:
           updated[field.key] = draft.values[field.key];
-        case _FieldKind.jsonList:
-        case _FieldKind.jsonMap:
-          final text = _controllers[id]!.text.trim();
-          if (text.isEmpty) {
-            // Missing JSON fields default to an empty container, matching
-            // the typed daemon defaults; an empty editor is not an error.
-            updated[field.key] = field.kind == _FieldKind.jsonList
-                ? <dynamic>[]
-                : <String, dynamic>{};
-          } else {
-            try {
-              final decoded = jsonDecode(text);
-              final valid = field.kind == _FieldKind.jsonList
-                  ? decoded is List
-                  : decoded is Map<String, dynamic>;
-              if (!valid) {
-                validationError ??= '${field.label} must be valid JSON.';
-              } else {
-                updated[field.key] = decoded;
-              }
-            } on FormatException {
-              validationError ??= '${field.label} must be valid JSON.';
-            }
-          }
+        case _FieldKind.voiceProfilesList:
+          // The structured editor keeps a typed list in the draft; validate
+          // it here so a half-typed profile can never reach the daemon.
+          final profilesError = _voiceProfilesError(
+            field,
+            draft.values[field.key],
+          );
+          if (profilesError != null) validationError ??= profilesError;
+        case _FieldKind.visionAdvancedMap:
+          final advancedError = _visionAdvancedError(
+            field,
+            draft.values[field.key],
+          );
+          if (advancedError != null) validationError ??= advancedError;
         case _FieldKind.hearingDeviceMap:
           // The structured editor keeps a typed map in the draft; validate it
           // here so a half-typed row can never reach the daemon.
@@ -600,6 +577,61 @@ class _ModulesScreenState extends State<ModulesScreen> {
       if (!seen.add(provider)) {
         return '${field.label} provider IDs must be unique.';
       }
+    }
+    return null;
+  }
+
+  String? _voiceProfilesError(_ModuleField field, Object? value) {
+    if (value is! List) {
+      return '${field.label} must be a list of profiles.';
+    }
+    final seen = <String>{};
+    for (final entry in value) {
+      if (entry is! Map<String, dynamic>) {
+        return '${field.label} entries must be profile objects.';
+      }
+      for (final key in const <String>[
+        'id',
+        'name',
+        'baseProvider',
+        'baseModel',
+        'baseVoice',
+      ]) {
+        final fieldValue = entry[key];
+        if (fieldValue != null && fieldValue is! String) {
+          return '${field.label} $key must be text.';
+        }
+      }
+      final id = entry['id'];
+      if (id is! String || id.trim().isEmpty) {
+        return '${field.label} IDs cannot be empty.';
+      }
+      if (!seen.add(id.trim())) {
+        return '${field.label} IDs must be unique.';
+      }
+    }
+    return null;
+  }
+
+  String? _visionAdvancedError(_ModuleField field, Object? value) {
+    if (value is! Map<String, dynamic>) {
+      return '${field.label} must be a map.';
+    }
+    final detail = value['detail'];
+    if (detail != null &&
+        (detail is! String ||
+            !const <String>['auto', 'low', 'high'].contains(detail))) {
+      return '${field.label} detail must be one of auto, low or high.';
+    }
+    for (final key in const <String>['temperature', 'topP']) {
+      final fieldValue = value[key];
+      if (fieldValue != null && (fieldValue is! num || !fieldValue.isFinite)) {
+        return '${field.label} $key must be a number.';
+      }
+    }
+    final maxTokens = value['maxTokens'];
+    if (maxTokens != null && maxTokens is! int) {
+      return '${field.label} maxTokens must be a whole number.';
     }
     return null;
   }
@@ -753,8 +785,6 @@ class _ModulesScreenState extends State<ModulesScreen> {
       case _FieldKind.text:
       case _FieldKind.number:
       case _FieldKind.integer:
-      case _FieldKind.jsonList:
-      case _FieldKind.jsonMap:
         return Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: TextField(
@@ -767,6 +797,34 @@ class _ModulesScreenState extends State<ModulesScreen> {
             },
             maxLines: field.maxLines,
             decoration: InputDecoration(labelText: field.label),
+          ),
+        );
+      case _FieldKind.voiceProfilesList:
+        final rawProfiles = draft.values[field.key];
+        final profiles = rawProfiles is List ? rawProfiles : <dynamic>[];
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _VoiceProfilesEditor(
+            fieldId: id,
+            label: field.label,
+            values: profiles,
+            enabled: enabled,
+            onChanged: (value) => _edit(section.key, field, value),
+          ),
+        );
+      case _FieldKind.visionAdvancedMap:
+        final rawAdvanced = draft.values[field.key];
+        final advanced = rawAdvanced is Map<String, dynamic>
+            ? rawAdvanced
+            : <String, dynamic>{};
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: _VisionAdvancedEditor(
+            fieldId: id,
+            label: field.label,
+            values: advanced,
+            enabled: enabled,
+            onChanged: (value) => _edit(section.key, field, value),
           ),
         );
       case _FieldKind.hearingDeviceMap:
@@ -1012,6 +1070,380 @@ class _HearingDeviceMapEditorState extends State<_HearingDeviceMapEditor> {
             tooltip: 'Remove provider',
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One voice-profile row. Controllers live in the row so typing never
+/// rebuilds the editor or steals focus from the field being edited.
+class _VoiceProfileRow {
+  _VoiceProfileRow({
+    String id = '',
+    String name = '',
+    String baseProvider = '',
+    String baseModel = '',
+    String baseVoice = '',
+    this.original = const <String, dynamic>{},
+  }) : idController = TextEditingController(text: id),
+       nameController = TextEditingController(text: name),
+       providerController = TextEditingController(text: baseProvider),
+       modelController = TextEditingController(text: baseModel),
+       voiceController = TextEditingController(text: baseVoice);
+
+  final TextEditingController idController;
+  final TextEditingController nameController;
+  final TextEditingController providerController;
+  final TextEditingController modelController;
+  final TextEditingController voiceController;
+
+  /// Unknown nested keys survive a round-trip even though this editor only
+  /// surfaces the identity fields of the documented `VoiceProfile` shape.
+  final Map<String, dynamic> original;
+
+  void dispose() {
+    idController.dispose();
+    nameController.dispose();
+    providerController.dispose();
+    modelController.dispose();
+    voiceController.dispose();
+  }
+}
+
+/// Structured editor for `voiceProfiles`, the list of
+/// `VoiceProfile`-shaped objects (`id`/`name`/`baseProvider`/`baseModel`/
+/// `baseVoice`, plus the opaque `effects`/`ust` payloads readers consume).
+///
+/// Emits a fresh list on every edit, preserving unknown keys from each
+/// loaded profile. Untouched loaded profiles are never re-collected, so a
+/// save without edits writes the stored list back verbatim.
+class _VoiceProfilesEditor extends StatefulWidget {
+  const _VoiceProfilesEditor({
+    required this.fieldId,
+    required this.label,
+    required this.values,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String fieldId;
+  final String label;
+  final List<dynamic> values;
+  final bool enabled;
+  final ValueChanged<List<dynamic>> onChanged;
+
+  @override
+  State<_VoiceProfilesEditor> createState() => _VoiceProfilesEditorState();
+}
+
+class _VoiceProfilesEditorState extends State<_VoiceProfilesEditor> {
+  late final List<_VoiceProfileRow> _rows;
+
+  @override
+  void initState() {
+    super.initState();
+    _rows = <_VoiceProfileRow>[
+      for (final entry in widget.values)
+        _VoiceProfileRow(
+          id: entry is Map ? entry['id']?.toString() ?? '' : '',
+          name: entry is Map ? entry['name']?.toString() ?? '' : '',
+          baseProvider: entry is Map
+              ? entry['baseProvider']?.toString() ?? ''
+              : '',
+          baseModel: entry is Map ? entry['baseModel']?.toString() ?? '' : '',
+          baseVoice: entry is Map ? entry['baseVoice']?.toString() ?? '' : '',
+          original: entry is Map<String, dynamic> ? entry : <String, dynamic>{},
+        ),
+    ];
+  }
+
+  @override
+  void dispose() {
+    for (final row in _rows) {
+      row.dispose();
+    }
+    super.dispose();
+  }
+
+  List<dynamic> _collect() => <dynamic>[
+    for (final row in _rows)
+      <String, dynamic>{
+        ...row.original,
+        'id': row.idController.text.trim(),
+        'name': row.nameController.text.trim(),
+        'baseProvider': row.providerController.text.trim(),
+        'baseModel': row.modelController.text.trim(),
+        'baseVoice': row.voiceController.text.trim(),
+      },
+  ];
+
+  void _changed() => widget.onChanged(_collect());
+
+  void _addRow() {
+    setState(() => _rows.add(_VoiceProfileRow()));
+    _changed();
+  }
+
+  void _removeRow(int index) {
+    setState(() => _rows.removeAt(index).dispose());
+    _changed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(widget.label, style: const TextStyle(fontWeight: FontWeight.w500)),
+        const SizedBox(height: 4),
+        for (var index = 0; index < _rows.length; index++) _buildRow(index),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: Key('${widget.fieldId}-add'),
+            onPressed: widget.enabled ? _addRow : null,
+            icon: const Icon(Icons.add),
+            label: const Text('Add voice profile'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRow(int index) {
+    final row = _rows[index];
+    final prefix = '${widget.fieldId}-row-$index';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Column(
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                flex: 2,
+                child: _textField('$prefix-id', row.idController, 'Profile ID'),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: _textField('$prefix-name', row.nameController, 'Name'),
+              ),
+              IconButton(
+                key: Key('$prefix-remove'),
+                onPressed: widget.enabled ? () => _removeRow(index) : null,
+                icon: const Icon(Icons.delete_outline),
+                tooltip: 'Remove voice profile',
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _textField(
+                  '$prefix-baseProvider',
+                  row.providerController,
+                  'Base provider',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _textField(
+                  '$prefix-baseModel',
+                  row.modelController,
+                  'Base model',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _textField(
+                  '$prefix-baseVoice',
+                  row.voiceController,
+                  'Base voice',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _textField(
+    String key,
+    TextEditingController controller,
+    String label,
+  ) {
+    return TextField(
+      key: Key(key),
+      enabled: widget.enabled,
+      controller: controller,
+      onChanged: (_) => _changed(),
+      decoration: InputDecoration(labelText: label, isDense: true),
+    );
+  }
+}
+
+/// Structured editor for the vision `activeAdvanced` provider-options map.
+/// The daemon stores it verbatim (`Record<string, unknown>`); the keys
+/// surfaced here are the ones its consumers read: OpenAI-compatible image
+/// `detail`, sampling `temperature`/`topP` and `maxTokens`. Unknown keys
+/// survive a round-trip; an untouched invalid value stays in the draft so
+/// the screen can reject it at save time instead of silently dropping it.
+class _VisionAdvancedEditor extends StatefulWidget {
+  const _VisionAdvancedEditor({
+    required this.fieldId,
+    required this.label,
+    required this.values,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final String fieldId;
+  final String label;
+  final Map<String, dynamic> values;
+  final bool enabled;
+  final ValueChanged<Map<String, dynamic>> onChanged;
+
+  @override
+  State<_VisionAdvancedEditor> createState() => _VisionAdvancedEditorState();
+}
+
+class _VisionAdvancedEditorState extends State<_VisionAdvancedEditor> {
+  static const List<String> _detailOptions = <String>['auto', 'low', 'high'];
+
+  late final Map<String, dynamic> _original;
+  late final TextEditingController _temperatureController;
+  late final TextEditingController _topPController;
+  late final TextEditingController _maxTokensController;
+  String? _detail;
+  bool _detailTouched = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _original = Map<String, dynamic>.from(widget.values);
+    String textFor(String key) => _original[key]?.toString() ?? '';
+    _temperatureController = TextEditingController(
+      text: textFor('temperature'),
+    );
+    _topPController = TextEditingController(text: textFor('topP'));
+    _maxTokensController = TextEditingController(text: textFor('maxTokens'));
+    final detail = _original['detail'];
+    _detail = detail is String ? detail : null;
+  }
+
+  @override
+  void dispose() {
+    _temperatureController.dispose();
+    _topPController.dispose();
+    _maxTokensController.dispose();
+    super.dispose();
+  }
+
+  Map<String, dynamic> _collect() {
+    final result = Map<String, dynamic>.from(_original);
+    // An untouched detail (including an invalid stored one) stays as loaded
+    // so save-time validation can fail closed on it.
+    if (_detailTouched) result['detail'] = _detail;
+    _putNumber(result, 'temperature', _temperatureController);
+    _putNumber(result, 'topP', _topPController);
+    _putInteger(result, 'maxTokens', _maxTokensController);
+    return result;
+  }
+
+  void _putNumber(
+    Map<String, dynamic> result,
+    String key,
+    TextEditingController controller,
+  ) {
+    final text = controller.text.trim();
+    if (text.isEmpty) {
+      result.remove(key);
+      return;
+    }
+    // An unparseable value stays as text so the screen rejects it at save.
+    result[key] = double.tryParse(text) ?? text;
+  }
+
+  void _putInteger(
+    Map<String, dynamic> result,
+    String key,
+    TextEditingController controller,
+  ) {
+    final text = controller.text.trim();
+    if (text.isEmpty) {
+      result.remove(key);
+      return;
+    }
+    result[key] = int.tryParse(text) ?? text;
+  }
+
+  void _changed() => widget.onChanged(_collect());
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = _detail;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(widget.label, style: const TextStyle(fontWeight: FontWeight.w500)),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: DropdownButtonFormField<String>(
+            key: Key('${widget.fieldId}-detail'),
+            // ignore: deprecated_member_use — initialValue cannot track edits.
+            value: detail != null && _detailOptions.contains(detail)
+                ? detail
+                : _detailOptions.first,
+            decoration: const InputDecoration(labelText: 'Detail'),
+            items: <DropdownMenuItem<String>>[
+              for (final option in _detailOptions)
+                DropdownMenuItem<String>(value: option, child: Text(option)),
+            ],
+            onChanged: widget.enabled
+                ? (selected) {
+                    setState(() {
+                      _detail = selected;
+                      _detailTouched = true;
+                    });
+                    _changed();
+                  }
+                : null,
+          ),
+        ),
+        _numberField(
+          '${widget.fieldId}-temperature',
+          _temperatureController,
+          'Temperature',
+        ),
+        _numberField('${widget.fieldId}-topP', _topPController, 'Top P'),
+        _numberField(
+          '${widget.fieldId}-maxTokens',
+          _maxTokensController,
+          'Max tokens',
+          integer: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _numberField(
+    String key,
+    TextEditingController controller,
+    String label, {
+    bool integer = false,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: TextField(
+        key: Key(key),
+        enabled: widget.enabled,
+        controller: controller,
+        keyboardType: TextInputType.number,
+        onChanged: (_) => _changed(),
+        decoration: InputDecoration(labelText: label),
       ),
     );
   }
