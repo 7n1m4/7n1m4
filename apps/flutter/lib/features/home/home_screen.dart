@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../theme/app_theme.dart';
+import '../dating_sim/dating_screen.dart';
 
 /// Home. Displays view state only — it never writes daemon state.
 class HomeScreen extends StatelessWidget {
@@ -75,6 +76,21 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ],
                   ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              color: AppTheme.surface,
+              child: ListTile(
+                leading: const Icon(Icons.favorite_outline),
+                title: const Text('Dating sim'),
+                subtitle: const Text('Continue the current scene'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => DatingScreen(client: client),
+                  ),
                 ),
               ),
             ),

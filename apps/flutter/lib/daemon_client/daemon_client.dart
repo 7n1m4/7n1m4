@@ -236,7 +236,20 @@ class StickerData {
   final String dataB64;
 }
 
-
+/// Reply of `dating_sim.generate_narrative`: the next scene subtitle, the
+/// choices offered for it, and the provider/model the daemon used.
+class DatingNarrative {
+  const DatingNarrative({
+    required this.subtitle,
+    required this.choices,
+    required this.providerId,
+    required this.model,
+  });
+  final String subtitle;
+  final List<String> choices;
+  final String providerId;
+  final String model;
+}
 
 /// Token-free projection of the daemon-local Discord lifecycle
 /// (`discord.status`).
@@ -1259,6 +1272,44 @@ class DaemonClient {
       );
     }
     return raw.toList();
+  }
+
+  /// Generate the next dating-sim narrative (`dating_sim.generate_narrative`).
+  /// [context] is required by the daemon (bounded to 8 KiB there); null
+  /// optionals are omitted rather than sent as null.
+  Future<DatingNarrative> datingSimGenerateNarrative({
+    String? characterId,
+    String? universeId,
+    required String context,
+    double? mood,
+    double? intimacy,
+  }) async {
+    final payload = <String, dynamic>{'context': context};
+    if (characterId != null && characterId.isNotEmpty) {
+      payload['characterId'] = characterId;
+    }
+    if (universeId != null && universeId.isNotEmpty) {
+      payload['universeId'] = universeId;
+    }
+    if (mood != null && mood.isFinite) payload['mood'] = mood;
+    if (intimacy != null && intimacy.isFinite) payload['intimacy'] = intimacy;
+    final reply = await _callOk(
+      'dating_sim.generate_narrative',
+      payload: payload,
+    );
+    final choices = _strings(reply, 'choices');
+    if (choices.isEmpty || choices.length > 4) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid choices in dating_sim.generate_narrative reply.',
+      );
+    }
+    return DatingNarrative(
+      subtitle: _requiredString(reply, 'subtitle'),
+      choices: choices,
+      providerId: _requiredString(reply, 'providerId'),
+      model: _requiredString(reply, 'model'),
+    );
   }
 
   /// Recent short-term-memory summaries (`stmm.list`).

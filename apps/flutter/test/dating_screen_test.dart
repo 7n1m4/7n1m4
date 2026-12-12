@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// The dating screen is a narrative consumer only: get renders daemon state,
+// a choice tap sends one bounded-context generate_narrative and persists the
+// turn, and an error reply shows unavailable with no invented choices.
+
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/dating_sim/dating_screen.dart';
+
+import 'support/fakes.dart';
+
+class _DatingClient extends FakeChatClient {
+  String stateJson = '';
+  Object? getError;
+  Object? narrativeError;
+  DatingNarrative next = const DatingNarrative(
+    subtitle: 'Next scene',
+    choices: <String>['Stay', 'Leave'],
+    providerId: 'p1',
+    model: 'm1',
+  );
+  final List<Map<String, dynamic>> narrativePayloads = <Map<String, dynamic>>[];
+  final List<String> setPayloads = <String>[];
+
+  @override
+  Future<String> datingSimGet() async {
+    final e = getError;
+    if (e != null) throw e;
+    return stateJson;
+  }
+
+  @override
+  Future<DatingNarrative> datingSimGenerateNarrative({
+    String? characterId,
+    String? universeId,
+    required String context,
+    double? mood,
+    double? intimacy,
+  }) async {
+    narrativePayloads.add(<String, dynamic>{
+      'characterId': characterId,
+      'universeId': universeId,
+      'context': context,
+      'mood': mood,
+      'intimacy': intimacy,
+    });
+    final e = narrativeError;
+    if (e != null) throw e;
+    return next;
+  }
+
+  @override
+  Future<bool> datingSimSet(String stateJson) async {
+    setPayloads.add(stateJson);
+    return true;
+  }
+}
+
+Widget _host(DaemonClient client) =>
+    MaterialApp(home: DatingScreen(client: client));
+
+void main() {
+  testWidgets('get renders subtitle, choices and persisted mood/intimacy', (
+    tester,
+  ) async {
+    final client = _DatingClient()
+      ..stateJson = jsonEncode(<String, dynamic>{
+        'characterId': 'char-1',
+        'universeId': 'uni-1',
+        'mood': 30,
+        'intimacy': 42,
+        'transcript': <String>['Opening line'],
+        'subtitle': 'Opening line',
+        'choices': <String>['Approach', 'Wait'],
+      });
+
+    await tester.pumpWidget(_host(client));
+    await tester.pump();
+
+    expect(find.text('Opening line'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Approach'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Wait'), findsOneWidget);
+    expect(client.narrativePayloads, isEmpty);
+  });
+
+  testWidgets('choice tap sends bounded context, renders next turn, persists', (
+    tester,
+  ) async {
+    final client = _DatingClient()
+      ..stateJson = jsonEncode(<String, dynamic>{
+        'characterId': 'char-1',
+        'mood': 30,
+        'intimacy': 42.5,
+        'transcript': <String>['Opening line'],
+        'subtitle': 'Opening line',
+        'choices': <String>['Approach'],
+      });
+
+    await tester.pumpWidget(_host(client));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Approach'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(client.narrativePayloads, hasLength(1));
+    final sent = client.narrativePayloads.single;
+    expect(sent['characterId'], 'char-1');
+    expect(sent['mood'], 30.0);
+    expect(sent['intimacy'], 42.5);
+    expect((sent['context'] as String).contains('Approach'), isTrue);
+    expect(
+      utf8.encode(sent['context'] as String).length,
+      lessThanOrEqualTo(8192),
+    );
+
+    expect(find.text('Next scene'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Stay'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Leave'), findsOneWidget);
+
+    expect(client.setPayloads, hasLength(1));
+    final persisted =
+        jsonDecode(client.setPayloads.single) as Map<String, dynamic>;
+    expect(persisted['subtitle'], 'Next scene');
+    expect(persisted['transcript'], contains('Approach'));
+  });
+
+  testWidgets('context stays within 8 KiB by truncating the oldest turns', (
+    tester,
+  ) async {
+    final long = List<String>.generate(40, (i) => 'line-$i ${'x' * 300}');
+    final client = _DatingClient()
+      ..stateJson = jsonEncode(<String, dynamic>{
+        'transcript': long,
+        'choices': <String>['Go'],
+      });
+
+    await tester.pumpWidget(_host(client));
+    await tester.pump();
+    await tester.scrollUntilVisible(find.text('Go'), 200);
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Go'));
+    await tester.pump();
+    await tester.pump();
+
+    final context = client.narrativePayloads.single['context'] as String;
+    expect(utf8.encode(context).length, lessThanOrEqualTo(8192));
+    expect(context.contains('line-0 '), isFalse);
+    expect(context.contains('line-39'), isTrue);
+  });
+
+  testWidgets(
+    'narrative error shows unavailable without crash or fake choices',
+    (tester) async {
+      final client = _DatingClient()
+        ..stateJson = jsonEncode(<String, dynamic>{
+          'transcript': <String>['Opening line'],
+          'choices': <String>['Approach'],
+        })
+        ..narrativeError = const DaemonClientException(
+          kind: DaemonFailureKind.rpc,
+          code: 'rpc_bad_payload',
+          message: 'daemon refused secretly',
+        );
+
+      await tester.pumpWidget(_host(client));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Approach'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.textContaining('Narrative unavailable'), findsOneWidget);
+      expect(find.textContaining('daemon refused secretly'), findsNothing);
+      expect(find.text('Next scene'), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Stay'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('empty and failed state render honest empty, no choices', (
+    tester,
+  ) async {
+    final empty = _DatingClient();
+    await tester.pumpWidget(_host(empty));
+    await tester.pump();
+    expect(find.textContaining('No dating sim transcript yet'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+
+    final failed = _DatingClient()
+      ..getError = const DaemonClientException(
+        kind: DaemonFailureKind.transport,
+        message: 'down',
+      );
+    await tester.pumpWidget(_host(failed));
+    await tester.pump();
+    expect(find.textContaining('No dating sim transcript yet'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+  });
+
+  testWidgets('wrapper sends pinned payload and decodes pinned reply', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    late Map<String, dynamic>? payload;
+    client.onCall = (action, p) {
+      payload = p;
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'subtitle': 'S',
+          'choices': <String>['a'],
+          'providerId': 'p1',
+          'model': 'm1',
+        },
+      );
+    };
+
+    final reply = await client.datingSimGenerateNarrative(
+      characterId: 'c1',
+      context: 'ctx',
+      mood: 30,
+      intimacy: 1.5,
+    );
+
+    expect(payload, <String, dynamic>{
+      'context': 'ctx',
+      'characterId': 'c1',
+      'mood': 30.0,
+      'intimacy': 1.5,
+    });
+    expect(reply.subtitle, 'S');
+    expect(reply.providerId, 'p1');
+    expect(reply.model, 'm1');
+  });
+}
