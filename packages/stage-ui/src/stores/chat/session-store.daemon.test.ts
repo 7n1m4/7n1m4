@@ -722,3 +722,78 @@ describe('session-store lost-index guarantee (T-final 2a)', () => {
     setItemRawSpy.mockRestore()
   })
 })
+
+describe('session-store R5 lost-index migration proof (repo-plan step 5)', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetDaemon()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  const localMeta = (sessionId: string) => ({
+    sessionId,
+    userId: 'local',
+    characterId: 'card-airi',
+    title: 'Lost-index orphan',
+    createdAt: 5,
+    updatedAt: 6,
+  })
+
+  it('lost-index orphan: body-only record is re-indexed on cold init and replay-imported daemon-side', async () => {
+    daemonState.enabled = true
+    // Seed ONLY the body key; the stored index is absent entirely.
+    await storage.setItemRaw('local:chat/sessions/orphan-1', {
+      meta: localMeta('orphan-1'),
+      messages: [userMsg('orphan body')],
+    })
+
+    const store = useChatSessionStore()
+    await store.initialize()
+
+    // Reconstruct re-indexed the orphan into its character bucket.
+    expect(store.index?.userId).toBe('local')
+    expect(store.index?.characters['card-airi']?.sessions['orphan-1']).toMatchObject({
+      sessionId: 'orphan-1',
+      characterId: 'card-airi',
+      title: 'Lost-index orphan',
+    })
+    expect(store.getSessionMeta('orphan-1')?.title).toBe('Lost-index orphan')
+    // Replay imported it daemon-side on the same cold init.
+    expect(daemonState.calls.some(c => c.action === 'sessions.import')).toBe(true)
+    expect(daemonState.rows.get('orphan-1')?.messages.length).toBeGreaterThanOrEqual(1)
+    expect(daemonState.rows.get('orphan-1')?.messages[0]).toMatchObject({ content: 'orphan body' })
+    expect(daemonState.rows.get('orphan-1')?.title).toBe('Lost-index orphan')
+  })
+
+  it('escape-1: meta-null body is skipped in the same cold init while the parseable orphan migrates', async () => {
+    daemonState.enabled = true
+    // Parseable orphan + meta-null (corrupt) record side by side.
+    await storage.setItemRaw('local:chat/sessions/orphan-escape-good', {
+      meta: localMeta('orphan-escape-good'),
+      messages: [userMsg('good orphan')],
+    })
+    await storage.setItemRaw('local:chat/sessions/orphan-escape-null', {
+      meta: null,
+      messages: [userMsg('null-meta body')],
+    })
+
+    const store = useChatSessionStore()
+    await store.initialize()
+
+    // The parseable orphan re-indexes and migrates daemon-side.
+    expect(store.index?.characters['card-airi']?.sessions['orphan-escape-good']).toMatchObject({
+      sessionId: 'orphan-escape-good',
+      characterId: 'card-airi',
+    })
+    expect(daemonState.rows.get('orphan-escape-good')?.messages.length).toBeGreaterThanOrEqual(1)
+    expect(daemonState.rows.get('orphan-escape-good')?.messages[0]).toMatchObject({ content: 'good orphan' })
+    // Escape-1 hole, documented explicitly: the meta-null record is
+    // skipped by reconstruct (no index entry) and therefore never
+    // reaches the replay pass (not imported, no daemon row).
+    const allIndexedIds = Object.values(store.index?.characters ?? {}).flatMap(c => Object.keys(c.sessions))
+    expect(allIndexedIds).not.toContain('orphan-escape-null')
+    expect(daemonState.rows.has('orphan-escape-null')).toBe(false)
+    const importPayloads = daemonState.calls.filter(c => c.action === 'sessions.import').map(c => String(c.payload.jsonl ?? ''))
+    expect(importPayloads.some(j => j.includes('orphan-escape-null'))).toBe(false)
+  })
+})
