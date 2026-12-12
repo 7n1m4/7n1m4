@@ -15,10 +15,12 @@ import 'package:flutter/material.dart';
 
 import '../../daemon_client/daemon_client.dart';
 import '../../daemon_client/live_session_client.dart';
+import '../../daemon_client/stt_session_client.dart';
 import '../../speech/pcm_player.dart';
 import '../../speech/record_mic_input.dart';
 import '../../speech/wav_pcm_source.dart';
 import 'live_session_controller.dart';
+import 'stt_session_controller.dart';
 
 /// One picked audio file. Decouples the native picker from tests, which can
 /// supply bytes directly (same shape as `CardFileSelection` in cards).
@@ -106,6 +108,34 @@ class LiveRelayPorts {
   final Future<void> Function()? dispose;
 }
 
+/// Injectable live-transcribe (streaming STT) surface so widget tests never
+/// touch the network or an audio device. Production wraps
+/// [SttSessionClient] in a [SttSessionController] with the record-plugin
+/// mic wired (16 kHz PCM16).
+class SttSessionPorts {
+  SttSessionPorts({
+    required this.start,
+    required this.stop,
+    required this.stateStream,
+    required this.transcripts,
+    required this.unavailableReason,
+    required this.micActive,
+    required this.micUnavailableReason,
+    this.interimText,
+    this.dispose,
+  });
+
+  final Future<SttSessionState> Function() start;
+  final Future<void> Function() stop;
+  final Stream<SttSessionState> stateStream;
+  final Stream<SttTranscriptLine> transcripts;
+  final String? Function() unavailableReason;
+  final bool Function() micActive;
+  final String? Function() micUnavailableReason;
+  final String? Function()? interimText;
+  final Future<void> Function()? dispose;
+}
+
 Future<SpeechAudioPick?> _pickWavFile() async {
   final file = await FilePicker.pickFile(
     dialogTitle: 'Pick a WAV file to transcribe',
@@ -125,6 +155,7 @@ class SpeechPlaygroundScreen extends StatefulWidget {
     required this.client,
     this.ports,
     this.liveRelay,
+    this.sttSession,
   });
 
   /// Injected in tests; production builds [SpeechPlaygroundPorts.production].
@@ -132,6 +163,9 @@ class SpeechPlaygroundScreen extends StatefulWidget {
 
   /// Injected live-relay ports in tests; production builds a controller.
   final LiveRelayPorts? liveRelay;
+
+  /// Injected live-transcribe ports in tests; production builds a controller.
+  final SttSessionPorts? sttSession;
   final DaemonClient client;
 
   @override
@@ -165,6 +199,16 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
   String? _liveMicReason;
   final List<LiveTranscriptLine> _liveLines = <LiveTranscriptLine>[];
 
+  SttSessionController? _sttController;
+  StreamSubscription<SttSessionState>? _sttStateSub;
+  StreamSubscription<SttTranscriptLine>? _sttTranscriptSub;
+  SttSessionState _sttState = SttSessionState.idle;
+  String? _sttReason;
+  bool _sttMicActive = false;
+  String? _sttMicReason;
+  String _sttInterim = '';
+  final List<String> _sttFinalLines = <String>[];
+
   SpeechPlaygroundPorts get _ports =>
       widget.ports ??
       (_ownPorts ??= SpeechPlaygroundPorts.production(widget.client));
@@ -189,6 +233,26 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     );
   }
 
+  SttSessionPorts get _sttPorts {
+    final injected = widget.sttSession;
+    if (injected != null) return injected;
+    final controller = _sttController ??= SttSessionController(
+      client: SttSessionClient(client: widget.client),
+      mic: RecordMicInput(),
+    );
+    return SttSessionPorts(
+      start: controller.start,
+      stop: controller.stop,
+      stateStream: controller.stateStream,
+      transcripts: controller.transcripts,
+      unavailableReason: () => controller.unavailableReason,
+      micActive: () => controller.micActive,
+      micUnavailableReason: () => controller.micUnavailableReason,
+      interimText: () => controller.interimText,
+      dispose: controller.dispose,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -205,6 +269,29 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       if (!mounted) return;
       setState(() => _liveLines.add(line));
     });
+    _sttStateSub = _sttPorts.stateStream.listen((state) {
+      if (!mounted) return;
+      setState(() {
+        _sttState = state;
+        _sttReason = _sttPorts.unavailableReason();
+        _sttMicActive = _sttPorts.micActive();
+        _sttMicReason = _sttPorts.micUnavailableReason();
+      });
+    });
+    _sttTranscriptSub = _sttPorts.transcripts.listen((line) {
+      if (!mounted) return;
+      setState(() {
+        switch (line.kind) {
+          case SttTranscriptKind.interim:
+            _sttInterim = line.text;
+          case SttTranscriptKind.finalLine:
+            _sttInterim = '';
+            _sttFinalLines.add(line.text);
+          case SttTranscriptKind.error:
+            _sttReason = line.text;
+        }
+      });
+    });
   }
 
   @override
@@ -216,6 +303,9 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     _liveStateSub?.cancel();
     _liveTranscriptSub?.cancel();
     _livePorts.dispose?.call();
+    _sttStateSub?.cancel();
+    _sttTranscriptSub?.cancel();
+    _sttPorts.dispose?.call();
     _ownPorts?.disposePlayer?.call();
     super.dispose();
   }
@@ -236,6 +326,29 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       _liveReason = _livePorts.unavailableReason();
       _liveMicActive = _livePorts.micActive?.call() ?? false;
       _liveMicReason = _livePorts.micUnavailableReason?.call();
+    });
+  }
+
+  bool get _sttActive =>
+      _sttState == SttSessionState.connecting ||
+      _sttState == SttSessionState.connected;
+
+  Future<void> _toggleStt() async {
+    if (_sttActive) {
+      await _sttPorts.stop();
+    } else {
+      setState(() {
+        _sttFinalLines.clear();
+        _sttInterim = '';
+      });
+      await _sttPorts.start();
+    }
+    if (!mounted) return;
+    setState(() {
+      _sttReason = _sttPorts.unavailableReason();
+      _sttMicActive = _sttPorts.micActive();
+      _sttMicReason = _sttPorts.micUnavailableReason();
+      _sttInterim = _sttPorts.interimText?.call() ?? _sttInterim;
     });
   }
 
@@ -460,6 +573,52 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
         if (_liveLines.isNotEmpty) ...<Widget>[
           const SizedBox(height: 12),
           for (final line in _liveLines) Text('${line.role}: ${line.text}'),
+        ],
+        const SizedBox(height: 24),
+        const Text(
+          'Live transcribe',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        Text('Transcribe state: ${_sttState.name}'),
+        if (_sttReason != null) Text('Unavailable: $_sttReason'),
+        Row(
+          children: <Widget>[
+            Icon(
+              _sttMicActive ? Icons.record_voice_over : Icons.mic_none,
+              key: const Key('live-transcribe-mic-icon'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _sttMicActive
+                    ? 'Transcribe mic capturing'
+                    : _sttMicReason != null
+                    ? 'Transcribe mic unavailable: $_sttMicReason'
+                    : 'Transcribe mic idle',
+                key: const Key('live-transcribe-mic-state'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _toggleStt,
+          icon: Icon(_sttActive ? Icons.stop : Icons.play_arrow),
+          label: Text(
+            _sttActive ? 'Stop live transcribe' : 'Start live transcribe',
+          ),
+        ),
+        if (_sttInterim.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          Text(
+            _sttInterim,
+            key: const Key('live-transcribe-interim'),
+            style: const TextStyle(fontStyle: FontStyle.italic),
+          ),
+        ],
+        if (_sttFinalLines.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          for (final line in _sttFinalLines) Text(line),
         ],
       ],
     );
