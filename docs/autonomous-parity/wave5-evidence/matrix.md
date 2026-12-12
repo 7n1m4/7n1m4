@@ -171,11 +171,7 @@ Owned items:
 `packages/stage-pages/src/pages/settings/modules/system-one.vue`
 `packages/stage-pages/src/pages/settings/modules/text-to-motion.vue`
 `packages/stage-pages/src/pages/settings/providers/cloud/local-fs.vue`
-`packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue`
-`packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`
 `packages/stage-pages/src/pages/settings/providers/system1/laya-local.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-advanced-settings.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-basic-settings.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-settings-container.vue`
 `packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.vue`
 `packages/stage-ui/src/components/scenarios/settings/ModelCacheManager.vue`
@@ -387,11 +383,6 @@ Owned items:
 `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundDialogPicker.vue`
 `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue`
 `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-api-key-input.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-base-url-input.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-instances-section.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-model-browser.vue`
-`packages/stage-ui/src/components/scenarios/providers/provider-validation-alerts.vue`
 `packages/stage-ui/src/components/scenarios/providers/selective-sync-panel.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-pwa-update-ready.vue`
 `packages/stage-ui/src/components/scenarios/toasters/toaster-root.vue`
@@ -868,3 +859,8 @@ Escrow: `docs/autonomous-parity/wave5-evidence/rulings.jsonl`. Blob: `docs/auton
 - Hygiene (round 16, disposition (a)): 9 dirty files proven pure rustfmt churn (`rustfmt(HEAD)==worktree` byte-identical 9/9); discard BLOCKED for agents (harness blocks `git checkout`; editor-write circumvention explicitly not authorized) — user one-liner at round close; churn excluded from all round commits (selective `add -p` staging). Zero sweeps into commits this round (churn never staged whole-file).
 - `R-078`/`R-079` escrow (round 16): R-078 repoint-executed (Batch E landed `37ce3c28` above), R-079 repoint-executed (web-death census accepted as gate map above; hygiene blocked-discard disposition (a)).
 - T-final round 16 CLOSED (commits: `37ce3c28` + `R-078`/`R-079` escrow): no census Owned strikes. Remaining T-final (supersedes the remainder line above): web-death gate batches A-D/F (per R-079 gate map; nothing executes before T3-5b gate, checklist :65), device smokes, control-strip `airi-84fo`, parallel-flake env entry. No push
+- `cbdcfbce` Batch A `[providerId]` provider settings cluster deletion (web-death Batch A, R-080) — 11 files, 1009 deletions: DELETED 8 census strikes from Owned above (`packages/stage-pages/src/pages/settings/providers/system1/[providerId].vue`, `packages/stage-ui/src/components/scenarios/providers/provider-advanced-settings.vue`, `provider-api-key-input.vue`, `provider-base-url-input.vue`, `provider-basic-settings.vue`, `provider-instances-section.vue`, `provider-model-browser.vue`, `provider-validation-alerts.vue`) + non-census `packages/stage-ui/src/composables/use-provider-validation.ts` (manual-generation ends dropped per R-056, no replacement); barrel `scenarios/providers/index.ts` stripped by symbol (provider-settings-layout/container + SelectiveSyncPanel KEPT for Batches B/D); `system-one.vue` Configure-Key link branch + unused import stripped; upstream `export *` chain needed no strip. Fresh R-002 probe: post-delete grep zero cluster symbols/route strings in packages/+apps/ source (3 historical comments in Flutter providers_screen.dart remain, noted). Gates: stage-ui 6-baseline only, stage-pages known-pre-existing only, diff-check clean. Web-death gate opened by coordinator under user standing directive.
+- `9efe6d76` Batch C flowmdm page deletion (web-death Batch C, R-081) — 2 files, 348 deletions: DELETED `packages/stage-pages/src/pages/settings/providers/motion/flowmdm.vue` (census strike from Owned above; R-059 page leg) + `packages/stage-pages/src/pages/settings/modules/text-to-motion.vue` strips (mode card, playground card/link, unused RouterLink import); store procedural leg kept untouched. Post-grep remaining flowmdm hits = i18n copy (8 locales), R-059 coercion comments in kept store, dead model-cache id, docs/comments, Flutter onboarding string — all out-of-row, none code-live. Gates: no new typecheck errors either workspace.
+- `R-080`/`R-081` escrow (round 17): R-080 repoint-executed (Batch A landed `cbdcfbce` above), R-081 repoint-executed (Batch C landed `9efe6d76` above).
+- Index safety (round 17): both lanes pathspec-disciplined (Batch C commit held while Batch A deletions were staged in tree; Batch A excluded Batch C dirty files via pathspec) — zero sweeps.
+- T-final round 17 CLOSED (commits: `9efe6d76` + `cbdcfbce` + `R-080`/`R-081` escrow): 9 census Owned strikes (settings-purge: `system1/[providerId].vue`, `motion/flowmdm.vue`, provider-advanced-settings, provider-api-key-input, provider-base-url-input, provider-basic-settings, provider-instances-section, provider-model-browser, provider-validation-alerts). Remaining T-final (supersedes the remainder line above): web-death Batch B laya terminal-drop (R-057; openjev-local judgment item at dispatch: drop-both vs carve), Batch D BYOS own census (R-058; sync-engine cluster 3749 ln + 7 consumers), Batch F `providers.ts` last, device smokes, control-strip `airi-84fo`, parallel-flake env entry, 9-file rustfmt churn discard still user-side. No push
