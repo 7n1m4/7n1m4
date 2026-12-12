@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Round-trip coverage for the companion-avatar editor
-// (lib/features/settings/avatar_model_settings_editor.dart). Each of the five
-// daemon sections (stage-model, live2d, spine, mmd, positioning) must load via
-// settings.get, edit in memory, and write whole via settings.set with unknown
-// keys preserved. A finite numeric is clamped into range; a present wrong-type
-// value fails closed before settings.set.
+// (lib/features/settings/avatar_model_settings_editor.dart). Each of the six
+// daemon sections (stage-model, live2d, spine, mmd, positioning, stage-window)
+// must load via settings.get, edit in memory, and write whole via settings.set
+// with unknown keys preserved. A finite numeric is clamped into range; a
+// present wrong-type value fails closed before settings.set.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +47,14 @@ void main() {
       'models': <String, dynamic>{},
       'extra': 'keep-positioning',
     },
+    'stage-window': <String, dynamic>{
+      'x': 10.0,
+      'y': null,
+      'width': 450.0,
+      'height': 600.0,
+      'visible': true,
+      'extra': 'keep-window',
+    },
   };
 
   Future<FakeChatClient> pumpEditor(
@@ -85,9 +93,14 @@ void main() {
     return client;
   }
 
-  Finder fieldByLabel(String label) => find.byKey(ValueKey<String>('field-$label'));
+  Finder fieldByLabel(String label) =>
+      find.byKey(ValueKey<String>('field-$label'));
 
-  Future<void> editField(WidgetTester tester, String label, String value) async {
+  Future<void> editField(
+    WidgetTester tester,
+    String label,
+    String value,
+  ) async {
     final finder = fieldByLabel(label);
     await tester.ensureVisible(finder);
     await tester.pumpAndSettle();
@@ -103,7 +116,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('all five sections round-trip with unknown keys preserved', (
+  testWidgets('all six sections round-trip with unknown keys preserved', (
     tester,
   ) async {
     final writes = <String, Map<String, dynamic>>{};
@@ -123,7 +136,21 @@ void main() {
 
     await tapSave(tester, 'Save positioning');
 
-    expect(writes.keys, containsAll(<String>['stage-model', 'live2d', 'spine', 'mmd', 'positioning']));
+    await editField(tester, 'Window width (px)', '500');
+    await editField(tester, 'Window X (px, blank = unset)', '100');
+    await tapSave(tester, 'Save stage window');
+
+    expect(
+      writes.keys,
+      containsAll(<String>[
+        'stage-model',
+        'live2d',
+        'spine',
+        'mmd',
+        'positioning',
+        'stage-window',
+      ]),
+    );
 
     expect(writes['stage-model']!['modelId'], 'vrm-2');
     expect(writes['stage-model']!['extra'], 'keep-stage');
@@ -138,6 +165,12 @@ void main() {
     expect(writes['mmd']!['extra'], 'keep-mmd');
 
     expect(writes['positioning']!['extra'], 'keep-positioning');
+
+    expect(writes['stage-window']!['width'], closeTo(500, 1e-9));
+    expect(writes['stage-window']!['x'], closeTo(100, 1e-9));
+    expect(writes['stage-window']!['y'], isNull);
+    expect(writes['stage-window']!['visible'], isTrue);
+    expect(writes['stage-window']!['extra'], 'keep-window');
   });
 
   testWidgets('an out-of-range numeric is clamped before it is written', (
@@ -156,13 +189,52 @@ void main() {
     tester,
   ) async {
     final sections = initialSections();
-    (sections['live2d'] as Map<String, dynamic>)['live2dShadowEnabled'] = 'oops';
+    (sections['live2d'] as Map<String, dynamic>)['live2dShadowEnabled'] =
+        'oops';
     final writes = <String, Map<String, dynamic>>{};
     await pumpEditor(tester, sections: sections, writes: writes);
 
     await tapSave(tester, 'Save Live2D');
 
-    expect(writes.containsKey('live2d'), isFalse, reason: 'no invalid draft is written');
-    expect(find.text('Some values are invalid. Check each field and try again.'), findsOneWidget);
+    expect(
+      writes.containsKey('live2d'),
+      isFalse,
+      reason: 'no invalid draft is written',
+    );
+    expect(
+      find.text('Some values are invalid. Check each field and try again.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('stage-window width below the daemon minimum is clamped', (
+    tester,
+  ) async {
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: initialSections(), writes: writes);
+
+    await editField(tester, 'Window width (px)', '50');
+    await tapSave(tester, 'Save stage window');
+
+    expect(writes['stage-window']!['width'], 200.0);
+  });
+
+  testWidgets('a non-bool stage-window visible fails closed', (tester) async {
+    final sections = initialSections();
+    (sections['stage-window'] as Map<String, dynamic>)['visible'] = 'oops';
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: sections, writes: writes);
+
+    await tapSave(tester, 'Save stage window');
+
+    expect(
+      writes.containsKey('stage-window'),
+      isFalse,
+      reason: 'no invalid draft is written',
+    );
+    expect(
+      find.text('Some values are invalid. Check each field and try again.'),
+      findsOneWidget,
+    );
   });
 }
