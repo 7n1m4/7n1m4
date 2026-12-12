@@ -37,7 +37,7 @@ abstract class MicInput {
   Future<void> stop();
 }
 
-/// Default [MicInput] used until a record plugin is wired. Emits nothing.
+/// Default [MicInput] used when no capture plugin is wired. Emits nothing.
 class NoopMicInput implements MicInput {
   const NoopMicInput();
 

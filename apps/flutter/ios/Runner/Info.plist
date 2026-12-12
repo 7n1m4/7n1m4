@@ -45,5 +45,7 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+\t<key>NSMicrophoneUsageDescription</key>
+\t<string>Anima uses the microphone to send your voice to the live relay session.</string>
 </dict>
 </plist>

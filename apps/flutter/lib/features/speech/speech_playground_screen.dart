@@ -2,8 +2,9 @@
 
 // Speech playground: the feature caller for the daemon's `speech.synthesize`
 // and `stt.transcribe` verbs. Text + voice go in, returned audio plays back;
-// a picked WAV file goes in, the transcript comes back. Input is file-pick
-// (never the mic): the microphone plugin is not wired on this platform yet.
+// a picked WAV file goes in, the transcript comes back. The live-relay
+// section below also captures the microphone (record plugin, slice B) while
+// connected; permission denial surfaces honestly instead of a fake mic.
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -15,6 +16,7 @@ import 'package:flutter/material.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../daemon_client/live_session_client.dart';
 import '../../speech/pcm_player.dart';
+import '../../speech/record_mic_input.dart';
 import '../../speech/wav_pcm_source.dart';
 import 'live_session_controller.dart';
 
@@ -74,7 +76,7 @@ class SpeechPlaygroundPorts {
 
 /// Injectable live-relay surface so widget tests never touch the network
 /// or an audio device. Production wraps [LiveSessionRelayClient] in a
-/// [LiveSessionController] (text-only slice A; no mic wiring).
+/// [LiveSessionController] with the record-plugin mic wired (slice B).
 class LiveRelayPorts {
   LiveRelayPorts({
     required this.start,
@@ -83,6 +85,8 @@ class LiveRelayPorts {
     required this.stateStream,
     required this.transcripts,
     required this.unavailableReason,
+    this.micActive,
+    this.micUnavailableReason,
     this.dispose,
   });
 
@@ -92,6 +96,13 @@ class LiveRelayPorts {
   final Stream<LiveSessionState> stateStream;
   final Stream<LiveTranscriptLine> transcripts;
   final String? Function() unavailableReason;
+
+  /// Whether mic capture is running. Null in tests that do not model a mic.
+  final bool Function()? micActive;
+
+  /// Why the mic is unavailable (e.g. permission denied), or null when it is
+  /// capturing / not attempted.
+  final String? Function()? micUnavailableReason;
   final Future<void> Function()? dispose;
 }
 
@@ -109,7 +120,12 @@ Future<SpeechAudioPick?> _pickWavFile() async {
 /// play back immediately: a RIFF/WAVE reply is decoded to PCM16, anything
 /// else is treated as raw PCM16 at 24 kHz (the `PcmPlayer` default).
 class SpeechPlaygroundScreen extends StatefulWidget {
-  const SpeechPlaygroundScreen({super.key, required this.client, this.ports, this.liveRelay});
+  const SpeechPlaygroundScreen({
+    super.key,
+    required this.client,
+    this.ports,
+    this.liveRelay,
+  });
 
   /// Injected in tests; production builds [SpeechPlaygroundPorts.production].
   final SpeechPlaygroundPorts? ports;
@@ -145,6 +161,8 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
   StreamSubscription<LiveTranscriptLine>? _liveTranscriptSub;
   LiveSessionState _liveState = LiveSessionState.idle;
   String? _liveReason;
+  bool _liveMicActive = false;
+  String? _liveMicReason;
   final List<LiveTranscriptLine> _liveLines = <LiveTranscriptLine>[];
 
   SpeechPlaygroundPorts get _ports =>
@@ -156,6 +174,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     if (injected != null) return injected;
     final controller = _liveController ??= LiveSessionController(
       client: LiveSessionRelayClient(client: widget.client),
+      mic: RecordMicInput(),
     );
     return LiveRelayPorts(
       start: controller.start,
@@ -164,6 +183,8 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       stateStream: controller.stateStream,
       transcripts: controller.transcripts,
       unavailableReason: () => controller.unavailableReason,
+      micActive: () => controller.micActive,
+      micUnavailableReason: () => controller.micUnavailableReason,
       dispose: controller.dispose,
     );
   }
@@ -176,6 +197,8 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       setState(() {
         _liveState = state;
         _liveReason = _livePorts.unavailableReason();
+        _liveMicActive = _livePorts.micActive?.call() ?? false;
+        _liveMicReason = _livePorts.micUnavailableReason?.call();
       });
     });
     _liveTranscriptSub = _livePorts.transcripts.listen((line) {
@@ -209,7 +232,11 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       await _livePorts.start();
     }
     if (!mounted) return;
-    setState(() => _liveReason = _livePorts.unavailableReason());
+    setState(() {
+      _liveReason = _livePorts.unavailableReason();
+      _liveMicActive = _livePorts.micActive?.call() ?? false;
+      _liveMicReason = _livePorts.micUnavailableReason?.call();
+    });
   }
 
   Future<void> _sendLiveText() async {
@@ -385,11 +412,30 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
         ],
         const SizedBox(height: 24),
         const Text(
-          'Live relay (text)',
+          'Live relay (voice + text)',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         Text('State: ${_liveState.name}'),
         if (_liveReason != null) Text('Unavailable: $_liveReason'),
+        Row(
+          children: <Widget>[
+            Icon(
+              _liveMicActive ? Icons.mic : Icons.mic_off,
+              key: const Key('live-relay-mic-icon'),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _liveMicActive
+                    ? 'Microphone capturing'
+                    : _liveMicReason != null
+                    ? 'Microphone unavailable: $_liveMicReason'
+                    : 'Microphone idle',
+                key: const Key('live-relay-mic-state'),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 8),
         FilledButton.icon(
           onPressed: _toggleLive,

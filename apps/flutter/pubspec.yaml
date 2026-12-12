@@ -26,6 +26,9 @@ dependencies:
   url_launcher: ^6.3.3
   # Real audio OUTPUT for locally synthesized speech PCM (speech/pcm_player.dart).
   audioplayers: ^6.0.0
+  # Real microphone capture for the live relay voice slice
+  # (speech/record_mic_input.dart, 16 kHz PCM16). Slice B / R-061.
+  record: ^6.0.0
 
 dev_dependencies:
   flutter_test:

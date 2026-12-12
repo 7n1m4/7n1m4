@@ -24,6 +24,8 @@ class _FakeLive {
   LiveSessionState current = LiveSessionState.idle;
   String? reason;
   bool failStart = false;
+  bool micActiveNow = false;
+  String? micReason;
 
   LiveRelayPorts get ports => LiveRelayPorts(
     start: () async {
@@ -34,11 +36,13 @@ class _FakeLive {
         return current;
       }
       current = LiveSessionState.connected;
+      micActiveNow = micReason == null;
       states.add(current);
       return current;
     },
     stop: () async {
       current = LiveSessionState.closed;
+      micActiveNow = false;
       states.add(current);
     },
     sendText: (text) async {
@@ -48,6 +52,8 @@ class _FakeLive {
     stateStream: states.stream,
     transcripts: lines.stream,
     unavailableReason: () => reason,
+    micActive: () => micActiveNow,
+    micUnavailableReason: () => micReason,
   );
 
   void emitTranscript(String role, String text) =>
@@ -84,17 +90,19 @@ void main() {
     await tester.pumpWidget(_host(live));
     await tester.pump();
 
-    expect(find.text('Live relay (text)'), findsOneWidget);
+    expect(find.text('Live relay (voice + text)'), findsOneWidget);
     expect(find.text('State: idle'), findsOneWidget);
     expect(find.text('Start live relay'), findsOneWidget);
-    // Text slice A: no fake microphone control.
-    expect(find.byIcon(Icons.mic), findsNothing);
+    expect(find.byIcon(Icons.mic_off), findsOneWidget);
+    expect(find.text('Microphone idle'), findsOneWidget);
     await tester.tap(find.text('Start live relay'));
     await tester.pump();
     await tester.pump();
 
     expect(find.text('State: connected'), findsOneWidget);
     expect(find.text('Stop live relay'), findsOneWidget);
+    expect(find.byIcon(Icons.mic), findsOneWidget);
+    expect(find.text('Microphone capturing'), findsOneWidget);
 
     live.emitTranscript('assistant', 'hello from relay');
     await tester.pump();
@@ -149,8 +157,34 @@ void main() {
 
     expect(find.text('Synthesize and play'), findsOneWidget);
     expect(find.text('Pick WAV and transcribe'), findsOneWidget);
-    expect(find.text('Live relay (text)'), findsOneWidget);
+    expect(find.text('Live relay (voice + text)'), findsOneWidget);
     // Silence unused-import lint for typed_data helpers in fakes file.
     expect(Uint8List(0), isEmpty);
+  });
+
+  testWidgets('mic permission denied shows the reason, no fake capture', (
+    tester,
+  ) async {
+    final live = _FakeLive()..micReason = 'Microphone permission denied.';
+    addTearDown(() async {
+      await live.states.close();
+      await live.lines.close();
+    });
+    await tester.pumpWidget(_host(live));
+    await tester.pump();
+
+    await tester.tap(find.text('Start live relay'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('State: connected'), findsOneWidget);
+    expect(find.byIcon(Icons.mic_off), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Microphone unavailable: Microphone permission denied.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Microphone capturing'), findsNothing);
   });
 }
