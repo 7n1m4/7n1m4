@@ -49,6 +49,44 @@ class _SelectionClient extends FakeChatClient {
     }
     return <String, dynamic>{};
   }
+
+  @override
+  Future<Map<String, dynamic>?> cardsGet(String id) async {
+    calls.add((action: 'cards.get', payload: <String, dynamic>{'id': id}));
+    final reply = handler('cards.get', <String, dynamic>{'id': id});
+    final data = reply.data;
+    if (data is Map<String, dynamic> && data['card'] is Map<String, dynamic>) {
+      return data['card'] as Map<String, dynamic>;
+    }
+    return null;
+  }
+
+  @override
+  Future<CardWriteResult> cardsUpdate({
+    required String id,
+    required String? name,
+    required Map<String, dynamic> document,
+  }) async {
+    calls.add((
+      action: 'cards.update',
+      payload: <String, dynamic>{
+        'id': id,
+        'name': name,
+        'document': document,
+      },
+    ));
+    final reply = handler(
+      'cards.update',
+      <String, dynamic>{'id': id, 'name': name, 'document': document},
+    );
+    if (!reply.ok) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'cards.update failed',
+      );
+    }
+    return CardWriteResult(id: id, name: name ?? '', updated: true);
+  }
 }
 
 RpcReply _ok(String action, Object? data) =>
@@ -58,6 +96,9 @@ Future<_SelectionClient> _pump(
   tester, {
   required Map<String, dynamic> active,
   Map<String, dynamic>? saved,
+  Map<String, dynamic>? cardDocument,
+  String? activeCardId,
+  bool failCardsUpdate = false,
 }) async {
   final client = _SelectionClient();
   client.saved = saved;
@@ -82,14 +123,32 @@ Future<_SelectionClient> _pump(
       });
     }
     if (action == 'settings.get') {
+      final isCards = payload?['section'] == 'cards';
       return _ok(action, <String, dynamic>{
         'section': payload?['section'],
-        'settings': active,
+        'settings': isCards
+            ? <String, dynamic>{'activeCardId': activeCardId ?? ''}
+            : active,
       });
     }
     if (action == 'settings.set') {
       saved?.addAll(payload ?? const <String, dynamic>{});
       return _ok(action, <String, dynamic>{'ok': true});
+    }
+    if (action == 'cards.get') {
+      return _ok(action, <String, dynamic>{
+        'card': payload?['id'] == activeCardId ? cardDocument : null,
+      });
+    }
+    if (action == 'cards.update') {
+      if (failCardsUpdate) {
+        return RpcReply(
+          action: action,
+          ok: false,
+          error: const RpcError(code: 'boom', message: 'cards.update failed'),
+        );
+      }
+      return _ok(action, <String, dynamic>{'updated': true});
     }
     if (action == 'providers.models') {
       return _ok(action, <String, dynamic>{
@@ -134,10 +193,15 @@ void main() {
 
     // Invoke the screen's actual dropdown and button callbacks: overlay hit
     // testing is unreliable for off-screen widgets in the headless tester.
-    final dropdown = tester.widget<DropdownButtonFormField<String>>(
-      find.byType(DropdownButtonFormField<String>).at(1),
-    );
-    dropdown.onChanged!('p-anthropic');
+    // The definition dropdown is absent (registry empty), so the provider
+    // dropdown is the first mounted one; pick by item value, not position.
+    DropdownButtonFormField<String> providerDropdown() =>
+        tester.widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        ).firstWhere(
+          (d) => d.decoration.labelText == 'Provider for chat',
+        );
+    providerDropdown().onChanged!('p-anthropic');
     await tester.pumpAndSettle();
     final button = tester.widget<FilledButton>(
       find.widgetWithText(FilledButton, 'Use for chat'),
@@ -161,5 +225,104 @@ void main() {
     final modelsCall = client.calls.firstWhere((c) => c.action == 'providers.models');
     expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai'});
     expect(find.text('picked-model'), findsWidgets);
+  });
+
+  Future<_SelectionClient> pickAndSave(
+    WidgetTester tester, {
+    Map<String, dynamic>? cardDocument,
+    String? activeCardId,
+    bool failCardsUpdate = false,
+  }) async {
+    final client = await _pump(
+      tester,
+      active: const <String, dynamic>{},
+      cardDocument: cardDocument,
+      activeCardId: activeCardId,
+      failCardsUpdate: failCardsUpdate,
+    );
+    tester
+        .widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        )
+        .firstWhere((d) => d.decoration.labelText == 'Provider for chat')
+        .onChanged!('p-anthropic');
+    await tester.pumpAndSettle();
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Use for chat'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    return client;
+  }
+
+  testWidgets(
+      'Use for chat also stamps modules.consciousness on the active card',
+      (tester) async {
+    final client = await pickAndSave(
+      tester,
+      activeCardId: 'card-1',
+      cardDocument: <String, dynamic>{
+        'name': 'Mira',
+        'extensions': <String, dynamic>{
+          'airi': <String, dynamic>{
+            'modules': <String, dynamic>{
+              'displayModelId': 'vrm-1',
+              'consciousness': <String, dynamic>{
+                'provider': 'old',
+                'model': 'old-model',
+                'moduleConfigs': <String, dynamic>{'temperature': 0.7},
+              },
+            },
+          },
+        },
+      },
+    );
+
+    final settingsWrite = client.calls
+        .lastWhere((c) => c.action == 'settings.set');
+    expect(settingsWrite.payload!['section'], 'chat-provider');
+    expect(
+      (settingsWrite.payload!['settings']
+          as Map<String, dynamic>)['activeProvider'],
+      'p-anthropic',
+    );
+
+    final cardWrite = client.calls
+        .lastWhere((c) => c.action == 'cards.update');
+    expect(cardWrite.payload!['id'], 'card-1');
+    expect(cardWrite.payload!['name'], isNull);
+    final doc = cardWrite.payload!['document'] as Map<String, dynamic>;
+    expect(doc['name'], 'Mira');
+    final modules = (((doc['extensions'] as Map<String, dynamic>)['airi']
+        as Map<String, dynamic>)['modules'] as Map<String, dynamic>);
+    expect(modules['displayModelId'], 'vrm-1');
+    final consciousness = modules['consciousness'] as Map<String, dynamic>;
+    expect(consciousness['provider'], 'p-anthropic');
+    expect(consciousness['model'], '');
+    expect(
+      consciousness['moduleConfigs'],
+      <String, dynamic>{'temperature': 0.7},
+    );
+    expect(find.textContaining('Chat provider: p-anthropic'), findsOneWidget);
+  });
+
+  testWidgets('card write failure is fail-soft: settings save still succeeds',
+      (tester) async {
+    final client = await pickAndSave(
+      tester,
+      activeCardId: 'card-1',
+      failCardsUpdate: true,
+      cardDocument: <String, dynamic>{'name': 'Mira'},
+    );
+
+    expect(
+      client.calls.any((c) => c.action == 'settings.set'),
+      isTrue,
+    );
+    expect(
+      client.calls.any((c) => c.action == 'cards.update'),
+      isTrue,
+    );
+    expect(find.textContaining('Chat provider: p-anthropic'), findsOneWidget);
+    expect(find.text('Could not save the active chat provider.'), findsNothing);
   });
 }

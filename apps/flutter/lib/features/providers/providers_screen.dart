@@ -151,6 +151,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   // Daemon-owned selection, mirrored in this widget only as read-only UI
   // state. Writes go through `settings.set` on the daemon, never local storage.
   static const String _activeSection = 'chat-provider';
+  static const String _cardsSection = 'cards';
   String _activeProvider = '';
   String _activeModel = '';
   String? _activeProviderId;
@@ -515,6 +516,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         _activeSection,
         <String, dynamic>{'activeProvider': providerId, 'activeModel': model},
       );
+      if (ok) {
+        // TS `provider-model-browser.vue:90-107` also stamps the selection
+        // onto the active card (`extensions.airi.modules.consciousness`).
+        await _writeActiveCardConsciousness(providerId, model);
+      }
       if (mounted) {
         setState(() {
           if (ok) {
@@ -545,6 +551,81 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           _activeSaving = false;
         });
     }
+  }
+
+  /// Stamp `extensions.airi.modules.consciousness` on the active card
+  /// (`settings/cards.activeCardId`), mirroring
+  /// `provider-model-browser.vue:92-106`. Whole-document spread: sibling
+  /// keys survive, both root and nested `data` mirrors are updated (the
+  /// `withCardActiveField` / starter-card convention). Fail-soft: the
+  /// settings save already landed, so any failure here is swallowed and
+  /// never turns a successful save into an error. No active card or a
+  /// cleared selection is a no-op.
+  Future<void> _writeActiveCardConsciousness(
+    String providerId,
+    String model,
+  ) async {
+    if (providerId.isEmpty) return;
+    try {
+      final cards = await widget.client.settingsGet(_cardsSection);
+      final rawId = cards['activeCardId'] ?? cards['active_card_id'];
+      if (rawId is! String || rawId.isEmpty) return;
+      final card = await widget.client.cardsGet(rawId);
+      if (card == null) return;
+      await widget.client.cardsUpdate(
+        id: rawId,
+        name: null,
+        document: _withCardConsciousness(card, providerId, model),
+      );
+    } on Object {
+      // Best-effort stamp: the settings save above already landed.
+    }
+  }
+
+  /// Merge `consciousness: {provider, model}` into
+  /// `extensions.airi.modules` in every envelope present (root and
+  /// nested `data`), preserving all sibling keys verbatim.
+  Map<String, dynamic> _withCardConsciousness(
+    Map<String, dynamic> card,
+    String providerId,
+    String model,
+  ) {
+    Map<String, dynamic> asMap(Object? value) =>
+        value is Map<String, dynamic>
+            ? value
+            : value is Map
+                ? Map<String, dynamic>.from(value)
+                : const <String, dynamic>{};
+    Map<String, dynamic> stamp(Map<String, dynamic> entry) {
+      final extensions = asMap(entry['extensions']);
+      final airi = asMap(extensions['airi']);
+      final modules = asMap(airi['modules']);
+      final consciousness = asMap(modules['consciousness']);
+      return <String, dynamic>{
+        ...entry,
+        'extensions': <String, dynamic>{
+          ...extensions,
+          'airi': <String, dynamic>{
+            ...airi,
+            'modules': <String, dynamic>{
+              ...modules,
+              'consciousness': <String, dynamic>{
+                ...consciousness,
+                'provider': providerId,
+                'model': model,
+              },
+            },
+          },
+        },
+      };
+    }
+
+    final updated = stamp(card);
+    final data = card['data'];
+    if (data is Map) {
+      updated['data'] = stamp(asMap(data));
+    }
+    return updated;
   }
 
   Future<void> _loadModels(_ProviderRow row) async {
