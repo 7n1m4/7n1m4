@@ -302,6 +302,47 @@ function filterToolsByAllowedTools(tools: Tool[] | undefined): Tool[] | undefine
   })
 }
 
+
+/// Favorite-leg check for the daemon-turn guard (`stores/chat.ts`): would the
+/// localStorage favorite for this model/provider resolve `serverWebSearch`
+/// true? Mirrors the favorite leg of `isServerWebSearchEnabled` (:325-352)
+/// exactly (exact model, boolean wins, fuzzy provider otherwise). The daemon
+/// resolves the daemon-owned `model-favorites` section itself; TS-local
+/// favorites are never mirrored there, so a TS-eligible daemon turn must
+/// fall back locally rather than silently lose the flag.
+export function favoriteServerWebSearchEnabled(model: string, providerId: string): boolean {
+  if (!model || typeof localStorage === 'undefined')
+    return false
+  try {
+    const favoritesRaw = localStorage.getItem('airi:chat-model-favorites')
+    if (!favoritesRaw)
+      return false
+    const favorites = JSON.parse(favoritesRaw)
+    if (!Array.isArray(favorites))
+      return false
+    const pid = String(providerId || '').toLowerCase()
+    const matched = favorites.find((f: unknown) => {
+      if (!f || typeof f !== 'object')
+        return false
+      const record = f as Record<string, unknown>
+      if (record.model !== model)
+        return false
+      if (typeof record.serverWebSearch === 'boolean')
+        return true
+      if (!pid)
+        return true
+      const favProvider = String(record.provider || '').toLowerCase()
+      return favProvider === pid
+        || favProvider.replace(/[-_]ai$/, '') === pid.replace(/[-_]ai$/, '')
+        || favProvider.includes(pid)
+        || pid.includes(favProvider)
+    }) as Record<string, unknown> | undefined
+    return Boolean(matched && matched.serverWebSearch === true)
+  }
+  catch {
+    return false
+  }
+}
 function isServerWebSearchEnabled(
   model: string,
   chatProvider: ChatProvider,

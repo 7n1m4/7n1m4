@@ -1067,6 +1067,12 @@ pub struct AiriGenerationKnown {
     /// Preserve tool call history across turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_tool_history: Option<bool>,
+    /// Tool names the card allows (`extensions.airi.generation.known.allowedTools`).
+    ///
+    /// Mirrors the TS ACL (`llm.ts:611`): the daemon reads `web_search` /
+    /// `mcp_web_search` membership to gate hosted web search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_tools: Option<Vec<String>>,
 }
 
 /// Context compaction strategy.

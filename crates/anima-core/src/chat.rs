@@ -67,6 +67,16 @@ use crate::settings::LocalLlmSettings;
 use crate::settings::{CardsSettings, ChatProviderSettings, McpSettings, SettingsSection};
 use crate::{new_id, now_ms};
 
+/// Hosted OpenRouter web-search tool name.
+///
+/// A `ToolSpec` with this name serializes to the OpenAI-wire hosted shape
+/// `{type: "openrouter:web_search"}` in `anima-llm` and is executed
+/// provider-side: a returned call for it must never reach `run_tool_call`.
+pub const OPENROUTER_WEB_SEARCH_TOOL: &str = "openrouter:web_search";
+
+/// Daemon `model-favorites` settings key (`settings/model-favorites`).
+const MODEL_FAVORITES_KEY: &str = "settings/model-favorites";
+
 /// Lifecycle status of a chat session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -145,6 +155,10 @@ pub struct TurnOptions<'a> {
     /// loop for this turn. Every call site that does not set it keeps the
     /// default `false`, so tool calling stays opt-in.
     pub tools_enabled: bool,
+    /// Whether the resolved favorite for this turn's provider+model saved
+    /// `serverWebSearch: true` (daemon-resolved, no wire field). Gateway
+    /// passes this; core still gates on OpenRouter + card ACL.
+    pub server_web_search: bool,
 }
 
 /// How often a running stream checks its stop flag while idle.
@@ -731,6 +745,7 @@ impl ChatService {
                 assistant_message_id: None,
                 cancel: Arc::new(AtomicBool::new(false)),
                 tools_enabled,
+                server_web_search: false,
             },
         )
         .await
@@ -759,6 +774,7 @@ impl ChatService {
             turn.cancel,
             false,
             turn.tools_enabled,
+            turn.server_web_search,
             &[],
             false,
             None,
@@ -789,6 +805,7 @@ impl ChatService {
             turn.cancel,
             true,
             turn.tools_enabled,
+            turn.server_web_search,
             &[],
             false,
             None,
@@ -822,6 +839,7 @@ impl ChatService {
         attachments: &[anima_channel::wire::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
+        server_web_search: bool,
     ) -> Result<StreamOutcome> {
         self.send_message_inner(
             session_id,
@@ -834,6 +852,7 @@ impl ChatService {
             cancel,
             a2ui,
             tools_enabled,
+            server_web_search,
             attachments,
             trigger_only,
             scene_hint,
@@ -855,6 +874,7 @@ impl ChatService {
         cancel: Arc<AtomicBool>,
         a2ui: bool,
         tools_enabled: bool,
+        server_web_search: bool,
         attachments: &[anima_channel::wire::AttachmentDescriptor],
         trigger_only: bool,
         scene_hint: Option<&str>,
@@ -886,7 +906,7 @@ impl ChatService {
         let system = self
             .build_system_prompt_with_persona(&session_id, text, a2ui, persona, scene_hint)
             .await?;
-        let tools = if tools_enabled {
+        let mut tools = if tools_enabled {
             match tools_override {
                 Some(tools) => tools,
                 None => self.collect_tool_specs().await,
@@ -894,6 +914,16 @@ impl ChatService {
         } else {
             Vec::new()
         };
+        if server_web_search
+            && is_openrouter_provider(provider_id, config.base_url.as_deref())
+            && self.web_search_tool_allowed()
+        {
+            // Hosted OpenRouter search: advertise the hosted spec even on a
+            // tools-disabled turn (the provider executes it server-side).
+            // Fail-soft: any gate miss above leaves a plain text-only turn.
+            tools.retain(|spec| spec.name != OPENROUTER_WEB_SEARCH_TOOL);
+            tools.push(openrouter_web_search_spec());
+        }
         self.run_stream(
             session_id,
             assistant_message_id.map(str::to_string),
@@ -940,6 +970,47 @@ impl ChatService {
         parse_card_json(card.document.as_bytes())
             .ok()
             .and_then(|card| card.airi_extension().cloned())
+    }
+
+    /// Card ACL for hosted web search, mirroring TS
+    /// (`llm.ts:611-616`): `generation.known.allowedTools` must include
+    /// `web_search` or `mcp_web_search`.
+    fn web_search_tool_allowed(&self) -> bool {
+        let Some(airi) = self.active_airi_extension() else {
+            return false;
+        };
+        let allowed = airi
+            .generation
+            .as_ref()
+            .and_then(|generation| generation.known.as_ref())
+            .and_then(|known| known.allowed_tools.as_ref());
+        let Some(allowed) = allowed else {
+            return false;
+        };
+        allowed
+            .iter()
+            .any(|tool| tool == "web_search" || tool == "mcp_web_search")
+    }
+
+    /// Resolve the daemon `model-favorites` flag for a provider+model pair.
+    ///
+    /// Reads the opaque `settings/model-favorites` blob the daemon owns and
+    /// matches mirroring TS `llm.ts:331-344`: exact model string, fuzzy
+    /// provider (`-ai` suffix stripped, substring either way). Only an
+    /// explicit boolean `serverWebSearch` counts; anything else is `false`.
+    /// Fail-soft: an unreadable or malformed blob resolves to `false`.
+    pub fn server_web_search_enabled(&self, provider_id: &str, model: &str) -> bool {
+        let blob: Option<serde_json::Value> = match self.settings.get(MODEL_FAVORITES_KEY) {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::warn!("model-favorites unreadable for serverWebSearch resolve: {err:#}");
+                None
+            }
+        };
+        let Some(blob) = blob else {
+            return false;
+        };
+        favorite_server_web_search(blob.get("favorites"), provider_id, model)
     }
 
     /// Recent-topic grounding is opt-in per card, mirroring the TS
@@ -1664,6 +1735,16 @@ impl ChatService {
                     stopped = true;
                     break;
                 }
+                // Hosted OpenRouter search is executed provider-side: a
+                // returned call for it must never reach `run_tool_call`.
+                // Skip the client round-trip; the next request re-issues
+                // with the same hosted spec.
+                if call.name == OPENROUTER_WEB_SEARCH_TOOL {
+                    tracing::debug!(
+                        "hosted {OPENROUTER_WEB_SEARCH_TOOL} call returned provider-side; skipping client tool round"
+                    );
+                    continue;
+                }
                 let result = self
                     .run_tool_call(&call.name, &call.arguments, &specs)
                     .await;
@@ -1877,6 +1958,7 @@ impl ChatService {
             Arc::new(AtomicBool::new(false)),
             false,
             tools_enabled,
+            false,
             &[],
             false,
             None,
@@ -1905,6 +1987,73 @@ fn join_system_sections(persona: &str, tail: Option<&str>) -> Option<String> {
     } else {
         Some(system)
     }
+}
+
+/// Whether a provider id / base URL resolves to OpenRouter (TS
+/// `resolveServerSearchTool` gate: id or baseURL containing `openrouter`).
+fn is_openrouter_provider(provider_id: &str, base_url: Option<&str>) -> bool {
+    provider_id.to_ascii_lowercase().contains("openrouter")
+        || base_url
+            .map(|url| url.to_ascii_lowercase().contains("openrouter"))
+            .unwrap_or(false)
+}
+
+/// Hosted OpenRouter web-search spec (provider-executed; see
+/// [`OPENROUTER_WEB_SEARCH_TOOL`]). Mirrors the TS default search parameters.
+fn openrouter_web_search_spec() -> ToolSpec {
+    ToolSpec::new(
+        OPENROUTER_WEB_SEARCH_TOOL,
+        "Search the web using OpenRouter hosted search engine.",
+        r#"{"type":"object","properties":{"query":{"type":"string","description":"The search query to look up on the web"}},"required":["query"]}"#,
+    )
+}
+
+/// Match a `serverWebSearch` flag out of the daemon `model-favorites` blob
+/// (`favorites` array), mirroring TS `llm.ts:331-344`: exact model match,
+/// fuzzy provider (`-ai` suffix stripped, substring either way); only a
+/// boolean `serverWebSearch` on the first matching record counts.
+fn favorite_server_web_search(
+    favorites: Option<&serde_json::Value>,
+    provider_id: &str,
+    model: &str,
+) -> bool {
+    let Some(favorites) = favorites.and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    let provider = provider_id.to_ascii_lowercase();
+    fn strip_ai(value: &str) -> &str {
+        value.strip_suffix("-ai").unwrap_or(value)
+    }
+    for favorite in favorites {
+        if favorite.get("model").and_then(serde_json::Value::as_str) != Some(model) {
+            continue;
+        }
+        let flag = favorite.get("serverWebSearch").and_then(serde_json::Value::as_bool);
+        if flag.is_some() {
+            // TS precedence (`llm.ts:334-335`): a boolean flag on a
+            // model-matching record is the match, regardless of provider.
+            return flag.unwrap_or(false);
+        }
+        if provider.is_empty() {
+            continue;
+        }
+        let fav_provider = favorite
+            .get("provider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let matches = fav_provider == provider
+            || strip_ai(&fav_provider) == strip_ai(&provider)
+            || (!fav_provider.is_empty() && fav_provider.contains(&provider))
+            || (!provider.is_empty() && !fav_provider.is_empty() && provider.contains(&fav_provider));
+        if matches {
+            // Matched the pair but carries no boolean flag: TS falls through
+            // to provider-config/fallback resolution, which the daemon does
+            // not mirror — resolve false.
+            return false;
+        }
+    }
+    false
 }
 
 /// Bounded scene-hint block: the client scene text verbatim, trimmed and
@@ -2656,6 +2805,7 @@ mod tests {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
                     tools_enabled: false,
+                    server_web_search: false,
                 },
             )
             .await
@@ -2799,6 +2949,7 @@ mod tests {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
                     tools_enabled: false,
+                    server_web_search: false,
                 },
             )
             .await
@@ -3504,6 +3655,7 @@ mod tests {
                     assistant_message_id: None,
                     cancel: Arc::new(AtomicBool::new(false)),
                     tools_enabled: false,
+                    server_web_search: false,
                 },
             )
             .await
@@ -3627,6 +3779,7 @@ mod tests {
                     assistant_message_id: None,
                     cancel,
                     tools_enabled: false,
+                    server_web_search: false,
                 },
             )
             .await
@@ -3678,6 +3831,7 @@ mod tests {
                 &[],
                 true,
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3727,6 +3881,7 @@ mod tests {
                 &attachments,
                 false,
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3774,6 +3929,7 @@ mod tests {
                 &[],
                 false,
                 None,
+                false,
             )
             .await
             .unwrap();
@@ -3816,6 +3972,7 @@ mod tests {
                 &[],
                 false,
                 Some("Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)"),
+                false,
             )
             .await
             .unwrap();
@@ -3850,6 +4007,7 @@ mod tests {
                 &[],
                 false,
                 Some(&long_hint),
+                false,
             )
             .await
             .unwrap();
@@ -4515,5 +4673,281 @@ mod tests {
             "a capped turn produced no assistant text to persist"
         );
         assert!(!outcome.stopped, "the cap is not a cancellation");
+    }
+
+    fn set_model_favorites(db: &Database, favorites: serde_json::Value) {
+        SettingsRepo::new(db.clone())
+            .set(
+                MODEL_FAVORITES_KEY,
+                &serde_json::json!({ "favorites": favorites, "deletedKeys": [] }),
+            )
+            .unwrap();
+    }
+
+    /// Install an active card whose `generation.known.allowedTools` carries
+    /// the given names (the TS hosted-search ACL).
+    fn set_web_search_acl(db: &Database, allowed: &[&str]) {
+        set_active_airi(
+            db,
+            AiriExtension {
+                generation: Some(crate::cards::AiriGeneration {
+                    known: Some(crate::cards::AiriGenerationKnown {
+                        allowed_tools: Some(allowed.iter().map(|tool| tool.to_string()).collect()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+    }
+
+    #[test]
+    fn favorite_flag_resolution_matches_ts_semantics() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        set_model_favorites(
+            &service.db,
+            serde_json::json!([
+                { "provider": "openrouter-ai", "model": "openai/gpt-4o", "serverWebSearch": true },
+                { "provider": "deepseek", "model": "deepseek-chat", "serverWebSearch": false },
+            ]),
+        );
+        // Exact model + exact provider.
+        assert!(service.server_web_search_enabled("openrouter-ai", "openai/gpt-4o"));
+        // Fuzzy provider: `-ai` suffix stripped either side.
+        assert!(service.server_web_search_enabled("openrouter", "openai/gpt-4o"));
+        // Substring provider match.
+        assert!(service.server_web_search_enabled("openrouter-custom", "openai/gpt-4o"));
+        // Explicit false stays false.
+        assert!(!service.server_web_search_enabled("deepseek", "deepseek-chat"));
+        // Model miss resolves false; empty model resolves false.
+        assert!(!service.server_web_search_enabled("openrouter-ai", "other/model"));
+        assert!(!service.server_web_search_enabled("openrouter-ai", ""));
+        // TS precedence (`llm.ts:334-335`): a boolean flag on a
+        // model-matching record wins regardless of provider spelling.
+        assert!(service.server_web_search_enabled("anthropic", "openai/gpt-4o"));
+    }
+
+    #[test]
+    fn favorite_without_boolean_flag_resolves_false() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        set_model_favorites(
+            &service.db,
+            serde_json::json!([
+                { "provider": "openrouter-ai", "model": "m1" },
+                { "provider": "openrouter-ai", "model": "m2", "serverWebSearch": "yes" },
+            ]),
+        );
+        assert!(!service.server_web_search_enabled("openrouter-ai", "m1"));
+        assert!(!service.server_web_search_enabled("openrouter-ai", "m2"));
+        // No favorites section at all.
+        let (_dir2, db2) = test_db();
+        let service2 = ChatService::new(db2);
+        assert!(!service2.server_web_search_enabled("openrouter-ai", "m1"));
+    }
+
+    #[tokio::test]
+    async fn hosted_spec_injected_only_for_openrouter_with_acl() {
+        // Happy path: flag true + OpenRouter id + ACL allows web_search.
+        let (_dir, db) = test_db();
+        set_web_search_acl(&db, &["web_search"]);
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service.register_client("openrouter-ai", Arc::new(client));
+        service
+            .send_message_with_attachments(
+                None,
+                "openrouter-ai",
+                ProviderConfig::default(),
+                "openai/gpt-4o",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(
+            requests.lock().unwrap()[0]
+                .tools
+                .iter()
+                .any(|spec| spec.name == OPENROUTER_WEB_SEARCH_TOOL),
+            "OpenRouter + flag + ACL must advertise the hosted spec even with tools disabled"
+        );
+
+        // Non-OpenRouter provider: resolved-true flag injects nothing.
+        let (_dir2, db2) = test_db();
+        set_web_search_acl(&db2, &["web_search", "mcp_web_search"]);
+        let service2 = ChatService::new(db2);
+        let (client2, requests2) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service2.register_client("deepseek", Arc::new(client2));
+        service2
+            .send_message_with_attachments(
+                None,
+                "deepseek",
+                ProviderConfig {
+                    base_url: Some("https://api.deepseek.com/v1".to_string()),
+                    ..Default::default()
+                },
+                "deepseek-chat",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(
+            requests2.lock().unwrap()[0].tools.is_empty(),
+            "non-OpenRouter providers get no hosted spec (executor ports are out of scope)"
+        );
+
+        // OpenRouter via baseURL only (id does not name it).
+        let (_dir3, db3) = test_db();
+        set_web_search_acl(&db3, &["mcp_web_search"]);
+        let service3 = ChatService::new(db3);
+        let (client3, requests3) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service3.register_client("openai-compatible", Arc::new(client3));
+        service3
+            .send_message_with_attachments(
+                None,
+                "openai-compatible",
+                ProviderConfig {
+                    base_url: Some("https://openrouter.ai/api/v1".to_string()),
+                    ..Default::default()
+                },
+                "openai/gpt-4o",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(
+            requests3.lock().unwrap()[0]
+                .tools
+                .iter()
+                .any(|spec| spec.name == OPENROUTER_WEB_SEARCH_TOOL),
+            "baseURL naming openrouter must also inject, and mcp_web_search satisfies the ACL"
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_spec_absent_without_acl_or_flag() {
+        // ACL missing the search names: no spec, turn still completes.
+        let (_dir, db) = test_db();
+        set_web_search_acl(&db, &["text_journal"]);
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service.register_client("openrouter-ai", Arc::new(client));
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "openrouter-ai",
+                ProviderConfig::default(),
+                "openai/gpt-4o",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "plain", "ACL miss must not fail the turn");
+        assert!(
+            requests.lock().unwrap()[0].tools.is_empty(),
+            "card ACL without web_search/mcp_web_search blocks the hosted spec"
+        );
+
+        // Flag false: no spec even with ACL + OpenRouter.
+        let (_dir2, db2) = test_db();
+        set_web_search_acl(&db2, &["web_search"]);
+        let service2 = ChatService::new(db2);
+        let (client2, requests2) = MockChatClient::scripting(vec![Round::text("plain")]);
+        service2.register_client("openrouter-ai", Arc::new(client2));
+        service2
+            .send_message_with_attachments(
+                None,
+                "openrouter-ai",
+                ProviderConfig::default(),
+                "openai/gpt-4o",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(
+            requests2.lock().unwrap()[0].tools.is_empty(),
+            "flag false must not inject the hosted spec"
+        );
+    }
+
+    #[tokio::test]
+    async fn hosted_call_is_not_routed_to_tool_executor() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        // Provider returns a hosted call, then the final answer. The hosted
+        // call must be skipped client-side: no tool-error message is built
+        // for it and no Role::Tool row answers it.
+        let (client, requests) = MockChatClient::scripting(vec![
+            Round::tool(OPENROUTER_WEB_SEARCH_TOOL, r#"{"query":"latest news"}"#),
+            Round::text("grounded answer"),
+        ]);
+        service.register_client("mock", Arc::new(client));
+        let specs = vec![openrouter_web_search_spec()];
+        let session = service.new_session_with_title("Hosted").unwrap();
+        let outcome = tool_turn(&service, &session.id, specs).await.unwrap();
+        assert_eq!(outcome.content, "grounded answer");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2, "the request must be re-issued once");
+        assert!(
+            recorded[1]
+                .messages
+                .iter()
+                .all(|message| message.role != Role::Tool),
+            "hosted call must not produce a client tool-result message"
+        );
+        assert!(
+            recorded[1]
+                .tools
+                .iter()
+                .any(|spec| spec.name == OPENROUTER_WEB_SEARCH_TOOL),
+            "re-issued requests keep advertising the hosted spec"
+        );
     }
 }

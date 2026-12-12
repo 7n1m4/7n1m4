@@ -1778,6 +1778,15 @@ impl Gateway {
                                         }
                                     }
                                 });
+                                // Daemon-resolved hosted web search: no wire
+                                // field — match the daemon-owned
+                                // `model-favorites` record for this resolved
+                                // pair (core still gates on OpenRouter +
+                                // card ACL, fail-soft).
+                                let server_web_search = svc.server_web_search_enabled(
+                                    &resolution.id,
+                                    &resolution.model,
+                                );
                                 let result = svc
                                     .send_message_with_attachments(
                                         Some(&sid),
@@ -1793,6 +1802,7 @@ impl Gateway {
                                         &attachments,
                                         trigger_only,
                                         scene_hint.as_deref(),
+                                        server_web_search,
                                     )
                                     .await;
                                 match result {

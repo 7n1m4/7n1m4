@@ -53,7 +53,7 @@ import { useChatSessionStore } from './chat/session-store'
 import { useChatStreamStore } from './chat/stream-store'
 import { parseBridgeArguments, recognizeToolMarker, tryParseLenientJson } from './chat/tool-bridge'
 import { useEventLogStore } from './event-log'
-import { useLLM } from './llm'
+import { favoriteServerWebSearchEnabled, useLLM } from './llm'
 import { useTextJournalStore } from './memory-text-journal'
 import { buildPersonaPrompt, buildSystemPrompt, useAiriCardStore } from './modules/airi-card'
 import { useConsciousnessStore } from './modules/consciousness'
@@ -1802,6 +1802,13 @@ Format your output as a raw thought log.`
           && buildingMessage.slices.length === 0
           && (finalAttachments?.length ?? 0) <= 4
           && (finalAttachments ?? []).every(a => a.type === 'image' && a.mimeType.startsWith('image/') && a.data.length <= 180_000)
+          // Guard: a TS-local favorite resolving serverWebSearch true must
+          // not silently lose the flag on the daemon path (the daemon
+          // resolves only its own model-favorites section; TS favorites are
+          // never mirrored there). Fall back to the local stream, which
+          // honors the flag via llm.ts. ACL/provider gating still applies
+          // locally, so this only preserves the local behavior.
+          && !favoriteServerWebSearchEnabled(effectiveModel, effectiveProviderId)
         let daemonTurn: Awaited<ReturnType<typeof sendDaemonChatTurn>> | undefined
         if (daemonTurnEligible) {
           try {

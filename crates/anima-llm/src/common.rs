@@ -107,6 +107,14 @@ pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
     out
 }
 
+/// Hosted OpenRouter web-search tool name.
+///
+/// A `ToolSpec` with this name serializes to the hosted shape
+/// `{type: "openrouter:web_search"}` (mirrors TS `tool-result-images.ts:86-88`)
+/// instead of a function tool: OpenRouter executes the search server-side and
+/// never returns a client tool call for it.
+pub(crate) const OPENROUTER_WEB_SEARCH_TOOL: &str = "openrouter:web_search";
+
 /// OpenAI-wire `tools` array.
 pub(crate) fn openai_tools(req: &ChatRequest) -> Result<Option<serde_json::Value>, LlmError> {
     if req.tools.is_empty() {
@@ -114,6 +122,12 @@ pub(crate) fn openai_tools(req: &ChatRequest) -> Result<Option<serde_json::Value
     }
     let mut tools = Vec::with_capacity(req.tools.len());
     for spec in &req.tools {
+        // Hosted OpenRouter tool: emit the hosted shape, never a function
+        // wrapper (OpenRouter executes the search provider-side).
+        if spec.name == OPENROUTER_WEB_SEARCH_TOOL {
+            tools.push(serde_json::json!({ "type": OPENROUTER_WEB_SEARCH_TOOL }));
+            continue;
+        }
         let schema = parse_tool_schema(spec)?;
         tools.push(serde_json::json!({
             "type": "function",
@@ -125,6 +139,64 @@ pub(crate) fn openai_tools(req: &ChatRequest) -> Result<Option<serde_json::Value
         }));
     }
     Ok(Some(serde_json::Value::Array(tools)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request_with(tools: Vec<ToolSpec>) -> ChatRequest {
+        ChatRequest {
+            model: "m".to_string(),
+            messages: Vec::new(),
+            system: None,
+            temperature: None,
+            max_tokens: None,
+            tools,
+        }
+    }
+
+    #[test]
+    fn hosted_openrouter_tool_emits_hosted_shape() {
+        let req = request_with(vec![ToolSpec::new(
+            OPENROUTER_WEB_SEARCH_TOOL,
+            "search",
+            r#"{"type":"object","properties":{"query":{"type":"string"}}}"#,
+        )]);
+        let tools = openai_tools(&req).unwrap().unwrap();
+        assert_eq!(tools, serde_json::json!([{ "type": "openrouter:web_search" }]));
+    }
+
+    #[test]
+    fn function_tools_keep_function_shape() {
+        let req = request_with(vec![ToolSpec::new(
+            "srv::echo",
+            "echo",
+            r#"{"type":"object","properties":{"text":{"type":"string"}}}"#,
+        )]);
+        let tools = openai_tools(&req).unwrap().unwrap();
+        assert_eq!(tools[0]["type"], "function");
+        assert_eq!(tools[0]["function"]["name"], "srv::echo");
+    }
+
+    #[test]
+    fn hosted_and_function_tools_coexist_in_order() {
+        let req = request_with(vec![
+            ToolSpec::new(
+                OPENROUTER_WEB_SEARCH_TOOL,
+                "search",
+                r#"{"type":"object","properties":{"query":{"type":"string"}}}"#,
+            ),
+            ToolSpec::new(
+                "srv::echo",
+                "echo",
+                r#"{"type":"object","properties":{"text":{"type":"string"}}}"#,
+            ),
+        ]);
+        let tools = openai_tools(&req).unwrap().unwrap();
+        assert_eq!(tools[0], serde_json::json!({ "type": "openrouter:web_search" }));
+        assert_eq!(tools[1]["type"], "function");
+    }
 }
 
 /// Read the error body of a non-success response and shape it into [`LlmError::Provider`].
