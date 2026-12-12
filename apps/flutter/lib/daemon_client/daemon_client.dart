@@ -1910,6 +1910,8 @@ class DaemonClient {
     String? data,
     int? sampleRate,
     String? language,
+    String? providerId,
+    String? model,
   }) async {
     final payload = <String, dynamic>{};
     if (path != null) payload['path'] = path;
@@ -1917,6 +1919,8 @@ class DaemonClient {
     if (data != null) payload['data'] = data;
     if (sampleRate != null) payload['sample_rate'] = sampleRate;
     if (language != null) payload['language'] = language;
+    if (providerId != null) payload['providerId'] = providerId;
+    if (model != null) payload['model'] = model;
     final reply = await _callOk('stt.transcribe', payload: payload);
     final d = reply.data;
     if (d is Map<String, dynamic>) {

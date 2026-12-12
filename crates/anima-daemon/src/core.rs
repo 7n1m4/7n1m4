@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use anima_core::AppCore;
 use anima_core::settings::SettingsSection;
+use anima_core::AppCore;
 use anima_store::{Database, StoredProvider};
 
 type SettingsLoadFn = fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>;
@@ -449,7 +449,6 @@ impl anima_core::settings::SettingsSection for ModelFavoritesSettings {
 }
 
 settings_sections!(
-
     ("general", anima_core::settings::GeneralSettings),
     ("chat", anima_core::settings::ChatSettings),
     ("theme", anima_core::settings::ThemeSettings),
@@ -636,10 +635,7 @@ fn proj_instance(row: &StoredProvider, want: &str) -> Option<StoredProvider> {
 /// An explicit `instance_id` wins over a composite suffix. Repeated provider
 /// prefixes are peeled once each (`openai:openai:prod` → `openai` + `prod`),
 /// mirroring TS `cleanProviderKey` so double-prefixed aliases resolve.
-fn split_instance_key(
-    provider_id: &str,
-    instance_id: Option<&str>,
-) -> (String, Option<String>) {
+fn split_instance_key(provider_id: &str, instance_id: Option<&str>) -> (String, Option<String>) {
     let pid = provider_id.trim();
     let explicit = instance_id
         .map(str::trim)
@@ -680,9 +676,16 @@ fn has_credential(config: &serde_json::Map<String, serde_json::Value>) -> bool {
             .filter(|c| c.is_ascii_alphanumeric())
             .flat_map(char::to_lowercase)
             .collect();
-        ["key", "secret", "token", "password", "credential", "authorization"]
-            .iter()
-            .any(|p| n.contains(p))
+        [
+            "key",
+            "secret",
+            "token",
+            "password",
+            "credential",
+            "authorization",
+        ]
+        .iter()
+        .any(|p| n.contains(p))
     }
     config
         .iter()
@@ -696,7 +699,10 @@ fn has_credential(config: &serde_json::Map<String, serde_json::Value>) -> bool {
 /// `***`, collapse whitespace, and cap length. Field names survive so the
 /// remedy stays actionable.
 pub fn sanitize_provider_error(err: &str) -> String {
-    let cleaned: String = err.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let cleaned: String = err
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let lower = cleaned.to_ascii_lowercase();
     let mut scrubbed = cleaned.clone();
     for marker in ["key=", "apikey=", "api_key=", "token=", "access_token="] {
@@ -730,11 +736,56 @@ pub fn sanitize_provider_error(err: &str) -> String {
             scrubbed.replace_range(start..end, "***");
         }
     }
-    let collapsed: String = scrubbed
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed: String = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(300).collect()
+}
+
+/// Cloud transcription ids served by the whole-blob OpenAI-compatible
+/// client (`anima_stt::OpenAiTranscribeClient`). Mirrors the TS
+/// shared-STT rows in `registry/transcription.ts` that all ride the
+/// same multipart `POST {base}/audio/transcriptions` contract:
+/// `openai-audio-transcription`, `openai-compatible-audio-transcription`,
+/// `openrouter-audio-transcription`, `deepgram-transcription`,
+/// `xai-audio-transcription`, `comet-api-transcription`.
+///
+/// `def` is the `ProviderRepo` row id (the composite `id:instance`
+/// spelling is split by [`split_instance_key`] before lookup), and
+/// `base_url`/`api_key`/`model` come from that row's config only —
+/// the daemon never accepts a client-supplied credential or base URL
+/// here (the gateway rejects `apiKey`/`baseUrl` keys outright,
+/// `live_session.*` precedent). The row's `base_url` is therefore
+/// already daemon-trusted state written by `providers.save`; mirroring
+/// `speech.synthesize`'s fail-closed posture for *client* base URLs,
+/// no client origin can reach this field, so no loopback check applies.
+pub(crate) fn stt_cloud_selection(
+    def: &str,
+    base_url: &str,
+    api_key: Option<&str>,
+    model: Option<&str>,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let def = def.trim();
+    if !matches!(
+        def,
+        "openai-audio-transcription"
+            | "openai-compatible-audio-transcription"
+            | "openrouter-audio-transcription"
+            | "deepgram-transcription"
+            | "xai-audio-transcription"
+            | "comet-api-transcription"
+    ) {
+        return Err(format!(
+            "stt.transcribe: provider `{def}` is not a cloud transcription provider; use whisper-local for the local engine"
+        ));
+    }
+    let base_url = base_url.trim().trim_end_matches('/');
+    if base_url.is_empty() {
+        return Err(format!(
+            "stt.transcribe: provider `{def}` has no baseUrl; set baseUrl in its saved config (providers.save) and retry"
+        ));
+    }
+    let api_key = api_key.map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
+    let model = model.map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+    Ok((base_url.to_string(), api_key, model))
 }
 
 /// `speech.synthesize` admission table (V-05). Single source of truth shared
@@ -806,9 +857,7 @@ fn definitions_without_probe(definition_id: &str) -> bool {
     registry.get(definition_id).is_some_and(|d| {
         d.base_url.is_some_and(|u| {
             let lower = u.to_ascii_lowercase();
-            lower.contains("localhost")
-                || lower.contains("127.0.0.1")
-                || lower.contains("[::1]")
+            lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("[::1]")
         })
     })
 }
@@ -867,15 +916,29 @@ const MING3_BUILTIN_VOICES: &[(&str, &str, &str, &str, &str)] = &[
     ("US_James", "US James", "male", "en-US", "English (US)"),
     ("US_Stella", "US Stella", "female", "en-US", "English (US)"),
     ("UK_George", "UK George", "male", "en-GB", "English (UK)"),
-    ("UK_Charlotte", "UK Charlotte", "female", "en-GB", "English (UK)"),
+    (
+        "UK_Charlotte",
+        "UK Charlotte",
+        "female",
+        "en-GB",
+        "English (UK)",
+    ),
 ];
 
 /// Transcription registry rows mirrored from TS `registry/transcription.ts`
 /// `(id, label, baseUrl)`. Metadata only, no createProvider.
 const TRANSCRIPTION_REGISTRY: &[(&str, &str, Option<&str>)] = &[
     ("whisper-local", "Whisper (Local)", None),
-    ("openai-audio-transcription", "OpenAI", Some("https://api.openai.com/v1")),
-    ("openai-compatible-audio-transcription", "OpenAI Compatible", None),
+    (
+        "openai-audio-transcription",
+        "OpenAI",
+        Some("https://api.openai.com/v1"),
+    ),
+    (
+        "openai-compatible-audio-transcription",
+        "OpenAI Compatible",
+        None,
+    ),
     (
         "openrouter-audio-transcription",
         "OpenRouter",
@@ -888,7 +951,11 @@ const TRANSCRIPTION_REGISTRY: &[(&str, &str, Option<&str>)] = &[
         "Deepgram",
         Some("https://api.deepgram.com/v1"),
     ),
-    ("xai-audio-transcription", "xAI", Some("https://api.x.ai/v1")),
+    (
+        "xai-audio-transcription",
+        "xAI",
+        Some("https://api.x.ai/v1"),
+    ),
     (
         "comet-api-transcription",
         "CometAPI",
@@ -1221,9 +1288,8 @@ impl CoreService {
                 .ok_or_else(|| "store unavailable".to_string())?;
             anima_store::SettingsRepo::new(core.db.clone())
         };
-        let chat_providers = std::sync::Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        ));
+        let chat_providers =
+            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let models = chat_runtime().block_on(async {
             let resolved = anima_core::chat::resolve_provider(
                 &chat_providers,
@@ -1553,19 +1619,13 @@ impl CoreService {
             .as_ref()
             .map(|d| d.requires_api_key)
             .unwrap_or_else(|| {
-                llm_def.as_ref().is_some_and(|d| {
-                    d.credential
-                        .fields
-                        .iter()
-                        .any(|f| f.secret && f.required)
-                })
+                llm_def
+                    .as_ref()
+                    .is_some_and(|d| d.credential.fields.iter().any(|f| f.secret && f.required))
             });
         let has_key = has_credential(&effective);
         let has_credentials = !requires_key || has_key;
-        let record = |core: &CoreService,
-                      valid: bool,
-                      bypassed: bool|
-         -> Result<(), String> {
+        let record = |core: &CoreService, valid: bool, bypassed: bool| -> Result<(), String> {
             let _ = crate::provider_validation::record_validation(
                 core,
                 &instance_key,
@@ -1732,7 +1792,11 @@ impl CoreService {
         // Stored design voices ride along for any provider that has them.
         let designs = self.voice_designs_list(pid)?;
         for d in designs {
-            let id = d.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = d
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             if id.is_empty() {
                 continue;
             }
@@ -1761,10 +1825,7 @@ impl CoreService {
     }
 
     /// Stored voice designs for one provider (settings-shaped JSON records).
-    pub fn voice_designs_list(
-        &self,
-        provider_id: &str,
-    ) -> Result<Vec<serde_json::Value>, String> {
+    pub fn voice_designs_list(&self, provider_id: &str) -> Result<Vec<serde_json::Value>, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = guard
             .core
@@ -1804,7 +1865,11 @@ impl CoreService {
                     .to_string()
             })?
             .to_string();
-        if record.get("designPrompt").and_then(|v| v.as_str()).is_none() {
+        if record
+            .get("designPrompt")
+            .and_then(|v| v.as_str())
+            .is_none()
+        {
             return Err(
                 "providers.voice_designs.save: design.designPrompt is required; include the verbatim design prompt and retry"
                     .to_string(),
@@ -1820,7 +1885,10 @@ impl CoreService {
             .load_section()
             .map_err(|_| "load failed".to_string())?;
         let list = settings.designs.entry(pid.to_string()).or_default();
-        if let Some(existing) = list.iter_mut().find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+        {
             *existing = record.clone();
         } else {
             list.push(record.clone());
@@ -1832,11 +1900,7 @@ impl CoreService {
     }
 
     /// Delete one voice design by id; returns whether a row was removed.
-    pub fn voice_designs_delete(
-        &self,
-        provider_id: &str,
-        design_id: &str,
-    ) -> Result<bool, String> {
+    pub fn voice_designs_delete(&self, provider_id: &str, design_id: &str) -> Result<bool, String> {
         let pid = provider_id.trim();
         let did = design_id.trim();
         if pid.is_empty() || did.is_empty() {
@@ -1900,11 +1964,7 @@ impl CoreService {
                 tools: def.compat.tools,
                 models_endpoint: def.compat.models_endpoint,
                 speech_synthesize: false,
-                requires_api_key: def
-                    .credential
-                    .fields
-                    .iter()
-                    .any(|f| f.secret && f.required),
+                requires_api_key: def.credential.fields.iter().any(|f| f.secret && f.required),
                 base_url: def.base_url.map(str::to_string),
                 default_model: None,
             });
@@ -2010,7 +2070,8 @@ impl CoreService {
             provider_id: pid.clone(),
             loaded: false,
             note: if pid == "kokoro-local" {
-                "daemon Kokoro handle released (synthesizer is rebuilt per synthesize call)".to_string()
+                "daemon Kokoro handle released (synthesizer is rebuilt per synthesize call)"
+                    .to_string()
             } else if CLIENT_SIDE_ENGINES.contains(&pid.as_str()) {
                 format!("{pid} is client-side; dispose it in the renderer")
             } else {
@@ -2024,9 +2085,7 @@ impl CoreService {
     /// Parsed live per call from the `include_str!` blob so a catalog
     /// refresh is picked up without a cache. Malformed bundled JSON fails
     /// naming the remedy (rebuild / re-bundle), never a stale empty reply.
-    pub fn providers_catalog(
-        &self,
-    ) -> Result<anima_channel::wire::ProvidersCatalogReply, String> {
+    pub fn providers_catalog(&self) -> Result<anima_channel::wire::ProvidersCatalogReply, String> {
         use anima_channel::wire::ProvidersCatalogReply;
         let raw: serde_json::Value = serde_json::from_str(FREE_AI_CATALOG_JSON).map_err(|e| {
             format!(
@@ -2046,7 +2105,10 @@ impl CoreService {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string(),
-            generated_at: raw.get("generatedAt").and_then(|v| v.as_str()).map(str::to_string),
+            generated_at: raw
+                .get("generatedAt")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
             tier: raw.get("tier").and_then(|v| v.as_str()).map(str::to_string),
             counts: get("counts"),
             platforms: arr("platforms"),
@@ -2314,9 +2376,66 @@ impl CoreService {
         Ok(key.to_string())
     }
 
-    /// Transcribe audio (WAV or raw s16le PCM, or a file path) to text using
-    /// the local Whisper client.
+    /// Transcribe audio (WAV or raw s16le PCM, or a file path) to text.
+    ///
+    /// Without a `provider_id`/`providerId` hint this is the local
+    /// Whisper path, unchanged. With a cloud hint the daemon resolves
+    /// the row from its own `ProviderRepo`, takes the row-held key and
+    /// model (the hint `model` wins over the row default), and runs
+    /// the whole-blob OpenAI-compatible client. Client-supplied
+    /// credentials are rejected by the gateway handler before this
+    /// runs; upstream errors are scrubbed here.
     pub fn stt_transcribe(&self, value: &serde_json::Value) -> Result<String, String> {
+        let hint = value
+            .get("provider_id")
+            .or_else(|| value.get("providerId"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let hint_model = value
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let cloud = match hint.as_deref() {
+            None | Some("whisper-local") => None,
+            Some(h) => {
+                let (def_id, instance_id) = split_instance_key(h, None);
+                let cfg = {
+                    let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+                    let core = guard
+                        .core
+                        .as_ref()
+                        .ok_or_else(|| "store unavailable".to_string())?;
+                    let row = lookup_instance(&core.provider_repo(), &def_id, instance_id.as_deref())?
+                        .ok_or_else(|| {
+                            format!(
+                                "stt.transcribe: no saved provider `{def_id}`; save it first (providers.save) and retry"
+                            )
+                        })?;
+                    row.config.clone()
+                };
+                let cfg_str = |keys: &[&str]| {
+                    keys.iter()
+                        .find_map(|k| cfg.get(*k))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
+                let registry_base = TRANSCRIPTION_REGISTRY
+                    .iter()
+                    .find(|(id, _, _)| *id == def_id)
+                    .and_then(|(_, _, b)| *b)
+                    .map(str::to_string);
+                let base_url = cfg_str(&["base_url", "baseUrl"]).or(registry_base).unwrap_or_default();
+                let row_key = cfg_str(&["api_key", "apiKey"]);
+                let row_model = hint_model.clone().or_else(|| cfg_str(&["model"]));
+                Some(stt_cloud_selection(&def_id, &base_url, row_key.as_deref(), row_model.as_deref())?)
+            }
+        };
         let bytes = if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
             // Sandbox: only read files inside the daemon's configured media
             // directory (the SQLite parent). Reject traversal and oversized files.
@@ -2355,29 +2474,52 @@ impl CoreService {
         };
         let default_sr = value
             .get("sample_rate")
+            .or_else(|| value.get("sampleRate"))
             .and_then(|v| v.as_u64())
             .unwrap_or(16_000) as u32;
         let (pcm, sr) = parse_audio_bytes(&bytes, default_sr);
         if pcm.is_empty() {
             return Err("no audio samples".to_string());
         }
-        let client = anima_stt::WhisperLocalClient::new(None);
-        let req = anima_stt::SttRequest {
-            pcm_s16le: pcm,
-            sample_rate: sr,
-            language: value
-                .get("language")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            model: None,
-            prompt: None,
-        };
-        let text = chat_runtime().block_on(async {
-            anima_stt::SttClient::transcribe_pcm(&client, req)
-                .await
-                .map_err(|e| e.to_string())
-        })?;
-        Ok(text)
+        let language = value
+            .get("language")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        match cloud {
+            Some((base_url, api_key, model)) => {
+                let client = match model {
+                    Some(m) if !m.trim().is_empty() => anima_stt::OpenAiTranscribeClient::new(base_url, api_key).with_model(m),
+                    _ => anima_stt::OpenAiTranscribeClient::new(base_url, api_key),
+                };
+                let req = anima_stt::SttRequest {
+                    pcm_s16le: pcm,
+                    sample_rate: sr,
+                    language,
+                    model: None,
+                    prompt: None,
+                };
+                chat_runtime().block_on(async {
+                    anima_stt::SttClient::transcribe_pcm(&client, req)
+                        .await
+                        .map_err(|e| sanitize_provider_error(&format!("stt.transcribe: {e}")))
+                })
+            }
+            None => {
+                let client = anima_stt::WhisperLocalClient::new(None);
+                let req = anima_stt::SttRequest {
+                    pcm_s16le: pcm,
+                    sample_rate: sr,
+                    language,
+                    model: None,
+                    prompt: None,
+                };
+                chat_runtime().block_on(async {
+                    anima_stt::SttClient::transcribe_pcm(&client, req)
+                        .await
+                        .map_err(|e| sanitize_provider_error(&format!("stt.transcribe: {e}")))
+                })
+            }
+        }
     }
 
     /// Secret-free view of the daemon-owned MCP config for `mcp.config.get`.
@@ -2490,9 +2632,7 @@ impl CoreService {
         let addr = format!("{host}:{}", req.port);
         let started = std::time::Instant::now();
         let stream = TcpStream::connect_timeout(
-            &addr
-                .parse()
-                .map_err(|_| "invalid host".to_string())?,
+            &addr.parse().map_err(|_| "invalid host".to_string())?,
             Duration::from_secs(2),
         );
         match stream {
@@ -2543,10 +2683,9 @@ impl CoreService {
         if id.is_empty() {
             return Err("missing id".to_string());
         }
-        let data =
-            base64::engine::general_purpose::STANDARD
-                .decode(&req.data_b64)
-                .map_err(|_| "invalid dataB64".to_string())?;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(&req.data_b64)
+            .map_err(|_| "invalid dataB64".to_string())?;
         let repo = self.sticker_repo()?;
         let stored = repo
             .put(
@@ -2574,10 +2713,7 @@ impl CoreService {
     }
 
     /// Fetch one sticker's bytes as base64.
-    pub fn stickers_get(
-        &self,
-        id: &str,
-    ) -> Result<anima_channel::wire::StickerGetReply, String> {
+    pub fn stickers_get(&self, id: &str) -> Result<anima_channel::wire::StickerGetReply, String> {
         use base64::Engine;
         let id = id.trim();
         if id.is_empty() {
@@ -3392,7 +3528,11 @@ fn acp_agent_view(name: &str, cfg: &serde_json::Value) -> Option<serde_json::Val
         "enabled": enabled,
         "permissionPolicy": permission_policy,
     });
-    if let Some(cwd) = cfg.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+    if let Some(cwd) = cfg
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
         view["cwd"] = serde_json::json!(cwd);
     }
     Some(view)
@@ -3412,10 +3552,7 @@ impl CoreService {
     /// `acp.run`/`acp.prompt` verbs with an explicit command.
     pub fn acp_list_agents(&self) -> Result<serde_json::Value, String> {
         let path = {
-            let guard = self
-                .inner
-                .lock()
-                .map_err(|_| "lock poisoned".to_string())?;
+            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
             guard.acp_registry_path.clone()
         };
         let Some(path) = path else {
@@ -3598,7 +3735,10 @@ mod tests {
         // Opaque fields ride through untouched; the daemon never interprets them.
         assert_eq!(blob["favorites"][0]["serverWebSearch"], true);
         assert_eq!(blob["favorites"][0]["options"]["temperature"], 0.7);
-        assert_eq!(blob["deletedKeys"], serde_json::json!(["old::gone", "old:gone"]));
+        assert_eq!(
+            blob["deletedKeys"],
+            serde_json::json!(["old::gone", "old:gone"])
+        );
         // An unrelated PATCH of one field preserves the sibling field.
         svc.settings_set(
             "model-favorites",
@@ -3610,14 +3750,14 @@ mod tests {
         assert_eq!(blob["favorites"].as_array().unwrap().len(), 1);
         assert_eq!(blob["deletedKeys"], serde_json::json!(["old::gone"]));
         // Unknown keys in a PATCH never reach storage (allowlist).
-        svc.settings_set(
-            "model-favorites",
-            serde_json::json!({ "bogus": 1 }),
-        )
-        .unwrap();
+        svc.settings_set("model-favorites", serde_json::json!({ "bogus": 1 }))
+            .unwrap();
         let reply = svc.settings_get("model-favorites").unwrap();
         let blob: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
-        assert!(blob.get("bogus").is_none(), "PATCH-only key must be dropped: {blob}");
+        assert!(
+            blob.get("bogus").is_none(),
+            "PATCH-only key must be dropped: {blob}"
+        );
     }
 
     #[test]
@@ -3977,11 +4117,9 @@ mod tests {
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].content, "first");
         assert_eq!(turns[1].content, "second");
-        assert!(
-            turns
-                .iter()
-                .all(|m| m.role == "user" && m.session_id == "atomic")
-        );
+        assert!(turns
+            .iter()
+            .all(|m| m.role == "user" && m.session_id == "atomic"));
 
         // Reopen recomputes counts from disk: exactly one session, two turns.
         let snap = CoreService::open(Some(dir.path().to_path_buf()))
@@ -5078,10 +5216,15 @@ mod tests {
         let reply = svc.providers_get_instance("openai:prod", None).unwrap();
         assert_eq!(reply.id, "openai");
         assert_eq!(reply.instance_id, "prod");
-        assert!(reply.config.get("apiKey").is_none(), "secret key must not echo");
+        assert!(
+            reply.config.get("apiKey").is_none(),
+            "secret key must not echo"
+        );
         assert_eq!(reply.config["model"], "gpt-4o");
         // Double-prefixed alias resolves via peeling.
-        let again = svc.providers_get_instance("openai:openai:prod", None).unwrap();
+        let again = svc
+            .providers_get_instance("openai:openai:prod", None)
+            .unwrap();
         assert_eq!(again.instance_id, "prod");
         // Missing provider names the remedy.
         let err = svc.providers_get_instance("nope", None).unwrap_err();
@@ -5236,12 +5379,90 @@ mod tests {
 
     #[test]
     fn sanitize_provider_error_scrubs_key_query_and_bearer() {
-        let out = sanitize_provider_error(
-            "401 GET https://x/v1?key=SECRET123 Bearer abc.def.ghi denied",
-        );
+        let out =
+            sanitize_provider_error("401 GET https://x/v1?key=SECRET123 Bearer abc.def.ghi denied");
         assert!(!out.contains("SECRET123"), "{out}");
         assert!(!out.contains("abc.def.ghi"), "{out}");
         assert!(out.contains("***"), "{out}");
+    }
+
+    #[test]
+    fn stt_cloud_selection_admits_openai_compatible_rows() {
+        for id in [
+            "openai-audio-transcription",
+            "openai-compatible-audio-transcription",
+            "openrouter-audio-transcription",
+            "deepgram-transcription",
+            "xai-audio-transcription",
+            "comet-api-transcription",
+        ] {
+            let sel = stt_cloud_selection(id, "https://api.example.test/v1/", Some(" row-key "), Some("whisper-1")).unwrap();
+            assert_eq!(sel.0, "https://api.example.test/v1", "{id}");
+            assert_eq!(sel.1.as_deref(), Some("row-key"), "{id}");
+            assert_eq!(sel.2.as_deref(), Some("whisper-1"), "{id}");
+        }
+        let no_model = stt_cloud_selection("openai-audio-transcription", "https://api.openai.com/v1", None, Some("  ")).unwrap();
+        assert!(no_model.2.is_none());
+    }
+
+    #[test]
+    fn stt_cloud_selection_rejects_local_and_unknown_ids() {
+        for id in ["whisper-local", "aliyun-nls-transcription", "browser-web-speech-api", "mimo-audio-transcription", "bogus"] {
+            let err = stt_cloud_selection(id, "https://api.example.test/v1", Some("k"), None).unwrap_err();
+            assert!(err.contains("not a cloud transcription provider"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn stt_cloud_selection_requires_saved_base_url() {
+        let err = stt_cloud_selection("openai-compatible-audio-transcription", "  ", Some("k"), None).unwrap_err();
+        assert!(err.contains("no baseUrl"), "{err}");
+    }
+
+    #[test]
+    fn stt_transcribe_missing_audio_and_cloud_row_errors_are_typed() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        // Absent-hint bounds unchanged: neither path nor audio.
+        let err = svc.stt_transcribe(&serde_json::json!({})).unwrap_err();
+        assert_eq!(err, "missing path or audio");
+        // Empty blob still fails before any client runs (both legs share bounds).
+        let err = svc.stt_transcribe(&serde_json::json!({ "audio": "" })).unwrap_err();
+        assert_eq!(err, "no audio samples");
+        // Unknown cloud id: row lookup fails with a typed remedy, no network.
+        let err = svc
+            .stt_transcribe(&serde_json::json!({ "providerId": "no-such-stt", "audio": "AA==" }))
+            .unwrap_err();
+        assert!(err.contains("no saved provider"), "{err}");
+        // Saved cloud row without baseUrl (openai-compatible has no registry default).
+        let db = svc.db().unwrap();
+        anima_store::ProviderRepo::new(db)
+            .upsert(&StoredProvider {
+                id: "openai-compatible-audio-transcription".to_string(),
+                kind: anima_store::ProviderKind::OpenAiCompatible,
+                config: serde_json::json!({ "apiKey": "ROW-SECRET" }),
+                enabled: true,
+                updated_at: 1,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
+            })
+            .unwrap();
+        let err = svc
+            .stt_transcribe(&serde_json::json!({ "providerId": "openai-compatible-audio-transcription", "audio": "AA==" }))
+            .unwrap_err();
+        assert!(err.contains("no baseUrl"), "{err}");
+        assert!(!err.contains("ROW-SECRET"), "{err}");
+    }
+
+    #[test]
+    fn stt_transcribe_path_outside_media_dir_is_rejected() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let err = svc
+            .stt_transcribe(&serde_json::json!({ "path": "/etc/hostname" }))
+            .unwrap_err();
+        assert_eq!(err, "path outside media dir");
     }
 
     #[test]
@@ -5254,7 +5475,10 @@ mod tests {
         }
         assert!(!speech_synthesize_admits("totally-bogus"));
         assert_eq!(normalize_speech_provider_id("kokoro"), "kokoro-local");
-        assert_eq!(normalize_speech_provider_id("elevenlabs-native"), "elevenlabs");
+        assert_eq!(
+            normalize_speech_provider_id("elevenlabs-native"),
+            "elevenlabs"
+        );
     }
 
     #[test]
@@ -5301,5 +5525,4 @@ mod tests {
         assert!(reply.sticker.character_id.is_none());
         assert!(reply.sticker.mime_type.is_none());
     }
-
 }

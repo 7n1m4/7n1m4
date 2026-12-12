@@ -127,7 +127,7 @@ pub use wire::{
     LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply, LiveSessionSendRequest,
     ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
     SessionExportReply, SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData,
-    StmmSummary, TokenDeltaData, CANONICAL_EMOTION_KEYS,
+    SttTranscribeRequest, StmmSummary, TokenDeltaData, CANONICAL_EMOTION_KEYS,
 };
 pub use ws::{accept_key, encode_frame, Frame, FrameDecoder, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT};
 
