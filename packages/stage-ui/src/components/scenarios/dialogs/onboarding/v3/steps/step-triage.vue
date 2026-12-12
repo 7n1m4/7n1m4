@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { Button } from '@proj-anima/ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useSyncEngineStore } from '../../../../../../stores/sync-engine'
 import { useOnboardingV3Draft } from '../stores/useOnboardingV3Draft'
 
 const props = defineProps<{
@@ -15,11 +14,7 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const draftStore = useOnboardingV3Draft()
-const syncStore = useSyncEngineStore()
 
-const isLoadingCatalog = ref(false)
-const hasCheckedRemote = ref(false)
-const remoteCardsCount = ref(0)
 
 const selectedPath = computed<'local' | 'cloud'>({
   get: () => draftStore.state.architecture || 'local',
@@ -28,30 +23,10 @@ const selectedPath = computed<'local' | 'cloud'>({
   },
 })
 
-async function probeRemoteCatalog() {
-  isLoadingCatalog.value = true
-  try {
-    const res = await syncStore.fetchRemoteSyncManifestCatalog()
-    if (res && res.success) {
-      remoteCardsCount.value = (res.cards || []).length
-    }
-  }
-  catch (e) {
-    console.warn('[StepTriage] Failed to probe remote catalog:', e)
-  }
-  finally {
-    isLoadingCatalog.value = false
-    hasCheckedRemote.value = true
-  }
-}
-
-onMounted(() => {
-  void probeRemoteCatalog()
-})
-
 function chooseLocal() {
   selectedPath.value = 'local'
 }
+
 </script>
 
 <template>

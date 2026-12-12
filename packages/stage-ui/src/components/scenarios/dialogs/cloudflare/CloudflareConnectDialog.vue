@@ -14,7 +14,6 @@ import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 
 import { useCloudflareStore } from '../../../../stores/modules/cloudflare'
-import { useSyncEngineStore } from '../../../../stores/sync-engine'
 
 const emit = defineEmits<{
   (e: 'connected'): void
@@ -22,7 +21,6 @@ const emit = defineEmits<{
 const showDialog = defineModel<boolean>({ default: false })
 const { t } = useI18n()
 const cloudflareStore = useCloudflareStore()
-const syncStore = useSyncEngineStore()
 
 const {
   cfAccountId,
@@ -185,29 +183,9 @@ async function handleClaimSubdomain() {
 async function runVaultCheck() {
   isCheckingVault.value = true
   try {
-    // 1. Check KV Edge Vault
     const vault = await cloudflareStore.fetchFromEdgeVault()
     if (vault && vault.s3Endpoint && vault.s3Bucket) {
       hasVault.value = true
-      syncStore.s3Endpoint = vault.s3Endpoint
-      syncStore.s3Bucket = vault.s3Bucket
-      syncStore.s3Region = vault.s3Region || 'auto'
-      syncStore.s3AccessKeyId = vault.s3AccessKeyId || ''
-      syncStore.s3SecretAccessKey = vault.s3SecretAccessKey || ''
-      syncStore.activeProvider = 's3'
-      syncStore.syncEnabled = true
-
-      // 2. Scan remote catalog
-      const catalog = await syncStore.getRemoteCatalog()
-      if (catalog && catalog.success) {
-        const cardsCount = catalog.cards?.length || 0
-        const modelsCount = catalog.models?.length || 0
-        remoteCatalogStats.value = {
-          cards: cardsCount,
-          models: modelsCount,
-          hasData: cardsCount > 0 || modelsCount > 0,
-        }
-      }
     }
   }
   catch (e) {
@@ -218,33 +196,6 @@ async function runVaultCheck() {
   }
 }
 
-async function handleRestoreSync(checkedIds: string[]) {
-  try {
-    toast.info('Restoring companion data from Cloudflare R2...')
-    syncStore.selectiveCheckedIds = checkedIds
-    syncStore.selectiveSyncEnabled = true
-    await syncStore.triggerSync()
-    toast.success('Successfully restored from cloud!')
-    currentStep.value = 4
-  }
-  catch (err: any) {
-    toast.error(err?.message || 'Restore failed')
-  }
-}
-
-async function handleBackupLocalToCloud() {
-  try {
-    toast.info('Backing up local life to Cloudflare R2...')
-    syncStore.syncEnabled = true
-    syncStore.selectiveSyncEnabled = false
-    await syncStore.triggerSync()
-    toast.success('Local companion data successfully backed up to Cloud!')
-    currentStep.value = 4
-  }
-  catch (err: any) {
-    toast.error(err?.message || 'Backup failed')
-  }
-}
 
 function handleFinish() {
   emit('connected')
@@ -501,14 +452,6 @@ function handleFinish() {
             <!-- Actions -->
             <div class="flex items-center justify-end gap-3 pt-2">
               <Button
-                v-if="hasVault && remoteCatalogStats.hasData"
-                variant="primary"
-                class="font-bold"
-                @click="currentStep = 3"
-              >
-                Choose Restore or Backup &rarr;
-              </Button>
-              <Button
                 v-else
                 variant="primary"
                 class="font-bold"
@@ -520,66 +463,7 @@ function handleFinish() {
           </div>
 
           <!-- Step 3: Restore or Backup -->
-          <div v-else-if="currentStep === 3" class="flex flex-col gap-4">
-            <h4 class="text-sm text-neutral-800 font-bold dark:text-neutral-200">
-              Synchronize Companion Data
-            </h4>
-            <p class="text-xs text-neutral-500 dark:text-neutral-400">
-              Choose whether to download your companion data from Cloudflare R2 or upload your current local data.
-            </p>
-
-            <div class="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
-              <!-- Option A: Restore from Cloud -->
-              <div
-                class="flex flex-col justify-between gap-3 border-2 border-primary-500/60 rounded-2xl bg-primary-500/5 p-4 transition-colors hover:border-primary-500"
-              >
-                <div>
-                  <div class="mb-2 size-9 flex items-center justify-center rounded-xl bg-primary-500/15 text-xl text-primary-600 dark:text-primary-400">
-                    <div class="i-solar:cloud-download-bold-duotone" />
-                  </div>
-                  <h5 class="text-xs text-neutral-800 font-bold dark:text-neutral-200">
-                    Restore from Cloud
-                  </h5>
-                  <p class="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Download {{ remoteCatalogStats.cards }} cards & memories from your cloud bucket to this device.
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  class="w-full font-bold"
-                  @click="handleRestoreSync([])"
-                >
-                  Pull from Cloud
-                </Button>
-              </div>
-
-              <!-- Option B: Upload Local Life -->
-              <div
-                class="flex flex-col justify-between gap-3 border-2 border-neutral-200 rounded-2xl bg-neutral-50/50 p-4 transition-colors dark:border-neutral-800 hover:border-neutral-400 dark:bg-neutral-800/40"
-              >
-                <div>
-                  <div class="mb-2 size-9 flex items-center justify-center rounded-xl bg-neutral-200 text-xl text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200">
-                    <div class="i-solar:cloud-upload-bold-duotone" />
-                  </div>
-                  <h5 class="text-xs text-neutral-800 font-bold dark:text-neutral-200">
-                    Push Local Life to Cloud
-                  </h5>
-                  <p class="mt-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Keep local cards and upload them to Cloudflare R2 as your new cloud baseline.
-                  </p>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  class="w-full font-bold"
-                  @click="handleBackupLocalToCloud"
-                >
-                  Push to Cloud
-                </Button>
-              </div>
-            </div>
-          </div>
+          <div v-else-if="currentStep === 3" class="flex flex-col gap-4" />
 
           <!-- Step 4: Success -->
           <div v-else-if="currentStep === 4" class="flex flex-col items-center gap-4 py-4 text-center">

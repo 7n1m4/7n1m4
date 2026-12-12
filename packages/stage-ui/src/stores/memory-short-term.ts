@@ -22,7 +22,6 @@ import { useAiriCardStore } from './modules/airi-card'
 import { useConsciousnessStore } from './modules/consciousness'
 import { useLiveSessionStore } from './modules/live-session'
 import { useProvidersStore } from './providers'
-import { markSyncTombstone } from './sync-tombstones'
 
 interface RebuildResult {
   created: number
@@ -319,8 +318,6 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
     // merge cannot resurrect them either. Saves are still whole-array; no per-entry keys yet.
     const nextIds = new Set(nextBlocks.map(b => b.id))
     const removedIds = new Set(blocks.value.map(b => b.id).filter(id => !nextIds.has(id)))
-    if (removedIds.size > 0)
-      await markSyncTombstone(`local:memory/short-term/${currentUserId}`, [...removedIds])
     const stored = await shortTermMemoryRepo.getAll(currentUserId).catch(() => null) ?? []
     const merged = mergeById(stored, nextBlocks, removedIds)
     const snapshot = normalizeBlocks(JSON.parse(JSON.stringify(merged)) as ShortTermMemoryBlock[])

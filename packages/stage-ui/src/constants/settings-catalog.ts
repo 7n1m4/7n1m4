@@ -211,20 +211,6 @@ export const SETTINGS_CATALOG_ITEMS: CatalogNodeItem[] = [
 
   // Cluster: BRIDGES & SYNC 網
   {
-    id: 'mod-cloud-sync',
-    label: 'Local Sync',
-    shortLabel: 'Local Sync',
-    titleKey: 'settings.pages.modules.local-sync.title',
-    descriptionKey: 'settings.pages.modules.local-sync.description',
-    description: 'Peer-to-peer mesh sync via libp2p, plus local filesystem BYOS persistence',
-    clusterGroup: 'BRIDGES & SYNC 網',
-    route: '/settings/modules/cloud-sync',
-    icon: 'i-solar:folder-with-files-bold-duotone',
-    order: 8,
-    parentId: 'area-modules',
-    kind: 'page',
-  },
-  {
     id: 'mod-mcp-server',
     label: 'MCP Server & Tools',
     shortLabel: 'MCP',

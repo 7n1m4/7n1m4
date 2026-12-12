@@ -7,7 +7,6 @@ import { useI18n } from 'vue-i18n'
 import SettingsThemeHeaderWidget from '../../../../../widgets/SettingsThemeHeaderWidget.vue'
 import AssistantBubble from '../components/assistant-bubble.vue'
 
-import { useSyncEngineStore } from '../../../../../../stores/sync-engine'
 
 const props = defineProps<{
   onNext: () => void
@@ -17,7 +16,6 @@ const props = defineProps<{
 const { isDark } = useTheme()
 const settingsGeneral = useSettingsGeneral()
 const settingsTheme = useSettingsTheme()
-const syncStore = useSyncEngineStore()
 const { locale, t } = useI18n()
 
 interface LanguageItem {
@@ -400,42 +398,6 @@ const activeColorName = computed(() => {
         </div>
       </div>
 
-      <!-- Per-Device Appearance Isolation Toggle -->
-      <div
-        v-motion
-        :initial="{ opacity: 0, y: 10 }"
-        :enter="{ opacity: 1, y: 0 }"
-        :duration="350"
-        :delay="200"
-        :class="['flex items-center justify-between p-3 rounded-xl border border-neutral-200/80 dark:border-white/5 bg-white/50 dark:bg-neutral-900/40 backdrop-blur-sm text-xs']"
-      >
-        <div :class="['flex items-center gap-2.5 min-w-0']">
-          <div :class="['i-solar:laptop-minimalistic-bold-duotone text-base text-primary-500 shrink-0']" />
-          <div :class="['min-w-0']">
-            <div :class="['font-semibold text-neutral-800 dark:text-neutral-200']">
-              {{ t('onboarding.steps.appearance.perDeviceToggle') }}
-            </div>
-            <div :class="['text-[11px] text-neutral-400 truncate']">
-              {{ t('onboarding.steps.appearance.preventsRemoteCloudSyncFromOverwritingThisMachineSLanguageAndTheme') }}
-            </div>
-          </div>
-        </div>
-
-        <!-- Toggle Switch -->
-        <label :class="['relative inline-flex items-center cursor-pointer shrink-0 ml-3']">
-          <input
-            v-model="syncStore.perDeviceAppearance"
-            type="checkbox"
-            :class="['sr-only peer']"
-          >
-          <div
-            :class="[
-              'w-9 h-5 bg-neutral-200 peer-focus:outline-none rounded-full peer dark:bg-neutral-700',
-              'peer-checked:after:translate-x-full peer-checked:after:border-white after:content-empty after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-neutral-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all dark:border-neutral-600 peer-checked:bg-primary-500',
-            ]"
-          />
-        </label>
-      </div>
     </div>
 
     <!-- Navigation Action Bar -->

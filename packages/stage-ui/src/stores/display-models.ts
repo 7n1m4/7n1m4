@@ -2055,44 +2055,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
     broadcastModelsSync(Date.now())
   }
 
-  async function fetchRemoteDisplayModelsCatalog(providerOverride?: string) {
-    debug('[DisplayModels] fetchRemoteDisplayModelsCatalog: Starting fetch from remote sync client...')
-    remoteCatalogLoading.value = true
-    try {
-      const { useSyncEngineStore } = await import('./sync-engine')
-      const syncStore = useSyncEngineStore()
-      const targetProvider = providerOverride || syncStore.activeProvider
-      debug('[DisplayModels] fetchRemoteDisplayModelsCatalog: Sync engine store loaded. Target provider:', targetProvider)
-      const res = await syncStore.fetchRemoteDisplayModelsManifest(targetProvider)
-      if (res && res.success) {
-        remoteModelsCatalog.value = (res.models || []).map((m: any) => ({
-          ...m,
-          type: 'cloud',
-          _searchKey: buildDisplayModelSearchKey(m),
-        }))
-        debug(`[DisplayModels] fetchRemoteDisplayModelsCatalog: Successfully fetched ${remoteModelsCatalog.value.length} remote models.`)
-        if (!providerOverride || providerOverride === syncStore.activeProvider) {
-          await storage.setItemRaw('local:sync-metadata/remote-catalog-cache', JSON.parse(JSON.stringify(remoteModelsCatalog.value)))
-        }
-        return { success: true, count: remoteModelsCatalog.value.length }
-      }
-      else {
-        debug('[DisplayModels] fetchRemoteDisplayModelsCatalog: Sync store returned unsuccessful response:', res)
-        return { success: false, error: res?.error || 'Failed to fetch remote catalog' }
-      }
-    }
-    catch (e: any) {
-      console.error('[DisplayModels] Failed to fetch remote models catalog:', e)
-      return { success: false, error: e?.message || String(e) }
-    }
-    finally {
-      remoteCatalogLoading.value = false
-      debug('[DisplayModels] fetchRemoteDisplayModelsCatalog: Fetch routine completed.')
-    }
-  }
-
-  // Alias for backward compatibility
-  const fetchRemoteCatalog = fetchRemoteDisplayModelsCatalog
 
   async function removeLocalCopy(id: string, silent = false) {
     await until(displayModelsFromIndexedDBLoading).toBe(false)
@@ -2105,13 +2067,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await storage.removeItem(`local:sync-metadata/timestamps/${keyWithoutPrefix}`)
       await storage.removeItem(`outbox:queue/${keyWithoutPrefix}`)
 
-      // If selective sync is active, uncheck it so it doesn't auto-download on next sync
-      const { useSyncEngineStore } = await import('./sync-engine')
-      const syncStore = useSyncEngineStore()
-      const modelNodeId = `model-${id}`
-      if (syncStore.selectiveCheckedIds.includes(modelNodeId)) {
-        syncStore.selectiveCheckedIds = syncStore.selectiveCheckedIds.filter(cid => cid !== modelNodeId)
-      }
 
       displayModels.value = displayModels.value.filter(model => model.id !== id)
       await syncMetadataCacheFromMemory()
@@ -2147,8 +2102,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       await cardStore.loadCards(true)
     }
 
-    const { useSyncEngineStore } = await import('./sync-engine')
-    const syncStore = useSyncEngineStore()
 
     // 1. Collect all model IDs referenced by character cards
     const protectedModelIds = new Set<string>()
@@ -2158,22 +2111,10 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       protectedModelIds.add(preset.id)
     }
 
-    const isSelective = Boolean(syncStore.selectiveSyncEnabled)
-    const checkedCardIds = new Set<string>()
-    if (isSelective && Array.isArray(syncStore.selectiveCheckedIds)) {
-      for (const cid of syncStore.selectiveCheckedIds) {
-        if (cid.startsWith('chat-')) {
-          checkedCardIds.add(cid.replace(/^chat-/, ''))
-        }
-      }
-    }
 
     // Models referenced by character cards
-    for (const [cardId, card] of cardStore.cards.entries()) {
+    for (const [, card] of cardStore.cards.entries()) {
       // If selective sync is active and specific cards are checked, only protect models belonging to those checked cards
-      if (isSelective && checkedCardIds.size > 0 && !checkedCardIds.has(cardId)) {
-        continue
-      }
 
       const defaultModelId = card.extensions?.airi?.modules?.displayModelId
       if (defaultModelId) {
@@ -2192,25 +2133,8 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       }
     }
 
-    // 2. Fetch remote manifest to ensure candidate models are backed up on cloud
-    const remoteModelsMap = new Map<string, any>()
-    try {
-      const catalogRes = await syncStore.fetchRemoteSyncManifestCatalog()
-      if (catalogRes && catalogRes.success && Array.isArray(catalogRes.models)) {
-        for (const rm of catalogRes.models) {
-          if (rm.id) {
-            remoteModelsMap.set(rm.id, rm)
-            remoteModelsMap.set(rm.id.replace('display-model-', ''), rm)
-            remoteModelsMap.set(`display-model-${rm.id.replace('display-model-', '')}`, rm)
-          }
-        }
-      }
-    }
-    catch (err) {
-      console.warn('[DisplayModels] Could not fetch remote manifest for prune validation:', err)
-    }
 
-    // 3. Find file-backed local models that are not protected and are safely backed up remotely
+    // 3. Find file-backed local models that are not protected
     const prunable: Array<{ id: string, name: string, format: string, sizeBytes: number }> = []
     let protectedCount = 0
     let totalBytesToFree = 0
@@ -2225,13 +2149,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
         return { isProtected: true, model: null, sizeBytes: 0 }
       }
 
-      // Check remote backup verification
-      const rawId = model.id.replace('display-model-', '')
-      const isBackedUp = remoteModelsMap.has(model.id) || remoteModelsMap.has(rawId) || remoteModelsMap.has(`display-model-${rawId}`)
-      if (!isBackedUp && remoteModelsMap.size > 0) {
-        // If remote catalog is available and this model is not on remote, keep it locally so it's not lost
-        return { isProtected: true, model: null, sizeBytes: 0 }
-      }
 
       // Read real binary size from localforage
       let sizeBytes = 0
@@ -2276,8 +2193,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
   }
 
   async function pruneLocalModels(modelIds: string[]): Promise<{ prunedCount: number, freedBytes: number }> {
-    const { useSyncEngineStore } = await import('./sync-engine')
-    const syncStore = useSyncEngineStore()
 
     let prunedCount = 0
     let freedBytes = 0
@@ -2294,9 +2209,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
       prunedCount++
     }
 
-    // Update selectiveCheckedIds to purge pruned model IDs
-    const prunedSet = new Set(modelIds.flatMap(id => [id, `model-${id}`, `model-${id.replace('display-model-', '')}`]))
-    syncStore.selectiveCheckedIds = syncStore.selectiveCheckedIds.filter(cid => !prunedSet.has(cid))
 
     // Broadcast sync
     broadcastModelsSync(Date.now())
@@ -2836,8 +2748,6 @@ export const useDisplayModelsStore = defineStore('display-models', () => {
 
     remoteModelsCatalog,
     remoteCatalogLoading,
-    fetchRemoteCatalog,
-    fetchRemoteDisplayModelsCatalog,
     removeLocalCopy,
     getPrunableLocalModels,
     pruneLocalModels,

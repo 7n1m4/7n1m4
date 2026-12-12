@@ -15,7 +15,6 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { usePeersStore } from '../peers'
-import { useSyncEngineStore } from '../sync-engine'
 import {
   base64UrlEncode,
   buildCloudflareOAuthUrl,
@@ -230,17 +229,9 @@ export const useCloudflareStore = defineStore('cloudflare', () => {
     }
 
     try {
-      const syncStore = useSyncEngineStore()
       const vault = await fetchFromEdgeVault()
       if (vault && vault.s3Endpoint && vault.s3Bucket) {
-        syncStore.s3Endpoint = vault.s3Endpoint
-        syncStore.s3Bucket = vault.s3Bucket
-        syncStore.s3Region = vault.s3Region || 'auto'
-        syncStore.s3AccessKeyId = vault.s3AccessKeyId || ''
-        syncStore.s3SecretAccessKey = vault.s3SecretAccessKey || ''
-        syncStore.activeProvider = 's3'
-        syncStore.syncEnabled = true
-        console.info('[useCloudflareStore] Auto-restored Edge Vault credentials into SyncEngineStore, bucket:', vault.s3Bucket)
+        console.info('[useCloudflareStore] Edge Vault credentials present, bucket:', vault.s3Bucket)
         void syncVaultDevices().catch(() => {})
         return { success: true, bucket: vault.s3Bucket }
       }
@@ -1385,19 +1376,6 @@ export const useCloudflareStore = defineStore('cloudflare', () => {
       setCachedVaultNsId(activeAccountId.value, '')
     }
 
-    try {
-      const syncStore = useSyncEngineStore()
-      if (syncStore.activeProvider === 's3' && (syncStore.s3Endpoint.includes('cloudflarestorage.com') || syncStore.s3Endpoint.includes('r2.cloudflarestorage.com'))) {
-        syncStore.syncEnabled = false
-        syncStore.s3Endpoint = ''
-        syncStore.s3Bucket = ''
-        syncStore.s3AccessKeyId = ''
-        syncStore.s3SecretAccessKey = ''
-      }
-    }
-    catch (e) {
-      console.warn('[useCloudflareStore] Failed to reset syncStore during logout:', e)
-    }
   }
 
   // Periodic background device sync (reads only, never writes unless metadata changed)

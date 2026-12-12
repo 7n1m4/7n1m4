@@ -52,9 +52,6 @@ vi.mock('../memory-lifetime', () => ({
   }),
 }))
 
-vi.mock('../sync-tombstones', () => ({
-  markSyncTombstone: vi.fn(async () => {}),
-}))
 
 const daemonState = vi.hoisted(() => ({
   enabled: false,
