@@ -426,6 +426,27 @@ struct VoiceDesignsSettings {
 impl anima_core::settings::SettingsSection for VoiceDesignsSettings {
     const KEY: &'static str = "settings/voices";
 }
+/// Chat-model favorites persisted by the `model-favorites` settings section.
+///
+/// TS keeps favorites in `localStorage` (`BrainModelPicker.vue` /
+/// `provider-model-browser.vue`): `{id,name,provider,model,serverWebSearch?,
+/// options?}` records plus a tombstone list of deleted `provider::model` (and
+/// legacy `provider:model`) keys so auto-seeding never resurrects them. The
+/// daemon section mirrors that blob so `settings.set` accepts it (unknown
+/// sections are rejected per `settings_set`). Records stay opaque JSON:
+/// client-validated, like the voices records above.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelFavoritesSettings {
+    #[serde(default)]
+    favorites: Vec<serde_json::Value>,
+    #[serde(default)]
+    deleted_keys: Vec<String>,
+}
+
+impl anima_core::settings::SettingsSection for ModelFavoritesSettings {
+    const KEY: &'static str = "settings/model-favorites";
+}
 
 settings_sections!(
 
@@ -455,6 +476,7 @@ settings_sections!(
     ("onboarding", anima_core::settings::OnboardingSettings),
     ("dating-sim", anima_core::settings::DatingSimSettings),
     ("voices", VoiceDesignsSettings),
+    ("model-favorites", ModelFavoritesSettings),
     ("factorio", anima_core::settings::FactorioSettings),
     ("twitter", anima_core::settings::TwitterSettings),
     ("backup", anima_core::settings::BackupSettings),
@@ -3525,6 +3547,10 @@ mod tests {
             "onboarding",
             "dating-sim",
             "voices",
+            "model-favorites",
+            "factorio",
+            "twitter",
+            "backup",
         ];
         assert_eq!(SETTINGS_SECTIONS.len(), expected_keys.len());
         for ((key, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {
@@ -3544,6 +3570,54 @@ mod tests {
                 "stale key {stale} must not resolve"
             );
         }
+    }
+
+    #[test]
+    fn model_favorites_section_round_trips_opaque_records() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "model-favorites",
+            serde_json::json!({
+                "favorites": [
+                    {
+                        "id": "1",
+                        "name": "OpenAI (gpt-4o)",
+                        "provider": "openai",
+                        "model": "gpt-4o",
+                        "serverWebSearch": true,
+                        "options": { "temperature": 0.7 }
+                    }
+                ],
+                "deletedKeys": ["old::gone", "old:gone"]
+            }),
+        )
+        .unwrap();
+        let reply = svc.settings_get("model-favorites").unwrap();
+        let blob: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        // Opaque fields ride through untouched; the daemon never interprets them.
+        assert_eq!(blob["favorites"][0]["serverWebSearch"], true);
+        assert_eq!(blob["favorites"][0]["options"]["temperature"], 0.7);
+        assert_eq!(blob["deletedKeys"], serde_json::json!(["old::gone", "old:gone"]));
+        // An unrelated PATCH of one field preserves the sibling field.
+        svc.settings_set(
+            "model-favorites",
+            serde_json::json!({ "deletedKeys": ["old::gone"] }),
+        )
+        .unwrap();
+        let reply = svc.settings_get("model-favorites").unwrap();
+        let blob: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        assert_eq!(blob["favorites"].as_array().unwrap().len(), 1);
+        assert_eq!(blob["deletedKeys"], serde_json::json!(["old::gone"]));
+        // Unknown keys in a PATCH never reach storage (allowlist).
+        svc.settings_set(
+            "model-favorites",
+            serde_json::json!({ "bogus": 1 }),
+        )
+        .unwrap();
+        let reply = svc.settings_get("model-favorites").unwrap();
+        let blob: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        assert!(blob.get("bogus").is_none(), "PATCH-only key must be dropped: {blob}");
     }
 
     #[test]

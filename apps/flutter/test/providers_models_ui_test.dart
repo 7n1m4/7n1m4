@@ -17,8 +17,10 @@ import 'support/fakes.dart';
 class _RecordingProviderClient extends FakeChatClient {
   final List<({String action, Map<String, dynamic>? payload})> calls =
       <({String action, Map<String, dynamic>? payload})>[];
-  RpcReply Function(String action, Map<String, dynamic>? payload) handler =
-      (action, payload) => RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  RpcReply Function(String action, Map<String, dynamic>? payload) handler = (
+    action,
+    payload,
+  ) => RpcReply(action: action, ok: true, data: <String, dynamic>{});
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
@@ -28,10 +30,16 @@ class _RecordingProviderClient extends FakeChatClient {
 
   @override
   Future<Map<String, dynamic>> settingsGet(String section) async {
-    calls.add((action: 'settings.get', payload: <String, dynamic>{'section': section}));
-    final reply = handler('settings.get', <String, dynamic>{'section': section});
+    calls.add((
+      action: 'settings.get',
+      payload: <String, dynamic>{'section': section},
+    ));
+    final reply = handler('settings.get', <String, dynamic>{
+      'section': section,
+    });
     final data = reply.data;
-    if (data is Map<String, dynamic> && data['settings'] is Map<String, dynamic>) {
+    if (data is Map<String, dynamic> &&
+        data['settings'] is Map<String, dynamic>) {
       return data['settings'] as Map<String, dynamic>;
     }
     return <String, dynamic>{};
@@ -41,24 +49,25 @@ class _RecordingProviderClient extends FakeChatClient {
 RpcReply _ok(String action, Object? data) =>
     RpcReply(action: action, ok: true, data: data);
 RpcReply _err(String action, String message) => RpcReply(
-      action: action,
-      ok: false,
-      error: RpcError(code: 'rpc_bad_payload', message: message),
-    );
+  action: action,
+  ok: false,
+  error: RpcError(code: 'rpc_bad_payload', message: message),
+);
 
 Map<String, dynamic> _seededProvider() => <String, dynamic>{
-      'id': 'p-openai',
-      'kind': 'open-ai-compatible',
-      'model': 'gpt',
-      'baseUrl': 'https://api.openai.com/v1',
-      'enabled': true,
-      'updatedAt': 1,
-    };
+  'id': 'p-openai',
+  'kind': 'open-ai-compatible',
+  'model': 'gpt',
+  'baseUrl': 'https://api.openai.com/v1',
+  'enabled': true,
+  'updatedAt': 1,
+};
 
 Future<_RecordingProviderClient> _pump(
   tester, {
   List<Map<String, dynamic>> providers = const <Map<String, dynamic>>[],
-  RpcReply Function(String action, Map<String, dynamic>? payload)? modelsHandler,
+  RpcReply Function(String action, Map<String, dynamic>? payload)?
+  modelsHandler,
 }) async {
   final client = _RecordingProviderClient();
   addTearDown(client.dispose);
@@ -82,53 +91,71 @@ Future<_RecordingProviderClient> _pump(
     return _ok(action, <String, dynamic>{'ok': true, 'id': 'p1'});
   };
   await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: ProvidersScreen(client: client))));
+    MaterialApp(
+      home: Scaffold(body: ProvidersScreen(client: client)),
+    ),
+  );
   await tester.pumpAndSettle();
   return client;
 }
 
 void main() {
-  testWidgets('models button requests the selected provider and renders daemon models',
-      (tester) async {
-    final client = await _pump(
-      tester,
-      providers: <Map<String, dynamic>>[_seededProvider()],
-      modelsHandler: (action, payload) => _ok(action, <String, dynamic>{
-        'providerId': 'p-openai',
-        'models': <Map<String, dynamic>>[
-          <String, dynamic>{'id': 'gpt-4o', 'ownedBy': 'openai'},
-          <String, dynamic>{'id': 'gpt-4o-mini'},
-        ],
-      }),
-    );
+  testWidgets(
+    'models button requests the selected provider and renders daemon models',
+    (tester) async {
+      final client = await _pump(
+        tester,
+        providers: <Map<String, dynamic>>[_seededProvider()],
+        modelsHandler: (action, payload) => _ok(action, <String, dynamic>{
+          'providerId': 'p-openai',
+          'models': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'gpt-4o', 'ownedBy': 'openai'},
+            <String, dynamic>{'id': 'gpt-4o-mini'},
+          ],
+        }),
+      );
 
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
-    await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(OutlinedButton, 'Models'));
-    await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.widgetWithText(OutlinedButton, 'Models'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Models'));
+      await tester.pumpAndSettle();
 
-    final modelsCall = client.calls.firstWhere((c) => c.action == 'providers.models');
-    expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai'});
-    expect(find.text('gpt-4o'), findsOneWidget);
-    expect(find.text('openai'), findsOneWidget);
-    expect(find.text('gpt-4o-mini'), findsOneWidget);
-  });
+      final modelsCall = client.calls.firstWhere(
+        (c) => c.action == 'providers.models',
+      );
+      expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai'});
+      expect(find.text('gpt-4o'), findsOneWidget);
+      expect(find.text('openai'), findsOneWidget);
+      expect(find.text('gpt-4o-mini'), findsOneWidget);
+    },
+  );
 
-  testWidgets('unknown provider surfaces a user-visible error and no models',
-      (tester) async {
+  testWidgets('unknown provider surfaces a user-visible error and no models', (
+    tester,
+  ) async {
     await _pump(
       tester,
       providers: <Map<String, dynamic>>[_seededProvider()],
-      modelsHandler: (action, payload) =>
-          _err(action, 'provider not found'),
+      modelsHandler: (action, payload) => _err(action, 'provider not found'),
     );
 
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.scrollUntilVisible(
+      find.widgetWithText(OutlinedButton, 'Models'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(OutlinedButton, 'Models'));
     await tester.pumpAndSettle();
 
-    expect(find.text('The daemon could not complete the request.'), findsOneWidget);
+    expect(
+      find.text('The daemon could not complete the request.'),
+      findsOneWidget,
+    );
     expect(find.text('gpt-4o'), findsNothing);
   });
 
@@ -144,7 +171,11 @@ void main() {
       }),
     );
 
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
+    await tester.scrollUntilVisible(
+      find.widgetWithText(OutlinedButton, 'Models'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(OutlinedButton, 'Models'));
     await tester.pumpAndSettle();

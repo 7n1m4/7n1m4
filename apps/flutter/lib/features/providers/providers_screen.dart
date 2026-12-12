@@ -101,6 +101,65 @@ DateTime? _providerUpdated(Object? value) {
   }
 }
 
+class _ModelFavorite {
+  const _ModelFavorite({
+    required this.id,
+    required this.raw,
+    required this.provider,
+    required this.model,
+  });
+
+  factory _ModelFavorite.fromJson(Map<String, dynamic> json) => _ModelFavorite(
+    id: (json['id'] ?? '').toString(),
+    raw: json,
+    provider: (json['provider'] ?? '').toString(),
+    model: (json['model'] ?? '').toString(),
+  );
+
+  /// The opaque daemon record, kept verbatim so `serverWebSearch`/`options`
+  /// survive every round-trip untouched.
+  final Map<String, dynamic> raw;
+  final String id;
+  final String provider;
+  final String model;
+
+  String get name => (raw['name'] ?? '').toString();
+}
+
+Map<String, dynamic> _favoriteRecord(String provider, String model) =>
+    <String, dynamic>{
+      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'name': '$provider (${model.split('/').last})',
+      'provider': provider,
+      'model': model,
+    };
+
+List<_ModelFavorite> _parseFavorites(Object? value) {
+  if (value is! List) return const <_ModelFavorite>[];
+  final favorites = <_ModelFavorite>[];
+  for (final entry in value) {
+    if (entry is! Map) continue;
+    final record = entry is Map<String, dynamic>
+        ? entry
+        : Map<String, dynamic>.from(entry);
+    final provider = (record['provider'] ?? '').toString();
+    final model = (record['model'] ?? '').toString();
+    if (provider.isEmpty || model.isEmpty || model == '*') continue;
+    favorites.add(_ModelFavorite.fromJson(record));
+  }
+  return favorites;
+}
+
+List<String> _parseDeletedKeys(Object? value) {
+  if (value is! List) return const <String>[];
+  return value
+      .map((entry) => entry.toString())
+      .where(
+        (key) => key.isNotEmpty && !key.endsWith(':*') && !key.endsWith('::*'),
+      )
+      .toList();
+}
+
 class _ProviderModel {
   const _ProviderModel({required this.id, this.ownedBy});
 
@@ -152,6 +211,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   // state. Writes go through `settings.set` on the daemon, never local storage.
   static const String _activeSection = 'chat-provider';
   static const String _cardsSection = 'cards';
+  static const String _favoritesSection = 'model-favorites';
+  List<_ModelFavorite> _favorites = const <_ModelFavorite>[];
+  List<String> _deletedKeys = const <String>[];
+  bool _favoritesSaving = false;
   String _activeProvider = '';
   String _activeModel = '';
   String? _activeProviderId;
@@ -222,6 +285,14 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       // F-14 host leg: read the daemon-owned chat-provider selection through
       // the typed wrapper only. No raw `client.call`, no local decoding.
       final active = await widget.client.settingsGet(_activeSection);
+      // Favorites are fail-soft: a missing/malformed section or a down daemon
+      // leg here must not block the providers list from rendering.
+      Map<String, dynamic> favoritesBlob = const <String, dynamic>{};
+      try {
+        favoritesBlob = await widget.client.settingsGet(_favoritesSection);
+      } on Object {
+        favoritesBlob = const <String, dynamic>{};
+      }
       if (mounted) {
         setState(() {
           _providers = rows;
@@ -229,6 +300,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           _activeModel = (active['activeModel'] ?? '').toString();
           _activeProviderId = _activeProvider.isEmpty ? null : _activeProvider;
           _activeModelId = _activeModel.isEmpty ? null : _activeModel;
+          _favorites = _parseFavorites(favoritesBlob['favorites']);
+          _deletedKeys = _parseDeletedKeys(favoritesBlob['deletedKeys']);
         });
         if (_activeProvider.isNotEmpty) _loadActiveModels(_activeProvider);
         final target = widget.initialProviderId;
@@ -520,6 +593,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         // TS `provider-model-browser.vue:90-107` also stamps the selection
         // onto the active card (`extensions.airi.modules.consciousness`).
         await _writeActiveCardConsciousness(providerId, model);
+        // Favorites are saved explicitly via "Save current selection as
+        // favorite" below, not silently here: this path stays selection-only
+        // (plus the fail-soft card stamp above), matching the R-064 slice.
       }
       if (mounted) {
         setState(() {
@@ -551,6 +627,155 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           _activeSaving = false;
         });
     }
+  }
+
+  /// Upsert `{provider, model}` into the daemon `model-favorites` section,
+  /// mirroring `provider-model-browser.vue:74-88`: an existing pair keeps its
+  /// id and opaque fields, only the display name refreshes; a new pair gets
+  /// `{id, name: "<Provider> (<model>)"}` and its tombstones are dropped.
+  /// Returns whether the daemon write landed. The read leg is fail-soft
+  /// (empty blob on failure); a write failure returns `false` rather than
+  /// throwing, so the caller can surface it without masking a crash.
+  Future<bool> _upsertFavorite(String providerId, String model) async {
+    if (providerId.isEmpty || model.isEmpty || model == '*') return false;
+    try {
+      Map<String, dynamic> blob = const <String, dynamic>{};
+      try {
+        blob = await widget.client.settingsGet(_favoritesSection);
+      } on Object {
+        blob = const <String, dynamic>{};
+      }
+      final favorites = _parseFavorites(blob['favorites']);
+      final deletedKeys = _parseDeletedKeys(blob['deletedKeys']);
+      final nextDeleted = deletedKeys
+          .where(
+            (key) =>
+                key != '$providerId::$model' && key != '$providerId:$model',
+          )
+          .toList();
+      final records = favorites.map((fav) => fav.raw).toList();
+      final index = favorites.indexWhere(
+        (fav) => fav.provider == providerId && fav.model == model,
+      );
+      if (index >= 0) {
+        records[index] = <String, dynamic>{
+          ...records[index],
+          'name': '$providerId (${model.split('/').last})',
+        };
+      } else {
+        records.add(_favoriteRecord(providerId, model));
+      }
+      final ok = await widget.client.settingsSet(
+        _favoritesSection,
+        <String, dynamic>{'favorites': records, 'deletedKeys': nextDeleted},
+      );
+      if (ok && mounted) {
+        setState(() {
+          _favorites = _parseFavorites(records);
+          _deletedKeys = nextDeleted;
+        });
+      }
+      return ok;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Explicit "save current selection as favorite" action. A failure here is
+  /// surfaced so the user knows the favorite did not stick; the screen stays
+  /// usable either way.
+  Future<void> _saveCurrentAsFavorite() async {
+    final providerId = _activeProviderId ?? _activeProvider;
+    final model = _activeModelId ?? _activeModel;
+    if (providerId.isEmpty || model.isEmpty) {
+      setState(() {
+        _error = 'Pick a provider and model first.';
+        _status = null;
+      });
+      return;
+    }
+    setState(() {
+      _favoritesSaving = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final ok = await _upsertFavorite(providerId, model);
+      if (mounted) {
+        setState(() {
+          if (ok) {
+            _status = 'Favorite saved: $providerId (${model.split('/').last})';
+          } else {
+            _error = 'Could not save the favorite.';
+          }
+        });
+      }
+    } finally {
+      if (mounted) setState(() => _favoritesSaving = false);
+    }
+  }
+
+  /// Delete one favorite row. Removes the record and appends both tombstone
+  /// forms (`provider::model` and legacy `provider:model`), deduped, mirroring
+  /// `BrainModelPicker.vue:145-157`. Fail-soft on the daemon leg: if the write
+  /// throws, the row stays listed and an error is surfaced.
+  Future<void> _deleteFavorite(_ModelFavorite favorite) async {
+    if (_favoritesSaving) return;
+    setState(() {
+      _favoritesSaving = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final records = _favorites
+          .where((fav) => fav.id != favorite.id)
+          .map((fav) => fav.raw)
+          .toList();
+      final deletedKeys = List<String>.from(_deletedKeys);
+      for (final key in <String>[
+        '${favorite.provider}::${favorite.model}',
+        '${favorite.provider}:${favorite.model}',
+      ]) {
+        if (!deletedKeys.contains(key)) deletedKeys.add(key);
+      }
+      final ok = await widget.client.settingsSet(
+        _favoritesSection,
+        <String, dynamic>{'favorites': records, 'deletedKeys': deletedKeys},
+      );
+      if (!mounted) return;
+      setState(() {
+        if (ok) {
+          _favorites = _parseFavorites(records);
+          _deletedKeys = deletedKeys;
+          _status = 'Deleted favorite ${favorite.provider}';
+        } else {
+          _error = 'Could not delete the favorite.';
+        }
+      });
+    } on DaemonClientException catch (e) {
+      if (mounted)
+        setState(
+          () => _error = userSafeConnectionError(e, context: 'settings.set:'),
+        );
+    } catch (e) {
+      if (mounted)
+        setState(
+          () => _error = userSafeConnectionError(e, context: 'settings.set:'),
+        );
+    } finally {
+      if (mounted) setState(() => _favoritesSaving = false);
+    }
+  }
+
+  /// Apply a favorite through the same save path as `Use for chat`:
+  /// `settings.set` on `chat-provider` plus the fail-soft card consciousness
+  /// stamp. Tapping a row only stages the selection; the caller presses apply.
+  void _stageFavorite(_ModelFavorite favorite) {
+    setState(() {
+      _activeProviderId = favorite.provider;
+      _activeModelId = favorite.model;
+    });
+    _loadActiveModels(favorite.provider);
   }
 
   /// Stamp `extensions.airi.modules.consciousness` on the active card
@@ -590,12 +815,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     String providerId,
     String model,
   ) {
-    Map<String, dynamic> asMap(Object? value) =>
-        value is Map<String, dynamic>
-            ? value
-            : value is Map
-                ? Map<String, dynamic>.from(value)
-                : const <String, dynamic>{};
+    Map<String, dynamic> asMap(Object? value) => value is Map<String, dynamic>
+        ? value
+        : value is Map
+        ? Map<String, dynamic>.from(value)
+        : const <String, dynamic>{};
     Map<String, dynamic> stamp(Map<String, dynamic> entry) {
       final extensions = asMap(entry['extensions']);
       final airi = asMap(extensions['airi']);
@@ -1465,6 +1689,61 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                 ? null
                                 : _saveActiveSelection,
                             child: const Text('Use for chat'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          const Text(
+                            'Favorite models',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          if (_favorites.isEmpty)
+                            const Text('No favorite models yet')
+                          else
+                            for (final favorite in _favorites)
+                              ListTile(
+                                key: Key('favorite-${favorite.id}'),
+                                title: Text(
+                                  favorite.name.isEmpty
+                                      ? '${favorite.provider} (${favorite.model.split('/').last})'
+                                      : _sanitizeDaemonText(favorite.name),
+                                ),
+                                subtitle: Text(
+                                  '${favorite.provider} · ${favorite.model}',
+                                ),
+                                onTap: _busy
+                                    ? null
+                                    : () => _stageFavorite(favorite),
+                                trailing: TextButton(
+                                  key: Key('delete-favorite-${favorite.id}'),
+                                  onPressed: _favoritesSaving
+                                      ? null
+                                      : () => _deleteFavorite(favorite),
+                                  child: const Text('Delete'),
+                                ),
+                              ),
+                          const SizedBox(height: 8),
+                          OutlinedButton(
+                            key: const Key('save-current-favorite'),
+                            onPressed: _busy || _favoritesSaving
+                                ? null
+                                : _saveCurrentAsFavorite,
+                            child: const Text(
+                              'Save current selection as favorite',
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Tap a favorite to stage it, then press Use for chat.',
                           ),
                         ],
                       ),
