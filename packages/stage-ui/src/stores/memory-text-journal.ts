@@ -15,6 +15,7 @@ import * as v from 'valibot'
 import type { DaemonJournalEntry } from '../composables/daemon-memory'
 import { appendDaemonJournalEntry, hasDaemonMemory, searchDaemonJournal, toTextJournalEntry } from '../composables/daemon-memory'
 import { daemonRequest } from '../composables/daemon-rpc'
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { lifetimeMemoryRepo } from '../database/repos/lifetime-memory.repo'
@@ -494,7 +495,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
             for (const s of sessions) {
               if (uniqueRaw.size >= MAX_RAW_DOCS)
                 break
-              const session = await chatSessionsRepo.getSession(s.sessionId)
+              const session = await getChatSessionRecordWithHydrate(s.sessionId, s as never)
               if (session) {
                 const ordered = [...session.messages].sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0))
                 for (const m of ordered) {
@@ -957,7 +958,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
               break
 
             const s = sessions[sIdx]
-            const session = await chatSessionsRepo.getSession(s.sessionId)
+            const session = await getChatSessionRecordWithHydrate(s.sessionId, s as never)
             if (session) {
               const ordered = [...session.messages].sort((a: any, b: any) => (b.createdAt || 0) - (a.createdAt || 0))
               for (const m of ordered) {

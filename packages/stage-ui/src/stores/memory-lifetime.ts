@@ -10,6 +10,7 @@ import { defineStore, storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 
 import { hasDaemonMemory, listDaemonSummaries, searchDaemonJournal, toShortTermMemoryBlock, toTextJournalEntry } from '../composables/daemon-memory'
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { lifetimeMemoryRepo } from '../database/repos/lifetime-memory.repo'
 import { provisioningSessionRepo } from '../database/repos/provisioning-session.repo'
@@ -783,7 +784,7 @@ export const useMemoryLifetimeStore = defineStore('memory-lifetime', () => {
 
       for (let i = 0; i < activeSessions.length; i++) {
         const sessionInfo = activeSessions[i]
-        const record = await chatSessionsRepo.getSession(sessionInfo.sessionId)
+        const record = await getChatSessionRecordWithHydrate(sessionInfo.sessionId, { sessionId: sessionInfo.sessionId, userId: currentUserId, characterId, title: sessionInfo.title, messageCount: sessionInfo.messageCount, universeId, createdAt: 0, updatedAt: 0 })
         if (!record)
           continue
 
@@ -1412,7 +1413,7 @@ export const useMemoryLifetimeStore = defineStore('memory-lifetime', () => {
         if ((meta.universeId || 'global') !== universeId)
           continue
 
-        const record = await chatSessionsRepo.getSession(sessionId)
+        const record = await getChatSessionRecordWithHydrate(sessionId, meta)
         if (!record)
           continue
 

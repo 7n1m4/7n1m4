@@ -10,7 +10,7 @@ import { computed, ref } from 'vue'
 import * as v from 'valibot'
 
 import { deleteDaemonEchoChip, hasDaemonMemory, listDaemonEchoChips, toEchoChip, upsertDaemonEchoChips } from '../composables/daemon-memory'
-
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { layeredMemory } from '../libs/search/layered-memory'
@@ -291,7 +291,7 @@ export const useEchoesStore = defineStore('echo-chips', () => {
 
     const sessionMetas = Object.values(characterSessions.sessions || {})
       .filter(s => (s.universeId || 'global') === resolvedUniverseId)
-    const sessionRecords = await Promise.all(sessionMetas.map(meta => chatSessionsRepo.getSession(meta.sessionId)))
+    const sessionRecords = await Promise.all(sessionMetas.map(meta => getChatSessionRecordWithHydrate(meta.sessionId, meta as never)))
 
     const messages: WindowMessage[] = []
     for (const session of sessionRecords) {

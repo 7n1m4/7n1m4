@@ -1,8 +1,10 @@
 import type { SessionCreateReply, SessionDeleteReply, SessionImportReply } from '../../../server-shared/src/types/generated/anima-channel'
+import type { ChatHistoryItem } from '../types/chat'
+import type { ChatSessionMeta, ChatSessionRecord } from '../types/chat-session'
 
 import { nanoid } from 'nanoid'
 
-import type { ChatHistoryItem } from '../types/chat'
+import { LOCAL_USER_ID } from '../local-user'
 import { daemonRequest, hasDaemon } from './daemon-rpc'
 
 /**
@@ -527,4 +529,135 @@ export async function autoTitleDaemonSession(sessionId: string, options: DaemonS
   if (typeof title !== 'string' || !title)
     throw new Error('daemon sessions.auto_title returned no title')
   return title
+}
+
+/**
+ * Read one chat-session record IDB-first, with a daemon export-hydrate
+ * fallback on an IDB miss (T-final item-2c).
+ *
+ * The 8 direct `chatSessionsRepo.getSession` consumers (echo chips,
+ * entity ledger, lifetime, short-term, text journal, proactivity,
+ * ChatSessionModal analytics, data-maintenance export) bypassed the
+ * session store's `loadSession` hydrate leg, so a daemon-only session
+ * (index-known, no IDB body) read as empty for them. This helper is
+ * the shared leg: IDB hit returns unchanged; on a miss it asks the
+ * session store to load/hydrate (which runs `sessions.export` →
+ * `daemonToChatMessage` → IDB cache save), then re-reads IDB. When the
+ * store has no index meta for the id (loadSession no-ops), it falls
+ * back to a direct export and builds the record from the export
+ * header/metadata plus the caller-supplied index meta when present,
+ * caching it via `saveSession` so the next read is a fast-path hit.
+ * Any failure returns null — the caller's previous empty behavior —
+ * never throws.
+ *
+ * All I/O is injected (repo, store load/meta, transport) so consumer
+ * suites that mock the repo/store seams keep working unchanged; the
+ * defaults are the real modules, resolved lazily for `loadSession` to
+ * avoid a static cycle (session-store imports this module).
+ */
+export interface HydratableSessionIO {
+  getSession: (sessionId: string) => Promise<ChatSessionRecord | null>
+  saveSession: (sessionId: string, record: ChatSessionRecord) => Promise<void>
+  loadSession: (sessionId: string) => Promise<void>
+  getSessionMeta: (sessionId: string) => ChatSessionMeta | null
+}
+
+export interface GetChatSessionRecordOptions extends DaemonSessionsOptions {
+  io?: Partial<HydratableSessionIO>
+}
+
+type HydrateIO = HydratableSessionIO
+
+async function defaultHydrateIO(): Promise<HydrateIO> {
+  const { chatSessionsRepo } = await import('../database/repos/chat-sessions.repo')
+  return {
+    getSession: sessionId => chatSessionsRepo.getSession(sessionId),
+    saveSession: (sessionId, record) => chatSessionsRepo.saveSession(sessionId, record),
+    // Exception to static import: session-store statically imports this
+    // module, so a static import back would form a cycle; the store leg
+    // is also only reached on an IDB miss, so IDB hits never load it.
+    loadSession: async (sessionId) => {
+      const { useChatSessionStore } = await import('../stores/chat/session-store')
+      await useChatSessionStore().loadSession(sessionId)
+    },
+    getSessionMeta: (sessionId) => {
+      // Sync default cannot resolve the store lazily; callers with
+      // index meta pass it explicitly. The direct-export leg only
+      // needs it to prefer local title/character over the header.
+      void sessionId
+      return null
+    },
+  }
+}
+
+function daemonRecordToChatSessionRecord(
+  exported: DaemonSessionExport,
+  indexMeta: ChatSessionMeta | null,
+): ChatSessionRecord {
+  const messages = exported.messages.map(m => ({
+    ...daemonToChatMessage(m),
+    id: m.id || nanoid(),
+    createdAt: m.createdAt || exported.createdAt,
+  } as ChatHistoryItem))
+  const characterId = indexMeta?.characterId
+    || (typeof exported.metadata.characterId === 'string' && exported.metadata.characterId ? exported.metadata.characterId : 'relu')
+  const meta: ChatSessionMeta = {
+    sessionId: exported.id,
+    userId: indexMeta?.userId || LOCAL_USER_ID,
+    characterId,
+    title: indexMeta?.title || exported.title || undefined,
+    messageCount: messages.length,
+    universeId: indexMeta?.universeId
+      || (typeof exported.metadata.universeId === 'string' && exported.metadata.universeId ? exported.metadata.universeId : 'global'),
+    ...(indexMeta?.napPeerId ? { napPeerId: indexMeta.napPeerId } : {}),
+    createdAt: indexMeta?.createdAt || exported.createdAt,
+    updatedAt: indexMeta?.updatedAt || exported.updatedAt,
+  }
+  return { meta, messages }
+}
+
+export async function getChatSessionRecordWithHydrate(
+  sessionId: string,
+  indexMeta?: ChatSessionMeta | null,
+  options: GetChatSessionRecordOptions = {},
+): Promise<ChatSessionRecord | null> {
+  const io = { ...(await defaultHydrateIO()), ...options.io }
+  const cached = await io.getSession(sessionId).catch(() => null)
+  if (cached)
+    return cached
+
+  const { available } = resolveTransport(options)
+  const daemonAvailable = (() => {
+    try {
+      return available()
+    }
+    catch {
+      return false
+    }
+  })()
+  if (!daemonAvailable)
+    return null
+
+  const resolvedIndexMeta = indexMeta ?? io.getSessionMeta(sessionId)
+
+  try {
+    await io.loadSession(sessionId)
+  }
+  catch {
+  }
+  const hydrated = await io.getSession(sessionId).catch(() => null)
+  if (hydrated)
+    return hydrated
+
+  try {
+    const exported = parseDaemonSessionJsonl(await exportDaemonSession(sessionId, options))
+    if (!exported)
+      return null
+    const record = daemonRecordToChatSessionRecord(exported, resolvedIndexMeta)
+    await io.saveSession(sessionId, record).catch(() => {})
+    return record
+  }
+  catch {
+    return null
+  }
 }

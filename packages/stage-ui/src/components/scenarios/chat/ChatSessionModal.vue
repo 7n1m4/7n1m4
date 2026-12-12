@@ -6,7 +6,7 @@ import { computed, ref, watch } from 'vue'
 
 import UniversePickerModal from '../dialogs/UniversePickerModal.vue'
 
-import { chatSessionsRepo } from '../../../database/repos/chat-sessions.repo'
+import { getChatSessionRecordWithHydrate } from '../../../composables/daemon-sessions'
 import { useChatSessionStore } from '../../../stores/chat/session-store'
 import { useAiriCardStore } from '../../../stores/modules/airi-card'
 
@@ -42,7 +42,7 @@ async function loadAnalytics() {
     const uniqueContents = new Set<string>()
 
     const sessionRecords = await Promise.all(
-      sessions.map(s => chatSessionsRepo.getSession(s.sessionId)),
+      sessions.map(s => getChatSessionRecordWithHydrate(s.sessionId, s)),
     )
 
     for (const record of sessionRecords) {

@@ -10,6 +10,7 @@ import {
   deleteDaemonSession,
   exportDaemonSession,
   forkDaemonSession,
+  getChatSessionRecordWithHydrate,
   importDaemonSession,
   listDaemonSessions,
   parseDaemonSessionJsonl,
@@ -326,5 +327,75 @@ describe('activate/universe/auto_title', () => {
     const { actions, options } = harness({ 'sessions.auto_title': { ok: true, session_id: 's1', title: 'Hello there' } })
     await expect(autoTitleDaemonSession('s1', options)).resolves.toBe('Hello there')
     expect(actions).toEqual([{ action: 'sessions.auto_title', payload: { sessionId: 's1' } }])
+  })
+})
+
+describe('getChatSessionRecordWithHydrate (T-final 2c)', () => {
+  const jsonl = [
+    JSON.stringify({ type: 'session', session: { id: 's1', title: 'Daemon title', created_at: 10, updated_at: 20, metadata: { characterId: 'c1', universeId: 'u1' } } }),
+    JSON.stringify({ type: 'message', message: { id: 'm1', session_id: 's1', role: 'user', content: 'hello from daemon', created_at: 11, metadata: {} } }),
+  ].join('\n')
+
+  it('returns the cached record on an IDB hit without consulting the daemon or loadSession', async () => {
+    const { actions, options } = harness({ 'sessions.export': { jsonl } })
+    const cached = { meta: { sessionId: 's1', userId: 'local', characterId: 'c1', createdAt: 1, updatedAt: 2 }, messages: [{ id: 'x', role: 'user', content: 'cached', createdAt: 1 }] }
+    const record = await getChatSessionRecordWithHydrate('s1', null, {
+      ...options,
+      io: {
+        getSession: vi.fn(async () => cached as never),
+        loadSession: vi.fn(async () => { throw new Error('must not load') }),
+        saveSession: vi.fn(async () => {}),
+        getSessionMeta: () => null,
+      },
+    })
+    expect(record).toBe(cached)
+    expect(actions).toEqual([])
+  })
+
+  it('falls back to loadSession hydrate then re-reads IDB on an IDB miss', async () => {
+    const { options } = harness({ 'sessions.export': { jsonl } })
+    const hydrated = { meta: { sessionId: 's1', userId: 'local', characterId: 'c1', createdAt: 1, updatedAt: 2 }, messages: [{ id: 'm1', role: 'user', content: 'hydrated', createdAt: 11 }] }
+    const getSession = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(hydrated as never)
+    const loadSession = vi.fn(async () => {})
+    const record = await getChatSessionRecordWithHydrate('s1', null, {
+      ...options,
+      io: { getSession, loadSession, saveSession: vi.fn(async () => {}), getSessionMeta: () => null },
+    })
+    expect(loadSession).toHaveBeenCalledWith('s1')
+    expect(record).toBe(hydrated)
+  })
+
+  it('falls back to direct export and caches on an IDB miss with no store meta', async () => {
+    const { actions, options } = harness({ 'sessions.export': { jsonl } })
+    const saved: unknown[] = []
+    const record = await getChatSessionRecordWithHydrate('s1', null, {
+      ...options,
+      io: {
+        getSession: vi.fn(async () => null),
+        loadSession: vi.fn(async () => {}),
+        saveSession: vi.fn(async (_sid: string, r: unknown) => { saved.push(r) }),
+        getSessionMeta: () => null,
+      },
+    })
+    expect(actions).toEqual([{ action: 'sessions.export', payload: { session_id: 's1' } }])
+    expect(record?.meta).toMatchObject({ sessionId: 's1', characterId: 'c1', universeId: 'u1', title: 'Daemon title', messageCount: 1 })
+    expect(record?.messages[0]).toMatchObject({ id: 'm1', role: 'user', content: 'hello from daemon' })
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toBe(record)
+  })
+
+  it('export failure returns null without throwing', async () => {
+    const { options } = harness({ 'sessions.export': new Error('daemon down') })
+    await expect(getChatSessionRecordWithHydrate('s1', null, {
+      ...options,
+      io: {
+        getSession: vi.fn(async () => null),
+        loadSession: vi.fn(async () => {}),
+        saveSession: vi.fn(async () => {}),
+        getSessionMeta: () => null,
+      },
+    })).resolves.toBeNull()
   })
 })

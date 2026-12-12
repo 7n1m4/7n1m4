@@ -13,6 +13,7 @@ import { computed, ref, watch } from 'vue'
 
 import { hasDaemonMemory, listDaemonSummaries, rebuildDaemonShortTermMemory, toShortTermMemoryBlock, upsertDaemonSummaries, type DaemonSummary } from '../composables/daemon-memory'
 import { daemonRequest } from '../composables/daemon-rpc'
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { shortTermMemoryRepo } from '../database/repos/short-term-memory.repo'
 import { LOCAL_USER_ID } from '../local-user'
@@ -370,7 +371,7 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
       if ((meta.universeId || 'global') !== universeId)
         continue
 
-      const record = await chatSessionsRepo.getSession(sessionId)
+      const record = await getChatSessionRecordWithHydrate(sessionId, meta)
       if (!record)
         continue
 

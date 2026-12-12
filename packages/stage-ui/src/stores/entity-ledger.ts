@@ -4,6 +4,7 @@ import type { PCLClaim } from '../types/echo-chip'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { entityLedgerRepo } from '../database/repos/entity-ledger.repo'
 import { textJournalRepo } from '../database/repos/text-journal.repo'
@@ -322,7 +323,7 @@ export const useEntityLedgerStore = defineStore('entity-ledger', () => {
 
       for (let i = 0; i < matchingSessions.length; i++) {
         const sInfo = matchingSessions[i]
-        const record = await chatSessionsRepo.getSession(sInfo.sessionId)
+        const record = await getChatSessionRecordWithHydrate(sInfo.sessionId, { sessionId: sInfo.sessionId, characterId: sInfo.characterId, title: sInfo.title, messageCount: sInfo.messageCount, userId, createdAt: 0, updatedAt: 0 })
         if (!record?.messages?.length) {
           console.info(`[EntityLedger:Rebuild] Session "${sInfo.sessionId}" has no messages in storage.`)
           continue

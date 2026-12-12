@@ -18,6 +18,7 @@ import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, onUnmounted, ref, toRaw, watch } from 'vue'
 
+import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { categorizeResponse, createStreamingCategorizer } from '../composables/response-categoriser'
 import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
@@ -385,7 +386,7 @@ export const useProactivityStore = defineStore('proactivity', () => {
 
     const inMemorySessions = chatSession.getAllSessions()
     const sessionMetas = Object.values(characterSessions.sessions || {})
-    const sessionRecords = await Promise.all(sessionMetas.map(meta => chatSessionsRepo.getSession(meta.sessionId)))
+    const sessionRecords = await Promise.all(sessionMetas.map(meta => getChatSessionRecordWithHydrate(meta.sessionId, meta as never)))
 
     const mergedMessages = sessionRecords.flatMap((session, index) => {
       const sessionId = sessionMetas[index]?.sessionId

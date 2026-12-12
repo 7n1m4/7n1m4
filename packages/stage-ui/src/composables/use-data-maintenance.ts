@@ -40,6 +40,7 @@ import {
   createDataVaultArchive,
   inspectImportPayload,
 } from '../utils/data-vault'
+import { getChatSessionRecordWithHydrate } from './daemon-sessions'
 
 export interface CardZipImportResult {
   cardId: string
@@ -144,7 +145,7 @@ export function useDataMaintenance() {
     for (const sessionId of Object.keys(charIndex.sessions)) {
       // NOTICE: messages are lazy — ensure the session is loaded before reading.
       await chatStore.loadSession(sessionId)
-      const stored = await chatSessionsRepo.getSession(sessionId)
+      const stored = await getChatSessionRecordWithHydrate(sessionId, charIndex.sessions[sessionId])
       if (stored) {
         sessions[sessionId] = stored
         continue
@@ -829,7 +830,7 @@ export function useDataMaintenance() {
             let sessionMsgCount = s.messageCount ?? 0
             if (sessionMsgCount === 0) {
               try {
-                const sessionRecord = await chatSessionsRepo.getSession(sid)
+                const sessionRecord = await getChatSessionRecordWithHydrate(sid, s)
                 sessionMsgCount = sessionRecord?.messages?.length ?? 0
               }
               catch (e) {
@@ -847,7 +848,7 @@ export function useDataMaintenance() {
         let preview = ''
         if (activeSessionId) {
           try {
-            const sessionRecord = await chatSessionsRepo.getSession(activeSessionId)
+            const sessionRecord = await getChatSessionRecordWithHydrate(activeSessionId, charIndex.sessions[activeSessionId])
             const messages = sessionRecord?.messages ?? []
             const lastMsg = messages[messages.length - 1]
             if (lastMsg) {
