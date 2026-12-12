@@ -1,9 +1,11 @@
 import type { Ref } from 'vue'
 
 import type { ProviderMetadata, ProviderRuntimeState } from '../types'
-import type { DaemonProvidersDeps } from './daemon-providers'
+import type { DaemonProvidersDeps, ProviderInfoRow } from './daemon-providers'
 
 import { ref, watch } from 'vue'
+
+import { keylessOrOptionalKey } from '../../../libs/providers/types'
 
 import { createDaemonProviders } from './daemon-providers'
 
@@ -17,6 +19,12 @@ export interface ProviderLifecycleDeps {
   daemonRequest?: DaemonProvidersDeps['daemonRequest']
   /** Whether a daemon backs this stage. Defaults to `hasDaemon()`. */
   hasDaemon?: DaemonProvidersDeps['hasDaemon']
+  /**
+   * Cached daemon-validate `hasCredentials` bit for the provider's current
+   * config (see `validation.ts#getCredentialPresence`). `undefined` = no
+   * evidence this session; seeding leaves the entry unset in that case.
+   */
+  getCredentialPresence?: (providerId: string) => boolean | undefined
 }
 
 /**
@@ -49,22 +57,76 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
   // Public state management
   // ----------------------------------------------------------------------------------
 
+  function createEmptyRuntimeState(): ProviderRuntimeState {
+    return {
+      isConfigured: false,
+      isInitialized: false,
+      isLoadingModels: false,
+      modelLoadError: null,
+      isAvailable: false,
+      isValidating: false,
+      models: [],
+    }
+  }
+
   // Initialize provider configurations (only used for bookkeeping)
   function initializeProvider(providerId: string) {
     if (!providerCredentials.value[providerId]) {
       providerCredentials.value[providerId] = {}
     }
     if (!providerRuntimeState.value[providerId]) {
-      providerRuntimeState.value[providerId] = {
-        isConfigured: false,
-        isInitialized: false,
-        isLoadingModels: false,
-        modelLoadError: null,
-        isAvailable: false,
-        isValidating: false,
-        models: [],
-      }
+      providerRuntimeState.value[providerId] = createEmptyRuntimeState()
     }
+  }
+
+  /**
+   * Boot seeding (R-053 ⑥): after the daemon hydrate lands its
+   * `providers.list` rows, fill ONLY verdict-less `isConfigured` entries
+   * for listed+enabled providers. A stamped verdict (validate hash or a
+   * `forceProviderConfigured`/`isConfigured: true` write) is never
+   * overwritten, and `configured*` keeps its validated-OR-listed
+   * semantics — this only gives unset entries their first value.
+   * Keyless/local providers seed `true` from local metadata (the same
+   * branch as the `config.ts` gauntlet); credentialed providers seed from
+   * the cached validate presence bit and stay unset on a miss (no extra
+   * network probe). Daemon-down at hydrate means this never runs, and a
+   * direct call with no daemon is a no-op — today's behavior exactly.
+   */
+  function seedConfiguredProvidersFromDaemon(rows: ProviderInfoRow[]): number {
+    if (!daemon.daemonAvailable())
+      return 0
+    let seeded = 0
+    for (const row of rows) {
+      if (!row.enabled)
+        continue
+      const providerId = row.id
+      const metadata = deps.providerMetadata[providerId]
+      if (!metadata)
+        continue
+      // `apple-core-ai` activation is the explicit `addedProviders` flag
+      // (config.ts gauntlet) — never seed it from mere daemon presence.
+      if (providerId === 'apple-core-ai')
+        continue
+      const existing = providerRuntimeState.value[providerId]
+      const stamped = !!existing && (existing.validatedCredentialHash !== undefined || existing.isConfigured)
+      if (stamped)
+        continue
+      let configured: boolean
+      if (keylessOrOptionalKey(metadata.requiresCredentials) || metadata.deployment === 'local' || providerId === 'browser-web-speech-api') {
+        configured = true
+      }
+      else {
+        const presence = deps.getCredentialPresence?.(providerId)
+        if (presence === undefined)
+          continue
+        configured = presence
+      }
+      if (!existing)
+        providerRuntimeState.value[providerId] = createEmptyRuntimeState()
+      providerRuntimeState.value[providerId]!.isConfigured = configured
+      seeded++
+    }
+    return seeded
   }
 
   function deleteProvider(providerId: string) {
@@ -169,6 +231,7 @@ export function createProviderLifecycle(deps: ProviderLifecycleDeps) {
     deleteProvider,
     forceProviderConfigured,
     resetProviderSettings,
+    seedConfiguredProvidersFromDaemon,
     previousCredentialHashes,
     registerCredentialWatch,
     disposeProviderInstanceWithDaemon,

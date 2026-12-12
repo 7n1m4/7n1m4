@@ -685,9 +685,22 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
 
     try {
       sending.value = true
-      let effectiveProvider: any = typeof options.chatProvider === 'string'
-        ? await providersStore.getProviderInstance(options.chatProvider)
-        : (options.chatProvider || await providersStore.getProviderInstance(activeProvider.value))
+      // Defer materializing the provider instance until the local turn is
+      // certain: an eligible daemon-legged turn must not pay the local
+      // credential gauntlet (getProviderInstance throws on missing/empty
+      // keys) before sendDaemonChatTurn runs. The instance is only read
+      // by the local llmStore.stream call below.
+      let effectiveProvider: any
+      let effectiveProviderResolved = false
+      const resolveEffectiveProvider = async () => {
+        if (effectiveProviderResolved)
+          return effectiveProvider
+        effectiveProviderResolved = true
+        effectiveProvider = typeof options.chatProvider === 'string'
+          ? await providersStore.getProviderInstance(options.chatProvider)
+          : (options.chatProvider || await providersStore.getProviderInstance(activeProvider.value))
+        return effectiveProvider
+      }
       let effectiveConfig = options.providerConfig
       let effectiveTools = options.tools || toolsResolver.value
 
@@ -701,6 +714,7 @@ export const useChatOrchestratorStore = defineStore('chat-orchestrator', () => {
         effectiveModel = visionStore.activeModel
         effectiveProviderId = visionStore.activeProvider
         effectiveProvider = await providersStore.getProviderInstance(visionStore.activeProvider)
+        effectiveProviderResolved = true
         effectiveConfig = providersStore.getProviderConfig(visionStore.activeProvider)
         promptShimText = visionStore.promptShimDirect || ''
         effectiveTools = undefined // Vision models often do not support tools, and we only need them for direct reply
@@ -1902,6 +1916,7 @@ Format your output as a raw thought log.`
           })
           streamingMessageContext.composedMessage = newMessages as Message[]
         }
+        await resolveEffectiveProvider()
         await llmStore.stream(effectiveModel, effectiveProvider, newMessages as Message[], {
           headers,
           tools: effectiveTools,

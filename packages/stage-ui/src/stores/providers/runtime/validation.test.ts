@@ -168,5 +168,30 @@ describe('provider validation daemon legs (V-02)', () => {
     expect(await validation.validateProvider(PROVIDER_ID)).toBe(true)
     expect(localValidator).toHaveBeenCalledTimes(1)
   })
+
+  it('records the secret-free hasCredentials bit for seeding, keyed to the probed config (R-053 ⑥)', async () => {
+    const credentials = ref({ [PROVIDER_ID]: { ...aliyunConfig } })
+    const daemonRequest = vi.fn(() => Promise.resolve({ valid: false, reason: 'probe failed', hasCredentials: false, cached: false }))
+    const validation = createProviderValidation({
+      providerCredentials: credentials,
+      providerRuntimeState: ref({}),
+      providerValidationInFlight: new Map(),
+      providerMetadata: { [PROVIDER_ID]: metadata },
+      t: ((key: string) => key) as unknown as ProviderValidationDeps['t'],
+      getDefaultProviderConfig: () => ({ ...aliyunConfig }),
+      isProviderConfigured: () => true,
+      markProviderAdded: () => {},
+      daemonRequest: daemonRequest as unknown as ProviderValidationDeps['daemonRequest'],
+      hasDaemon: () => true,
+    })
+
+    expect(await validation.validateProvider(PROVIDER_ID)).toBe(false)
+    expect(validation.getCredentialPresence(PROVIDER_ID)).toBe(false)
+
+    // Rotating the config invalidates the cached bit: seeding must miss,
+    // never reuse presence from a different credential set.
+    credentials.value[PROVIDER_ID] = { ...aliyunConfig, accessKeySecret: 'rotated' }
+    expect(validation.getCredentialPresence(PROVIDER_ID)).toBeUndefined()
+  })
 })
 })

@@ -1,7 +1,7 @@
 import type { Ref, WritableComputedRef } from 'vue'
 
 import type { ProviderInstanceConfig } from '../types'
-import type { DaemonProvidersDeps } from './daemon-providers'
+import type { DaemonProvidersDeps, ProviderInfoRow } from './daemon-providers'
 
 import { useLocalStorage } from '@vueuse/core'
 import { computed } from 'vue'
@@ -166,7 +166,7 @@ export function createProviderInstanceStore(
     return merged
   }
 
-  async function hydrateFromDaemon(): Promise<number> {
+  async function hydrateFromDaemon(onRows?: (rows: ProviderInfoRow[]) => void | Promise<void>): Promise<number> {
     if (!daemon.daemonAvailable())
       return 0
     let rows
@@ -189,6 +189,14 @@ export function createProviderInstanceStore(
         entries: daemonConfigEntries(row.config, row.model, row.baseUrl),
       })
       count++
+    }
+    // Seeding consumer (R-053 ⑥) runs on the same rows just merged here;
+    // fail-soft so a seeding fault never changes the hydrate outcome.
+    try {
+      await onRows?.(rows)
+    }
+    catch {
+      // Local rows above already landed; seeding is best-effort only.
     }
     return count
   }

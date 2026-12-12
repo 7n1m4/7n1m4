@@ -61,6 +61,34 @@ export function createProviderValidation(deps: ProviderValidationDeps) {
   } = deps
 
   const daemon = createDaemonProviders({ daemonRequest: deps.daemonRequest, hasDaemon: deps.hasDaemon })
+  // Secret-free credential-presence cache (R-053 ⑥ seeding): populated only
+  // from daemon `providers.validate` replies this session, keyed by the
+  // config hash the reply was probed with. Boot seeding peeks here instead
+  // of issuing a fresh probe — a miss means "no evidence", never a verdict.
+  const credentialPresenceCache = new Map<string, { configString: string, hasCredentials: boolean }>()
+  const CREDENTIAL_PRESENCE_CACHE_MAX = 128
+
+  function recordCredentialPresence(providerId: string, configString: string, hasCredentials: boolean) {
+    if (!credentialPresenceCache.has(providerId) && credentialPresenceCache.size >= CREDENTIAL_PRESENCE_CACHE_MAX) {
+      const oldest = credentialPresenceCache.keys().next().value
+      if (oldest !== undefined)
+        credentialPresenceCache.delete(oldest)
+    }
+    credentialPresenceCache.set(providerId, { configString, hasCredentials })
+  }
+
+  /**
+   * Cached presence bit for the current local config, or `undefined` when
+   * no daemon validate reply this session covers that exact config.
+   * Synchronous and network-free by design: seeding must never probe.
+   */
+  function getCredentialPresence(providerId: string): boolean | undefined {
+    const hit = credentialPresenceCache.get(providerId)
+    if (!hit)
+      return undefined
+    const configString = JSON.stringify(providerCredentials.value[providerId] || {})
+    return hit.configString === configString ? hit.hasCredentials : undefined
+  }
 
   // Configuration validation functions
   async function validateProvider(providerId: string, options: { force?: boolean } = {}): Promise<boolean> {
@@ -126,6 +154,7 @@ export function createProviderValidation(deps: ProviderValidationDeps) {
             ...(config ? { config: stripSecretConfigKeys(config) } : {}),
             force: options.force === true,
           })
+          recordCredentialPresence(providerId, configString, reply.hasCredentials)
           validationResult = {
             errors: reply.valid ? [] : [new Error(reply.reason || 'Provider validation failed')],
             reason: reply.reason,
@@ -193,5 +222,5 @@ export function createProviderValidation(deps: ProviderValidationDeps) {
     })
   }
 
-  return { validateProvider }
+  return { validateProvider, getCredentialPresence }
 }

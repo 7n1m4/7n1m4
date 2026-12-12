@@ -22,9 +22,6 @@ import { createProvidersConfigSelectors } from './providers/selectors/config'
 
 export const useProvidersStore = defineStore('providers', () => {
   const instanceStore = createProviderInstanceStore()
-  // Daemon-first hydrate (V-01): pull the daemon's redacted provider rows
-  // once at store creation; local rows/secrets always win on merge.
-  void instanceStore.hydrateFromDaemon().catch(() => {})
   const providerCredentials = instanceStore.providerCredentials
   const addedProviders = useLocalStorage<Record<string, boolean>>('settings/providers/added', {})
   const providerInstanceCache = ref<Record<string, unknown>>({})
@@ -102,7 +99,7 @@ export const useProvidersStore = defineStore('providers', () => {
     addedProviders.value = next
   }
 
-  const { validateProvider } = createProviderValidation({
+  const { validateProvider, getCredentialPresence } = createProviderValidation({
     providerCredentials,
     providerRuntimeState,
     providerValidationInFlight,
@@ -119,13 +116,21 @@ export const useProvidersStore = defineStore('providers', () => {
     forceProviderConfigured,
     resetProviderSettings,
     registerCredentialWatch,
+    seedConfiguredProvidersFromDaemon,
   } = createProviderLifecycle({
     providerCredentials,
     addedProviders,
     providerRuntimeState,
     providerMetadata,
     disposeProviderInstance,
+    getCredentialPresence,
   })
+
+  // Daemon-first hydrate (V-01): pull the daemon's redacted provider rows
+  // once at store creation; local rows/secrets always win on merge. The
+  // same rows then seed unset `isConfigured` entries (R-053 ⑥) — fill
+  // only, never overwriting a validate verdict (see lifecycle).
+  void instanceStore.hydrateFromDaemon((rows) => { seedConfiguredProvidersFromDaemon(rows) }).catch(() => {})
 
   // Watch for credential changes and refetch models accordingly
   registerCredentialWatch()
