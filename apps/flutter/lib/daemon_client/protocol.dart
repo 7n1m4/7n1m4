@@ -56,6 +56,7 @@ enum EventTopic {
   presenceChanged('presence.changed'),
   statusChanged('status.changed'),
   settingsChanged('settings.changed'),
+  liveSessionFrame('live_session.frame'),
   unknown('');
 
   const EventTopic(this.wireName);
