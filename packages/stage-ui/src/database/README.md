@@ -51,7 +51,7 @@ One module per domain, each owning its key shape and (de)serialization:
 | Repo | Key |
 | :--- | :--- |
 | `characters.repo.ts` | `local:characters` |
-| `chat-sessions.repo.ts` | `local:chat/index/{userId}` + `local:chat/sessions/{sessionId}` |
+| `chat-sessions-storage.ts` | `local:chat/index/{userId}` + `local:chat/sessions/{sessionId}` (storage-direct, not under `repos/`) |
 | `director-notes.repo.ts` | `local:director/sessions/{sessionId}` |
 | `echo-chips.repo.ts` | `local:memory/echo-chips/{userId}` |
 | `entity-ledger.repo.ts` | `local:entity-ledger/{characterId}` |

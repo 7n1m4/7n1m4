@@ -319,14 +319,14 @@ change is needed (verified 2026-11-26; `providers.repo.ts:13`,
 | Attribute | Value |
 | :--- | :--- |
 | **Key** | `local:chat/index/{userId}` |
-| **Repo** | `packages/stage-ui/src/database/repos/chat-sessions.repo.ts` |
+| **Repo** | `packages/stage-ui/src/database/chat-sessions-storage.ts` |
 | **Store** | `packages/stage-ui/src/stores/chat/session-store.ts` — `useChatSessionStore` |
 | **Type** | `ChatSessionsIndex` |
 | **Sync** | **Merged** — `mergeChatIndices()` with per-character, per-session timestamp LWW |
 | **Size** | Small (~KB) |
 
 ```typescript
-// File: packages/stage-ui/src/database/repos/chat-sessions.repo.ts
+// File: packages/stage-ui/src/database/chat-sessions-storage.ts
 
 interface ChatSessionsIndex {
   userId: string
@@ -359,7 +359,7 @@ its message payload. Both are absent for ordinary chat sessions.
 | Attribute | Value |
 | :--- | :--- |
 | **Key** | `local:chat/sessions/{sessionId}` |
-| **Repo** | `packages/stage-ui/src/database/repos/chat-sessions.repo.ts` |
+| **Repo** | `packages/stage-ui/src/database/chat-sessions-storage.ts` |
 | **Store** | `packages/stage-ui/src/stores/chat/session-store.ts` |
 | **Type** | `ChatSessionRecord` |
 | **Sync** | **Merge + conflict detection** — messages merged by `id` dedup + `updatedAt`/`createdAt` LWW through `mergeArraysById()`. Safety heuristics guard against >5x contraction. Conflicts stored for manual resolution. |
@@ -1964,7 +1964,7 @@ When implementing MOSS-TTS-Nano voice cloning, the voice profile store should fo
 | :--- | :--- |
 | `packages/stage-ui/src/database/storage.ts` | Core `unstorage` setup + outbox monkey-patch |
 | `packages/stage-ui/src/database/repos/characters.repo.ts` | Character catalog repo |
-| `packages/stage-ui/src/database/repos/chat-sessions.repo.ts` | Chat session index + records repo |
+| `packages/stage-ui/src/database/chat-sessions-storage.ts` | Chat session index + records (storage-direct helper) |
 | `packages/stage-ui/src/database/repos/text-journal.repo.ts` | Long-term memory repo |
 | `packages/stage-ui/src/database/repos/short-term-memory.repo.ts` | Short-term memory repo |
 | `packages/stage-ui/src/database/repos/lifetime-memory.repo.ts` | Lifetime memory artifact repo |
