@@ -16,6 +16,7 @@ import {
   listDaemonSessions,
   parseDaemonSessionJsonl,
   sessionToDaemonJsonl,
+  setDaemonSessionCharacter,
   setDaemonSessionUniverse,
 } from './daemon-sessions'
 
@@ -322,6 +323,18 @@ describe('activate/universe/auto_title', () => {
     const { actions, options } = harness({ 'sessions.universe.set': { ok: true } })
     await setDaemonSessionUniverse('s1', 'u2', options)
     expect(actions).toEqual([{ action: 'sessions.universe.set', payload: { sessionId: 's1', universeId: 'u2' } }])
+  })
+
+  it('character.set forwards session_id/character_id', async () => {
+    const { actions, options } = harness({ 'sessions.character.set': { ok: true, session_id: 's1', character_id: 'c2' } })
+    await setDaemonSessionCharacter('s1', 'c2', options)
+    expect(actions).toEqual([{ action: 'sessions.character.set', payload: { session_id: 's1', character_id: 'c2' } }])
+  })
+
+  it('character.set no-daemon: throws without any RPC (sibling parity)', async () => {
+    const daemonRequest = vi.fn()
+    await expect(setDaemonSessionCharacter('s1', 'c2', { daemonRequest, hasDaemon: () => false })).rejects.toThrow('daemon unavailable')
+    expect(daemonRequest).not.toHaveBeenCalled()
   })
 
   it('auto_title returns the stored title', async () => {

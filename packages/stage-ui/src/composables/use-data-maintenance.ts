@@ -39,7 +39,8 @@ import {
   createDataVaultArchive,
   inspectImportPayload,
 } from '../utils/data-vault'
-import { deleteDaemonSession, getChatSessionRecordWithHydrate } from './daemon-sessions'
+import { hasDaemon } from './daemon-rpc'
+import { deleteDaemonSession, getChatSessionRecordWithHydrate, setDaemonSessionCharacter } from './daemon-sessions'
 
 export interface CardZipImportResult {
   cardId: string
@@ -1027,6 +1028,16 @@ export function useDataMaintenance() {
           for (const [sessionId, meta] of Object.entries(orphanCharIndex.sessions) as [string, any][]) {
             meta.characterId = targetId
             targetCharIndex.sessions[sessionId] = meta
+
+            // NOTICE (R-055): daemon row first, best-effort — daemon-first
+            // when present, local-only identical to before when it is not.
+            if (hasDaemon()) {
+              try {
+                await setDaemonSessionCharacter(sessionId, targetId)
+              }
+              catch {
+              }
+            }
 
             try {
               const sessionRecord = await chatSessionsRepo.getSession(sessionId)

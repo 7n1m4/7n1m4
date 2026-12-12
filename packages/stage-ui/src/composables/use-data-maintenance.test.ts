@@ -12,6 +12,8 @@ const {
   mockLTMMEntries,
   mockStorage,
   mockBackgroundStore,
+  mockSetDaemonSessionCharacter,
+  mockHasDaemon,
 } = vi.hoisted(() => {
   return {
     mockChatSessionsRepo: {
@@ -48,6 +50,8 @@ const {
       entries: new Map(),
       addBackground: vi.fn(async () => 'bg-mock-entry-id'),
     },
+    mockSetDaemonSessionCharacter: vi.fn(async () => {}),
+    mockHasDaemon: vi.fn(() => false),
   }
 })
 
@@ -186,6 +190,18 @@ vi.mock('@proj-anima/stage-ui-live2d', () => ({
   }),
 }))
 
+vi.mock('./daemon-rpc', () => ({
+  hasDaemon: mockHasDaemon,
+}))
+
+vi.mock('./daemon-sessions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./daemon-sessions')>()
+  return {
+    ...actual,
+    setDaemonSessionCharacter: mockSetDaemonSessionCharacter,
+  }
+})
+
 describe('useDataMaintenance characterization tests', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -194,6 +210,7 @@ describe('useDataMaintenance characterization tests', () => {
     mockLTMMEntries.value = []
     mockChatIndex.userId = 'local'
     mockChatIndex.characters = {}
+    mockHasDaemon.mockReturnValue(false)
   })
 
   describe('characters Export & Import', () => {
@@ -377,6 +394,56 @@ describe('useDataMaintenance characterization tests', () => {
       expect(mockEchoChipsRepo.saveAll).toHaveBeenCalledWith('local', expect.arrayContaining([
         expect.objectContaining({ characterId: 'default' }),
       ]))
+    })
+
+    it('merge re-stamps via daemon character.set first when a daemon backs the stage', async () => {
+      mockHasDaemon.mockReturnValue(true)
+      mockChatIndex.characters = {
+        'orphan-yuriel': {
+          activeSessionId: 'sess-yuriel-main',
+          sessions: {
+            'sess-yuriel-main': { messageCount: 63, updatedAt: 2000 },
+          },
+        },
+      }
+      mockChatSessionsRepo.getSession.mockResolvedValue({
+        meta: { sessionId: 'sess-yuriel-main', characterId: 'orphan-yuriel' },
+        messages: [],
+      })
+
+      const { restoreOrphanedGroups } = useDataMaintenance()
+      await restoreOrphanedGroups({ 'orphan-yuriel': 'default' })
+
+      expect(mockSetDaemonSessionCharacter).toHaveBeenCalledWith('sess-yuriel-main', 'default')
+      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-yuriel-main', expect.objectContaining({
+        meta: expect.objectContaining({ characterId: 'default' }),
+      }))
+    })
+
+    it('merge still succeeds local-only when the daemon character.set fails', async () => {
+      mockHasDaemon.mockReturnValue(true)
+      mockSetDaemonSessionCharacter.mockRejectedValueOnce(new Error('daemon down'))
+      mockChatIndex.characters = {
+        'orphan-yuriel': {
+          activeSessionId: 'sess-yuriel-main',
+          sessions: {
+            'sess-yuriel-main': { messageCount: 63, updatedAt: 2000 },
+          },
+        },
+      }
+      mockChatSessionsRepo.getSession.mockResolvedValue({
+        meta: { sessionId: 'sess-yuriel-main', characterId: 'orphan-yuriel' },
+        messages: [],
+      })
+
+      const { restoreOrphanedGroups } = useDataMaintenance()
+      await expect(restoreOrphanedGroups({ 'orphan-yuriel': 'default' })).resolves.not.toThrow()
+
+      expect(mockSetDaemonSessionCharacter).toHaveBeenCalledWith('sess-yuriel-main', 'default')
+      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-yuriel-main', expect.objectContaining({
+        meta: expect.objectContaining({ characterId: 'default' }),
+      }))
+      expect(mockChatIndex.characters.default.sessions['sess-yuriel-main'].characterId).toBe('default')
     })
   })
 

@@ -511,6 +511,16 @@ export async function setDaemonSessionUniverse(sessionId: string, universeId: st
     throw abortError()
 }
 
+/** Re-stamp a daemon session's character (`sessions.character.set`, gated; touches only `metadata.characterId`). */
+export async function setDaemonSessionCharacter(sessionId: string, characterId: string, options: DaemonSessionsOptions = {}): Promise<void> {
+  const { request, available, signal, timeoutMs } = resolveTransport(options)
+  assertAvailable(signal, available)
+
+  await request('sessions.character.set', { session_id: sessionId, character_id: characterId }, { timeoutMs, signal })
+  if (signal?.aborted)
+    throw abortError()
+}
+
 /**
  * Derive a daemon session title from its first messages
  * (`sessions.auto_title`, gated write verb — heuristic, not an LLM).
