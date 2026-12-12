@@ -38,18 +38,19 @@ vi.mock('vue-i18n', () => ({
 /**
  * Session persistence, answered in memory.
  *
- * NOTICE: the real repo opens IndexedDB, which the unit runner has no binding
+ * NOTICE: the real storage opens IndexedDB, which the unit runner has no binding
  * for; the session store is real, so only its persistence edge is stubbed.
  */
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: {
-    getIndex: async () => null,
-    saveIndex: async () => {},
-    getSession: async () => null,
-    saveSession: async () => {},
-    getAllSessions: async () => new Map(),
-    deleteSession: async () => {},
+vi.mock('../database/storage', () => ({
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async () => null),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
   },
+  storageState: { isImportingRemoteData: false },
 }))
 
 const CARD_ID = 'card-airi'

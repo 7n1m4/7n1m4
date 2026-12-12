@@ -57,26 +57,39 @@ vi.mock('../database/repos/echo-chips.repo', () => ({
   },
 }))
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: {
-    getIndex: vi.fn(async () => ({
-      characters: {
-        'char-1': {
-          activeSessionId: 'sess-1',
-          sessions: {
-            'sess-1': { sessionId: 'sess-1', universeId: 'global', updatedAt: 1000 },
+vi.mock('../database/storage', () => ({
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async (key: string) => {
+      if (key.startsWith('local:chat/index/')) {
+        return {
+          characters: {
+            'char-1': {
+              activeSessionId: 'sess-1',
+              sessions: {
+                'sess-1': { sessionId: 'sess-1', universeId: 'global', updatedAt: 1000 },
+              },
+            },
           },
-        },
-      },
-    })),
-    getSession: vi.fn(async () => ({
-      meta: { sessionId: 'sess-1', universeId: 'global', updatedAt: 1000 },
-      messages: [
-        { role: 'user', content: 'Do you remember our adventure at the old lighthouse?', createdAt: 1000 },
-        { role: 'assistant', content: 'Yes! The storm that night was unforgettable.', createdAt: 2000 },
-      ],
-    })),
+        }
+      }
+      if (key.startsWith('local:chat/sessions/')) {
+        return {
+          meta: { sessionId: 'sess-1', universeId: 'global', updatedAt: 1000 },
+          messages: [
+            { role: 'user', content: 'Do you remember our adventure at the old lighthouse?', createdAt: 1000 },
+            { role: 'assistant', content: 'Yes! The storm that night was unforgettable.', createdAt: 2000 },
+          ],
+        }
+      }
+      return null
+    }),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
   },
+  storageState: { isImportingRemoteData: false },
 }))
 
 vi.mock('../libs/search/layered-memory', async () => {

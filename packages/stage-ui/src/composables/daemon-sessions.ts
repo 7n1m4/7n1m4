@@ -545,7 +545,7 @@ export async function autoTitleDaemonSession(sessionId: string, options: DaemonS
  * Read one chat-session record IDB-first, with a daemon export-hydrate
  * fallback on an IDB miss (T-final item-2c).
  *
- * The 8 direct `chatSessionsRepo.getSession` consumers (echo chips,
+ * The 8 direct stored-record `getSession` consumers (echo chips,
  * entity ledger, lifetime, short-term, text journal, proactivity,
  * ChatSessionModal analytics, data-maintenance export) bypassed the
  * session store's `loadSession` hydrate leg, so a daemon-only session
@@ -560,8 +560,8 @@ export async function autoTitleDaemonSession(sessionId: string, options: DaemonS
  * Any failure returns null — the caller's previous empty behavior —
  * never throws.
  *
- * All I/O is injected (repo, store load/meta, transport) so consumer
- * suites that mock the repo/store seams keep working unchanged; the
+ * All I/O is injected (storage, store load/meta, transport) so consumer
+ * suites that mock the storage/store seams keep working unchanged; the
  * defaults are the real modules, resolved lazily for `loadSession` to
  * avoid a static cycle (session-store imports this module).
  */
@@ -579,10 +579,10 @@ export interface GetChatSessionRecordOptions extends DaemonSessionsOptions {
 type HydrateIO = HydratableSessionIO
 
 async function defaultHydrateIO(): Promise<HydrateIO> {
-  const { chatSessionsRepo } = await import('../database/repos/chat-sessions.repo')
+  const { getStoredChatSession, saveStoredChatSession } = await import('../database/chat-sessions-storage')
   return {
-    getSession: sessionId => chatSessionsRepo.getSession(sessionId),
-    saveSession: (sessionId, record) => chatSessionsRepo.saveSession(sessionId, record),
+    getSession: sessionId => getStoredChatSession(sessionId),
+    saveSession: (sessionId, record) => saveStoredChatSession(sessionId, record),
     // Exception to static import: session-store statically imports this
     // module, so a static import back would form a cycle; the store leg
     // is also only reached on an IDB miss, so IDB hits never load it.
@@ -696,11 +696,11 @@ async function defaultIndexIO(): Promise<ChatSessionIndexIO> {
         return null
       }
     },
-    // Exception to static import: mirrors `defaultHydrateIO`'s repo leg,
+    // Exception to static import: mirrors `defaultHydrateIO`'s storage leg,
     // resolved lazily so IDB-only suites never pull the storage stack here.
     getRepoIndex: async (userId) => {
-      const { chatSessionsRepo } = await import('../database/repos/chat-sessions.repo')
-      return chatSessionsRepo.getIndex(userId)
+      const { getStoredChatIndex } = await import('../database/chat-sessions-storage')
+      return getStoredChatIndex(userId)
     },
   }
 }
@@ -713,15 +713,15 @@ async function defaultIndexIO(): Promise<ChatSessionIndexIO> {
  * and carries daemon-merged rows the IDB index snapshot may lag. Only
  * when the store has no index yet (uninitialized, or a suite that
  * stubs the store seam without an `index`) does this fall back to
- * `chatSessionsRepo.getIndex(userId)` — the caller's prior behavior —
- * so repo-mocking suites keep working unchanged. Any failure returns
+ * the storage-direct index read — the caller's prior behavior —
+ * so storage-mocking suites keep working unchanged. Any failure returns
  * null — the caller's prior empty behavior — never throws.
  *
  * Per-character `activeSessionId` + `messageCount` semantics stay
  * TS-index-only: the returned rows keep those fields exactly as the
  * store holds them; this never consults `sessions.list`.
  *
- * All I/O is injected (store read, repo read) so consumer suites that
+ * All I/O is injected (store read, storage read) so consumer suites that
  * mock either seam keep working; the defaults are the real seams.
  */
 export async function getChatSessionIndex(

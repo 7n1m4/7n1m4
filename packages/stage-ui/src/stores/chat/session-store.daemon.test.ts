@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 
 import type { ChatHistoryItem } from '../../types/chat'
-import type { ChatSessionsExport } from '../../types/chat-session'
+import type { ChatSessionRecord, ChatSessionsExport } from '../../types/chat-session'
+import { storage } from '../../database/storage'
 import { useChatSessionStore } from './session-store'
-import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
 
 /**
  * Terminal T3-1b: session custody flip. With hasDaemon(), the daemon
@@ -464,9 +464,9 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
 
     // Simulate the crash window: a fresh store/IDB cache that never saw the
     // body save, while the index entry (persisted first) survives.
-    const stored = await chatSessionsRepo.getSession(id)
+    const stored = await storage.getItemRaw<ChatSessionRecord>(`local:chat/sessions/${id}`)
     expect(stored).not.toBeNull()
-    await chatSessionsRepo.deleteSession(id)
+    await storage.removeItem(`local:chat/sessions/${id}`)
 
     setActivePinia(createPinia())
     const fresh = useChatSessionStore()
@@ -486,7 +486,7 @@ describe('session-store daemon mirror (Wave-11 S1)', () => {
     expect(restored.cadenceBubbles).toEqual(source.cadenceBubbles)
 
     // The hydrate also rebuilt the IDB cache with the structured fields.
-    const cached = await chatSessionsRepo.getSession(id)
+    const cached = await storage.getItemRaw<ChatSessionRecord>(`local:chat/sessions/${id}`)
     const cachedAssistant = cached?.messages.find(m => m.role === 'assistant') as Extract<ChatHistoryItem, { role: 'assistant' }> | undefined
     expect(cachedAssistant?.slices).toEqual(source.slices)
   })
@@ -610,7 +610,7 @@ describe('session-store degraded replay sweep (T-final)', () => {
     daemonState.enabled = true
     const store = useChatSessionStore()
     // Written while the daemon was down: index entry + IDB record only.
-    await chatSessionsRepo.saveSession('degraded-1', {
+    await storage.setItemRaw('local:chat/sessions/degraded-1', {
       meta: localMeta('degraded-1'),
       messages: [userMsg('degraded body')],
     })
@@ -627,7 +627,7 @@ describe('session-store degraded replay sweep (T-final)', () => {
     daemonState.enabled = true
     daemonState.fail = true
     const store = useChatSessionStore()
-    await chatSessionsRepo.saveSession('degraded-2', {
+    await storage.setItemRaw('local:chat/sessions/degraded-2', {
       meta: localMeta('degraded-2'),
       messages: [userMsg('still local')],
     })
@@ -651,7 +651,7 @@ describe('session-store degraded replay sweep (T-final)', () => {
       messages: [],
     })
     const store = useChatSessionStore()
-    await chatSessionsRepo.saveSession('known-1', {
+    await storage.setItemRaw('local:chat/sessions/known-1', {
       meta: localMeta('known-1'),
       messages: [userMsg('daemon already has it')],
     })
@@ -665,7 +665,7 @@ describe('session-store degraded replay sweep (T-final)', () => {
 
   it('hasDaemon false (stage-web shape): zero import calls', async () => {
     const store = useChatSessionStore()
-    await chatSessionsRepo.saveSession('web-1', {
+    await storage.setItemRaw('local:chat/sessions/web-1', {
       meta: localMeta('web-1'),
       messages: [userMsg('web only')],
     })
@@ -688,19 +688,20 @@ describe('session-store lost-index guarantee (T-final 2a)', () => {
     const store = useChatSessionStore()
     store.index = { userId: 'local-user', characters: {} }
 
-    const saveIndexSpy = vi.spyOn(chatSessionsRepo, 'saveIndex')
-    const saveSessionSpy = vi.spyOn(chatSessionsRepo, 'saveSession')
+    const setItemRawSpy = vi.spyOn(storage, 'setItemRaw')
 
     const id = await store.createSession('card-airi', { messages: [userMsg('guaranteed')] })
 
-    expect(saveSessionSpy).toHaveBeenCalledWith(id, expect.objectContaining({
+    expect(setItemRawSpy).toHaveBeenCalledWith(`local:chat/sessions/${id}`, expect.objectContaining({
       meta: expect.objectContaining({ sessionId: id }),
     }))
-    expect(saveIndexSpy.mock.invocationCallOrder[0]).toBeLessThan(saveSessionSpy.mock.invocationCallOrder[0]!)
-    const saved = await chatSessionsRepo.getSession(id)
+    const indexCall = setItemRawSpy.mock.calls.findIndex(c => String(c[0]).startsWith('local:chat/index/'))
+    const sessionCall = setItemRawSpy.mock.calls.findIndex(c => c[0] === `local:chat/sessions/${id}`)
+    expect(indexCall).toBeGreaterThanOrEqual(0)
+    expect(indexCall).toBeLessThan(sessionCall)
+    const saved = await storage.getItemRaw<ChatSessionRecord>(`local:chat/sessions/${id}`)
     expect(saved?.messages.map(m => m.content)).toEqual(['guaranteed'])
-    saveSessionSpy.mockRestore()
-    saveIndexSpy.mockRestore()
+    setItemRawSpy.mockRestore()
   })
 
   it('index-persist failure skips the body write and does not throw out of the public path', async () => {
@@ -709,14 +710,15 @@ describe('session-store lost-index guarantee (T-final 2a)', () => {
 
     const id = await store.createSession('card-airi', { messages: [userMsg('first')] })
 
-    const saveSessionSpy = vi.spyOn(chatSessionsRepo, 'saveSession')
-    const saveIndexSpy = vi.spyOn(chatSessionsRepo, 'saveIndex').mockRejectedValue(new Error('index write failed'))
+    const setItemRawSpy = vi.spyOn(storage, 'setItemRaw').mockImplementation(async (key: string) => {
+      if (key.startsWith('local:chat/index/'))
+        throw new Error('index write failed')
+    })
 
     store.persistSessionMessages(id)
     await expect(store.renameSession(id, 'After failure')).resolves.toBe(true)
 
-    expect(saveSessionSpy).not.toHaveBeenCalled()
-    saveIndexSpy.mockRestore()
-    saveSessionSpy.mockRestore()
+    expect(setItemRawSpy.mock.calls.some(c => c[0] === `local:chat/sessions/${id}`)).toBe(false)
+    setItemRawSpy.mockRestore()
   })
 })

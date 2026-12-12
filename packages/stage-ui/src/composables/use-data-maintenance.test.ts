@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDataMaintenance } from './use-data-maintenance'
 
 const {
-  mockChatSessionsRepo,
   mockEchoChipsRepo,
   mockLifetimeMemoryRepo,
   mockAiriCardStore,
@@ -19,11 +18,6 @@ const {
   mockHasDaemon,
 } = vi.hoisted(() => {
   return {
-    mockChatSessionsRepo: {
-      getSession: vi.fn(),
-      saveSession: vi.fn(),
-      deleteSession: vi.fn(),
-    },
     mockEchoChipsRepo: {
       getAll: vi.fn(),
       saveAll: vi.fn(),
@@ -66,13 +60,10 @@ vi.mock('../database/storage', () => ({
   storageState: { isImportingRemoteData: false },
 }))
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: mockChatSessionsRepo,
-}))
-
 vi.mock('../database/repos/echo-chips.repo', () => ({
   echoChipsRepo: mockEchoChipsRepo,
 }))
+
 
 vi.mock('../database/repos/lifetime-memory.repo', () => ({
   lifetimeMemoryRepo: mockLifetimeMemoryRepo,
@@ -313,8 +304,8 @@ describe('useDataMaintenance characterization tests', () => {
         },
       }
 
-      mockChatSessionsRepo.getSession.mockImplementation(async (sid: string) => {
-        if (sid === 'sess-yuriel-active') {
+      mockStorage.getItemRaw.mockImplementation(async (key: string) => {
+        if (key === 'local:chat/sessions/sess-yuriel-active') {
           return {
             messages: [{ content: 'Hello Sorako, remember me?' }],
           }
@@ -414,7 +405,7 @@ describe('useDataMaintenance characterization tests', () => {
           },
         },
       }
-      mockChatSessionsRepo.getSession.mockResolvedValue({
+      mockStorage.getItemRaw.mockResolvedValue({
         meta: { sessionId: 'sess-yuriel-main', characterId: 'orphan-yuriel' },
         messages: [],
       })
@@ -423,7 +414,7 @@ describe('useDataMaintenance characterization tests', () => {
       await restoreOrphanedGroups({ 'orphan-yuriel': 'default' })
 
       expect(mockSetDaemonSessionCharacter).toHaveBeenCalledWith('sess-yuriel-main', 'default')
-      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-yuriel-main', expect.objectContaining({
+      expect(mockStorage.setItemRaw).toHaveBeenCalledWith('local:chat/sessions/sess-yuriel-main', expect.objectContaining({
         meta: expect.objectContaining({ characterId: 'default' }),
       }))
     })
@@ -439,7 +430,7 @@ describe('useDataMaintenance characterization tests', () => {
           },
         },
       }
-      mockChatSessionsRepo.getSession.mockResolvedValue({
+      mockStorage.getItemRaw.mockResolvedValue({
         meta: { sessionId: 'sess-yuriel-main', characterId: 'orphan-yuriel' },
         messages: [],
       })
@@ -448,7 +439,7 @@ describe('useDataMaintenance characterization tests', () => {
       await expect(restoreOrphanedGroups({ 'orphan-yuriel': 'default' })).resolves.not.toThrow()
 
       expect(mockSetDaemonSessionCharacter).toHaveBeenCalledWith('sess-yuriel-main', 'default')
-      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-yuriel-main', expect.objectContaining({
+      expect(mockStorage.setItemRaw).toHaveBeenCalledWith('local:chat/sessions/sess-yuriel-main', expect.objectContaining({
         meta: expect.objectContaining({ characterId: 'default' }),
       }))
       expect(mockChatIndex.characters.default.sessions['sess-yuriel-main'].characterId).toBe('default')
@@ -507,8 +498,8 @@ describe('useDataMaintenance characterization tests', () => {
       const { nukeOrphanedGroups } = useDataMaintenance()
       await nukeOrphanedGroups(['orphan-junk'])
 
-      expect(mockChatSessionsRepo.deleteSession).toHaveBeenCalledWith('sess-junk-1')
-      expect(mockChatSessionsRepo.deleteSession).toHaveBeenCalledWith('sess-junk-2')
+      expect(mockStorage.removeItem).toHaveBeenCalledWith('local:chat/sessions/sess-junk-1')
+      expect(mockStorage.removeItem).toHaveBeenCalledWith('local:chat/sessions/sess-junk-2')
       expect(mockChatIndex.characters['orphan-junk']).toBeUndefined()
 
       expect(mockSTMMBlocks.value).toEqual([
@@ -544,7 +535,7 @@ describe('useDataMaintenance characterization tests', () => {
 
     it('re-keys a daemon-known id found by the full paginated scan and writes the re-keyed id daemon-first', async () => {
       mockHasDaemon.mockReturnValue(true)
-      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+      mockStorage.getItemRaw.mockResolvedValue(null)
       mockListDaemonSessions
         .mockResolvedValueOnce({ sessions: [{ id: 'other', title: '', createdAt: 0, updatedAt: 0, metadata: {} }], truncated: true, cursor: 'c1' })
         .mockResolvedValueOnce({ sessions: [{ id: 'sess-imported', title: '', createdAt: 0, updatedAt: 0, metadata: {} }], truncated: false })
@@ -559,14 +550,14 @@ describe('useDataMaintenance characterization tests', () => {
       const jsonl = mockImportDaemonSession.mock.calls[0][0] as string
       const header = JSON.parse(jsonl.split('\n')[0])
       expect(header.session.id).not.toBe('sess-imported')
-      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith(header.session.id, expect.objectContaining({
+      expect(mockStorage.setItemRaw).toHaveBeenCalledWith(`local:chat/sessions/${header.session.id}`, expect.objectContaining({
         meta: expect.objectContaining({ sessionId: header.session.id }),
       }))
     })
 
     it('falls back to local-only success when the daemon write fails', async () => {
       mockHasDaemon.mockReturnValue(true)
-      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+      mockStorage.getItemRaw.mockResolvedValue(null)
       mockListDaemonSessions.mockResolvedValue({ sessions: [], truncated: false })
       mockImportDaemonSession.mockRejectedValue(new Error('daemon down'))
 
@@ -575,14 +566,14 @@ describe('useDataMaintenance characterization tests', () => {
 
       expect(result.importedSessionCount).toBe(1)
       expect(mockImportDaemonSession).toHaveBeenCalledTimes(1)
-      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-imported', expect.objectContaining({
+      expect(mockStorage.setItemRaw).toHaveBeenCalledWith('local:chat/sessions/sess-imported', expect.objectContaining({
         meta: expect.objectContaining({ sessionId: 'sess-imported' }),
       }))
       expect(mockChatIndex.characters['imported-card'].sessions['sess-imported']).toBeDefined()
     })
 
     it('keeps the no-daemon path unchanged (no scan, no daemon write)', async () => {
-      mockChatSessionsRepo.getSession.mockResolvedValue(null)
+      mockStorage.getItemRaw.mockResolvedValue(null)
 
       const { importCardZipPackage } = useDataMaintenance()
       const result = await importCardZipPackage(await buildCardZip({ 'sess-imported': importedRecord }))
@@ -590,7 +581,7 @@ describe('useDataMaintenance characterization tests', () => {
       expect(result.importedSessionCount).toBe(1)
       expect(mockListDaemonSessions).not.toHaveBeenCalled()
       expect(mockImportDaemonSession).not.toHaveBeenCalled()
-      expect(mockChatSessionsRepo.saveSession).toHaveBeenCalledWith('sess-imported', expect.objectContaining({
+      expect(mockStorage.setItemRaw).toHaveBeenCalledWith('local:chat/sessions/sess-imported', expect.objectContaining({
         meta: expect.objectContaining({ sessionId: 'sess-imported' }),
       }))
     })

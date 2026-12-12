@@ -24,7 +24,7 @@ import {
   setDaemonSessionUniverse,
 } from '../../composables/daemon-sessions'
 
-import { chatSessionsRepo } from '../../database/repos/chat-sessions.repo'
+import { deleteStoredChatSession, getStoredChatIndex, getStoredChatSession, saveStoredChatIndex, saveStoredChatSession } from '../../database/chat-sessions-storage'
 import { echoChipsRepo } from '../../database/repos/echo-chips.repo'
 import { shortTermMemoryRepo } from '../../database/repos/short-term-memory.repo'
 import { textJournalRepo } from '../../database/repos/text-journal.repo'
@@ -97,7 +97,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // NOTICE (T3-1b): user scoping deliberately retired. This install
   // has exactly one user (LOCAL_USER_ID is a compile-time constant)
   // and the daemon session list is global with no user dimension.
-  // index.userId survives only as the chatSessionsRepo index-key and
+  // index.userId survives only as the storage index-key and
   // sync-tombstone compatibility stamp; loadIndexForUser keeps its
   // parameter for existing callers and stored keys, not as a
   // multi-user boundary.
@@ -203,7 +203,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   //
   // Lost-index guarantee (T-final fidelity 2a): every new-session
   // write path in this store persists the index entry BEFORE the
-  // chatSessionsRepo.saveSession body write. persistSession,
+  // storage-direct saveSession body write. persistSession,
   // createSession, the unopened branch of renameSession, and
   // migrateSessionUniverse await persistIndex() first and skip the
   // body write when it fails (console.error + fail-soft return;
@@ -228,7 +228,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   // metadata JSON (see sessionToDaemonJsonl), so a crash after a
   // daemon import but before the IDB cache save rehydrates
   // field-identical messages. (3) Direct IDB consumers:
-  // 8 consumers read chatSessionsRepo records directly, bypassing
+  // 8 consumers read stored chat-session records directly, bypassing
   // the daemon/index, so the IDB cache stays load-bearing even when
   // the daemon holds custody. (4) Stage-web: hasDaemon() is
   // permanently false there, IDB is the sole store, and the replay
@@ -268,7 +268,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           continue
 
         // Retrieve the record to get its meta (characterId, createdAt, etc.)
-        const record = await chatSessionsRepo.getSession(sessionId)
+        const record = await getStoredChatSession(sessionId)
         if (!record || !record.meta)
           continue
 
@@ -279,7 +279,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
           charId = 'relu'
           if (record.meta.characterId !== charId) {
             record.meta = { ...record.meta, characterId: charId }
-            void chatSessionsRepo.saveSession(sessionId, record).catch(() => {})
+            void saveStoredChatSession(sessionId, record).catch(() => {})
           }
         }
         if (!index.value.characters[charId]) {
@@ -317,7 +317,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
   }
 
   async function loadIndexForUser(currentUserId: string) {
-    const stored = await chatSessionsRepo.getIndex(currentUserId)
+    const stored = await getStoredChatIndex(currentUserId)
     index.value = stored ?? {
       userId: currentUserId,
       characters: {},
@@ -374,7 +374,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       return
     const snapshot = JSON.parse(JSON.stringify(index.value)) as ChatSessionsIndex
     await enqueuePersist(async () => {
-      await chatSessionsRepo.saveIndex(snapshot)
+      await saveStoredChatIndex(snapshot)
       broadcastStreamEvent({ type: 'index-refreshed', userId: snapshot.userId })
     })
   }
@@ -548,7 +548,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
         if (!meta?.sessionId || daemonSessionIds.has(meta.sessionId) || daemonMirroredSessionIds.has(meta.sessionId))
           continue
         try {
-          const record = await chatSessionsRepo.getSession(meta.sessionId)
+          const record = await getStoredChatSession(meta.sessionId)
           if (!record?.meta)
             continue
           // NOTICE: import is LWW by header updated_at, so a stale
@@ -618,10 +618,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     const meta = sessionMetas.value[sessionId]
     if (!meta)
       return
-    // NOTICE: Keep the strip here but NOT a deep clone — the repo sanitizes and
-    // clones on write (chat-sessions.repo.ts). A store-side JSON round-trip only
+    // NOTICE: Keep the strip here but NOT a deep clone — the storage-direct
+    // helper sanitizes and clones on write. A store-side JSON round-trip only
     // duplicated that work. The stripped array may still reference live store
-    // objects; the repo serializes at write time, so a message streaming to a
+    // objects; the helper serializes at write time, so a message streaming to a
     // slightly newer state persists newer bytes, and loadSession re-derives
     // messageCount if it drifts.
     const messages = stripLargeInlineImagesForPersistence(ensureSessionMessageIds(sessionId))
@@ -678,7 +678,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
         if (!mirrored)
           daemonMirroredSessionIds.delete(sessionId)
       }
-      await chatSessionsRepo.saveSession(sessionId, record)
+      await saveStoredChatSession(sessionId, record)
     })
 
     // Trigger Recent Topics background computation if enabled
@@ -747,7 +747,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       // sessionMetas entry, and must not run with no loaded messages (it
       // would snapshot an empty record). Patch the stored record in place
       // when one exists, then flush the renamed index entry.
-      const stored = await chatSessionsRepo.getSession(sessionId)
+      const stored = await getStoredChatSession(sessionId)
       if (stored) {
         // NOTICE: Lost-index guarantee (2a): index first (see
         // persistSession). Failure leaves the rename in memory
@@ -764,7 +764,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
         await enqueuePersist(async () => {
           if (hasDaemon())
             await mirrorBodyToDaemon(updated, stored.messages)
-          await chatSessionsRepo.saveSession(sessionId, { meta: updated, messages: stored.messages })
+          await saveStoredChatSession(sessionId, { meta: updated, messages: stored.messages })
         })
       }
       else {
@@ -854,7 +854,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     }
 
     const loadPromise = (async () => {
-      let stored = await chatSessionsRepo.getSession(sessionId)
+      let stored = await getStoredChatSession(sessionId)
 
       if (!stored) {
         // Fallback: check if the session is registered in the character index (e.g. metadata is synced but payload is cloud-only)
@@ -886,7 +886,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
                   messageCount: hydratedMessages.length,
                 }
                 stored = { meta: hydratedMeta, messages: hydratedMessages }
-                await enqueuePersist(() => chatSessionsRepo.saveSession(sessionId, stored!))
+                await enqueuePersist(() => saveStoredChatSession(sessionId, stored!))
               }
             }
             catch (err) {
@@ -1012,7 +1012,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       await enqueuePersist(async () => {
         if (hasDaemon())
           await mirrorBodyToDaemon(meta, initialMessages)
-        await chatSessionsRepo.saveSession(sessionId, record)
+        await saveStoredChatSession(sessionId, record)
       })
     }
 
@@ -1383,7 +1383,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     }
 
     for (const sessionId of sessionIds)
-      await enqueuePersist(() => chatSessionsRepo.deleteSession(sessionId))
+      await enqueuePersist(() => deleteStoredChatSession(sessionId))
     if (sessionIds.size > 0)
       await markSyncTombstone(`local:chat/index/${index.value?.userId ?? currentUserId}`, [...sessionIds])
 
@@ -1470,7 +1470,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     // Loaded sessions expose their message ids in memory; unopened ones need one repo read.
     let deletedMessageIds = (sessionMessages.value[sessionId] ?? []).map(m => m?.id).filter((id): id is string => Boolean(id))
     if (deletedMessageIds.length === 0) {
-      const stored = await chatSessionsRepo.getSession(sessionId).catch(() => null)
+      const stored = await getStoredChatSession(sessionId).catch(() => null)
       deletedMessageIds = (stored?.messages ?? []).map(m => m?.id).filter((id): id is string => Boolean(id))
     }
     if (deletedMessageIds.length > 0)
@@ -1490,7 +1490,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     await enqueuePersist(async () => {
       if (hasDaemon())
         await mirrorDeleteToDaemon(sessionId)
-      await chatSessionsRepo.deleteSession(sessionId)
+      await deleteStoredChatSession(sessionId)
     })
 
     const characterIndex = index.value?.characters[characterId]
@@ -1597,7 +1597,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     loadedSessions.clear()
     loadingSessions.clear()
 
-    await enqueuePersist(() => chatSessionsRepo.saveIndex(payload.index))
+    await enqueuePersist(() => saveStoredChatIndex(payload.index))
 
     let processedCount = 0
     for (const [sessionId, record] of Object.entries(payload.sessions)) {
@@ -1612,7 +1612,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       await enqueuePersist(async () => {
         if (hasDaemon())
           await mirrorBodyToDaemon(record.meta, record.messages)
-        await chatSessionsRepo.saveSession(sessionId, record)
+        await saveStoredChatSession(sessionId, record)
       })
 
       processedCount++
@@ -1942,7 +1942,7 @@ export const useChatSessionStore = defineStore('chat-session', () => {
       // no-ops when the daemon is absent and swallows failure),
       // IDB cache save after as the degraded write.
       await mirrorUniverseToDaemon(sessionId, newUniverseId)
-      await chatSessionsRepo.saveSession(sessionId, record)
+      await saveStoredChatSession(sessionId, record)
     }
 
 

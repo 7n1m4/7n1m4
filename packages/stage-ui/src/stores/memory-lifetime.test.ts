@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useMemoryLifetimeStore } from './memory-lifetime'
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({ chatSessionsRepo: {} }))
 vi.mock('../database/repos/lifetime-memory.repo', () => ({ lifetimeMemoryRepo: {} }))
 vi.mock('../database/repos/provisioning-session.repo', () => ({ provisioningSessionRepo: {} }))
 vi.mock('../database/repos/short-term-memory.repo', () => ({ shortTermMemoryRepo: {} }))

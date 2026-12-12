@@ -81,23 +81,36 @@ vi.mock('../database/repos/lifetime-memory.repo', () => ({
   lifetimeMemoryRepo: { getByCharacter: vi.fn(async () => null) },
 }))
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: {
-    getIndex: vi.fn(async () => ({
-      characters: {
-        'card-1': {
-          sessions: {
-            s1: { sessionId: 's1', universeId: 'global', updatedAt: 10 },
+vi.mock('../database/storage', () => ({
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async (key: string) => {
+      if (key.startsWith('local:chat/index/')) {
+        return {
+          characters: {
+            'card-1': {
+              sessions: {
+                s1: { sessionId: 's1', universeId: 'global', updatedAt: 10 },
+              },
+            },
           },
-        },
-      },
-    })),
-    getSession: vi.fn(async () => ({
-      messages: [
-        { id: 'msg-1', role: 'user', content: 'hello from the active session', createdAt: 500 },
-      ],
-    })),
+        }
+      }
+      if (key.startsWith('local:chat/sessions/')) {
+        return {
+          messages: [
+            { id: 'msg-1', role: 'user', content: 'hello from the active session', createdAt: 500 },
+          ],
+        }
+      }
+      return null
+    }),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
   },
+  storageState: { isImportingRemoteData: false },
 }))
 
 vi.mock('./modules/airi-card', async () => {

@@ -62,11 +62,22 @@ vi.mock('./modules/system-one', () => ({
   }),
 }))
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: {
-    getIndex: async () => shared.chatIndex,
-    getSession: async (id: string) => shared.sessions.get(id) ?? null,
+vi.mock('../database/storage', () => ({
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async (key: string) => {
+      if (key.startsWith('local:chat/index/'))
+        return shared.chatIndex
+      if (key.startsWith('local:chat/sessions/'))
+        return shared.sessions.get(key.slice('local:chat/sessions/'.length)) ?? null
+      return null
+    }),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
   },
+  storageState: { isImportingRemoteData: false },
 }))
 
 vi.mock('../database/repos/lifetime-memory.repo', () => ({

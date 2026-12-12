@@ -5,7 +5,6 @@ import { createTestingPinia } from '@pinia/testing'
 import { setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { useChatSessionStore } from './chat/session-store'
 import { useEchoesStore } from './echo-chips'
 import { useEventLogStore } from './event-log'
@@ -36,11 +35,22 @@ vi.mock('@proj-anima/stage-shared', async (importOriginal) => {
   }
 })
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: {
-    getIndex: vi.fn(() => null),
-    getSession: vi.fn(async () => null),
-    saveSession: vi.fn(async () => {}),
+const chatSeed = vi.hoisted(() => ({ index: null as any, sessions: new Map<string, any>() }))
+
+vi.mock('../database/storage', () => ({
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async (key: string) => {
+      if (key.startsWith('local:chat/index/'))
+        return chatSeed.index
+      if (key.startsWith('local:chat/sessions/'))
+        return chatSeed.sessions.get(key.slice('local:chat/sessions/'.length)) ?? null
+      return null
+    }),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
   },
 }))
 
@@ -48,15 +58,6 @@ vi.mock('../database/repos/echo-chips.repo', () => ({
   echoChipsRepo: {
     getAll: vi.fn(async () => []),
     replaceAll: vi.fn(async () => {}),
-  },
-}))
-
-vi.mock('../database/storage', () => ({
-  storage: {
-    getItem: vi.fn(async () => null),
-    getItemRaw: vi.fn(async () => null),
-    setItem: vi.fn(async () => {}),
-    setItemRaw: vi.fn(async () => {}),
   },
 }))
 
@@ -117,8 +118,8 @@ function seedCharacterTurns() {
     messages: [{ role: 'user', content: 'hello', createdAt: Date.now() - 20 * 60 * 1000 } as ChatSessionRecord['messages'][number]],
   }
 
-  vi.mocked(chatSessionsRepo.getIndex).mockResolvedValue(index)
-  vi.mocked(chatSessionsRepo.getSession).mockResolvedValue(session)
+  chatSeed.index = index
+  chatSeed.sessions.set('session-1', session)
 }
 
 /** Feed a fixed idle reading through a test provider into the presence store. */

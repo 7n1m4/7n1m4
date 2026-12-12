@@ -26,12 +26,16 @@ vi.mock('@proj-anima/stage-shared', async (importOriginal) => {
   }
 })
 
-vi.mock('../database/repos/chat-sessions.repo', () => ({
-  chatSessionsRepo: { getIndex: vi.fn(() => ({ characters: {} })), getSession: vi.fn(async () => null) },
-}))
-
 vi.mock('../database/storage', () => ({
-  storage: { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}) },
+  storage: {
+    getItem: vi.fn(async () => null),
+    getItemRaw: vi.fn(async (key: string) => (key.startsWith('local:chat/index/') ? { characters: {} } : null)),
+    setItem: vi.fn(async () => {}),
+    setItemRaw: vi.fn(async () => {}),
+    removeItem: vi.fn(async () => {}),
+    getKeys: vi.fn(async () => []),
+  },
+  storageState: { isImportingRemoteData: false },
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (k: string) => k }) }))

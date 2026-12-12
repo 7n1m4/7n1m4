@@ -13,7 +13,7 @@ import { useLive2d } from '@proj-anima/stage-ui-live2d'
 import { nanoid } from 'nanoid'
 import { safeParse } from 'valibot'
 
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { deleteStoredChatSession, getStoredChatSession, saveStoredChatSession } from '../database/chat-sessions-storage'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { lifetimeMemoryRepo } from '../database/repos/lifetime-memory.repo'
 import { storageState } from '../database/storage'
@@ -444,7 +444,7 @@ export function useDataMaintenance() {
       if (!record?.messages || !Array.isArray(record.messages))
         continue
       let targetId = sessionId
-      const exists = await chatSessionsRepo.getSession(sessionId).catch(() => null)
+      const exists = await getStoredChatSession(sessionId).catch(() => null)
       if (exists || chatStoreAny.sessionMetas[sessionId] || (daemonSessionIds?.has(sessionId) ?? false)) {
         targetId = nanoid()
         warnings.push(`Session ${sessionId.slice(0, 8)} re-keyed on import to avoid overwriting local history`)
@@ -470,7 +470,7 @@ export function useDataMaintenance() {
         catch {
         }
       }
-      await chatSessionsRepo.saveSession(targetId, next)
+      await saveStoredChatSession(targetId, next)
       chatStoreAny.sessionMetas[targetId] = meta
       chatStoreAny.sessionMessages[targetId] = record.messages
       target.sessions[targetId] = meta
@@ -925,7 +925,7 @@ export function useDataMaintenance() {
           }
           catch {
           }
-          await chatSessionsRepo.deleteSession(sessionId)
+          await deleteStoredChatSession(sessionId)
           delete chatStoreAny.sessionMessages[sessionId]
           delete chatStoreAny.sessionMetas[sessionId]
           delete chatStoreAny.sessionGenerations[sessionId]
@@ -1076,10 +1076,10 @@ export function useDataMaintenance() {
             }
 
             try {
-              const sessionRecord = await chatSessionsRepo.getSession(sessionId)
+              const sessionRecord = await getStoredChatSession(sessionId)
               if (sessionRecord) {
                 sessionRecord.meta.characterId = targetId
-                await chatSessionsRepo.saveSession(sessionId, sessionRecord)
+                await saveStoredChatSession(sessionId, sessionRecord)
               }
             }
             catch (e) {
