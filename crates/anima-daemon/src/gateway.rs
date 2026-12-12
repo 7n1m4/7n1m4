@@ -4600,6 +4600,165 @@ impl Gateway {
                 ),
             );
         }
+        {
+            // Bounded one-shot `llm.complete`: caller messages over a
+            // daemon-resolved provider (hints only — client secrets rejected
+            // outright, live_session precedent). Target resolution duplicates
+            // the stmm blocks above (settings `chat-provider` → env/first
+            // enabled row → named row) because a clean shared helper would
+            // touch three existing gated handlers; extract when stmm blocks
+            // are next revisited.
+            let core = core.clone();
+            m.insert(
+                "llm.complete".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+                            if value.get(key).is_some() {
+                                return Err(
+                                    "llm.complete: client-supplied credentials are not accepted; the daemon-held provider configuration is used"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        let mut req: anima_channel::wire::LlmCompleteRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.messages.is_empty() {
+                            return Err("llm.complete: missing messages".to_string());
+                        }
+                        if req.messages.len() > 64 {
+                            return Err("llm.complete: too many messages (max 64)".to_string());
+                        }
+                        let total_bytes: usize =
+                            req.messages.iter().map(|m| m.content.len()).sum();
+                        if total_bytes > 256 * 1024 {
+                            return Err(
+                                "llm.complete: messages too large (max 256 KiB total)"
+                                    .to_string(),
+                            );
+                        }
+                        for m in &req.messages {
+                            match m.role.trim().to_ascii_lowercase().as_str() {
+                                "system" | "user" | "assistant" => {}
+                                _ => {
+                                    return Err(
+                                        "llm.complete: message role must be system, user, or assistant"
+                                            .to_string(),
+                                    )
+                                }
+                            }
+                        }
+                        if let Some(schema) = &req.schema {
+                            if !schema.is_object() {
+                                return Err(
+                                    "llm.complete: schema must be a JSON object".to_string()
+                                );
+                            }
+                            if serde_json::to_string(schema)
+                                .map(|s| s.len())
+                                .unwrap_or(usize::MAX)
+                                > 16 * 1024
+                            {
+                                return Err(
+                                    "llm.complete: schema too large (max 16 KiB)".to_string()
+                                );
+                            }
+                        }
+                        if let Some(fmt) = &req.response_format {
+                            match fmt.trim().to_ascii_lowercase().as_str() {
+                                "text" | "json" => {}
+                                _ => {
+                                    return Err(
+                                        "llm.complete: responseFormat must be text or json"
+                                            .to_string(),
+                                    )
+                                }
+                            }
+                        }
+                        req.temperature = req.temperature.and_then(|t| {
+                            if t.is_finite() {
+                                Some(t.clamp(0.0, 2.0))
+                            } else {
+                                None
+                            }
+                        });
+                        req.max_tokens = Some(
+                            req.max_tokens
+                                .map(|n| n.clamp(1, 8192))
+                                .unwrap_or(1024),
+                        );
+                        req.timeout_ms = Some(
+                            req.timeout_ms
+                                .map(|n| n.min(120_000))
+                                .unwrap_or(30_000),
+                        );
+
+                        let mut provider_id = req
+                            .provider_id
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mut model = req.model.as_deref().unwrap_or("").trim().to_string();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if provider_id.is_empty() {
+                            if let Ok(reply) = core.settings_get("chat-provider") {
+                                if let Ok(sel) = serde_json::from_str::<
+                                    anima_core::settings::ChatProviderSettings,
+                                >(&reply.settings)
+                                {
+                                    if !sel.active_provider.trim().is_empty() {
+                                        provider_id = sel.active_provider.trim().to_string();
+                                        if model.is_empty() {
+                                            model = sel.active_model.trim().to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+                        if provider_id.is_empty() {
+                            return Err(
+                                "llm.complete: no provider configured".to_string()
+                            );
+                        }
+                        let svc = core
+                            .chat_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let result = chat_runtime()
+                            .block_on(svc.complete(&provider_id, resolved_config, &model, req))
+                            .map_err(|e| {
+                                crate::core::sanitize_provider_error(&format!("llm.complete: {e:#}"))
+                            })?;
+                        serde_json::to_value(result).map_err(|e| {
+                            crate::core::sanitize_provider_error(&e.to_string())
+                        })
+                    },
+                ),
+            );
+        }
         m
     }
 
@@ -10275,5 +10434,69 @@ mod tests {
         )
         .expect("second close must stay idempotent");
         assert_eq!(reply["existed"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn llm_complete_is_registered_and_gated() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        let err = handlers
+            .get("llm.complete")
+            .unwrap()(
+            "llm.complete",
+            &serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+        )
+        .expect_err("llm.complete must stay gated");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
+    }
+
+    #[test]
+    fn llm_complete_rejects_client_credentials_and_bad_shapes() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let complete = handlers.get("llm.complete").unwrap();
+        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+            let mut payload = serde_json::json!({
+                "messages": [{ "role": "user", "content": "hi" }],
+            });
+            payload[key] = serde_json::json!("CLIENT-SECRET");
+            let err = complete("llm.complete", &payload)
+                .expect_err("client credential must be rejected");
+            assert!(err.contains("not accepted"), "{key}: {err}");
+            assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
+        }
+        let err = complete(
+            "llm.complete",
+            &serde_json::json!({ "messages": [] }),
+        )
+        .expect_err("empty messages must fail");
+        assert!(err.contains("missing messages"), "{err}");
+        let err = complete(
+            "llm.complete",
+            &serde_json::json!({
+                "messages": [{ "role": "tool", "content": "hi" }],
+            }),
+        )
+        .expect_err("tool role must fail");
+        assert!(err.contains("role must be"), "{err}");
+        let err = complete(
+            "llm.complete",
+            &serde_json::json!({
+                "messages": [{ "role": "user", "content": "hi" }],
+                "schema": [1, 2],
+            }),
+        )
+        .expect_err("non-object schema must fail");
+        assert!(err.contains("schema must be a JSON object"), "{err}");
+        let err = complete(
+            "llm.complete",
+            &serde_json::json!({
+                "messages": [{ "role": "user", "content": "hi" }],
+                "responseFormat": "xml",
+            }),
+        )
+        .expect_err("unknown responseFormat must fail");
+        assert!(err.contains("responseFormat must be"), "{err}");
     }
 }

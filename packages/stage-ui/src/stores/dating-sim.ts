@@ -4,6 +4,7 @@ import { useLocalStorage } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 
+import { completeViaDaemon } from '../composables/daemon-llm'
 import { useAiriCardStore } from './modules/airi-card'
 
 export type GamePhase = 'idle' | 'conversation' | 'map' | 'action'
@@ -464,20 +465,32 @@ Generate 4 options for what the User could say next and the subtitle.`
       if (!provider || !consciousness.activeModel)
         return
 
-      const result = await llm.generate(
-        consciousness.activeModel,
-        provider as any,
-        [
-          { role: 'system', content: `You are a Dating Sim engine evaluating a user's prompt. The user said: "${userPrompt}". How does this affect Intimacy and Tension? (Range -20 to +20). Your output MUST be EXACTLY in this JSON format: {"intimacyChange": 2, "tensionChange": -5, "mood": "happy"}` },
-          { role: 'user', content: 'Output raw JSON only. Do not include markdown backticks or any preamble/postamble.' },
-        ],
-      )
-
-      const rawText = result.text || (result as any).reasoning || ''
-      const match = rawText.match(/\{[\s\S]*\}/)
-      if (!match)
-        throw new Error('No JSON object found in response')
-      const object = JSON.parse(match[0])
+      const evaluateMessages = [
+        { role: 'system' as const, content: `You are a Dating Sim engine evaluating a user's prompt. The user said: "${userPrompt}". How does this affect Intimacy and Tension? (Range -20 to +20). Your output MUST be EXACTLY in this JSON format: {"intimacyChange": 2, "tensionChange": -5, "mood": "happy"}` },
+        { role: 'user' as const, content: 'Output raw JSON only. Do not include markdown backticks or any preamble/postamble.' },
+      ]
+      let object: { intimacyChange?: unknown, tensionChange?: unknown, mood?: unknown }
+      try {
+        const daemonResult = await completeViaDaemon({
+          messages: evaluateMessages,
+          providerId: consciousness.activeProvider,
+          model: consciousness.activeModel,
+          responseFormat: 'json',
+        })
+        object = (daemonResult.json ?? JSON.parse(daemonResult.text.match(/\{[\s\S]*\}/)?.[0] ?? '')) as typeof object
+      }
+      catch {
+        const result = await llm.generate(
+          consciousness.activeModel,
+          provider as any,
+          evaluateMessages as any,
+        )
+        const rawText = result.text || (result as any).reasoning || ''
+        const match = rawText.match(/\{[\s\S]*\}/)
+        if (!match)
+          throw new Error('No JSON object found in response')
+        object = JSON.parse(match[0]) as typeof object
+      }
 
       if (typeof object.intimacyChange === 'number') {
         setVariable('Intimacy', Math.max(0, Math.min(100, getVariable('Intimacy') + object.intimacyChange)))
@@ -485,7 +498,7 @@ Generate 4 options for what the User could say next and the subtitle.`
       if (typeof object.tensionChange === 'number') {
         setVariable('Tension', Math.max(0, Math.min(100, getVariable('Tension') + object.tensionChange)))
       }
-      if (object.mood) {
+      if (typeof object.mood === 'string' && object.mood) {
         broadcastMood(object.mood)
       }
 

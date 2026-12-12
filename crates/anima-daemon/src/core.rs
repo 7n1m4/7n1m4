@@ -695,7 +695,7 @@ fn has_credential(config: &serde_json::Map<String, serde_json::Value>) -> bool {
 /// query). Replace credential-ish query values and `Bearer …` runs with
 /// `***`, collapse whitespace, and cap length. Field names survive so the
 /// remedy stays actionable.
-fn sanitize_provider_error(err: &str) -> String {
+pub fn sanitize_provider_error(err: &str) -> String {
     let cleaned: String = err.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let lower = cleaned.to_ascii_lowercase();
     let mut scrubbed = cleaned.clone();

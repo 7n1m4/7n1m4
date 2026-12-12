@@ -865,6 +865,54 @@ export type LiveSessionSendRequest = {
 	message: string,
 };
 
+/**  One caller-supplied message for `llm.complete`. */
+export type LlmCompleteMessage = {
+	/**  Role: `system` | `user` | `assistant`. */
+	role: string,
+	/**  Message content. */
+	content: string,
+};
+
+/**  Reply payload for `llm.complete`. */
+export type LlmCompleteReply = {
+	/**  Raw completion text, capped at 256 KiB by the daemon. */
+	text: string,
+	/**  Parsed JSON value, present iff `responseFormat` was `json` and parsing succeeded. */
+	json?: unknown,
+	/**  Provider finish reason (`stop`, `length`, ...), when known. */
+	finishReason?: string | null,
+	/**  Resolved provider id echo (non-secret). */
+	providerId: string,
+	/**  Resolved model echo (non-secret). */
+	model: string,
+};
+
+/**
+ *  Request payload for `llm.complete`: a bounded one-shot completion with
+ *  caller-supplied messages. No session, persona, grounding, tools, or
+ *  persistence. Provider/model are optional hints resolved daemon-side
+ *  against stored provider rows + the static registry; client-supplied
+ *  credentials (`apiKey`/`baseUrl` and twins) are rejected by the gateway.
+ */
+export type LlmCompleteRequest = {
+	/**  Optional provider id hint; absent = daemon chat-provider selection. */
+	providerId?: string | null,
+	/**  Optional model hint; absent = selection/row default. */
+	model?: string | null,
+	/**  Caller messages (roles `system`/`user`/`assistant`), ≤64, ≤256 KiB total. */
+	messages: LlmCompleteMessage[],
+	/**  Optional JSON Schema object (structured mode), object only, ≤16 KiB serialized. */
+	schema?: unknown,
+	/**  `text` (default) or `json`; `json` implies prompt+parse structured mode. */
+	responseFormat?: string | null,
+	/**  Sample temperature; daemon clamps to 0..2. */
+	temperature?: number | null,
+	/**  Max output tokens; daemon defaults 1024, clamps ≤8192. */
+	maxTokens?: number,
+	/**  Overall timeout ms; daemon defaults 30s, clamps ≤120s. */
+	timeoutMs?: number,
+};
+
 /**  Memory domain statistics. */
 export type MemoryStatsData = {
 	/**  Number of summaries. */

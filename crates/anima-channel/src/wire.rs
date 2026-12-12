@@ -914,6 +914,71 @@ pub struct ChatSendReply {
     pub accepted: bool,
 }
 
+/// Request payload for `llm.complete`: a bounded one-shot completion with
+/// caller-supplied messages. No session, persona, grounding, tools, or
+/// persistence. Provider/model are optional hints resolved daemon-side
+/// against stored provider rows + the static registry; client-supplied
+/// credentials (`apiKey`/`baseUrl` and twins) are rejected by the gateway.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmCompleteRequest {
+    /// Optional provider id hint; absent = daemon chat-provider selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Optional model hint; absent = selection/row default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Caller messages (roles `system`/`user`/`assistant`), ≤64, ≤256 KiB total.
+    pub messages: Vec<LlmCompleteMessage>,
+    /// Optional JSON Schema object (structured mode), object only, ≤16 KiB serialized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub schema: Option<Value>,
+    /// `text` (default) or `json`; `json` implies prompt+parse structured mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<String>,
+    /// Sample temperature; daemon clamps to 0..2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Max output tokens; daemon defaults 1024, clamps ≤8192.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Number)]
+    pub max_tokens: Option<u64>,
+    /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Number)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// One caller-supplied message for `llm.complete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmCompleteMessage {
+    /// Role: `system` | `user` | `assistant`.
+    pub role: String,
+    /// Message content.
+    pub content: String,
+}
+
+/// Reply payload for `llm.complete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmCompleteReply {
+    /// Raw completion text, capped at 256 KiB by the daemon.
+    pub text: String,
+    /// Parsed JSON value, present iff `responseFormat` was `json` and parsing succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub json: Option<Value>,
+    /// Provider finish reason (`stop`, `length`, ...), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+    /// Resolved provider id echo (non-secret).
+    pub provider_id: String,
+    /// Resolved model echo (non-secret).
+    pub model: String,
+}
+
 /// Stream cursor for daemon-authoritative gap detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -2187,6 +2252,9 @@ pub fn type_collection() -> specta::Types {
         .register::<SessionMediaScrubRequest>()
         .register::<SessionMediaScrubReply>()
         .register::<ChatSendRequest>()
+        .register::<LlmCompleteRequest>()
+        .register::<LlmCompleteMessage>()
+        .register::<LlmCompleteReply>()
         .register::<PersonaPrompt>()
         .register::<AttachmentDescriptor>()
         .register::<ChatMessage>()
@@ -3056,6 +3124,92 @@ mod tests {
         );
         let decoded: ChatSendRequest = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn llm_complete_request_defaults_omit_optional_keys() {
+        let decoded: LlmCompleteRequest = serde_json::from_value(json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+        }))
+        .unwrap();
+        assert_eq!(decoded.messages.len(), 1);
+        assert_eq!(decoded.messages[0].role, "user");
+        assert_eq!(decoded.messages[0].content, "hi");
+        assert!(decoded.provider_id.is_none());
+        assert!(decoded.model.is_none());
+        assert!(decoded.schema.is_none());
+        assert!(decoded.response_format.is_none());
+        assert!(decoded.temperature.is_none());
+        assert!(decoded.max_tokens.is_none());
+        assert!(decoded.timeout_ms.is_none());
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert!(value.get("providerId").is_none());
+        assert!(value.get("responseFormat").is_none());
+        assert!(value.get("maxTokens").is_none());
+        assert!(value.get("timeoutMs").is_none());
+    }
+
+    #[test]
+    fn llm_complete_request_full_round_trip() {
+        let decoded: LlmCompleteRequest = serde_json::from_value(json!({
+            "providerId": "openai",
+            "model": "gpt-4o-mini",
+            "messages": [
+                { "role": "system", "content": "Be terse." },
+                { "role": "user", "content": "Hi" },
+            ],
+            "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } },
+            "responseFormat": "json",
+            "temperature": 0.2,
+            "maxTokens": 512,
+            "timeoutMs": 15000,
+        }))
+        .unwrap();
+        assert_eq!(decoded.provider_id.as_deref(), Some("openai"));
+        assert_eq!(decoded.model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(decoded.messages.len(), 2);
+        assert!(decoded.schema.is_some());
+        assert_eq!(decoded.response_format.as_deref(), Some("json"));
+        assert_eq!(decoded.temperature, Some(0.2));
+        assert_eq!(decoded.max_tokens, Some(512));
+        assert_eq!(decoded.timeout_ms, Some(15000));
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(value["providerId"], json!("openai"));
+        assert_eq!(value["responseFormat"], json!("json"));
+        assert_eq!(value["maxTokens"], json!(512));
+        assert_eq!(value["timeoutMs"], json!(15000));
+        let round: LlmCompleteRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, decoded);
+    }
+
+    #[test]
+    fn llm_complete_reply_omits_json_when_absent() {
+        let reply = LlmCompleteReply {
+            text: "hello".into(),
+            json: None,
+            finish_reason: Some("stop".into()),
+            provider_id: "openai".into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert_eq!(value["text"], json!("hello"));
+        assert!(value.get("json").is_none());
+        assert_eq!(value["finishReason"], json!("stop"));
+        assert_eq!(value["providerId"], json!("openai"));
+        assert_eq!(value["model"], json!("gpt-4o-mini"));
+        let decoded: LlmCompleteReply = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, reply);
+
+        let with_json = LlmCompleteReply {
+            text: "{\"ok\":true}".into(),
+            json: Some(json!({ "ok": true })),
+            finish_reason: None,
+            provider_id: "openai".into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let value = serde_json::to_value(&with_json).unwrap();
+        assert_eq!(value["json"], json!({ "ok": true }));
+        assert!(value.get("finishReason").is_none());
     }
 
     #[test]

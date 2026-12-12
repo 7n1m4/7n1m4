@@ -1907,6 +1907,111 @@ impl ChatService {
         self.sessions.update(session_id, Some(&title), None)
     }
 
+    /// Bounded one-shot completion (`llm.complete`): caller messages over the
+    /// resolved provider, no session/persona/grounding/tools/persistence.
+    ///
+    /// On top of the auto-title primitive ([`resolve_provider`] +
+    /// [`collect_completion`] under a timeout): structured mode appends a
+    /// schema instruction, extracts the first balanced JSON object, and
+    /// parses it; a parse failure errors without leaking the raw text.
+    pub async fn complete(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        request: anima_channel::wire::LlmCompleteRequest,
+    ) -> Result<anima_channel::wire::LlmCompleteReply> {
+        let format = request
+            .response_format
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("text")
+            .to_ascii_lowercase();
+        let want_json = format == "json" || request.schema.is_some();
+        let temperature = request.temperature.and_then(|t| {
+            if t.is_finite() {
+                Some(t.clamp(0.0, 2.0))
+            } else {
+                None
+            }
+        });
+        let max_tokens = request
+            .max_tokens
+            .map(|n| (n.max(1)).min(8192) as u32)
+            .unwrap_or(1024);
+        let timeout = Duration::from_millis(
+            request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000),
+        );
+        let timeout = if timeout.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            timeout
+        };
+
+        let mut messages: Vec<ChatMessage> = Vec::with_capacity(request.messages.len() + 1);
+        for m in &request.messages {
+            let role = match m.role.trim().to_ascii_lowercase().as_str() {
+                "system" => Role::System,
+                "assistant" => Role::Assistant,
+                _ => Role::User,
+            };
+            messages.push(ChatMessage {
+                role,
+                content: m.content.clone(),
+                tool_call_id: None,
+            });
+        }
+        if want_json {
+            let instruction = match &request.schema {
+                Some(schema) => format!(
+                    "Respond with JSON matching this schema: {schema}. Output a single JSON object only, no markdown fences, no preamble or postamble."
+                ),
+                None => "Respond with a single JSON object only, no markdown fences, no preamble or postamble.".to_string(),
+            };
+            messages.push(ChatMessage {
+                role: Role::System,
+                content: instruction,
+                tool_call_id: None,
+            });
+        }
+
+        let chat_request = ChatRequest {
+            model: model.to_string(),
+            messages,
+            system: None,
+            temperature,
+            max_tokens: Some(max_tokens),
+            tools: Vec::new(),
+        };
+        let client = resolve_provider(
+            &self.providers,
+            &self.registry,
+            provider_id,
+            config,
+            Some(&self.settings),
+        )
+        .await?;
+        let work = collect_completion(&*client, chat_request);
+        let raw = match tokio::time::timeout(timeout, work).await {
+            Ok(result) => result?,
+            Err(_) => anyhow::bail!("llm.complete: completion timed out after {timeout:?}"),
+        };
+        let text = cap_text(&raw, 256 * 1024);
+        let json = if want_json {
+            Some(parse_json_object(&text).context("llm.complete: response did not contain valid JSON")?)
+        } else {
+            None
+        };
+        Ok(anima_channel::wire::LlmCompleteReply {
+            text,
+            json,
+            finish_reason: None,
+            provider_id: provider_id.to_string(),
+            model: model.to_string(),
+        })
+    }
+
     /// Test seam: run a turn over an explicit tool list, bypassing MCP config.
     #[cfg(test)]
     pub(crate) async fn stream_inner_for_test(
@@ -2237,6 +2342,58 @@ pub(crate) async fn collect_completion(
         out.push_str(&chunk.delta);
     }
     Ok(out)
+}
+
+/// Extract the first balanced JSON object from `text` and parse it.
+///
+/// Brace counting honours string literals and backslash escapes, so nested
+/// objects and braces inside strings do not end the scan early.
+fn parse_json_object(text: &str) -> Result<serde_json::Value> {
+    let bytes = text.as_bytes();
+    let start = bytes
+        .iter()
+        .position(|&b| b == b'{')
+        .with_context(|| "no JSON object found in response".to_string())?;
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return serde_json::from_slice::<serde_json::Value>(&bytes[start..=i])
+                        .with_context(|| "invalid JSON object in response".to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    anyhow::bail!("unbalanced JSON object in response")
+}
+
+/// Truncate `text` to at most `max_bytes` bytes on a char boundary.
+fn cap_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
 }
 
 /// Whether a session title is empty or the default "New chat" placeholder.
@@ -4236,6 +4393,114 @@ mod tests {
                 .unwrap()
                 .title,
             "New chat"
+        );
+    }
+
+    fn llm_complete_request(messages: Vec<(&str, &str)>) -> anima_channel::wire::LlmCompleteRequest {
+        anima_channel::wire::LlmCompleteRequest {
+            provider_id: None,
+            model: None,
+            messages: messages
+                .into_iter()
+                .map(|(role, content)| anima_channel::wire::LlmCompleteMessage {
+                    role: role.to_string(),
+                    content: content.to_string(),
+                })
+                .collect(),
+            schema: None,
+            response_format: None,
+            temperature: None,
+            max_tokens: None,
+            timeout_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_returns_text_and_clamps_caps() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["hello", " world"]);
+        service.register_client("mock", Arc::new(client));
+        let mut req = llm_complete_request(vec![("user", "hi")]);
+        req.temperature = Some(99.0);
+        req.max_tokens = Some(999_999);
+        let reply = service
+            .complete("mock", ProviderConfig::default(), "mock-model", req)
+            .await
+            .unwrap();
+        assert_eq!(reply.text, "hello world");
+        assert!(reply.json.is_none());
+        assert_eq!(reply.provider_id, "mock");
+        assert_eq!(reply.model, "mock-model");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].temperature, Some(2.0));
+        assert_eq!(recorded[0].max_tokens, Some(8192));
+        assert!(recorded[0].system.is_none());
+        assert!(recorded[0].tools.is_empty());
+    }
+
+    #[tokio::test]
+    async fn complete_json_mode_parses_first_balanced_object() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&[
+                "pre {\"a\":{\"b\":1},\"s\":\"}brace\"} post",
+            ])),
+        );
+        let mut req = llm_complete_request(vec![("user", "give json")]);
+        req.response_format = Some("json".into());
+        let reply = service
+            .complete("mock", ProviderConfig::default(), "mock-model", req)
+            .await
+            .unwrap();
+        assert_eq!(
+            reply.json,
+            Some(serde_json::json!({ "a": { "b": 1 }, "s": "}brace" }))
+        );
+    }
+
+    #[tokio::test]
+    async fn complete_json_parse_failure_is_scrubbed() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["not json at all"])),
+        );
+        let mut req = llm_complete_request(vec![("user", "give json")]);
+        req.response_format = Some("json".into());
+        let err = service
+            .complete("mock", ProviderConfig::default(), "mock-model", req)
+            .await
+            .expect_err("non-JSON in json mode must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("llm.complete"), "unexpected: {msg}");
+        assert!(!msg.contains("not json at all"), "raw text leaked: {msg}");
+    }
+
+    #[tokio::test]
+    async fn complete_json_mode_appends_schema_instruction() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["{\"ok\":true}"]);
+        service.register_client("mock", Arc::new(client));
+        let mut req = llm_complete_request(vec![("user", "hi")]);
+        req.schema = Some(serde_json::json!({ "type": "object" }));
+        let reply = service
+            .complete("mock", ProviderConfig::default(), "mock-model", req)
+            .await
+            .unwrap();
+        assert_eq!(reply.json, Some(serde_json::json!({ "ok": true })));
+        let recorded = requests.lock().unwrap();
+        let last = recorded[0].messages.last().unwrap();
+        assert_eq!(last.role, Role::System);
+        assert!(
+            last.content.contains("\"type\":\"object\"") || last.content.contains("\"type\": \"object\""),
+            "schema instruction missing: {}",
+            last.content
         );
     }
 
