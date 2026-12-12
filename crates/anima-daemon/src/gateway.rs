@@ -991,8 +991,9 @@ impl Gateway {
                             .or_else(|| value.get("instance_id"))
                             .and_then(|v| v.as_str())
                             .map(str::trim);
-                        let deleted =
-                            core.providers_delete(id, instance_id).map_err(|e| e.to_string())?;
+                        let deleted = core
+                            .providers_delete(id, instance_id)
+                            .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "ok": true, "deleted": deleted }))
                     },
                 ),
@@ -1783,10 +1784,8 @@ impl Gateway {
                                 // `model-favorites` record for this resolved
                                 // pair (core still gates on OpenRouter +
                                 // card ACL, fail-soft).
-                                let server_web_search = svc.server_web_search_enabled(
-                                    &resolution.id,
-                                    &resolution.model,
-                                );
+                                let server_web_search = svc
+                                    .server_web_search_enabled(&resolution.id, &resolution.model);
                                 let result = svc
                                     .send_message_with_attachments(
                                         Some(&sid),
@@ -2857,6 +2856,102 @@ impl Gateway {
                     }
                     Ok(serde_json::json!({ "choices": choices }))
                 }),
+            );
+        }
+        {
+            // `dating_sim.generate_narrative`: daemon-owned prompt over a
+            // daemon-resolved provider (chat-provider selection — no hints on
+            // the wire, so resolution mirrors `llm.complete` minus the
+            // request-hint branch). Client credentials rejected outright
+            // (live_session precedent). Supersedes the `generate_choices`
+            // stub above for narrative turns; that stub stays for back-compat.
+            let core = core.clone();
+            m.insert(
+                "dating_sim.generate_narrative".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+                            if value.get(key).is_some() {
+                                return Err(
+                                    "dating_sim.generate_narrative: client-supplied credentials are not accepted; the daemon-held provider configuration is used"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        let req: anima_channel::wire::DatingSimGenerateNarrativeRequest =
+                            serde_json::from_value(value.clone()).map_err(|_| {
+                                "dating_sim.generate_narrative: invalid request".to_string()
+                            })?;
+                        if req.context.trim().is_empty() {
+                            return Err(
+                                "dating_sim.generate_narrative: missing context".to_string()
+                            );
+                        }
+                        if req.context.len() > 8 * 1024 {
+                            return Err(
+                                "dating_sim.generate_narrative: context too large (max 8 KiB)"
+                                    .to_string(),
+                            );
+                        }
+                        let mut provider_id = String::new();
+                        let mut model = String::new();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if let Ok(reply) = core.settings_get("chat-provider") {
+                            if let Ok(sel) = serde_json::from_str::<
+                                anima_core::settings::ChatProviderSettings,
+                            >(&reply.settings)
+                            {
+                                if !sel.active_provider.trim().is_empty() {
+                                    provider_id = sel.active_provider.trim().to_string();
+                                    model = sel.active_model.trim().to_string();
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+                        if provider_id.is_empty() {
+                            return Err(
+                                "dating_sim.generate_narrative: no provider configured"
+                                    .to_string(),
+                            );
+                        }
+                        let svc = core
+                            .chat_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let result = chat_runtime()
+                            .block_on(svc.generate_narrative(
+                                &provider_id, resolved_config, &model, req,
+                            ))
+                            .map_err(|e| {
+                                crate::core::sanitize_provider_error(&format!(
+                                    "dating_sim.generate_narrative: {e:#}"
+                                ))
+                            })?;
+                        serde_json::to_value(result).map_err(|e| {
+                            crate::core::sanitize_provider_error(&e.to_string())
+                        })
+                    },
+                ),
             );
         }
         // --- Echo chips (wave-2) ---
@@ -4562,13 +4657,13 @@ impl Gateway {
                         let message = req.message.clone();
                         crate::core::chat_runtime()
                             .block_on(async move { relay.send(&session_id, &message).await })?;
-                        Ok(serde_json::to_value(
-                            anima_channel::wire::LiveSessionSendReply {
+                        Ok(
+                            serde_json::to_value(anima_channel::wire::LiveSessionSendReply {
                                 session_id: req.session_id,
                                 sent: true,
-                            },
+                            })
+                            .map_err(|e| e.to_string())?,
                         )
-                        .map_err(|e| e.to_string())?)
                     },
                 ),
             );
@@ -4589,13 +4684,13 @@ impl Gateway {
                         let session_id = req.session_id.clone();
                         let existed = crate::core::chat_runtime()
                             .block_on(async move { relay.close(&session_id).await });
-                        Ok(serde_json::to_value(
-                            anima_channel::wire::LiveSessionCloseReply {
+                        Ok(
+                            serde_json::to_value(anima_channel::wire::LiveSessionCloseReply {
                                 session_id: req.session_id,
                                 existed,
-                            },
+                            })
+                            .map_err(|e| e.to_string())?,
                         )
-                        .map_err(|e| e.to_string())?)
                     },
                 ),
             );
@@ -9006,7 +9101,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(miss["ok"], true);
-        assert_eq!(miss["deleted"], false, "non-matching instance must not delete");
+        assert_eq!(
+            miss["deleted"], false,
+            "non-matching instance must not delete"
+        );
 
         let db = gateway.core.db().unwrap();
         let repo = anima_store::ProviderRepo::new(db);
@@ -10379,7 +10477,11 @@ mod tests {
         let (gateway, _tmp) = isolated_gateway();
         // Fresh config is fail-closed (`allow_actions` off).
         let handlers = handlers(&gateway);
-        for verb in ["live_session.connect", "live_session.send", "live_session.close"] {
+        for verb in [
+            "live_session.connect",
+            "live_session.send",
+            "live_session.close",
+        ] {
             let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({ "sessionId": "s1" }))
                 .expect_err("mutating relay verbs must stay gated");
             assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
@@ -10407,7 +10509,10 @@ mod tests {
         )
         .expect_err("client-supplied key must be rejected");
         assert!(err.contains("not accepted"), "unexpected error: {err}");
-        assert!(!err.contains("CLIENT-KEY"), "client key must not echo: {err}");
+        assert!(
+            !err.contains("CLIENT-KEY"),
+            "client key must not echo: {err}"
+        );
     }
 
     #[test]
@@ -10420,7 +10525,10 @@ mod tests {
             &serde_json::json!({ "sessionId": "ghost", "message": "{}" }),
         )
         .expect_err("send before connect must be rejected");
-        assert!(send_err.contains("unknown session"), "unexpected: {send_err}");
+        assert!(
+            send_err.contains("unknown session"),
+            "unexpected: {send_err}"
+        );
         let close = handlers.get("live_session.close").unwrap();
         let reply = close(
             "live_session.close",
@@ -10440,9 +10548,7 @@ mod tests {
     fn llm_complete_is_registered_and_gated() {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
-        let err = handlers
-            .get("llm.complete")
-            .unwrap()(
+        let err = handlers.get("llm.complete").unwrap()(
             "llm.complete",
             &serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] }),
         )
@@ -10461,16 +10567,13 @@ mod tests {
                 "messages": [{ "role": "user", "content": "hi" }],
             });
             payload[key] = serde_json::json!("CLIENT-SECRET");
-            let err = complete("llm.complete", &payload)
-                .expect_err("client credential must be rejected");
+            let err =
+                complete("llm.complete", &payload).expect_err("client credential must be rejected");
             assert!(err.contains("not accepted"), "{key}: {err}");
             assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
         }
-        let err = complete(
-            "llm.complete",
-            &serde_json::json!({ "messages": [] }),
-        )
-        .expect_err("empty messages must fail");
+        let err = complete("llm.complete", &serde_json::json!({ "messages": [] }))
+            .expect_err("empty messages must fail");
         assert!(err.contains("missing messages"), "{err}");
         let err = complete(
             "llm.complete",
@@ -10498,5 +10601,48 @@ mod tests {
         )
         .expect_err("unknown responseFormat must fail");
         assert!(err.contains("responseFormat must be"), "{err}");
+    }
+    #[test]
+    fn dating_generate_narrative_is_registered_and_gated() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        let err = handlers.get("dating_sim.generate_narrative").unwrap()(
+            "dating_sim.generate_narrative",
+            &serde_json::json!({ "context": "User: hi" }),
+        )
+        .expect_err("dating_sim.generate_narrative must stay gated");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
+    }
+
+    #[test]
+    fn dating_generate_narrative_rejects_credentials_and_bad_context() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let generate = handlers.get("dating_sim.generate_narrative").unwrap();
+        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+            let mut payload = serde_json::json!({ "context": "User: hi" });
+            payload[key] = serde_json::json!("CLIENT-SECRET");
+            let err = generate("dating_sim.generate_narrative", &payload)
+                .expect_err("client credential must be rejected");
+            assert!(err.contains("not accepted"), "{key}: {err}");
+            assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
+        }
+        let err = generate(
+            "dating_sim.generate_narrative",
+            &serde_json::json!({ "context": "   " }),
+        )
+        .expect_err("blank context must fail");
+        assert!(err.contains("missing context"), "{err}");
+        let err = generate("dating_sim.generate_narrative", &serde_json::json!({}))
+            .expect_err("missing context key must fail");
+        assert!(err.contains("invalid request"), "{err}");
+        let big = "x".repeat(8 * 1024 + 1);
+        let err = generate(
+            "dating_sim.generate_narrative",
+            &serde_json::json!({ "context": big }),
+        )
+        .expect_err("oversized context must fail");
+        assert!(err.contains("too large"), "{err}");
     }
 }

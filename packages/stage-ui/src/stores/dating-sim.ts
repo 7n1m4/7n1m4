@@ -5,6 +5,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 
 import { completeViaDaemon } from '../composables/daemon-llm'
+import { generateNarrativeViaDaemon } from '../composables/daemon-dating-narrative'
 import { useAiriCardStore } from './modules/airi-card'
 
 export type GamePhase = 'idle' | 'conversation' | 'map' | 'action'
@@ -411,6 +412,30 @@ Your output MUST be EXACTLY in this JSON format:
 ${chatHistoryText}
 
 Generate 4 options for what the User could say next and the subtitle.`
+
+      // Daemon-first narrative (daemon-owned prompt template); the local
+      // llm.generate prompt below stays intact as the fallback.
+      try {
+        const daemonNarrative = await generateNarrativeViaDaemon({
+          context: chatHistoryText,
+          characterId: cardStore.activeCardId ? String(cardStore.activeCardId) : undefined,
+          mood: getVariable('Tension'),
+          intimacy: getVariable('Intimacy'),
+        })
+        const liveChoices: Choice[] = daemonNarrative.choices.map((text, i) => ({
+          id: `t${i}`,
+          text,
+          icon: 'i-solar:chat-round-dots-bold-duotone',
+          action: 'llm_topic',
+          positiveScoreChange: 0,
+          negativeScoreChange: 0,
+        }))
+        triggerTestSyncCustom(liveChoices, daemonNarrative.subtitle)
+        return
+      }
+      catch {
+        // fall through to the local prompt path
+      }
 
       const result = await llm.generate(
         consciousness.activeModel,

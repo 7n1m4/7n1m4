@@ -146,6 +146,101 @@ pub fn evaluate_parameters(
     })
 }
 
+/// Max subtitle bytes in a `dating_sim.generate_narrative` reply (wire contract).
+pub const NARRATIVE_MAX_SUBTITLE_BYTES: usize = 4 * 1024;
+/// Max per-choice bytes in a `dating_sim.generate_narrative` reply.
+pub const NARRATIVE_MAX_CHOICE_BYTES: usize = 512;
+/// Max choice count in a `dating_sim.generate_narrative` reply.
+pub const NARRATIVE_MAX_CHOICES: usize = 4;
+
+fn cap_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+fn fmt_metric(value: f64) -> String {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        format!("{}", value as i64)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+/// Daemon-owned narrative prompt (ported from TS `dating-sim.ts` ~374-413).
+/// `context` is the caller conversation text; mood/intimacy are interpolated
+/// only when finite.
+pub fn narrative_prompt(
+    context: &str,
+    mood: Option<f64>,
+    intimacy: Option<f64>,
+) -> (String, String) {
+    let mut system = String::from(
+        "You are a dialogue writing assistant for a Dating Sim.\n\
+Your job is to suggest exactly 4 things the USER could say next, written in the user's natural, personal voice, please ensure you follow their style of capitalization and punctuation and the way they say things including action brackets and asterisks to imitate the user as closely as possible.\n\
+You also MUST generate the subtitle for the scene (the character's dialogue spoken in this turn, or a narrative subtitle if they didn't speak).\n\n\
+Rules:\n\
+- Each suggestion must sound like something the user would naturally say, not a formal prompt\n\
+- Keep each message under 2 sentences\n\
+- No meta-commentary, no \"(OOC)\" notes, no quotation marks around the message text\n\
+- Output exactly 4 options matching the requested voice style.\n",
+    );
+    if let Some(mood) = mood.filter(|v| v.is_finite()) {
+        system.push_str(&format!("- Current mood: {}\n", fmt_metric(mood)));
+    }
+    if let Some(intimacy) = intimacy.filter(|v| v.is_finite()) {
+        system.push_str(&format!("- Current intimacy: {}\n", fmt_metric(intimacy)));
+    }
+    system.push_str(
+        "\nYour output MUST be EXACTLY in this JSON format:\n{\n  \"subtitle\": \"Character's subtitle/dialogue text for this turn\",\n  \"topics\": [\n    \"First choice option in user's style\", \"Second choice option in user's style\", \"Third choice option in user's style\", \"Fourth choice option in user's style\"\n  ]\n}",
+    );
+    let user = format!(
+        "Here is the conversation history so far:\n{context}\n\nGenerate 4 options for what the User could say next and the subtitle."
+    );
+    (system, user)
+}
+
+/// A validated narrative payload: subtitle plus 1..=4 choice texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NarrativeOutcome {
+    /// Scene subtitle / dialogue text, capped at 4 KiB.
+    pub subtitle: String,
+    /// Player choice texts, 1..=4 entries, each capped at 512 B.
+    pub choices: Vec<String>,
+}
+
+/// Parse + validate a narrative completion. Choices beyond 4 are trimmed
+/// (mirrors TS `topics.slice(0, 4)`). Empty choices and an empty subtitle
+/// are validation failures. Neither error echoes raw model text.
+pub fn parse_narrative(raw: &str) -> Result<NarrativeOutcome, ParseError> {
+    let set = parse_choices(raw)?;
+    let subtitle = cap_bytes(set.subtitle.trim(), NARRATIVE_MAX_SUBTITLE_BYTES);
+    if subtitle.trim().is_empty() {
+        return Err(ParseError::InvalidJson(
+            "narrative subtitle missing or empty".to_string(),
+        ));
+    }
+    let choices: Vec<String> = set
+        .choices
+        .into_iter()
+        .map(|c| c.text)
+        .take(NARRATIVE_MAX_CHOICES)
+        .map(|t| cap_bytes(t.trim(), NARRATIVE_MAX_CHOICE_BYTES))
+        .filter(|t| !t.trim().is_empty())
+        .collect();
+    if choices.is_empty() {
+        return Err(ParseError::InvalidJson(
+            "narrative choices missing or empty".to_string(),
+        ));
+    }
+    Ok(NarrativeOutcome { subtitle, choices })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,5 +322,56 @@ That's my answer."#;
         let none = evaluate_parameters(r#"{"mood":"happy"}"#, 30.0, 40.0).unwrap();
         assert_eq!((none.intimacy, none.tension), (30.0, 40.0));
         assert_eq!(none.mood.as_deref(), Some("happy"));
+    }
+    #[test]
+    fn narrative_prompt_interpolates_context_and_metrics() {
+        let (system, user) = narrative_prompt("User: hi", Some(42.0), Some(10.5));
+        assert!(system.contains("Current mood: 42"), "{system}");
+        assert!(system.contains("Current intimacy: 10.5"), "{system}");
+        assert!(system.contains("\"topics\""), "{system}");
+        assert!(user.contains("User: hi"), "{user}");
+        let (system, _) = narrative_prompt("ctx", None, Some(f64::NAN));
+        assert!(!system.contains("Current mood"), "{system}");
+        assert!(!system.contains("Current intimacy"), "{system}");
+    }
+
+    #[test]
+    fn parse_narrative_validates_trims_and_caps() {
+        let raw = r#"{"subtitle":"Hello","topics":["one","two","three","four","five"]}"#;
+        let out = parse_narrative(raw).unwrap();
+        assert_eq!(out.subtitle, "Hello");
+        assert_eq!(out.choices, ["one", "two", "three", "four"]);
+
+        let no_sub = parse_narrative(r#"{"topics":["one"]}"#).unwrap_err();
+        assert!(no_sub.to_string().contains("subtitle"), "{no_sub}");
+
+        let no_choices = parse_narrative(r#"{"subtitle":"Hi","topics":[]}"#).unwrap_err();
+        assert!(no_choices.to_string().contains("choices"), "{no_choices}");
+
+        let blank = parse_narrative(r#"{"subtitle":"Hi","topics":["  ",""]}"#).unwrap_err();
+        assert!(blank.to_string().contains("choices"), "{blank}");
+
+        let long_choice = format!(
+            "{{\"subtitle\":\"Hi\",\"topics\":[\"{}\"]}}",
+            "x".repeat(600)
+        );
+        let capped = parse_narrative(&long_choice).unwrap();
+        assert_eq!(capped.choices[0].len(), NARRATIVE_MAX_CHOICE_BYTES);
+
+        let long_sub = format!(
+            "{{\"subtitle\":\"{}\",\"topics\":[\"ok\"]}}",
+            "y".repeat(5000)
+        );
+        let capped = parse_narrative(&long_sub).unwrap();
+        assert_eq!(capped.subtitle.len(), NARRATIVE_MAX_SUBTITLE_BYTES);
+    }
+
+    #[test]
+    fn parse_narrative_failure_never_echoes_raw_text() {
+        let err = parse_narrative("SECRET-RAW-TEXT not json").unwrap_err();
+        assert!(!err.to_string().contains("SECRET-RAW-TEXT"), "{err}");
+        let err = parse_narrative(r#"{"subtitle":"Hi","topics":["ok"],"extra":"SECRET-RAW-TEXT"}"#)
+            .unwrap();
+        assert_eq!(err.choices, ["ok"]);
     }
 }

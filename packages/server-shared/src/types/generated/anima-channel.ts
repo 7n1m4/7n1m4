@@ -415,6 +415,38 @@ export type CueKind =
 /**  Visual effect cue — not a facial morph. */
 "vfx";
 
+/**  Reply payload for `dating_sim.generate_narrative`. */
+export type DatingSimGenerateNarrativeReply = {
+	/**  Scene subtitle / character dialogue for this turn (≤4 KiB). */
+	subtitle: string,
+	/**  Player choice texts (1..=4, each ≤512 B). */
+	choices: string[],
+	/**  Resolved provider id echo (non-secret). */
+	providerId: string,
+	/**  Resolved model echo (non-secret). */
+	model: string,
+};
+
+/**
+ *  Request payload for `dating_sim.generate_narrative`: a bounded one-shot
+ *  narrative generation over a caller-supplied context. Provider/model are
+ *  daemon-resolved (chat-provider selection like `chat.send`); client-supplied
+ *  credentials are rejected by the gateway. The prompt template lives
+ *  daemon-side in `anima-core`.
+ */
+export type DatingSimGenerateNarrativeRequest = {
+	/**  Optional character id hint (routing/logging only; no persistence). */
+	characterId?: string | null,
+	/**  Optional universe id hint (routing/logging only; no persistence). */
+	universeId?: string | null,
+	/**  Conversation context fed into the daemon prompt template (required, ≤8 KiB). */
+	context: string,
+	/**  Optional mood metric (0..=100 preferred); daemon only interpolates finite values. */
+	mood?: number | null,
+	/**  Optional intimacy metric (0..=100 preferred); daemon only interpolates finite values. */
+	intimacy?: number | null,
+};
+
 /**  Opaque dating-sim state reply (state stays JSON-opaque). */
 export type DatingSimStateReply = {
 	/**  JSON-encoded state blob. */

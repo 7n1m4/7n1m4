@@ -1940,9 +1940,8 @@ impl ChatService {
             .max_tokens
             .map(|n| (n.max(1)).min(8192) as u32)
             .unwrap_or(1024);
-        let timeout = Duration::from_millis(
-            request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000),
-        );
+        let timeout =
+            Duration::from_millis(request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000));
         let timeout = if timeout.is_zero() {
             Duration::from_millis(1)
         } else {
@@ -1999,7 +1998,10 @@ impl ChatService {
         };
         let text = cap_text(&raw, 256 * 1024);
         let json = if want_json {
-            Some(parse_json_object(&text).context("llm.complete: response did not contain valid JSON")?)
+            Some(
+                parse_json_object(&text)
+                    .context("llm.complete: response did not contain valid JSON")?,
+            )
         } else {
             None
         };
@@ -2007,6 +2009,71 @@ impl ChatService {
             text,
             json,
             finish_reason: None,
+            provider_id: provider_id.to_string(),
+            model: model.to_string(),
+        })
+    }
+
+    /// Dating-sim narrative (`dating_sim.generate_narrative`): daemon-owned
+    /// prompt over the resolved provider, one-shot, timeout-bounded. The
+    /// reply is prompt+parse validated (subtitle non-empty, 1..=4 choices);
+    /// parse/validation failures never echo the raw completion.
+    pub async fn generate_narrative(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        request: anima_channel::wire::DatingSimGenerateNarrativeRequest,
+    ) -> Result<anima_channel::wire::DatingSimGenerateNarrativeReply> {
+        let timeout = Duration::from_millis(30_000);
+        let (system, user) = crate::dating_sim_choices::narrative_prompt(
+            &request.context,
+            request.mood,
+            request.intimacy,
+        );
+        let chat_request = ChatRequest {
+            model: model.to_string(),
+            messages: vec![
+                ChatMessage {
+                    role: Role::System,
+                    content: system,
+                    tool_call_id: None,
+                },
+                ChatMessage {
+                    role: Role::User,
+                    content: user,
+                    tool_call_id: None,
+                },
+            ],
+            system: None,
+            temperature: None,
+            max_tokens: Some(1024),
+            tools: Vec::new(),
+        };
+        let client = resolve_provider(
+            &self.providers,
+            &self.registry,
+            provider_id,
+            config,
+            Some(&self.settings),
+        )
+        .await?;
+        let work = collect_completion(&*client, chat_request);
+        let raw = match tokio::time::timeout(timeout, work).await {
+            Ok(result) => result?,
+            Err(_) => anyhow::bail!(
+                "dating_sim.generate_narrative: completion timed out after {timeout:?}"
+            ),
+        };
+        // Balanced-object extraction (string-aware, llm.complete precedent)
+        // keeps braces inside choice text from ending the scan early.
+        let value = parse_json_object(&raw)
+            .context("dating_sim.generate_narrative: response did not contain valid JSON")?;
+        let outcome = crate::dating_sim_choices::parse_narrative(&value.to_string())
+            .map_err(|_| anyhow!("dating_sim.generate_narrative: response failed validation"))?;
+        Ok(anima_channel::wire::DatingSimGenerateNarrativeReply {
+            subtitle: outcome.subtitle,
+            choices: outcome.choices,
             provider_id: provider_id.to_string(),
             model: model.to_string(),
         })
@@ -2133,7 +2200,9 @@ fn favorite_server_web_search(
         if favorite.get("model").and_then(serde_json::Value::as_str) != Some(model) {
             continue;
         }
-        let flag = favorite.get("serverWebSearch").and_then(serde_json::Value::as_bool);
+        let flag = favorite
+            .get("serverWebSearch")
+            .and_then(serde_json::Value::as_bool);
         if flag.is_some() {
             // TS precedence (`llm.ts:334-335`): a boolean flag on a
             // model-matching record is the match, regardless of provider.
@@ -2150,7 +2219,9 @@ fn favorite_server_web_search(
         let matches = fav_provider == provider
             || strip_ai(&fav_provider) == strip_ai(&provider)
             || (!fav_provider.is_empty() && fav_provider.contains(&provider))
-            || (!provider.is_empty() && !fav_provider.is_empty() && provider.contains(&fav_provider));
+            || (!provider.is_empty()
+                && !fav_provider.is_empty()
+                && provider.contains(&fav_provider));
         if matches {
             // Matched the pair but carries no boolean flag: TS falls through
             // to provider-config/fallback resolution, which the daemon does
@@ -3266,12 +3337,18 @@ mod tests {
             .unwrap()
             .expect("eternal record must produce a system prompt");
         assert!(plain.contains("[ETERNAL RECORD]"), "{plain}");
-        assert!(plain.contains("Relational Milestones:\n- met at the cafe"), "{plain}");
+        assert!(
+            plain.contains("Relational Milestones:\n- met at the cafe"),
+            "{plain}"
+        );
         assert!(plain.contains("Lore Bits:\n- likes tea"), "{plain}");
         // Datetime precedes grounding; eternal rides inside grounding.
         let dt_at = plain.find("Current datetime: ").expect("datetime block");
         let eternal_at = plain.find("[ETERNAL RECORD]").expect("eternal block");
-        assert!(dt_at < eternal_at, "datetime must precede grounding: {plain}");
+        assert!(
+            dt_at < eternal_at,
+            "datetime must precede grounding: {plain}"
+        );
     }
 
     #[tokio::test]
@@ -4144,7 +4221,9 @@ mod tests {
             "hint must land verbatim at the tail: {system:?}"
         );
         assert!(
-            system.find("Current datetime:").is_some_and(|i| i < system.len() - 60),
+            system
+                .find("Current datetime:")
+                .is_some_and(|i| i < system.len() - 60),
             "hint must follow daemon grounding: {system:?}"
         );
         drop(recorded);
@@ -4396,7 +4475,9 @@ mod tests {
         );
     }
 
-    fn llm_complete_request(messages: Vec<(&str, &str)>) -> anima_channel::wire::LlmCompleteRequest {
+    fn llm_complete_request(
+        messages: Vec<(&str, &str)>,
+    ) -> anima_channel::wire::LlmCompleteRequest {
         anima_channel::wire::LlmCompleteRequest {
             provider_id: None,
             model: None,
@@ -4498,10 +4579,96 @@ mod tests {
         let last = recorded[0].messages.last().unwrap();
         assert_eq!(last.role, Role::System);
         assert!(
-            last.content.contains("\"type\":\"object\"") || last.content.contains("\"type\": \"object\""),
+            last.content.contains("\"type\":\"object\"")
+                || last.content.contains("\"type\": \"object\""),
             "schema instruction missing: {}",
             last.content
         );
+    }
+
+    fn narrative_request(context: &str) -> anima_channel::wire::DatingSimGenerateNarrativeRequest {
+        anima_channel::wire::DatingSimGenerateNarrativeRequest {
+            character_id: None,
+            universe_id: None,
+            context: context.to_string(),
+            mood: Some(42.0),
+            intimacy: Some(10.0),
+        }
+    }
+
+    #[tokio::test]
+    async fn generate_narrative_returns_validated_payload_and_prompt() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&[
+            "{\"subtitle\":\"She smiles.\",\"topics\":[\"one\",\"two\",\"three\",\"four\",\"five\"]}",
+        ]);
+        service.register_client("mock", Arc::new(client));
+        let reply = service
+            .generate_narrative(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                narrative_request("User: hi"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.subtitle, "She smiles.");
+        // >4 trimmed to 4 (TS slice precedent).
+        assert_eq!(reply.choices, ["one", "two", "three", "four"]);
+        assert_eq!(reply.provider_id, "mock");
+        assert_eq!(reply.model, "mock-model");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].tools.is_empty());
+        assert!(recorded[0].system.is_none());
+        let sys = &recorded[0].messages[0].content;
+        assert!(sys.contains("Current mood: 42"), "{sys}");
+        assert!(sys.contains("Current intimacy: 10"), "{sys}");
+        assert!(recorded[0].messages[1].content.contains("User: hi"));
+    }
+
+    #[tokio::test]
+    async fn generate_narrative_parse_failure_is_scrubbed() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["SECRET-RAW not json"])),
+        );
+        let err = service
+            .generate_narrative(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                narrative_request("User: hi"),
+            )
+            .await
+            .expect_err("non-JSON must fail");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("dating_sim.generate_narrative"), "{msg}");
+        assert!(!msg.contains("SECRET-RAW"), "raw text leaked: {msg}");
+    }
+
+    #[tokio::test]
+    async fn generate_narrative_validation_failure_is_scrubbed() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["{\"topics\":[\"one\"]}"])),
+        );
+        let err = service
+            .generate_narrative(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                narrative_request("User: hi"),
+            )
+            .await
+            .expect_err("missing subtitle must fail validation");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("failed validation"), "{msg}");
     }
 
     #[tokio::test]

@@ -979,6 +979,44 @@ pub struct LlmCompleteReply {
     pub model: String,
 }
 
+/// Request payload for `dating_sim.generate_narrative`: a bounded one-shot
+/// narrative generation over a caller-supplied context. Provider/model are
+/// daemon-resolved (chat-provider selection like `chat.send`); client-supplied
+/// credentials are rejected by the gateway. The prompt template lives
+/// daemon-side in `anima-core`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatingSimGenerateNarrativeRequest {
+    /// Optional character id hint (routing/logging only; no persistence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub character_id: Option<String>,
+    /// Optional universe id hint (routing/logging only; no persistence).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe_id: Option<String>,
+    /// Conversation context fed into the daemon prompt template (required, ≤8 KiB).
+    pub context: String,
+    /// Optional mood metric (0..=100 preferred); daemon only interpolates finite values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mood: Option<f64>,
+    /// Optional intimacy metric (0..=100 preferred); daemon only interpolates finite values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intimacy: Option<f64>,
+}
+
+/// Reply payload for `dating_sim.generate_narrative`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DatingSimGenerateNarrativeReply {
+    /// Scene subtitle / character dialogue for this turn (≤4 KiB).
+    pub subtitle: String,
+    /// Player choice texts (1..=4, each ≤512 B).
+    pub choices: Vec<String>,
+    /// Resolved provider id echo (non-secret).
+    pub provider_id: String,
+    /// Resolved model echo (non-secret).
+    pub model: String,
+}
+
 /// Stream cursor for daemon-authoritative gap detection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -2255,6 +2293,8 @@ pub fn type_collection() -> specta::Types {
         .register::<LlmCompleteRequest>()
         .register::<LlmCompleteMessage>()
         .register::<LlmCompleteReply>()
+        .register::<DatingSimGenerateNarrativeRequest>()
+        .register::<DatingSimGenerateNarrativeReply>()
         .register::<PersonaPrompt>()
         .register::<AttachmentDescriptor>()
         .register::<ChatMessage>()
@@ -2600,7 +2640,12 @@ mod tests {
     #[test]
     fn providers_models_request_omission_and_reply_shape() {
         assert_eq!(
-            serde_json::to_value(ProvidersModelsRequest { provider_id: None, definition_id: None, config: None }).unwrap(),
+            serde_json::to_value(ProvidersModelsRequest {
+                provider_id: None,
+                definition_id: None,
+                config: None
+            })
+            .unwrap(),
             json!({})
         );
         assert_eq!(
@@ -2916,13 +2961,7 @@ mod tests {
         let obj = value.as_object().unwrap();
         let providers = obj.get("providers").unwrap().as_array().unwrap();
         let provider = providers[0].as_object().unwrap();
-        for forbidden in [
-            "apiKey",
-            "api_key",
-            "secret",
-            "token",
-            "authToken",
-        ] {
+        for forbidden in ["apiKey", "api_key", "secret", "token", "authToken"] {
             assert!(
                 !provider.contains_key(forbidden),
                 "forbidden field present in provider: {forbidden}"
@@ -3055,12 +3094,10 @@ mod tests {
         .unwrap();
         assert!(decoded.attachments.is_empty());
         // Both omission and explicit null serialize without the key.
-        assert!(
-            serde_json::to_value(&decoded)
-                .unwrap()
-                .get("attachments")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&decoded)
+            .unwrap()
+            .get("attachments")
+            .is_none());
     }
 
     #[test]
@@ -3323,5 +3360,57 @@ mod tests {
         assert_eq!(dv2["cursor"], json!({"epoch": 7, "seq": 42}));
         let dd2: ChatDelta = serde_json::from_value(dv2).unwrap();
         assert_eq!(dd2, d2);
+    }
+    #[test]
+    fn dating_sim_generate_narrative_request_camel_case_and_defaults() {
+        let decoded: DatingSimGenerateNarrativeRequest =
+            serde_json::from_value(json!({ "context": "A quiet cafe." })).unwrap();
+        assert_eq!(decoded.context, "A quiet cafe.");
+        assert!(decoded.character_id.is_none());
+        assert!(decoded.universe_id.is_none());
+        assert!(decoded.mood.is_none());
+        assert!(decoded.intimacy.is_none());
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert!(value.get("characterId").is_none());
+        assert!(value.get("universeId").is_none());
+        assert!(value.get("mood").is_none());
+        assert!(value.get("intimacy").is_none());
+        assert_eq!(value["context"], json!("A quiet cafe."));
+
+        let full: DatingSimGenerateNarrativeRequest = serde_json::from_value(json!({
+            "characterId": "c1",
+            "universeId": "u1",
+            "context": "ctx",
+            "mood": 42.5,
+            "intimacy": 10.0,
+        }))
+        .unwrap();
+        assert_eq!(full.character_id.as_deref(), Some("c1"));
+        assert_eq!(full.universe_id.as_deref(), Some("u1"));
+        assert_eq!(full.mood, Some(42.5));
+        assert_eq!(full.intimacy, Some(10.0));
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["characterId"], json!("c1"));
+        assert_eq!(value["universeId"], json!("u1"));
+        assert_eq!(value["mood"], json!(42.5));
+        let round: DatingSimGenerateNarrativeRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, full);
+    }
+
+    #[test]
+    fn dating_sim_generate_narrative_reply_round_trip() {
+        let reply = DatingSimGenerateNarrativeReply {
+            subtitle: "She smiles.".into(),
+            choices: vec!["Ask about her day".into(), "Offer tea".into()],
+            provider_id: "openai".into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert_eq!(value["subtitle"], json!("She smiles."));
+        assert_eq!(value["choices"], json!(["Ask about her day", "Offer tea"]));
+        assert_eq!(value["providerId"], json!("openai"));
+        assert_eq!(value["model"], json!("gpt-4o-mini"));
+        let decoded: DatingSimGenerateNarrativeReply = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, reply);
     }
 }
