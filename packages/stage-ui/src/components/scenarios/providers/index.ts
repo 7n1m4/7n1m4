@@ -1,11 +1,4 @@
-export { default as ProviderAdvancedSettings } from './provider-advanced-settings.vue'
-export { default as ProviderApiKeyInput } from './provider-api-key-input.vue'
-export { default as ProviderBaseUrlInput } from './provider-base-url-input.vue'
-export { default as ProviderBasicSettings } from './provider-basic-settings.vue'
-export { default as ProviderInstancesSection } from './provider-instances-section.vue'
-export { default as ProviderModelBrowser } from './provider-model-browser.vue'
 export { default as ProviderSettingsContainer } from './provider-settings-container.vue'
 export { default as ProviderSettingsLayout } from './provider-settings-layout.vue'
-export { default as ProviderValidationAlerts } from './provider-validation-alerts.vue'
 
 export { default as SelectiveSyncPanel } from './selective-sync-panel.vue'

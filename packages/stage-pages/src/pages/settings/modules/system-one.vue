@@ -4,7 +4,6 @@ import { useProvidersStore } from '@proj-anima/stage-ui/stores/providers'
 import { Alert } from '@proj-anima/ui'
 import { storeToRefs } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
 
 const providersStore = useProvidersStore()
 const systemOneStore = useSystemOneStore()
@@ -391,12 +390,6 @@ const isCurrentProviderConfigured = computed(() => {
             <span :class="['text-xs']">
               Provide your API key in the Providers page to enable System 1 live requests.
             </span>
-            <RouterLink
-              :to="`/settings/providers/system1/${activeProvider}`"
-              :class="['text-xs font-semibold text-primary-600 dark:text-primary-400 underline shrink-0']"
-            >
-              Configure Key
-            </RouterLink>
           </div>
         </template>
       </Alert>
