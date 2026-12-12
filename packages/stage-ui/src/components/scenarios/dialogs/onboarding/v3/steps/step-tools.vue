@@ -7,7 +7,6 @@ import AssistantBubble from '../components/assistant-bubble.vue'
 
 import { DisplayModelFormat, useDisplayModelsStore } from '../../../../../../stores/display-models'
 import { describeMusicProvisionFailure, ensureMusicToolProvisioned } from '../../../../../../stores/mcp-tool-bridge'
-import { useTextToMotionStore } from '../../../../../../stores/modules/text-to-motion'
 import { useProvidersStore } from '../../../../../../stores/providers'
 import { useOnboardingV3Draft } from '../stores/useOnboardingV3Draft'
 import { createDaemonProviders } from '../../../../../../stores/providers/runtime/daemon-providers'
@@ -21,7 +20,6 @@ const { t } = useI18n()
 
 const draftStore = useOnboardingV3Draft()
 const displayModelsStore = useDisplayModelsStore()
-const textToMotionStore = useTextToMotionStore()
 const providersStore = useProvidersStore()
 
 // --- Vessel detection (generate_motion only produces VRMA for humanoid VRMs) ---
@@ -95,23 +93,6 @@ async function handleToggleMusic() {
   }
 }
 
-// --- Motion engine pre-warm (lives in the card's badge slot) ---
-const motionPrewarming = computed(() => textToMotionStore.isPrewarming)
-const motionReady = computed(() => textToMotionStore.engineReady)
-
-async function triggerMotionPrewarm() {
-  if (motionPrewarming.value || motionReady.value)
-    return
-
-  try {
-    // Also commits the motion engine selection to FlowMDM once the engine is
-    // available, so generation actually uses the downloaded weights.
-    await textToMotionStore.prewarmEngine()
-  }
-  catch (err) {
-    console.warn('[StepTools] Motion engine pre-warm failed:', err)
-  }
-}
 
 // --- Tool grid descriptors ---
 type ToolCardId = 'web' | 'memory' | 'snapshots' | 'image' | 'music' | 'motion' | 'terminal' | 'files' | 'plugins'
@@ -261,13 +242,10 @@ async function toggleCard(card: ToolCardDef) {
 }
 
 onMounted(async () => {
-  if (displayModelsStore.displayModels.length === 0) {
+  if (displayModelsStore.displayModels.length === 0)
     await displayModelsStore.loadDisplayModelsFromIndexedDB?.(true)
-  }
-  // Pre-warm state lives on the store and is derived from Cache Storage, so
-  // returning to this step does not reset an already warmed engine to "Pre-warm".
-  void textToMotionStore.refreshPrewarmState()
 })
+
 </script>
 
 <template>
@@ -391,50 +369,6 @@ onMounted(async () => {
               Image generation is deprecated and disabled. Existing generated images remain available in the image journal; future image control targets an external SAI integration.
             </p>
 
-            <!-- Motion creation: engine pre-warm occupies the badge slot -->
-            <div v-if="card.id === 'motion' && card.enabled()" :class="['flex flex-col gap-2 pt-0.5']">
-              <button
-                v-if="!motionReady"
-                type="button"
-                :disabled="motionPrewarming"
-                :class="[
-                  'px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border transition-all cursor-pointer self-start',
-                  motionPrewarming
-                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
-                    : 'bg-rose-600 hover:bg-rose-500 text-white border-transparent shadow-sm shadow-rose-600/25',
-                ]"
-                @click="triggerMotionPrewarm"
-              >
-                <div
-                  :class="[
-                    motionPrewarming ? 'i-solar:restart-bold animate-spin' : 'i-solar:download-minimalistic-bold',
-                    'w-3.5 h-3.5',
-                  ]"
-                />
-                <span>
-                  {{
-                    motionPrewarming
-                      ? t('onboarding.steps.tools.downloadingShardsValue', { percentage15: textToMotionStore.downloadProgress.percentage })
-                      : t('onboarding.steps.tools.preWarmDownloadEngine')
-                  }}
-                </span>
-              </button>
-
-              <span
-                v-else
-                :class="['self-start inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-300']"
-              >
-                <div :class="['i-solar:check-circle-bold w-3 h-3']" />
-                {{ t('onboarding.steps.tools.preWarmedCached') }}
-              </span>
-
-              <div v-if="motionPrewarming" :class="['w-full h-1.5 bg-rose-500/15 rounded-full overflow-hidden']">
-                <div
-                  :class="['h-full bg-rose-500 rounded-full transition-all duration-300']"
-                  :style="{ width: `${textToMotionStore.downloadProgress.percentage}%` }"
-                />
-              </div>
-            </div>
 
             <!-- Music provisioning failure -->
             <div
