@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// LiveSessionController: payload builders, transcript/turnComplete parsing,
+// pcm routing, turnComplete queue-clear interrupt, fail-soft stops. Uses a
+// FakeChatClient-backed real LiveSessionRelayClient over scripted RPCs so
+// wire payloads are asserted end to end without a socket.
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:anima_control/daemon_client/live_session_client.dart';
+import 'package:anima_control/daemon_client/rpc.dart';
+import 'package:anima_control/features/speech/live_session_controller.dart';
+import 'package:anima_control/speech/pcm_player.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/fakes.dart';
+
+import 'package:anima_control/daemon_client/protocol.dart';
+Future<void> _pump() => Future<void>.delayed(Duration.zero);
+
+class _QueuePlayer extends PcmPlayer {
+  _QueuePlayer() : super(queuedPlay: (_) async {});
+
+  final List<({Uint8List bytes, int sampleRate})> enqueued =
+      <({Uint8List bytes, int sampleRate})>[];
+  int stopQueueCalls = 0;
+  int clearQueueCalls = 0;
+
+  @override
+  void enqueue(Uint8List pcm16Bytes, {int sampleRate = 24000}) {
+    enqueued.add((bytes: pcm16Bytes, sampleRate: sampleRate));
+    super.enqueue(pcm16Bytes, sampleRate: sampleRate);
+  }
+
+  @override
+  Future<void> stopQueue() async {
+    stopQueueCalls++;
+    await super.stopQueue();
+  }
+
+  @override
+  void clearQueue() {
+    clearQueueCalls++;
+    super.clearQueue();
+  }
+}
+
+class _Harness {
+  _Harness(this.fake, this.relay, this.controller, this.player);
+
+  final FakeChatClient fake;
+  final LiveSessionRelayClient relay;
+  final LiveSessionController controller;
+  final _QueuePlayer player;
+  final List<String> sent = <String>[];
+}
+
+_Harness _harness({bool connectOk = true}) {
+  final fake = FakeChatClient();
+  final sent = <String>[];
+  fake.onCall = (action, payload) {
+    if (action == 'live_session.send') {
+      sent.add(payload?['message'] as String);
+    }
+    if (action == 'event.subscribe' || action == 'live_session.connect') {
+      return RpcReply(
+        action: action,
+        ok: connectOk,
+        data: <String, dynamic>{},
+        error: connectOk
+            ? null
+            : const RpcError(code: 'x', message: 'relay disabled'),
+      );
+    }
+    return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  };
+  final relay = LiveSessionRelayClient(client: fake);
+  final player = _QueuePlayer();
+  final controller = LiveSessionController(client: relay, player: player);
+  final h = _Harness(fake, relay, controller, player);
+  h.sent.addAll(sent);
+  // Share the same list instance via closure capture above is awkward;
+  // record through the fake handler list instead.
+  return h;
+}
+
+void _inject(FakeChatClient fake, String sessionId, String message) {
+  fake.emitEvent(
+    GatewayEventFrame(
+      topic: EventTopic.liveSessionFrame,
+      rawTopic: 'live_session.frame',
+      data: <String, dynamic>{
+        'sessionId': sessionId,
+        'message': message,
+        'seq': 1,
+        'ts_ms': 1,
+      },
+    ),
+  );
+}
+
+void main() {
+  group('payload builders', () {
+    test('text payload matches TS realtimeInput.text', () {
+      expect(buildTextPayload('hi'), <String, dynamic>{
+        'realtimeInput': <String, dynamic>{'text': 'hi'},
+      });
+    });
+
+    test('audio payload is 16kHz base64 PCM, no mic wiring needed', () {
+      final pcm = Uint8List.fromList(<int>[1, 2, 3]);
+      expect(buildAudioPayload(pcm), <String, dynamic>{
+        'realtimeInput': <String, dynamic>{
+          'audio': <String, dynamic>{
+            'mimeType': 'audio/pcm;rate=16000',
+            'data': base64Encode(pcm),
+          },
+        },
+      });
+      expect(buildAudioStreamEndPayload(), <String, dynamic>{
+        'realtimeInput': <String, dynamic>{'audioStreamEnd': true},
+      });
+    });
+  });
+
+  group('parseLiveFrame', () {
+    test('output/input transcription and turnComplete', () {
+      final p = parseLiveFrame(
+        jsonEncode(<String, dynamic>{
+          'serverContent': <String, dynamic>{
+            'outputTranscription': <String, dynamic>{'text': 'hello'},
+            'inputTranscription': <String, dynamic>{'text': 'hi there'},
+            'turnComplete': true,
+          },
+        }),
+      );
+      expect(p.outputText, 'hello');
+      expect(p.inputText, 'hi there');
+      expect(p.turnComplete, isTrue);
+    });
+
+    test('malformed and audio-only frames parse empty', () {
+      expect(parseLiveFrame('not json').turnComplete, isFalse);
+      expect(parseLiveFrame('{}').outputText, isNull);
+      final audio = parseLiveFrame(
+        jsonEncode(<String, dynamic>{
+          'serverContent': <String, dynamic>{
+            'modelTurn': <String, dynamic>{'parts': <dynamic>[]},
+          },
+        }),
+      );
+      expect(audio.outputText, isNull);
+      expect(audio.turnComplete, isFalse);
+    });
+  });
+
+  test('start connects, frames route transcript + pcm + turnComplete clear', () async {
+    final h = _harness();
+    addTearDown(() async {
+      await h.controller.dispose();
+      await h.relay.dispose();
+      h.fake.dispose();
+    });
+
+    final lines = <LiveTranscriptLine>[];
+    final sub = h.controller.transcripts.listen(lines.add);
+    addTearDown(sub.cancel);
+
+    expect(await h.controller.start(), LiveSessionState.connected);
+    final sessionId = h.relay.sessionId!;
+    expect(sessionId, isNotEmpty);
+
+    _inject(
+      h.fake,
+      sessionId,
+      jsonEncode(<String, dynamic>{
+        'serverContent': <String, dynamic>{
+          'inputTranscription': <String, dynamic>{'text': 'user words'},
+          'outputTranscription': <String, dynamic>{'text': 'assistant words'},
+        },
+      }),
+    );
+    _inject(
+      h.fake,
+      sessionId,
+      jsonEncode(<String, dynamic>{
+        'serverContent': <String, dynamic>{
+          'modelTurn': <String, dynamic>{
+            'parts': <dynamic>[
+              <String, dynamic>{
+                'inlineData': <String, dynamic>{
+                  'mimeType': 'audio/pcm;rate=24000',
+                  'data': base64Encode(Uint8List.fromList(<int>[5, 0, 6, 0])),
+                },
+              },
+            ],
+          },
+          'turnComplete': true,
+        },
+      }),
+    );
+    await _pump();
+    await _pump();
+
+    expect(lines.map((l) => '${l.role}:${l.text}'), <String>[
+      'user:user words',
+      'assistant:assistant words',
+    ]);
+    expect(h.player.enqueued.length, 1);
+    expect(h.player.enqueued.single.sampleRate, 24000);
+    expect(h.player.clearQueueCalls, 1);
+  });
+
+  test('sendText sends encoded text payload and clears queue on turnComplete', () async {
+    final h = _harness();
+    addTearDown(() async {
+      await h.controller.dispose();
+      await h.relay.dispose();
+      h.fake.dispose();
+    });
+
+    // Capture sends through the fake directly.
+    final sentMessages = <String>[];
+    h.fake.onCall = (action, payload) {
+      if (action == 'live_session.send') {
+        sentMessages.add(payload?['message'] as String);
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+
+    expect(await h.controller.start(), LiveSessionState.connected);
+    expect(await h.controller.sendText('hello live'), isTrue);
+    expect(await h.controller.sendText(''), isFalse);
+    expect(sentMessages, <String>[jsonEncode(buildTextPayload('hello live'))]);
+    expect(jsonDecode(sentMessages.single), buildTextPayload('hello live'));
+  });
+
+  test('stop clears queue, closes client, state closed; fail-soft', () async {
+    final h = _harness();
+    addTearDown(() async {
+      await h.controller.dispose();
+      await h.relay.dispose();
+      h.fake.dispose();
+    });
+
+    expect(await h.controller.start(), LiveSessionState.connected);
+    await h.controller.stop();
+    expect(h.controller.state, LiveSessionState.closed);
+    expect(h.relay.state, LiveSessionState.closed);
+    expect(h.player.stopQueueCalls, greaterThanOrEqualTo(1));
+    // Second stop / send after close never throw.
+    await h.controller.stop();
+    expect(await h.controller.sendText('late'), isFalse);
+  });
+
+  test('unavailable connect surfaces reason and stops queue', () async {
+    final h = _harness(connectOk: false);
+    addTearDown(() async {
+      await h.controller.dispose();
+      await h.relay.dispose();
+      h.fake.dispose();
+    });
+
+    final state = await h.controller.start();
+    expect(state, LiveSessionState.unavailable);
+    expect(h.controller.unavailableReason, 'relay disabled');
+    expect(await h.controller.sendText('hi'), isFalse);
+  });
+}

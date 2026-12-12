@@ -7,13 +7,16 @@
 
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../daemon_client/daemon_client.dart';
+import '../../daemon_client/live_session_client.dart';
 import '../../speech/pcm_player.dart';
 import '../../speech/wav_pcm_source.dart';
+import 'live_session_controller.dart';
 
 /// One picked audio file. Decouples the native picker from tests, which can
 /// supply bytes directly (same shape as `CardFileSelection` in cards).
@@ -69,6 +72,29 @@ class SpeechPlaygroundPorts {
   final Future<void> Function()? disposePlayer;
 }
 
+/// Injectable live-relay surface so widget tests never touch the network
+/// or an audio device. Production wraps [LiveSessionRelayClient] in a
+/// [LiveSessionController] (text-only slice A; no mic wiring).
+class LiveRelayPorts {
+  LiveRelayPorts({
+    required this.start,
+    required this.stop,
+    required this.sendText,
+    required this.stateStream,
+    required this.transcripts,
+    required this.unavailableReason,
+    this.dispose,
+  });
+
+  final Future<LiveSessionState> Function() start;
+  final Future<void> Function() stop;
+  final Future<bool> Function(String text) sendText;
+  final Stream<LiveSessionState> stateStream;
+  final Stream<LiveTranscriptLine> transcripts;
+  final String? Function() unavailableReason;
+  final Future<void> Function()? dispose;
+}
+
 Future<SpeechAudioPick?> _pickWavFile() async {
   final file = await FilePicker.pickFile(
     dialogTitle: 'Pick a WAV file to transcribe',
@@ -83,10 +109,13 @@ Future<SpeechAudioPick?> _pickWavFile() async {
 /// play back immediately: a RIFF/WAVE reply is decoded to PCM16, anything
 /// else is treated as raw PCM16 at 24 kHz (the `PcmPlayer` default).
 class SpeechPlaygroundScreen extends StatefulWidget {
-  const SpeechPlaygroundScreen({super.key, required this.client, this.ports});
+  const SpeechPlaygroundScreen({super.key, required this.client, this.ports, this.liveRelay});
 
   /// Injected in tests; production builds [SpeechPlaygroundPorts.production].
   final SpeechPlaygroundPorts? ports;
+
+  /// Injected live-relay ports in tests; production builds a controller.
+  final LiveRelayPorts? liveRelay;
   final DaemonClient client;
 
   @override
@@ -101,6 +130,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     text: 'openai-compatible-audio-speech',
   );
   final TextEditingController _voiceController = TextEditingController();
+  final TextEditingController _liveTextController = TextEditingController();
 
   SpeechPlaygroundPorts? _ownPorts;
   bool _synthBusy = false;
@@ -110,17 +140,84 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
   String? _transcript;
   String? _pickedName;
 
+  LiveSessionController? _liveController;
+  StreamSubscription<LiveSessionState>? _liveStateSub;
+  StreamSubscription<LiveTranscriptLine>? _liveTranscriptSub;
+  LiveSessionState _liveState = LiveSessionState.idle;
+  String? _liveReason;
+  final List<LiveTranscriptLine> _liveLines = <LiveTranscriptLine>[];
+
   SpeechPlaygroundPorts get _ports =>
       widget.ports ??
       (_ownPorts ??= SpeechPlaygroundPorts.production(widget.client));
+
+  LiveRelayPorts get _livePorts {
+    final injected = widget.liveRelay;
+    if (injected != null) return injected;
+    final controller = _liveController ??= LiveSessionController(
+      client: LiveSessionRelayClient(client: widget.client),
+    );
+    return LiveRelayPorts(
+      start: controller.start,
+      stop: controller.stop,
+      sendText: controller.sendText,
+      stateStream: controller.stateStream,
+      transcripts: controller.transcripts,
+      unavailableReason: () => controller.unavailableReason,
+      dispose: controller.dispose,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _liveStateSub = _livePorts.stateStream.listen((state) {
+      if (!mounted) return;
+      setState(() {
+        _liveState = state;
+        _liveReason = _livePorts.unavailableReason();
+      });
+    });
+    _liveTranscriptSub = _livePorts.transcripts.listen((line) {
+      if (!mounted) return;
+      setState(() => _liveLines.add(line));
+    });
+  }
 
   @override
   void dispose() {
     _textController.dispose();
     _providerController.dispose();
     _voiceController.dispose();
+    _liveTextController.dispose();
+    _liveStateSub?.cancel();
+    _liveTranscriptSub?.cancel();
+    _livePorts.dispose?.call();
     _ownPorts?.disposePlayer?.call();
     super.dispose();
+  }
+
+  bool get _liveActive =>
+      _liveState == LiveSessionState.connecting ||
+      _liveState == LiveSessionState.connected;
+
+  Future<void> _toggleLive() async {
+    if (_liveActive) {
+      await _livePorts.stop();
+    } else {
+      setState(() => _liveLines.clear());
+      await _livePorts.start();
+    }
+    if (!mounted) return;
+    setState(() => _liveReason = _livePorts.unavailableReason());
+  }
+
+  Future<void> _sendLiveText() async {
+    final text = _liveTextController.text.trim();
+    if (text.isEmpty) return;
+    await _livePorts.sendText(text);
+    if (!mounted) return;
+    setState(() => _liveTextController.clear());
   }
 
   String _failureText(Object error) =>
@@ -285,6 +382,38 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
             error,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
+        ],
+        const SizedBox(height: 24),
+        const Text(
+          'Live relay (text)',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        Text('State: ${_liveState.name}'),
+        if (_liveReason != null) Text('Unavailable: $_liveReason'),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _toggleLive,
+          icon: Icon(_liveActive ? Icons.stop : Icons.play_arrow),
+          label: Text(_liveActive ? 'Stop live relay' : 'Start live relay'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const Key('live-relay-text'),
+          controller: _liveTextController,
+          enabled: _liveState == LiveSessionState.connected,
+          decoration: const InputDecoration(labelText: 'Live text'),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _liveState == LiveSessionState.connected
+              ? _sendLiveText
+              : null,
+          icon: const Icon(Icons.send),
+          label: const Text('Send'),
+        ),
+        if (_liveLines.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          for (final line in _liveLines) Text('${line.role}: ${line.text}'),
         ],
       ],
     );

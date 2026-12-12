@@ -19,11 +19,51 @@ import 'package:audioplayers/audioplayers.dart';
 /// utterance so a queued turn never overlaps the previous one. [stop] is safe
 /// to call at any time, including before the first [play].
 class PcmPlayer {
-  PcmPlayer({AudioPlayer? player}) : _player = player ?? AudioPlayer();
+  PcmPlayer({AudioPlayer? player, Future<void> Function(Uint8List wav)? queuedPlay})
+      : _injected = player,
+        _queuedPlay = queuedPlay {
+    final p = _injected;
+    if (queuedPlay == null && p != null) {
+      _queueSub = p.onPlayerStateChanged.listen((state) {
+        if (state == PlayerState.completed) {
+          _queuePlaying = false;
+          unawaited(_playNextQueued());
+        }
+      });
+    }
+  }
 
-  final AudioPlayer _player;
+  final AudioPlayer? _injected;
+  AudioPlayer? _lazy;
+  AudioPlayer get _player {
+    final injected = _injected;
+    if (injected != null) return injected;
+    final created = _lazy ??= AudioPlayer();
+    if (_queuedPlay == null && _queueSub == null) {
+      _queueSub = created.onPlayerStateChanged.listen((state) {
+        if (state == PlayerState.completed) {
+          _queuePlaying = false;
+          unawaited(_playNextQueued());
+        }
+      });
+    }
+    return created;
+  }
+
+  bool get _hasRealPlayer => _injected != null || _queuedPlay == null;
+
+  final Future<void> Function(Uint8List wav)? _queuedPlay;
+  final List<Uint8List> _queue = <Uint8List>[];
+  StreamSubscription<PlayerState>? _queueSub;
   Future<void>? _inFlight;
+  int _queueGeneration = 0;
+  bool _queuePlaying = false;
 
+  /// Number of queued chunks (including the currently playing one).
+  int get queuedCount => _queue.length;
+
+  /// True while a queued chunk is being played.
+  bool get isQueuePlaying => _queuePlaying;
   /// Play [pcm16Bytes] as mono 16-bit PCM at [sampleRate].
   ///
   /// The bytes are wrapped in a RIFF/WAVE container so `audioplayers` can
@@ -45,7 +85,7 @@ class PcmPlayer {
     final pending = _inFlight;
     _inFlight = null;
     try {
-      await _player.stop();
+      if (_hasRealPlayer) await _player.stop();
     } on Object {
       // A platform audio failure on stop must not mask the caller's flow.
     }
@@ -63,7 +103,71 @@ class PcmPlayer {
   }
 
   /// Release the underlying platform player.
-  Future<void> dispose() => _player.dispose();
+  Future<void> dispose() async {
+    await _queueSub?.cancel();
+    final p = _injected ?? _lazy;
+    if (p != null) await p.dispose();
+  }
+
+  /// Queue one PCM chunk for sequential playback.
+  ///
+  /// The first chunk starts immediately; later chunks wait until the current
+  /// chunk completes (see [AudioPlayer.onPlayerStateChanged]). Empty or
+  /// invalid input is dropped rather than thrown so a streaming caller never
+  /// crashes on a bad frame.
+  void enqueue(Uint8List pcm16Bytes, {int sampleRate = 24000}) {
+    if (sampleRate <= 0 || pcm16Bytes.isEmpty) return;
+    _queue.add(_wavBytes(pcm16Bytes, sampleRate));
+    if (!_queuePlaying) unawaited(_playNextQueued());
+  }
+
+  /// Clear every pending chunk and stop playback. Bumps the generation so
+  /// late chunks arriving after the stop are dropped by the caller guard
+  /// in [LiveSessionController] (frames are session-filtered there).
+  Future<void> stopQueue() async {
+    _queue.clear();
+    _queueGeneration++;
+    _queuePlaying = false;
+    await stop();
+  }
+
+  /// Drop pending chunks only; the current chunk keeps playing (it has
+  /// already been dequeued). Used on turnComplete so the finished turn's
+  /// tail does not spill into the next turn.
+  void clearQueue() {
+    _queue.clear();
+  }
+
+  Future<void> _playNextQueued() async {
+    if (_queuePlaying || _queue.isEmpty) return;
+    final generation = _queueGeneration;
+    final wav = _queue.removeAt(0);
+    _queuePlaying = true;
+    try {
+      final playQueued = _queuedPlay;
+      if (playQueued != null) {
+        await playQueued(wav);
+        if (generation != _queueGeneration) return;
+        _queuePlaying = false;
+        unawaited(_playNextQueued());
+      } else {
+        // play() resolves once playback starts; _queuePlaying stays true
+        // until the completed event above chains the next chunk.
+        await _player.play(BytesSource(wav));
+      }
+    } on Object {
+      // Best-effort output, same contract as [_run].
+      if (generation == _queueGeneration) {
+        _queuePlaying = false;
+        if (_queuedPlay != null) unawaited(_playNextQueued());
+      }
+    }
+  }
+
+  /// Chaining hook for tests with an injected [_queuedPlay].
+  void completeQueuedChunk() {
+    if (_queue.isNotEmpty && !_queuePlaying) unawaited(_playNextQueued());
+  }
 
   /// Wrap signed 16-bit little-endian PCM in a minimal mono RIFF/WAVE header.
   static Uint8List _wavBytes(Uint8List pcm, int sampleRate) {
