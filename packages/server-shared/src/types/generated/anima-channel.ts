@@ -546,7 +546,9 @@ StatusChangedData |
 /**  A `settings.changed` section update. */
 SettingsChangedData |
 /**  A verbatim `live_session.*` relay frame. */
-LiveSessionFrameData;
+LiveSessionFrameData |
+/**  One transcript frame for a `stt_session.*` stream. */
+SttSessionFrameData;
 
 /**  Reply of `event.subscribe` / `event.unsubscribe`: the resulting topic set. */
 export type EventSubscriptionReply = {
@@ -577,7 +579,12 @@ export type EventTopic =
  *  One verbatim Gemini Bidi frame for a `live_session.*` relay.
  *  Daemon→client only; see [`LiveSessionFrameData`].
  */
-"live_session.frame";
+"live_session.frame" |
+/**
+ *  One interim/final transcript frame for a `stt_session.*` stream.
+ *  Daemon→client only; see [`SttSessionFrameData`].
+ */
+"stt_session.frame";
 
 /**  Reply of `gaming.ping`: a single TCP connect probe result. */
 export type GamingPingReply = {
@@ -1428,6 +1435,128 @@ export type StreamCursor = {
 	epoch: number,
 	/**  Strictly monotonic seq within an epoch. */
 	seq: number,
+};
+
+/**
+ *  Reply payload of `stt_session.close`. Closing an unknown session is a
+ *  success with `existed: false` (close is idempotent), mirroring
+ *  `LiveSessionCloseReply`.
+ */
+export type SttSessionCloseReply = {
+	/**  Session id from the request, echoed back. */
+	sessionId: string,
+	/**  Whether a live session was actually removed. */
+	existed: boolean,
+};
+
+/**  Request payload of `stt_session.close`. */
+export type SttSessionCloseRequest = {
+	/**  Server-minted session id to tear down. */
+	sessionId: string,
+};
+
+/**  Reply payload of `stt_session.connect`. */
+export type SttSessionConnectReply = {
+	/**
+	 *  Server-minted session id; the client passes it back on every
+	 *  `stt_session.send`/`stt_session.close`.
+	 */
+	sessionId: string,
+	/**  Always `true` on success. */
+	connected: boolean,
+	/**  Resolved provider id echoed for caller logging (non-secret). */
+	providerId: string,
+	/**  Resolved model echoed for caller logging (non-secret). */
+	model: string,
+};
+
+/**
+ *  Request payload of `stt_session.connect`.
+ *
+ *  Deliberately carries NO credential and NO client-chosen session id: the
+ *  daemon mints the session id server-side and reads the Deepgram key from
+ *  its own provider store (`deepgram-transcription` row). `providerId` and
+ *  `model` are resolution hints only, applied daemon-side.
+ */
+export type SttSessionConnectRequest = {
+	/**
+	 *  Optional provider-row id hint (resolved daemon-side; absent = the
+	 *  `deepgram-transcription` row). Only the Deepgram streaming client is
+	 *  wired in this slice.
+	 */
+	providerId?: string | null,
+	/**  Optional Deepgram model hint (default `nova-3`). */
+	model?: string | null,
+	/**  Optional BCP-47 language hint forwarded to Deepgram. */
+	language?: string | null,
+};
+
+/**
+ *  Payload of a `stt_session.frame` event: one interim/final transcript
+ *  frame plus the server-minted session it belongs to. `text` is empty on
+ *  error frames; the message then rides in `error` (scrubbed).
+ */
+export type SttSessionFrameData = {
+	/**  Server-minted session id from `stt_session.connect`. */
+	sessionId: string,
+	/**  Transcript kind for this frame. */
+	kind: SttSessionFrameKind,
+	/**  Transcript text for interim/final frames (byte-capped daemon-side). */
+	text: string,
+	/**  Scrubbed terminal error message; present only on error frames. */
+	error?: string | null,
+	/**  Monotonic publication sequence (stamped by the bus). */
+	seq: number,
+	/**  Producer timestamp, unix epoch milliseconds (stamped by the bus). */
+	ts_ms: number,
+};
+
+/**  Kind of one `stt_session.frame` transcript update. */
+export type SttSessionFrameKind =
+/**  Provisional transcript; may be revised by the next frame. */
+"interim" |
+/**  Final transcript for the segment. */
+"final" |
+/**  Terminal session error (scrubbed; never carries provider secrets). */
+"error";
+
+/**  Reply payload of `stt_session.send`. */
+export type SttSessionSendReply = {
+	/**  Session id the chunk was sent to. */
+	sessionId: string,
+	/**  Always `true` on success. */
+	sent: boolean,
+};
+
+/**
+ *  Request payload of `stt_session.send`: one base64-encoded chunk of
+ *  16 kHz mono s16le PCM forwarded to the streaming provider.
+ */
+export type SttSessionSendRequest = {
+	/**  Server-minted session id from `stt_session.connect`. */
+	sessionId: string,
+	/**
+	 *  Base64 (standard alphabet) 16 kHz mono s16le PCM. Decoded length is
+	 *  capped daemon-side (64 KiB); odd trailing bytes are ignored.
+	 */
+	audio: string,
+};
+
+/**
+ *  Selection hints for `stt.transcribe`, carried alongside the
+ *  legacy blob fields (`path`/`audio`/`data`/`sample_rate`/`language`),
+ *  which remain plain-JSON handled by the daemon core. Both fields are
+ *  optional and omitted when absent, so a hint-free request stays
+ *  byte-identical to the historical whisper-local shape. Credentials
+ *  (`apiKey`/`baseUrl` and twins) are never part of this payload: the
+ *  gateway rejects them and the daemon resolves secrets only from its
+ *  own `ProviderRepo` rows.
+ */
+export type SttTranscribeRequest = {
+	/**  Optional provider id hint; absent = whisper-local (today's path). */
+	providerId?: string | null,
+	/**  Optional model hint; absent = row default / client default. */
+	model?: string | null,
 };
 
 /**  Payload of a `token.delta` event: one streamed LLM token. */

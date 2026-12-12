@@ -4569,7 +4569,22 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let text = core.stt_transcribe(value).map_err(|e| e.to_string())?;
+                        // Live-session precedent: the daemon resolves
+                        // credentials from its own ProviderRepo rows.
+                        // A client-supplied key or base URL is rejected
+                        // outright so this verb cannot become an SSRF
+                        // oracle; provider/model hints only select a row.
+                        if value.get("apiKey").is_some()
+                            || value.get("api_key").is_some()
+                            || value.get("baseUrl").is_some()
+                            || value.get("base_url").is_some()
+                        {
+                            return Err(
+                                "stt.transcribe: client-supplied credentials are not accepted; save the provider with its apiKey/baseUrl (providers.save) and pass only providerId/model hints"
+                                    .to_string(),
+                            );
+                        }
+                        let text = core.stt_transcribe(value)?;
                         Ok(serde_json::json!({ "text": text }))
                     },
                 ),
@@ -4686,6 +4701,186 @@ impl Gateway {
                             .block_on(async move { relay.close(&session_id).await });
                         Ok(
                             serde_json::to_value(anima_channel::wire::LiveSessionCloseReply {
+                                session_id: req.session_id,
+                                existed,
+                            })
+                            .map_err(|e| e.to_string())?,
+                        )
+                    },
+                ),
+            );
+        }
+        {
+            // Streaming STT sessions (`stt_session.*`): daemon Deepgram
+            // streams keyed by a server-minted session id, mirroring the
+            // `live_session.*` relay above. The Deepgram key is read from
+            // the daemon provider store on every connect; any
+            // client-supplied apiKey/api_key/baseUrl field is rejected
+            // outright. providerId/model/language are resolution hints
+            // only. Interim/final frames ride the `stt_session.frame`
+            // event (see `stt_session.rs`).
+            let stt_registry = crate::stt_session::SttSessionRegistry::default();
+            let core = core.clone();
+            let publisher = publisher.clone();
+            let stt_connect = stt_registry.clone();
+            m.insert(
+                "stt_session.connect".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+                            if value.get(key).is_some() {
+                                return Err(
+                                    "stt_session: client-supplied credentials are not accepted; the daemon-held transcription provider configuration is used"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        let req: anima_channel::wire::SttSessionConnectRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let provider_id = req
+                            .provider_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(crate::stt_session::DEFAULT_PROVIDER_ID)
+                            .to_string();
+                        if provider_id != crate::stt_session::DEFAULT_PROVIDER_ID {
+                            return Err(format!(
+                                "stt_session: unsupported streaming provider `{provider_id}`; only `{}` is wired (whole-blob providers use stt.transcribe)",
+                                crate::stt_session::DEFAULT_PROVIDER_ID
+                            ));
+                        }
+                        let rows = core.provider_rows().unwrap_or_default();
+                        let row = rows.iter().find(|r| r.id == provider_id);
+                        let api_key = row
+                            .and_then(|r| {
+                                r.config
+                                    .get("api_key")
+                                    .or_else(|| r.config.get("apiKey"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                format!(
+                                    "stt_session: no Deepgram API key configured; save a `{provider_id}` provider with an apiKey (providers.save) and retry"
+                                )
+                            })?
+                            .to_string();
+                        let base_url = row
+                            .and_then(|r| {
+                                r.config
+                                    .get("base_url")
+                                    .or_else(|| r.config.get("baseUrl"))
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let row_model = row
+                            .and_then(|r| {
+                                r.config
+                                    .get("model")
+                                    .and_then(|v| v.as_str())
+                            })
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let model = req
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .or(row_model)
+                            .unwrap_or_else(|| {
+                                crate::stt_session::DEFAULT_MODEL.to_string()
+                            });
+                        let language = req
+                            .language
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let publisher = publisher.clone();
+                        let registry = stt_connect.clone();
+                        let connect_model = model.clone();
+                        let session_id = crate::core::chat_runtime().block_on(async move {
+                            registry
+                                .connect(
+                                    &api_key,
+                                    base_url.as_deref(),
+                                    Some(&connect_model),
+                                    language.as_deref(),
+                                    &publisher,
+                                )
+                                .await
+                        })?;
+                        Ok(serde_json::to_value(
+                            anima_channel::wire::SttSessionConnectReply {
+                                session_id,
+                                connected: true,
+                                provider_id,
+                                model,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?)
+                    },
+                ),
+            );
+            let stt_send = stt_registry.clone();
+            m.insert(
+                "stt_session.send".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::SttSessionSendRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.session_id.trim().is_empty() {
+                            return Err("stt_session: missing sessionId".to_string());
+                        }
+                        if req.audio.trim().is_empty() {
+                            return Err("stt_session: missing audio".to_string());
+                        }
+                        let samples = crate::stt_session::decode_chunk(&req.audio)?;
+                        let registry = stt_send.clone();
+                        let session_id = req.session_id.clone();
+                        crate::core::chat_runtime()
+                            .block_on(async move { registry.send(&session_id, &samples).await })?;
+                        Ok(
+                            serde_json::to_value(anima_channel::wire::SttSessionSendReply {
+                                session_id: req.session_id,
+                                sent: true,
+                            })
+                            .map_err(|e| e.to_string())?,
+                        )
+                    },
+                ),
+            );
+            let stt_close = stt_registry.clone();
+            m.insert(
+                "stt_session.close".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::SttSessionCloseRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        if req.session_id.trim().is_empty() {
+                            return Err("stt_session: missing sessionId".to_string());
+                        }
+                        let registry = stt_close.clone();
+                        let session_id = req.session_id.clone();
+                        let existed = crate::core::chat_runtime()
+                            .block_on(async move { registry.close(&session_id).await });
+                        Ok(
+                            serde_json::to_value(anima_channel::wire::SttSessionCloseReply {
                                 session_id: req.session_id,
                                 existed,
                             })
@@ -10669,6 +10864,98 @@ mod tests {
         assert_eq!(reply["existed"], serde_json::json!(false));
         let reply = close(
             "live_session.close",
+            &serde_json::json!({ "sessionId": "ghost" }),
+        )
+        .expect("second close must stay idempotent");
+        assert_eq!(reply["existed"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn stt_session_verbs_registered_and_gated() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        for verb in ["stt_session.connect", "stt_session.send", "stt_session.close"] {
+            let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({}))
+                .expect_err("mutating streaming verbs must stay gated");
+            assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
+        }
+    }
+
+    #[test]
+    fn stt_session_connect_without_key_and_with_client_key_fail_cleanly() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let connect = handlers.get("stt_session.connect").unwrap();
+        // No deepgram-transcription row in the isolated store: typed
+        // error, no panic, no network attempt.
+        let err = connect("stt_session.connect", &serde_json::json!({}))
+            .expect_err("absent key must fail cleanly");
+        assert!(err.contains("stt_session:"), "unexpected error: {err}");
+        assert!(err.contains("no Deepgram API key"), "unexpected error: {err}");
+        // Client-supplied credentials are never accepted.
+        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+            let mut payload = serde_json::json!({});
+            payload[key] = serde_json::json!("CLIENT-SECRET");
+            let err = connect("stt_session.connect", &payload)
+                .expect_err("client-supplied credential must be rejected");
+            assert!(err.contains("not accepted"), "{key}: {err}");
+            assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
+        }
+        // Only the Deepgram streaming provider is wired in this slice.
+        let err = connect(
+            "stt_session.connect",
+            &serde_json::json!({ "providerId": "openai-audio-transcription" }),
+        )
+        .expect_err("unsupported streaming provider must fail");
+        assert!(err.contains("unsupported streaming provider"), "{err}");
+    }
+
+    #[test]
+    fn stt_session_send_bounds_and_close_idempotent() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let send = handlers.get("stt_session.send").unwrap();
+        // Valid base64, unknown session: registry rejection.
+        let err = send(
+            "stt_session.send",
+            &serde_json::json!({ "sessionId": "ghost", "audio": "AAE=" }),
+        )
+        .expect_err("send before connect must be rejected");
+        assert!(err.contains("unknown session"), "unexpected: {err}");
+        // Invalid base64 rejected before any session lookup matters.
+        let err = send(
+            "stt_session.send",
+            &serde_json::json!({ "sessionId": "ghost", "audio": "!!!nope!!!" }),
+        )
+        .expect_err("invalid base64 must fail");
+        assert!(err.contains("base64"), "unexpected: {err}");
+        // Oversized chunk (65 KiB decoded) rejected by the bound.
+        use base64::Engine;
+        let big = base64::engine::general_purpose::STANDARD
+            .encode(vec![0u8; crate::stt_session::MAX_CHUNK_BYTES + 2]);
+        let err = send(
+            "stt_session.send",
+            &serde_json::json!({ "sessionId": "ghost", "audio": big }),
+        )
+        .expect_err("oversized chunk must fail");
+        assert!(err.contains("too large"), "unexpected: {err}");
+        let err = send(
+            "stt_session.send",
+            &serde_json::json!({ "sessionId": " ", "audio": "AAE=" }),
+        )
+        .expect_err("missing sessionId must fail");
+        assert!(err.contains("missing sessionId"), "unexpected: {err}");
+        let close = handlers.get("stt_session.close").unwrap();
+        let reply = close(
+            "stt_session.close",
+            &serde_json::json!({ "sessionId": "ghost" }),
+        )
+        .expect("close must be idempotent");
+        assert_eq!(reply["existed"], serde_json::json!(false));
+        let reply = close(
+            "stt_session.close",
             &serde_json::json!({ "sessionId": "ghost" }),
         )
         .expect("second close must stay idempotent");

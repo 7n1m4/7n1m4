@@ -31,8 +31,8 @@ mod gateway;
 mod gateway_contract_tests;
 #[cfg(test)]
 mod journal_retrieval_execution_tests;
-mod logging;
 mod live_relay;
+mod logging;
 mod observe;
 mod redact;
 mod ring;
@@ -42,6 +42,7 @@ mod session_execution_tests;
 mod state;
 #[cfg(test)]
 mod stmm_upsert_tests;
+mod stt_session;
 #[cfg(test)]
 mod vault_execution_tests;
 mod wake_facts;

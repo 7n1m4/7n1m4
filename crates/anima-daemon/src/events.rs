@@ -476,6 +476,32 @@ impl EventPublisher {
             None,
         );
     }
+
+    /// Publish one `stt_session.*` transcript frame (daemon→client).
+    ///
+    /// Interim/final frames carry provider text (already byte-capped by
+    /// the session registry); error frames carry a scrubbed message and
+    /// empty text, so clients see one uniform shape.
+    pub fn stt_session_frame(
+        &self,
+        session_id: impl Into<String>,
+        kind: anima_channel::wire::SttSessionFrameKind,
+        text: impl Into<String>,
+        error: Option<String>,
+    ) {
+        self.publish(
+            EventTopic::SttSessionFrame,
+            EventPayload::SttSessionFrame(anima_channel::wire::SttSessionFrameData {
+                session_id: session_id.into(),
+                kind,
+                text: text.into(),
+                error,
+                seq: 0,
+                ts_ms: 0,
+            }),
+            None,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -637,6 +663,7 @@ mod tests {
                 EventPayload::SettingsChanged(d) => (d.seq, d.ts_ms),
                 EventPayload::StatusChanged(d) => (d.seq, d.ts_ms),
                 EventPayload::LiveSessionFrame(d) => (d.seq, d.ts_ms),
+                EventPayload::SttSessionFrame(d) => (d.seq, d.ts_ms),
             };
             assert_eq!(seq, i as u64);
             assert!(ts_ms > 0);

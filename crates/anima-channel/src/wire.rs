@@ -1741,6 +1741,10 @@ pub enum EventTopic {
     /// Daemon→client only; see [`LiveSessionFrameData`].
     #[serde(rename = "live_session.frame")]
     LiveSessionFrame,
+    /// One interim/final transcript frame for a `stt_session.*` stream.
+    /// Daemon→client only; see [`SttSessionFrameData`].
+    #[serde(rename = "stt_session.frame")]
+    SttSessionFrame,
 }
 
 impl EventTopic {
@@ -1753,6 +1757,7 @@ impl EventTopic {
         EventTopic::StatusChanged,
         EventTopic::SettingsChanged,
         EventTopic::LiveSessionFrame,
+        EventTopic::SttSessionFrame,
     ];
 
     /// Stable dotted wire name.
@@ -1765,6 +1770,7 @@ impl EventTopic {
             EventTopic::StatusChanged => "status.changed",
             EventTopic::SettingsChanged => "settings.changed",
             EventTopic::LiveSessionFrame => "live_session.frame",
+            EventTopic::SttSessionFrame => "stt_session.frame",
         }
     }
 
@@ -1773,6 +1779,7 @@ impl EventTopic {
         matches!(
             self,
             EventTopic::LipSyncRms | EventTopic::TokenDelta | EventTopic::LiveSessionFrame
+            | EventTopic::SttSessionFrame
         )
     }
 
@@ -1801,6 +1808,7 @@ impl std::str::FromStr for EventTopic {
             "status.changed" => Ok(EventTopic::StatusChanged),
             "settings.changed" => Ok(EventTopic::SettingsChanged),
             "live_session.frame" => Ok(EventTopic::LiveSessionFrame),
+            "stt_session.frame" => Ok(EventTopic::SttSessionFrame),
             _ => Err(()),
         }
     }
@@ -1986,6 +1994,25 @@ pub struct LiveSessionConnectRequest {
     pub setup: Option<Value>,
 }
 
+/// Selection hints for `stt.transcribe`, carried alongside the
+/// legacy blob fields (`path`/`audio`/`data`/`sample_rate`/`language`),
+/// which remain plain-JSON handled by the daemon core. Both fields are
+/// optional and omitted when absent, so a hint-free request stays
+/// byte-identical to the historical whisper-local shape. Credentials
+/// (`apiKey`/`baseUrl` and twins) are never part of this payload: the
+/// gateway rejects them and the daemon resolves secrets only from its
+/// own `ProviderRepo` rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SttTranscribeRequest {
+    /// Optional provider id hint; absent = whisper-local (today's path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Optional model hint; absent = row default / client default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Reply payload of `live_session.connect`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 pub struct LiveSessionConnectReply {
@@ -2055,6 +2082,120 @@ pub struct LiveSessionFrameData {
     pub ts_ms: u64,
 }
 
+/// Request payload of `stt_session.connect`.
+///
+/// Deliberately carries NO credential and NO client-chosen session id: the
+/// daemon mints the session id server-side and reads the Deepgram key from
+/// its own provider store (`deepgram-transcription` row). `providerId` and
+/// `model` are resolution hints only, applied daemon-side.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionConnectRequest {
+    /// Optional provider-row id hint (resolved daemon-side; absent = the
+    /// `deepgram-transcription` row). Only the Deepgram streaming client is
+    /// wired in this slice.
+    #[serde(rename = "providerId", default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Optional Deepgram model hint (default `nova-3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional BCP-47 language hint forwarded to Deepgram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// Reply payload of `stt_session.connect`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionConnectReply {
+    /// Server-minted session id; the client passes it back on every
+    /// `stt_session.send`/`stt_session.close`.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Always `true` on success.
+    pub connected: bool,
+    /// Resolved provider id echoed for caller logging (non-secret).
+    #[serde(rename = "providerId")]
+    pub provider_id: String,
+    /// Resolved model echoed for caller logging (non-secret).
+    pub model: String,
+}
+
+/// Request payload of `stt_session.send`: one base64-encoded chunk of
+/// 16 kHz mono s16le PCM forwarded to the streaming provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionSendRequest {
+    /// Server-minted session id from `stt_session.connect`.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Base64 (standard alphabet) 16 kHz mono s16le PCM. Decoded length is
+    /// capped daemon-side (64 KiB); odd trailing bytes are ignored.
+    pub audio: String,
+}
+
+/// Reply payload of `stt_session.send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionSendReply {
+    /// Session id the chunk was sent to.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Always `true` on success.
+    pub sent: bool,
+}
+
+/// Request payload of `stt_session.close`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionCloseRequest {
+    /// Server-minted session id to tear down.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+}
+
+/// Reply payload of `stt_session.close`. Closing an unknown session is a
+/// success with `existed: false` (close is idempotent), mirroring
+/// `LiveSessionCloseReply`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionCloseReply {
+    /// Session id from the request, echoed back.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Whether a live session was actually removed.
+    pub existed: bool,
+}
+
+/// Kind of one `stt_session.frame` transcript update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum SttSessionFrameKind {
+    /// Provisional transcript; may be revised by the next frame.
+    Interim,
+    /// Final transcript for the segment.
+    Final,
+    /// Terminal session error (scrubbed; never carries provider secrets).
+    Error,
+}
+
+/// Payload of a `stt_session.frame` event: one interim/final transcript
+/// frame plus the server-minted session it belongs to. `text` is empty on
+/// error frames; the message then rides in `error` (scrubbed).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct SttSessionFrameData {
+    /// Server-minted session id from `stt_session.connect`.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Transcript kind for this frame.
+    pub kind: SttSessionFrameKind,
+    /// Transcript text for interim/final frames (byte-capped daemon-side).
+    pub text: String,
+    /// Scrubbed terminal error message; present only on error frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Monotonic publication sequence (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub ts_ms: u64,
+}
+
 /// Typed payload of a `event` frame. Variants are `serde(untagged)` so the
 /// payload serializes as a flat JSON object; each payload struct has at least
 /// one unique required field, making deserialization unambiguous by shape.
@@ -2075,6 +2216,8 @@ pub enum EventPayload {
     SettingsChanged(SettingsChangedData),
     /// A verbatim `live_session.*` relay frame.
     LiveSessionFrame(LiveSessionFrameData),
+    /// One transcript frame for a `stt_session.*` stream.
+    SttSessionFrame(SttSessionFrameData),
 }
 
 impl EventPayload {
@@ -2088,6 +2231,7 @@ impl EventPayload {
             EventPayload::StatusChanged(_) => EventTopic::StatusChanged,
             EventPayload::SettingsChanged(_) => EventTopic::SettingsChanged,
             EventPayload::LiveSessionFrame(_) => EventTopic::LiveSessionFrame,
+            EventPayload::SttSessionFrame(_) => EventTopic::SttSessionFrame,
         }
     }
 
@@ -2101,6 +2245,7 @@ impl EventPayload {
             EventPayload::StatusChanged(d) => d.seq = seq,
             EventPayload::SettingsChanged(d) => d.seq = seq,
             EventPayload::LiveSessionFrame(d) => d.seq = seq,
+            EventPayload::SttSessionFrame(d) => d.seq = seq,
         }
     }
 
@@ -2114,6 +2259,7 @@ impl EventPayload {
             EventPayload::StatusChanged(d) => d.ts_ms = ts_ms,
             EventPayload::SettingsChanged(d) => d.ts_ms = ts_ms,
             EventPayload::LiveSessionFrame(d) => d.ts_ms = ts_ms,
+            EventPayload::SttSessionFrame(d) => d.ts_ms = ts_ms,
         }
     }
 }
@@ -2305,12 +2451,21 @@ pub fn type_collection() -> specta::Types {
         .register::<StatusChangedData>()
         .register::<SettingsChangedData>()
         .register::<LiveSessionConnectRequest>()
+        .register::<SttTranscribeRequest>()
         .register::<LiveSessionConnectReply>()
         .register::<LiveSessionSendRequest>()
         .register::<LiveSessionSendReply>()
         .register::<LiveSessionCloseRequest>()
         .register::<LiveSessionCloseReply>()
         .register::<LiveSessionFrameData>()
+        .register::<SttSessionConnectRequest>()
+        .register::<SttSessionConnectReply>()
+        .register::<SttSessionSendRequest>()
+        .register::<SttSessionSendReply>()
+        .register::<SttSessionCloseRequest>()
+        .register::<SttSessionCloseReply>()
+        .register::<SttSessionFrameData>()
+        .register::<SttSessionFrameKind>()
         .register::<RuntimePingReply>()
         .register::<RuntimeStatusReply>()
         .register::<CoreStatusReply>()
@@ -3179,6 +3334,32 @@ mod tests {
     }
 
     #[test]
+    fn stt_transcribe_request_defaults_omit_optional_keys() {
+        let blank: SttTranscribeRequest = serde_json::from_value(json!({})).unwrap();
+        assert!(blank.provider_id.is_none());
+        assert!(blank.model.is_none());
+        let value = serde_json::to_value(&blank).unwrap();
+        assert!(value.get("providerId").is_none());
+        assert!(value.get("model").is_none());
+    }
+
+    #[test]
+    fn stt_transcribe_request_hints_use_camel_case() {
+        let full: SttTranscribeRequest = serde_json::from_value(json!({
+            "providerId": "openai-audio-transcription",
+            "model": "whisper-1",
+        }))
+        .unwrap();
+        assert_eq!(full.provider_id.as_deref(), Some("openai-audio-transcription"));
+        assert_eq!(full.model.as_deref(), Some("whisper-1"));
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["providerId"], json!("openai-audio-transcription"));
+        assert_eq!(value["model"], json!("whisper-1"));
+        let round: SttTranscribeRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, full);
+    }
+
+    #[test]
     fn chat_send_attachment_descriptors_use_camel_case_keys() {
         let request = ChatSendRequest {
             session_id: "s1".into(),
@@ -3509,5 +3690,84 @@ mod tests {
         assert_eq!(value["model"], json!("gpt-4o-mini"));
         let decoded: DatingSimGenerateNarrativeReply = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, reply);
+    }
+    #[test]
+    fn stt_session_connect_request_camel_case_and_defaults() {
+        let blank: SttSessionConnectRequest = serde_json::from_value(json!({})).unwrap();
+        assert!(blank.provider_id.is_none());
+        assert!(blank.model.is_none());
+        assert!(blank.language.is_none());
+        let value = serde_json::to_value(&blank).unwrap();
+        assert_eq!(value, json!({}));
+        let full: SttSessionConnectRequest = serde_json::from_value(json!({
+            "providerId": "deepgram-transcription",
+            "model": "nova-3",
+            "language": "en",
+        }))
+        .unwrap();
+        assert_eq!(full.provider_id.as_deref(), Some("deepgram-transcription"));
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["providerId"], json!("deepgram-transcription"));
+        assert_eq!(value["model"], json!("nova-3"));
+        let round: SttSessionConnectRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, full);
+    }
+
+    #[test]
+    fn stt_session_send_and_close_round_trip() {
+        let send = SttSessionSendRequest {
+            session_id: "s1".into(),
+            audio: "AAE=".into(),
+        };
+        let value = serde_json::to_value(&send).unwrap();
+        assert_eq!(value["sessionId"], json!("s1"));
+        let decoded: SttSessionSendRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, send);
+        let reply = SttSessionConnectReply {
+            session_id: "s1".into(),
+            connected: true,
+            provider_id: "deepgram-transcription".into(),
+            model: "nova-3".into(),
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert_eq!(value["providerId"], json!("deepgram-transcription"));
+        let decoded: SttSessionConnectReply = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, reply);
+        assert_eq!(EventTopic::SttSessionFrame.as_str(), "stt_session.frame");
+        assert!("stt_session.frame".parse::<EventTopic>().unwrap() == EventTopic::SttSessionFrame);
+        assert!(EventTopic::SttSessionFrame.is_realtime());
+        assert!(EventTopic::ALL.contains(&EventTopic::SttSessionFrame));
+    }
+
+    #[test]
+    fn stt_session_frame_payload_round_trip_and_kind_names() {
+        let data = SttSessionFrameData {
+            session_id: "s1".into(),
+            kind: SttSessionFrameKind::Interim,
+            text: "hello".into(),
+            error: None,
+            seq: 0,
+            ts_ms: 0,
+        };
+        let value = serde_json::to_value(&data).unwrap();
+        assert_eq!(value["kind"], json!("interim"));
+        assert_eq!(value["sessionId"], json!("s1"));
+        assert!(value.get("error").is_none());
+        let decoded: SttSessionFrameData = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, data);
+        let err = SttSessionFrameData {
+            kind: SttSessionFrameKind::Error,
+            error: Some("boom".into()),
+            ..data.clone()
+        };
+        let value = serde_json::to_value(&err).unwrap();
+        assert_eq!(value["kind"], json!("error"));
+        assert_eq!(value["error"], json!("boom"));
+        let decoded: SttSessionFrameData = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, err);
+        // Untagged dispatch: the frame must decode as its own variant, not
+        // collapse into an earlier payload shape.
+        let payload: EventPayload = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        assert_eq!(payload.topic(), EventTopic::SttSessionFrame);
     }
 }
