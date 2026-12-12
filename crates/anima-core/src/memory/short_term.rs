@@ -135,11 +135,13 @@ fn build_summarizer_messages(day: &str, transcript: &str, target_tokens: u64) ->
             role: Role::System,
             content: system,
             tool_call_id: None,
+            images: Vec::new(),
         },
         ChatMessage {
             role: Role::User,
             content: user,
             tool_call_id: None,
+            images: Vec::new(),
         },
     ]
 }

@@ -88,6 +88,10 @@ pub(crate) fn non_system_messages(req: &ChatRequest) -> Vec<&ChatMessage> {
 
 /// Serialize messages for OpenAI-wire payloads, prepending the effective system
 /// prompt as a leading system message when present.
+///
+/// Text-only messages keep the legacy plain-string `content` shape
+/// byte-identically; a message carrying image parts switches to the
+/// content-parts array (`text` + `image_url` data URLs).
 pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
     let mut out = Vec::with_capacity(req.messages.len() + 1);
     if let Some(system) = effective_system(req) {
@@ -98,13 +102,68 @@ pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
     for m in &req.messages {
         let mut obj = serde_json::Map::new();
         obj.insert("role".into(), m.role.as_openai_str().into());
-        obj.insert("content".into(), m.content.clone().into());
+        if m.has_images() {
+            let mut parts = Vec::with_capacity(m.images.len() + 1);
+            if !m.content.is_empty() {
+                parts.push(serde_json::json!({ "type": "text", "text": m.content }));
+            }
+            for image in &m.images {
+                parts.push(serde_json::json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{};base64,{}", image.mime_type, image.data_b64) },
+                }));
+            }
+            obj.insert("content".into(), serde_json::Value::Array(parts));
+        } else {
+            obj.insert("content".into(), m.content.clone().into());
+        }
         if let Some(id) = &m.tool_call_id {
             obj.insert("tool_call_id".into(), id.clone().into());
         }
         out.push(serde_json::Value::Object(obj));
     }
     out
+}
+
+/// Anthropic-wire content blocks for one message.
+///
+/// Text-only messages keep the legacy plain-string shape byte-identically;
+/// image parts become `image` blocks with base64 source data.
+pub(crate) fn anthropic_content(m: &ChatMessage) -> serde_json::Value {
+    if !m.has_images() {
+        return m.content.clone().into();
+    }
+    let mut blocks = Vec::with_capacity(m.images.len() + 1);
+    if !m.content.is_empty() {
+        blocks.push(serde_json::json!({ "type": "text", "text": m.content }));
+    }
+    for image in &m.images {
+        blocks.push(serde_json::json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": image.mime_type, "data": image.data_b64 },
+        }));
+    }
+    serde_json::Value::Array(blocks)
+}
+
+/// Gemini-wire `parts` array for one message.
+///
+/// Text-only messages keep the legacy single-text-part shape; image parts
+/// become `inline_data` parts after the text part.
+pub(crate) fn gemini_parts(m: &ChatMessage) -> Vec<serde_json::Value> {
+    if !m.has_images() {
+        return vec![serde_json::json!({ "text": m.content })];
+    }
+    let mut parts = Vec::with_capacity(m.images.len() + 1);
+    if !m.content.is_empty() {
+        parts.push(serde_json::json!({ "text": m.content }));
+    }
+    for image in &m.images {
+        parts.push(serde_json::json!({
+            "inline_data": { "mime_type": image.mime_type, "data": image.data_b64 },
+        }));
+    }
+    parts
 }
 
 /// Hosted OpenRouter web-search tool name.
@@ -164,7 +223,10 @@ mod tests {
             r#"{"type":"object","properties":{"query":{"type":"string"}}}"#,
         )]);
         let tools = openai_tools(&req).unwrap().unwrap();
-        assert_eq!(tools, serde_json::json!([{ "type": "openrouter:web_search" }]));
+        assert_eq!(
+            tools,
+            serde_json::json!([{ "type": "openrouter:web_search" }])
+        );
     }
 
     #[test]
@@ -194,7 +256,10 @@ mod tests {
             ),
         ]);
         let tools = openai_tools(&req).unwrap().unwrap();
-        assert_eq!(tools[0], serde_json::json!({ "type": "openrouter:web_search" }));
+        assert_eq!(
+            tools[0],
+            serde_json::json!({ "type": "openrouter:web_search" })
+        );
         assert_eq!(tools[1]["type"], "function");
     }
 }

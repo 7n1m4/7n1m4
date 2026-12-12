@@ -31,6 +31,7 @@ fn simple_request() -> ChatRequest {
             role: Role::User,
             content: "Say hi".into(),
             tool_call_id: None,
+            images: Vec::new(),
         }],
     )
 }
@@ -429,4 +430,185 @@ async fn invalid_tool_schema_fails_before_any_request() {
         Err(e) => e,
     };
     assert!(matches!(err, LlmError::InvalidConfig(_)));
+}
+
+fn image_request() -> ChatRequest {
+    ChatRequest::new(
+        "test-model",
+        vec![ChatMessage::with_images(
+            Role::User,
+            "Describe this image",
+            vec![anima_llm::ImagePart {
+                mime_type: "image/png".into(),
+                data_b64: "aGVsbG8=".into(),
+            }],
+        )],
+    )
+}
+
+#[test]
+fn text_only_message_serializes_without_images_field() {
+    // Legacy shape pin: `images` is skipped, so existing stored/wire
+    // payloads stay byte-identical for text-only callers.
+    let msg = ChatMessage::text(Role::User, "Say hi");
+    let value = serde_json::to_value(&msg).unwrap();
+    assert_eq!(value, json!({ "role": "user", "content": "Say hi" }));
+}
+
+#[tokio::test]
+async fn openai_image_part_emits_content_parts_array() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_body(Matcher::PartialJson(json!({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Describe this image" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,aGVsbG8=" } },
+                ],
+            }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("data: [DONE]\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(image_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn anthropic_image_part_emits_image_blocks() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/messages")
+        .match_body(Matcher::PartialJson(json!({
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Describe this image" },
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "aGVsbG8=" } },
+                ],
+            }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("anthropic").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(image_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn gemini_image_part_emits_inline_data() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock(
+            "POST",
+            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
+        )
+        .match_body(Matcher::PartialJson(json!({
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    { "text": "Describe this image" },
+                    { "inline_data": { "mime_type": "image/png", "data": "aGVsbG8=" } },
+                ],
+            }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("data: {}\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("google-generative-ai").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
+    let mut stream = client.stream(image_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn openai_text_only_request_keeps_plain_string_content() {
+    // Byte-identical pin: text-only messages must NOT switch to the
+    // content-parts array form.
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_body(Matcher::PartialJson(json!({
+            "messages": [{ "role": "user", "content": "Say hi" }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("data: [DONE]\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn anthropic_text_only_request_keeps_plain_string_content() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/v1/messages")
+        .match_body(Matcher::PartialJson(json!({
+            "messages": [{ "role": "user", "content": "Say hi" }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("anthropic").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
+}
+
+#[tokio::test]
+async fn gemini_text_only_request_keeps_single_text_part() {
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock(
+            "POST",
+            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
+        )
+        .match_body(Matcher::PartialJson(json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "Say hi" }] }],
+        })))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body("data: {}\n\n")
+        .expect(1)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("google-generative-ai").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let _ = collect_text(&mut stream).await;
+    mock.assert_async().await;
 }

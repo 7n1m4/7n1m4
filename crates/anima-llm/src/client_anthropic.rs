@@ -119,7 +119,7 @@ impl ChatProvider for AnthropicClient {
                 role => {
                     messages.push(serde_json::json!({
                         "role": role.as_openai_str(), // "user" | "assistant"
-                        "content": m.content,
+                        "content": common::anthropic_content(m),
                     }));
                 }
             }

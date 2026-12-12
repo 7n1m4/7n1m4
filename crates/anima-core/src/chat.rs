@@ -1729,6 +1729,7 @@ impl ChatService {
                 role: Role::Assistant,
                 content: round.content.clone(),
                 tool_call_id: None,
+                images: Vec::new(),
             });
             for call in &round.calls {
                 if cancel.load(Ordering::SeqCst) {
@@ -1752,6 +1753,7 @@ impl ChatService {
                     role: Role::Tool,
                     content: result,
                     tool_call_id: call.id.clone(),
+                    images: Vec::new(),
                 });
             }
             // Every re-issued request advertises the same tools.
@@ -1849,11 +1851,13 @@ impl ChatService {
                 role: Role::System,
                 content: "You write short, specific conversation titles. Reply with a 3-5 word title for this conversation. No quotes, no trailing punctuation, no preamble.".to_string(),
                 tool_call_id: None,
+            images: Vec::new(),
             },
             ChatMessage {
                 role: Role::User,
                 content: format!("Reply with a 3-5 word title for this conversation.\n\n{transcript}"),
                 tool_call_id: None,
+            images: Vec::new(),
             },
         ];
         let request = ChatRequest {
@@ -1959,6 +1963,7 @@ impl ChatService {
                 role,
                 content: m.content.clone(),
                 tool_call_id: None,
+                images: Vec::new(),
             });
         }
         if want_json {
@@ -1972,6 +1977,7 @@ impl ChatService {
                 role: Role::System,
                 content: instruction,
                 tool_call_id: None,
+                images: Vec::new(),
             });
         }
 
@@ -2038,11 +2044,13 @@ impl ChatService {
                     role: Role::System,
                     content: system,
                     tool_call_id: None,
+                    images: Vec::new(),
                 },
                 ChatMessage {
                     role: Role::User,
                     content: user,
                     tool_call_id: None,
+                    images: Vec::new(),
                 },
             ],
             system: None,
@@ -2079,6 +2087,72 @@ impl ChatService {
         })
     }
 
+    /// Vision description (`vision.describe`): one image + optional prompt
+    /// over the resolved cloud provider, one-shot, timeout-bounded. The
+    /// local `llama-cpp-local` engine has no vision input and is rejected
+    /// before any model load (cloud providers only).
+    pub async fn describe_vision(
+        &self,
+        provider_id: &str,
+        config: ProviderConfig,
+        model: &str,
+        request: anima_channel::wire::VisionDescribeRequest,
+    ) -> Result<anima_channel::wire::VisionDescribeReply> {
+        let timeout =
+            Duration::from_millis(request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000));
+        let timeout = if timeout.is_zero() {
+            Duration::from_millis(1)
+        } else {
+            timeout
+        };
+        if provider_id == "llama-cpp-local" {
+            anyhow::bail!(
+                "vision.describe: llama-cpp-local has no vision input; a cloud provider is required"
+            );
+        }
+        let prompt = request
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .unwrap_or("Describe this image in concise, objective detail.")
+            .to_string();
+        let chat_request = ChatRequest {
+            model: model.to_string(),
+            messages: vec![ChatMessage::with_images(
+                Role::User,
+                prompt,
+                vec![anima_llm::ImagePart {
+                    mime_type: request.mime_type.clone(),
+                    data_b64: request.image_b64.clone(),
+                }],
+            )],
+            system: None,
+            temperature: None,
+            max_tokens: Some(1024),
+            tools: Vec::new(),
+        };
+        let client = resolve_provider(
+            &self.providers,
+            &self.registry,
+            provider_id,
+            config,
+            Some(&self.settings),
+        )
+        .await?;
+        let work = collect_completion(&*client, chat_request);
+        let raw = match tokio::time::timeout(timeout, work).await {
+            Ok(result) => result?,
+            Err(_) => anyhow::bail!("vision.describe: completion timed out after {timeout:?}"),
+        };
+        Ok(anima_channel::wire::VisionDescribeReply {
+            caption: cap_text(&raw, 4 * 1024),
+            finish_reason: None,
+            provider_id: provider_id.to_string(),
+            model: model.to_string(),
+        })
+    }
+
     /// Test seam: run a turn over an explicit tool list, bypassing MCP config.
     #[cfg(test)]
     pub(crate) async fn stream_inner_for_test(
@@ -2093,6 +2167,7 @@ impl ChatService {
                 role: Role::User,
                 content: "run the tool".to_string(),
                 tool_call_id: None,
+                images: Vec::new(),
             }],
             system: None,
             temperature: None,
@@ -2591,6 +2666,7 @@ fn to_chat_message(message: CompactionMessage) -> Option<ChatMessage> {
         role: chat_role(&message.role)?,
         content: extract_compaction_message_text(Some(&message)),
         tool_call_id: None,
+        images: Vec::new(),
     })
 }
 
@@ -2984,6 +3060,7 @@ mod tests {
                     role: Role::User,
                     content: "ping".to_string(),
                     tool_call_id: None,
+                    images: Vec::new(),
                 }],
                 Arc::new(AtomicBool::new(false)),
             )
@@ -3044,6 +3121,7 @@ mod tests {
             role: Role::User,
             content: "another question".to_string(),
             tool_call_id: None,
+            images: Vec::new(),
         }];
         let streamed = service
             .stream_with_a2ui(
@@ -4669,6 +4747,66 @@ mod tests {
             .expect_err("missing subtitle must fail validation");
         let msg = format!("{err:#}");
         assert!(msg.contains("failed validation"), "{msg}");
+    }
+
+    fn vision_describe_request(prompt: Option<&str>) -> anima_channel::wire::VisionDescribeRequest {
+        anima_channel::wire::VisionDescribeRequest {
+            provider_id: None,
+            model: None,
+            image_b64: "aGVsbG8=".to_string(),
+            mime_type: "image/png".to_string(),
+            prompt: prompt.map(str::to_string),
+            timeout_ms: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn describe_vision_sends_image_part_and_caps_caption() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let long_caption = "x".repeat(5 * 1024);
+        let (client, requests) = MockChatClient::recording(&[&long_caption]);
+        service.register_client("mock", Arc::new(client));
+        let reply = service
+            .describe_vision(
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                vision_describe_request(Some("What is this?")),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.caption.len(), 4 * 1024);
+        assert_eq!(reply.provider_id, "mock");
+        assert_eq!(reply.model, "mock-model");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].tools.is_empty());
+        assert!(recorded[0].system.is_none());
+        let msg = &recorded[0].messages[0];
+        assert_eq!(msg.role, Role::User);
+        assert_eq!(msg.content, "What is this?");
+        assert_eq!(msg.images.len(), 1);
+        assert_eq!(msg.images[0].mime_type, "image/png");
+        assert_eq!(msg.images[0].data_b64, "aGVsbG8=");
+    }
+
+    #[tokio::test]
+    async fn describe_vision_rejects_llama_cpp_local_before_load() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let err = service
+            .describe_vision(
+                "llama-cpp-local",
+                ProviderConfig::default(),
+                "mock-model",
+                vision_describe_request(None),
+            )
+            .await
+            .expect_err("local engine must be rejected for vision");
+        let msg = format!("{err:#}");
+        assert!(msg.contains("vision.describe"), "unexpected: {msg}");
+        assert!(msg.contains("cloud provider"), "unexpected: {msg}");
     }
 
     #[tokio::test]

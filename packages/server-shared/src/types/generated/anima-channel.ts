@@ -1563,3 +1563,39 @@ export type VaultStatusReply = {
 	/**  Vault statistics. */
 	stats: VaultStatsData | null,
 };
+
+/**  Reply payload for `vision.describe`. */
+export type VisionDescribeReply = {
+	/**  Image caption, capped at 4 KiB by the daemon. */
+	caption: string,
+	/**  Provider finish reason (`stop`, `length`, ...), when known. */
+	finishReason?: string | null,
+	/**  Resolved provider id echo (non-secret). */
+	providerId: string,
+	/**  Resolved model echo (non-secret). */
+	model: string,
+};
+
+/**
+ *  Request payload for `vision.describe`: a bounded one-shot image
+ *  description over a daemon-resolved provider. No session, persona,
+ *  grounding, tools, or persistence. The image is forwarded as a content
+ *  part to a cloud provider selected daemon-side (stored rows + registry);
+ *  client-supplied credentials (`apiKey`/`baseUrl` and twins) are rejected
+ *  by the gateway. The local `llama-cpp-local` engine has no vision input
+ *  and always errors scrubbed for image requests.
+ */
+export type VisionDescribeRequest = {
+	/**  Optional provider id hint; absent = daemon chat-provider selection. */
+	providerId?: string | null,
+	/**  Optional model hint; absent = selection/row default. */
+	model?: string | null,
+	/**  Base64-encoded image bytes (no data-URL prefix), ≤384 KiB decoded total. */
+	imageB64: string,
+	/**  Image media type; allowlisted (`image/png`, `image/jpeg`, `image/webp`, `image/gif`). */
+	mimeType: string,
+	/**  Optional description instruction, ≤2 KiB. */
+	prompt?: string | null,
+	/**  Overall timeout ms; daemon defaults 30s, clamps ≤120s. */
+	timeoutMs?: number,
+};

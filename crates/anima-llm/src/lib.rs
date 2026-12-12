@@ -89,7 +89,10 @@ pub use registry::{
     CompatFlags, CredentialField, CredentialSchema, ProviderConfig, ProviderDef, ProviderKind,
     ProviderRegistry, PROVIDER_DEFS,
 };
-pub use types::{ChatChunk, ChatMessage, ChatRequest, ModelInfo, Role, ToolCall, ToolSpec};
+pub use types::{
+    ChatChunk, ChatMessage, ChatRequest, ContentPart, ImagePart, ModelInfo, Role, ToolCall,
+    ToolSpec,
+};
 
 /// Alias mapping the plan's `ProviderError` name onto [`LlmError`].
 pub type ProviderError = LlmError;

@@ -20,6 +20,7 @@ import { ContextUpdateStrategy } from '@proj-anima/server-sdk'
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
+import { describeViaDaemon } from '../../../composables/daemon-vision'
 import { ATTENTION_GUARD_WORKLOAD_ID } from '../../../composables/vision/use-vision-workloads'
 import { createAttentionGuardAdapter } from '../../../libs/inference/adapters/attention-guard'
 import { shouldDegradeBackgroundWork } from '../../../utils/memory-sentinel'
@@ -485,53 +486,70 @@ export const useVisionOrchestratorStore = defineStore('vision-orchestrator', () 
               const visionConf = facultyDefaultsStore.defaults.vision
 
               if (visionStore.activeProvider && visionStore.activeModel) {
-                const vlmProvider = await providersStore.getProviderInstance(visionStore.activeProvider) as any
                 const base64 = payload.dataUrl.includes(',') ? payload.dataUrl.split(',')[1] : payload.dataUrl
                 const prompt = 'Observe this screenshot and describe what is happening in 1-2 concise, objective sentences. Mention any visible applications, active tasks, code, games, or errors. Do not use conversational filler or speak as a character.'
 
-                const vlmMessages = [
-                  {
-                    role: 'user' as const,
-                    content: [
-                      { type: 'text', text: prompt },
-                      {
-                        type: 'image_url' as const,
-                        image_url: {
-                          url: `data:image/png;base64,${base64}`,
-                        },
-                      },
-                    ],
-                  },
-                ]
-
                 let vlmResponse: any
+                let daemonCaption: string | undefined
                 try {
-                  vlmResponse = await llmStore.generate(
-                    visionStore.activeModel,
-                    vlmProvider,
-                    vlmMessages as any,
-                    {
-                      vision: true,
-                      requestOverrides: visionConf?.primaryAdvanced || visionStore.activeAdvanced,
-                    },
-                  )
+                  const described = await describeViaDaemon({
+                    imageB64: base64,
+                    mimeType: 'image/png',
+                    prompt,
+                    providerId: visionStore.activeProvider,
+                    model: visionStore.activeModel,
+                  })
+                  daemonCaption = described.caption
+                  vlmResponse = { text: described.caption }
                 }
-                catch (primaryErr: any) {
-                  if (visionConf?.autoFailover && visionConf?.fallbackProvider && visionConf?.fallbackModel) {
-                    console.warn(`[Vision Orchestrator] Primary VLM failed (${primaryErr?.message || primaryErr}), attempting automated fallback (${visionConf.fallbackProvider}/${visionConf.fallbackModel})...`)
-                    const fallbackProvider = await providersStore.getProviderInstance(visionConf.fallbackProvider) as any
+                catch {
+                  // Daemon leg unavailable (no daemon / gated / transport):
+                  // fall through to the local generate path below.
+                }
+                if (!daemonCaption) {
+                  const vlmProvider = await providersStore.getProviderInstance(visionStore.activeProvider) as any
+                  const vlmMessages = [
+                    {
+                      role: 'user' as const,
+                      content: [
+                        { type: 'text', text: prompt },
+                        {
+                          type: 'image_url' as const,
+                          image_url: {
+                            url: `data:image/png;base64,${base64}`,
+                          },
+                        },
+                      ],
+                    },
+                  ]
+                  try {
                     vlmResponse = await llmStore.generate(
-                      visionConf.fallbackModel,
-                      fallbackProvider,
+                      visionStore.activeModel,
+                      vlmProvider,
                       vlmMessages as any,
                       {
                         vision: true,
-                        requestOverrides: visionConf.fallbackAdvanced,
+                        requestOverrides: visionConf?.primaryAdvanced || visionStore.activeAdvanced,
                       },
                     )
                   }
-                  else {
-                    throw primaryErr
+                  catch (primaryErr: any) {
+                    if (visionConf?.autoFailover && visionConf?.fallbackProvider && visionConf?.fallbackModel) {
+                      console.warn(`[Vision Orchestrator] Primary VLM failed (${primaryErr?.message || primaryErr}), attempting automated fallback (${visionConf.fallbackProvider}/${visionConf.fallbackModel})...`)
+                      const fallbackProvider = await providersStore.getProviderInstance(visionConf.fallbackProvider) as any
+                      vlmResponse = await llmStore.generate(
+                        visionConf.fallbackModel,
+                        fallbackProvider,
+                        vlmMessages as any,
+                        {
+                          vision: true,
+                          requestOverrides: visionConf.fallbackAdvanced,
+                        },
+                      )
+                    }
+                    else {
+                      throw primaryErr
+                    }
                   }
                 }
 

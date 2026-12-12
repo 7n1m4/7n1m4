@@ -4854,6 +4854,137 @@ impl Gateway {
                 ),
             );
         }
+        {
+            // Bounded one-shot `vision.describe`: one image over a
+            // daemon-resolved cloud provider (hints only — client secrets
+            // rejected outright, live_session/`llm.complete` precedent).
+            // Bounds are validated before exec: MIME allowlist mirrors the
+            // attachment slice ([`CHAT_ATTACHMENT_MIME_TYPES`]), decoded
+            // image ≤384 KiB total, prompt ≤2 KiB. The local
+            // `llama-cpp-local` engine is rejected in core (no vision input).
+            let core = core.clone();
+            m.insert(
+                "vision.describe".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+                            if value.get(key).is_some() {
+                                return Err(
+                                    "vision.describe: client-supplied credentials are not accepted; the daemon-held provider configuration is used"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        let mut req: anima_channel::wire::VisionDescribeRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let mime_type = req.mime_type.trim().to_ascii_lowercase();
+                        if !CHAT_ATTACHMENT_MIME_TYPES.contains(&mime_type.as_str()) {
+                            return Err(
+                                "vision.describe: unsupported image MIME type".to_string()
+                            );
+                        }
+                        req.mime_type = mime_type;
+                        if req.image_b64.trim().is_empty() {
+                            return Err("vision.describe: missing image".to_string());
+                        }
+                        let decoded = base64::Engine::decode(
+                            &base64::engine::general_purpose::STANDARD,
+                            req.image_b64.trim(),
+                        )
+                        .map_err(|_| "vision.describe: invalid image data".to_string())?;
+                        if decoded.is_empty() || decoded.len() > CHAT_ATTACHMENT_MAX_TOTAL_BYTES {
+                            return Err(
+                                "vision.describe: image too large (max 384 KiB decoded)"
+                                    .to_string(),
+                            );
+                        }
+                        if req
+                            .prompt
+                            .as_deref()
+                            .is_some_and(|p| p.len() > 2 * 1024)
+                        {
+                            return Err(
+                                "vision.describe: prompt too large (max 2 KiB)".to_string()
+                            );
+                        }
+                        req.timeout_ms = Some(
+                            req.timeout_ms
+                                .map(|n| n.min(120_000))
+                                .unwrap_or(30_000),
+                        );
+                        let mut provider_id = req
+                            .provider_id
+                            .as_deref()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        let mut model = req.model.as_deref().unwrap_or("").trim().to_string();
+                        let rows = core.provider_rows().unwrap_or_default();
+                        if provider_id.is_empty() {
+                            if let Ok(reply) = core.settings_get("chat-provider") {
+                                if let Ok(sel) = serde_json::from_str::<
+                                    anima_core::settings::ChatProviderSettings,
+                                >(&reply.settings)
+                                {
+                                    if !sel.active_provider.trim().is_empty() {
+                                        provider_id = sel.active_provider.trim().to_string();
+                                        if model.is_empty() {
+                                            model = sel.active_model.trim().to_string();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let mut resolved_config = anima_llm::ProviderConfig::default();
+                        if provider_id.is_empty() {
+                            if let Some(res) = anima_core::providers::resolve_provider(
+                                |k| std::env::var(k).ok(),
+                                &rows,
+                            ) {
+                                provider_id = res.id;
+                                resolved_config = res.config;
+                                if model.is_empty() {
+                                    model = res.model;
+                                }
+                            }
+                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
+                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
+                                resolved_config = cfg;
+                            }
+                            if model.is_empty() {
+                                model = resolved_config.model.clone().unwrap_or_default();
+                            }
+                        }
+                        if provider_id.is_empty() {
+                            return Err(
+                                "vision.describe: no provider configured".to_string()
+                            );
+                        }
+                        let svc = core
+                            .chat_service()
+                            .ok_or_else(|| "core unavailable".to_string())?;
+                        let result = chat_runtime()
+                            .block_on(svc.describe_vision(
+                                &provider_id,
+                                resolved_config,
+                                &model,
+                                req,
+                            ))
+                            .map_err(|e| {
+                                crate::core::sanitize_provider_error(&format!(
+                                    "vision.describe: {e:#}"
+                                ))
+                            })?;
+                        serde_json::to_value(result).map_err(|e| {
+                            crate::core::sanitize_provider_error(&e.to_string())
+                        })
+                    },
+                ),
+            );
+        }
         m
     }
 
@@ -10601,6 +10732,71 @@ mod tests {
         )
         .expect_err("unknown responseFormat must fail");
         assert!(err.contains("responseFormat must be"), "{err}");
+    }
+    #[test]
+    fn vision_describe_is_registered_and_gated() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        let err = handlers.get("vision.describe").unwrap()(
+            "vision.describe",
+            &serde_json::json!({ "imageB64": "aGVsbG8=", "mimeType": "image/png" }),
+        )
+        .expect_err("vision.describe must stay gated");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{err}");
+    }
+
+    #[test]
+    fn vision_describe_rejects_credentials_and_bad_shapes() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let describe = handlers.get("vision.describe").unwrap();
+        for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
+            let mut payload = serde_json::json!({
+                "imageB64": "aGVsbG8=",
+                "mimeType": "image/png",
+            });
+            payload[key] = serde_json::json!("CLIENT-SECRET");
+            let err = describe("vision.describe", &payload)
+                .expect_err("client credential must be rejected");
+            assert!(err.contains("not accepted"), "{key}: {err}");
+            assert!(!err.contains("CLIENT-SECRET"), "{key} leaked: {err}");
+        }
+        let err = describe(
+            "vision.describe",
+            &serde_json::json!({ "imageB64": "aGVsbG8=", "mimeType": "image/tiff" }),
+        )
+        .expect_err("unsupported MIME must fail");
+        assert!(err.contains("unsupported image MIME"), "{err}");
+        let err = describe(
+            "vision.describe",
+            &serde_json::json!({ "imageB64": "  ", "mimeType": "image/png" }),
+        )
+        .expect_err("blank image must fail");
+        assert!(err.contains("missing image"), "{err}");
+        let err = describe(
+            "vision.describe",
+            &serde_json::json!({ "imageB64": "!!!not-base64!!!", "mimeType": "image/png" }),
+        )
+        .expect_err("invalid base64 must fail");
+        assert!(err.contains("invalid image data"), "{err}");
+        let big_prompt = "x".repeat(2 * 1024 + 1);
+        let err = describe(
+            "vision.describe",
+            &serde_json::json!({
+                "imageB64": "aGVsbG8=",
+                "mimeType": "image/png",
+                "prompt": big_prompt,
+            }),
+        )
+        .expect_err("oversized prompt must fail");
+        assert!(err.contains("prompt too large"), "{err}");
+        let err = describe(
+            "vision.describe",
+            &serde_json::json!({ "mimeType": "image/png" }),
+        )
+        .expect_err("missing image key must fail");
+        assert!(err.contains("invalid request"), "{err}");
     }
     #[test]
     fn dating_generate_narrative_is_registered_and_gated() {

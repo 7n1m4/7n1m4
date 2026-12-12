@@ -30,16 +30,81 @@ impl Role {
     }
 }
 
+/// One binary image attached to a chat message (content part).
+///
+/// `data_b64` carries the raw image bytes base64-encoded (no `data:` prefix);
+/// `mime_type` is the media type (e.g. `image/png`). Carried alongside the
+/// plain-text `content` so text-only messages keep their legacy shape; the
+/// HTTP clients emit image parts only when at least one image is present.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePart {
+    /// Image media type (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, ...).
+    pub mime_type: String,
+    /// Base64-encoded image bytes (no data-URL prefix).
+    pub data_b64: String,
+}
+
+/// One part of a multimodal chat message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentPart {
+    /// Text part.
+    Text(String),
+    /// Image part.
+    Image(ImagePart),
+}
+
 /// Chat message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Role.
     pub role: Role,
-    /// Content.
+    /// Text content. Empty for image-only messages.
     pub content: String,
     /// Optional tool call id (for [`Role::Tool`] messages).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Image content parts, in order. Empty for text-only messages; skipped
+    /// in serialization so legacy text-only payloads stay byte-identical.
+    #[serde(default, skip)]
+    pub images: Vec<ImagePart>,
+}
+
+impl ChatMessage {
+    /// Text-only message.
+    pub fn text(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_call_id: None,
+            images: Vec::new(),
+        }
+    }
+
+    /// Message with text plus image parts (text may be empty).
+    pub fn with_images(role: Role, content: impl Into<String>, images: Vec<ImagePart>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            tool_call_id: None,
+            images,
+        }
+    }
+
+    /// Whether the message carries any image parts.
+    pub fn has_images(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    /// Content parts in wire order: the text part first (when non-empty),
+    /// then one part per image.
+    pub fn content_parts(&self) -> Vec<ContentPart> {
+        let mut parts = Vec::with_capacity(self.images.len() + 1);
+        if !self.content.is_empty() {
+            parts.push(ContentPart::Text(self.content.clone()));
+        }
+        parts.extend(self.images.iter().cloned().map(ContentPart::Image));
+        parts
+    }
 }
 
 /// A tool the model may call, described by a serialized JSON Schema.

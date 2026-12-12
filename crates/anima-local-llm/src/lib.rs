@@ -248,6 +248,14 @@ impl ChatProvider for LlamaChatProvider {
     }
 
     async fn stream(&self, req: ChatRequest) -> Result<ChatStream, LlmError> {
+        // The local GGUF engine has no vision input: image parts are never
+        // silently dropped into a text prompt.
+        if req.messages.iter().any(|m| m.has_images()) {
+            return Err(LlmError::UnsupportedProvider(
+                "llama-cpp-local: image input is not supported by the local engine; use a cloud vision provider"
+                    .to_string(),
+            ));
+        }
         let path = self.config.model_path.trim().to_string();
         if path.is_empty() {
             return Err(LlmError::InvalidConfig(
@@ -612,6 +620,7 @@ mod tests {
                 role: Role::User,
                 content: "hi".to_string(),
                 tool_call_id: None,
+                images: Vec::new(),
             }],
         );
         let err = match provider.stream(request).await {
@@ -631,6 +640,7 @@ mod tests {
                 role: Role::User,
                 content: "hi".to_string(),
                 tool_call_id: None,
+                images: Vec::new(),
             }],
         );
         let err = match provider.stream(request).await {
@@ -664,6 +674,7 @@ mod tests {
                 role: Role::User,
                 content: "Say 'ok':".to_string(),
                 tool_call_id: None,
+                images: Vec::new(),
             }],
         );
         let mut stream = provider.stream(request).await.expect("stream opens");

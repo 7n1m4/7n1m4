@@ -99,6 +99,7 @@ mod tests {
             role,
             content: content.to_string(),
             tool_call_id: None,
+            images: Vec::new(),
         }
     }
 

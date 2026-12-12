@@ -979,6 +979,50 @@ pub struct LlmCompleteReply {
     pub model: String,
 }
 
+/// Request payload for `vision.describe`: a bounded one-shot image
+/// description over a daemon-resolved provider. No session, persona,
+/// grounding, tools, or persistence. The image is forwarded as a content
+/// part to a cloud provider selected daemon-side (stored rows + registry);
+/// client-supplied credentials (`apiKey`/`baseUrl` and twins) are rejected
+/// by the gateway. The local `llama-cpp-local` engine has no vision input
+/// and always errors scrubbed for image requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionDescribeRequest {
+    /// Optional provider id hint; absent = daemon chat-provider selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// Optional model hint; absent = selection/row default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Base64-encoded image bytes (no data-URL prefix), ≤384 KiB decoded total.
+    pub image_b64: String,
+    /// Image media type; allowlisted (`image/png`, `image/jpeg`, `image/webp`, `image/gif`).
+    pub mime_type: String,
+    /// Optional description instruction, ≤2 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Number)]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Reply payload for `vision.describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VisionDescribeReply {
+    /// Image caption, capped at 4 KiB by the daemon.
+    pub caption: String,
+    /// Provider finish reason (`stop`, `length`, ...), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
+    /// Resolved provider id echo (non-secret).
+    pub provider_id: String,
+    /// Resolved model echo (non-secret).
+    pub model: String,
+}
+
 /// Request payload for `dating_sim.generate_narrative`: a bounded one-shot
 /// narrative generation over a caller-supplied context. Provider/model are
 /// daemon-resolved (chat-provider selection like `chat.send`); client-supplied
@@ -2293,6 +2337,8 @@ pub fn type_collection() -> specta::Types {
         .register::<LlmCompleteRequest>()
         .register::<LlmCompleteMessage>()
         .register::<LlmCompleteReply>()
+        .register::<VisionDescribeRequest>()
+        .register::<VisionDescribeReply>()
         .register::<DatingSimGenerateNarrativeRequest>()
         .register::<DatingSimGenerateNarrativeReply>()
         .register::<PersonaPrompt>()
@@ -3247,6 +3293,57 @@ mod tests {
         let value = serde_json::to_value(&with_json).unwrap();
         assert_eq!(value["json"], json!({ "ok": true }));
         assert!(value.get("finishReason").is_none());
+    }
+
+    #[test]
+    fn vision_describe_wire_shapes_use_camel_case() {
+        let req: VisionDescribeRequest = serde_json::from_value(json!({
+            "imageB64": "aGVsbG8=",
+            "mimeType": "image/png",
+        }))
+        .unwrap();
+        assert_eq!(req.image_b64, "aGVsbG8=");
+        assert_eq!(req.mime_type, "image/png");
+        assert!(req.provider_id.is_none());
+        assert!(req.model.is_none());
+        assert!(req.prompt.is_none());
+        assert!(req.timeout_ms.is_none());
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["imageB64"], json!("aGVsbG8="));
+        assert_eq!(value["mimeType"], json!("image/png"));
+        assert!(value.get("providerId").is_none());
+        assert!(value.get("prompt").is_none());
+        assert!(value.get("timeoutMs").is_none());
+
+        let full: VisionDescribeRequest = serde_json::from_value(json!({
+            "providerId": "openai",
+            "model": "gpt-4o-mini",
+            "imageB64": "aGVsbG8=",
+            "mimeType": "image/jpeg",
+            "prompt": "Describe it",
+            "timeoutMs": 45000,
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["providerId"], json!("openai"));
+        assert_eq!(value["mimeType"], json!("image/jpeg"));
+        assert_eq!(value["prompt"], json!("Describe it"));
+        assert_eq!(value["timeoutMs"], json!(45000));
+        let round: VisionDescribeRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, full);
+
+        let reply = VisionDescribeReply {
+            caption: "a cat".into(),
+            finish_reason: None,
+            provider_id: "openai".into(),
+            model: "gpt-4o-mini".into(),
+        };
+        let value = serde_json::to_value(&reply).unwrap();
+        assert_eq!(value["caption"], json!("a cat"));
+        assert!(value.get("finishReason").is_none());
+        assert_eq!(value["providerId"], json!("openai"));
+        let decoded: VisionDescribeReply = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, reply);
     }
 
     #[test]

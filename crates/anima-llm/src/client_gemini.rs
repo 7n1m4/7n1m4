@@ -108,7 +108,7 @@ impl ChatProvider for GoogleGeminiClient {
             };
             contents.push(serde_json::json!({
                 "role": role,
-                "parts": [{ "text": m.content }],
+                "parts": common::gemini_parts(m),
             }));
         }
 
