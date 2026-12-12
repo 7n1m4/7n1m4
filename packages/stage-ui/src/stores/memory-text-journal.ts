@@ -15,8 +15,7 @@ import * as v from 'valibot'
 import type { DaemonJournalEntry } from '../composables/daemon-memory'
 import { appendDaemonJournalEntry, hasDaemonMemory, searchDaemonJournal, toTextJournalEntry } from '../composables/daemon-memory'
 import { daemonRequest } from '../composables/daemon-rpc'
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { lifetimeMemoryRepo } from '../database/repos/lifetime-memory.repo'
 import { shortTermMemoryRepo } from '../database/repos/short-term-memory.repo'
@@ -483,7 +482,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
         const MAX_RAW_DOCS = 10000
         const raw: any[] = []
         try {
-          const index = await chatSessionsRepo.getIndex(userId)
+          const index = await getChatSessionIndex(userId)
           if (index && index.characters[cardId]) {
             const characterSessions = index.characters[cardId]
             const sessions = Object.values(characterSessions.sessions)
@@ -942,7 +941,7 @@ export const useTextJournalStore = defineStore('text-journal', () => {
       const MAX_RAW_DOCS = options?.maxRawDocs ?? 10000
       const raw: any[] = []
       try {
-        const index = await chatSessionsRepo.getIndex(userId)
+        const index = await getChatSessionIndex(userId)
         if (index && index.characters[cardId]) {
           const characterSessions = index.characters[cardId]
           const sessions = Object.values(characterSessions.sessions)

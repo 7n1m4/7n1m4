@@ -18,10 +18,9 @@ import { nanoid } from 'nanoid'
 import { defineStore, storeToRefs } from 'pinia'
 import { computed, onUnmounted, ref, toRaw, watch } from 'vue'
 
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { useLlmmarkerParser } from '../composables/llm-marker-parser'
 import { categorizeResponse, createStreamingCategorizer } from '../composables/response-categoriser'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
 import { LOCAL_USER_ID } from '../local-user'
 import { logMemoryProbe } from '../utils/memory-sentinel'
 import { useBackgroundStore } from './background'
@@ -379,7 +378,7 @@ export const useProactivityStore = defineStore('proactivity', () => {
 
   async function collectCharacterConversationMessages(characterId: string) {
     const currentUserId = LOCAL_USER_ID
-    const index = await chatSessionsRepo.getIndex(currentUserId)
+    const index = await getChatSessionIndex(currentUserId)
     const characterSessions = index?.characters?.[characterId]
     if (!characterSessions)
       return []

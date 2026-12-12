@@ -40,7 +40,7 @@ import {
   createDataVaultArchive,
   inspectImportPayload,
 } from '../utils/data-vault'
-import { getChatSessionRecordWithHydrate } from './daemon-sessions'
+import { deleteDaemonSession, getChatSessionRecordWithHydrate } from './daemon-sessions'
 
 export interface CardZipImportResult {
   cardId: string
@@ -890,6 +890,13 @@ export function useDataMaintenance() {
       if (charIndex) {
         const sessionIds = Object.keys(charIndex.sessions)
         for (const sessionId of sessionIds) {
+          // NOTICE (T-final R6): daemon row first, best-effort — a daemon
+          // failure must never fail the local IDB delete below.
+          try {
+            await deleteDaemonSession(sessionId)
+          }
+          catch {
+          }
           await chatSessionsRepo.deleteSession(sessionId)
           delete chatStoreAny.sessionMessages[sessionId]
           delete chatStoreAny.sessionMetas[sessionId]

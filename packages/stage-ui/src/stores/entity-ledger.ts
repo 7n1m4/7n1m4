@@ -4,8 +4,7 @@ import type { PCLClaim } from '../types/echo-chip'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { entityLedgerRepo } from '../database/repos/entity-ledger.repo'
 import { textJournalRepo } from '../database/repos/text-journal.repo'
 import { EntityLedger } from '../libs/search/entity-ledger'
@@ -255,9 +254,12 @@ export const useEntityLedgerStore = defineStore('entity-ledger', () => {
       // -------------------------------------------------------------
       primingStatusText.value = `Gathering dialogue sessions for universe "${targetUniverseId}"...`
 
-      let sessionsIndex = await chatSessionsRepo.getIndex(userId)
+      // NOTICE (T-final R4): store-index-first via the shared helper; the
+      // store fallback below stays as the last leg for suites that stub
+      // `index` without an initialized store.
+      let sessionsIndex = await getChatSessionIndex(userId)
       if (!sessionsIndex && userId !== 'local') {
-        sessionsIndex = await chatSessionsRepo.getIndex('local')
+        sessionsIndex = await getChatSessionIndex('local')
       }
       if (!sessionsIndex && chatSessionStore.index) {
         sessionsIndex = chatSessionStore.index

@@ -1,7 +1,6 @@
 import type { ChatProvider } from '@xsai-ext/providers/utils'
 import type { Message } from '@xsai/shared-chat'
 
-import type { ChatSessionsIndex } from '../types/chat-session'
 import type { ShortTermMemoryBlock } from '../types/short-term-memory'
 import type { AiriCard } from './modules/airi-card'
 
@@ -13,8 +12,7 @@ import { computed, ref, watch } from 'vue'
 
 import { hasDaemonMemory, listDaemonSummaries, rebuildDaemonShortTermMemory, toShortTermMemoryBlock, upsertDaemonSummaries, type DaemonSummary } from '../composables/daemon-memory'
 import { daemonRequest } from '../composables/daemon-rpc'
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { shortTermMemoryRepo } from '../database/repos/short-term-memory.repo'
 import { LOCAL_USER_ID } from '../local-user'
 import { extractMessageContent, mergeById } from './chat/session-message-merge'
@@ -358,7 +356,7 @@ export const useShortTermMemoryStore = defineStore('short-term-memory', () => {
 
   async function collectCharacterDayBuckets(characterId: string, universeId = 'global') {
     const currentUserId = getCurrentUserId()
-    const index = await chatSessionsRepo.getIndex(currentUserId) as ChatSessionsIndex | null
+    const index = await getChatSessionIndex(currentUserId)
     const characterIndex = index?.characters?.[characterId]
     if (!characterIndex)
       return []

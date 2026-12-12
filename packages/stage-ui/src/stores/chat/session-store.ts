@@ -16,6 +16,7 @@ import {
   deleteDaemonSession,
   exportDaemonSession,
   forkDaemonSession,
+  getChatSessionRecordWithHydrate,
   importDaemonSession,
   listDaemonSessions,
   parseDaemonSessionJsonl,
@@ -1559,7 +1560,10 @@ export const useChatSessionStore = defineStore('chat-session', () => {
     const sessions: Record<string, ChatSessionRecord> = {}
     for (const character of Object.values(index.value.characters)) {
       for (const sessionId of Object.keys(character.sessions)) {
-        const stored = await chatSessionsRepo.getSession(sessionId)
+        // NOTICE (T-final R6): hydrate via the shared leg (same as
+        // exportSessionsForCharacter) so daemon-only rows are not
+        // silently dropped from the vault export.
+        const stored = await getChatSessionRecordWithHydrate(sessionId, character.sessions[sessionId])
         if (stored) {
           sessions[sessionId] = stored
           continue

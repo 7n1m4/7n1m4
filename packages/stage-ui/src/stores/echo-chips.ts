@@ -10,8 +10,7 @@ import { computed, ref } from 'vue'
 import * as v from 'valibot'
 
 import { deleteDaemonEchoChip, hasDaemonMemory, listDaemonEchoChips, toEchoChip, upsertDaemonEchoChips } from '../composables/daemon-memory'
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { echoChipsRepo } from '../database/repos/echo-chips.repo'
 import { layeredMemory } from '../libs/search/layered-memory'
 import { LOCAL_USER_ID } from '../local-user'
@@ -271,7 +270,7 @@ export const useEchoesStore = defineStore('echo-chips', () => {
 
   async function collectWindowMessages(characterId: string, options?: SynthesizeEchoOptions) {
     const currentUserId = getCurrentUserId()
-    const index = await chatSessionsRepo.getIndex(currentUserId)
+    const index = await getChatSessionIndex(currentUserId)
     const characterSessions = index?.characters?.[characterId]
     if (!characterSessions)
       return [] as WindowMessage[]

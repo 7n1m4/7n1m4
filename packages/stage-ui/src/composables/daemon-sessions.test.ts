@@ -10,6 +10,7 @@ import {
   deleteDaemonSession,
   exportDaemonSession,
   forkDaemonSession,
+  getChatSessionIndex,
   getChatSessionRecordWithHydrate,
   importDaemonSession,
   listDaemonSessions,
@@ -397,5 +398,72 @@ describe('getChatSessionRecordWithHydrate (T-final 2c)', () => {
         getSessionMeta: () => null,
       },
     })).resolves.toBeNull()
+  })
+})
+
+describe('getChatSessionIndex (T-final R4)', () => {
+  const storeIndex = {
+    userId: 'local',
+    characters: {
+      'char-1': {
+        activeSessionId: 'sess-1',
+        sessions: {
+          'sess-1': { sessionId: 'sess-1', userId: 'local', characterId: 'char-1', messageCount: 7, createdAt: 10, updatedAt: 20 },
+        },
+      },
+    },
+  }
+  const repoIndex = {
+    userId: 'local',
+    characters: {
+      'char-repo': {
+        activeSessionId: 'sess-repo',
+        sessions: {
+          'sess-repo': { sessionId: 'sess-repo', userId: 'local', characterId: 'char-repo', messageCount: 3, createdAt: 10, updatedAt: 20 },
+        },
+      },
+    },
+  }
+
+  it('store-index hit returns the store index without consulting the repo', async () => {
+    const getRepoIndex = vi.fn(async () => repoIndex as never)
+    const index = await getChatSessionIndex('local', {
+      io: { getStoreIndex: async () => storeIndex as never, getRepoIndex },
+    })
+    expect(index).toBe(storeIndex)
+    expect(getRepoIndex).not.toHaveBeenCalled()
+    // TS-index-only semantics preserved verbatim (no sessions.list shape).
+    expect(index?.characters['char-1']?.activeSessionId).toBe('sess-1')
+    expect(index?.characters['char-1']?.sessions['sess-1']?.messageCount).toBe(7)
+  })
+
+  it('store miss falls back to the repo index (prior behavior)', async () => {
+    const getRepoIndex = vi.fn(async (_userId: string) => repoIndex as never)
+    const index = await getChatSessionIndex('local', {
+      io: { getStoreIndex: async () => null, getRepoIndex },
+    })
+    expect(index).toBe(repoIndex)
+    expect(getRepoIndex).toHaveBeenCalledWith('local')
+  })
+
+  it('store failure falls back to the repo index without throwing', async () => {
+    const getRepoIndex = vi.fn(async () => repoIndex as never)
+    const index = await getChatSessionIndex('local', {
+      io: {
+        getStoreIndex: async () => { throw new Error('store unavailable') },
+        getRepoIndex,
+      },
+    })
+    expect(index).toBe(repoIndex)
+  })
+
+  it('repo failure returns null without throwing', async () => {
+    const index = await getChatSessionIndex('local', {
+      io: {
+        getStoreIndex: async () => null,
+        getRepoIndex: async () => { throw new Error('idb down') },
+      },
+    })
+    expect(index).toBeNull()
   })
 })

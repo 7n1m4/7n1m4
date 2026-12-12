@@ -10,8 +10,7 @@ import { defineStore, storeToRefs } from 'pinia'
 import { ref, watch } from 'vue'
 
 import { hasDaemonMemory, listDaemonSummaries, searchDaemonJournal, toShortTermMemoryBlock, toTextJournalEntry } from '../composables/daemon-memory'
-import { getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
-import { chatSessionsRepo } from '../database/repos/chat-sessions.repo'
+import { getChatSessionIndex, getChatSessionRecordWithHydrate } from '../composables/daemon-sessions'
 import { lifetimeMemoryRepo } from '../database/repos/lifetime-memory.repo'
 import { provisioningSessionRepo } from '../database/repos/provisioning-session.repo'
 import { shortTermMemoryRepo } from '../database/repos/short-term-memory.repo'
@@ -761,7 +760,7 @@ export const useMemoryLifetimeStore = defineStore('memory-lifetime', () => {
     const docs: SourceDoc[] = []
 
     // 1. Raw Sessions
-    const index = await chatSessionsRepo.getIndex(currentUserId)
+    const index = await getChatSessionIndex(currentUserId)
     const characterIndex = index?.characters?.[characterId]
     if (characterIndex) {
       // Get all sessions in the active universe
@@ -1403,7 +1402,7 @@ export const useMemoryLifetimeStore = defineStore('memory-lifetime', () => {
     const currentUserId = getCurrentUserId()
     const docs: SourceDoc[] = []
 
-    const index = await chatSessionsRepo.getIndex(currentUserId)
+    const index = await getChatSessionIndex(currentUserId)
     const characterIndex = index?.characters?.[characterId]
     if (characterIndex) {
       const seenMessageIds = new Set<string>()

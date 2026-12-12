@@ -1,6 +1,6 @@
 import type { SessionCreateReply, SessionDeleteReply, SessionImportReply } from '../../../server-shared/src/types/generated/anima-channel'
 import type { ChatHistoryItem } from '../types/chat'
-import type { ChatSessionMeta, ChatSessionRecord } from '../types/chat-session'
+import type { ChatSessionMeta, ChatSessionRecord, ChatSessionsIndex } from '../types/chat-session'
 
 import { nanoid } from 'nanoid'
 
@@ -656,6 +656,78 @@ export async function getChatSessionRecordWithHydrate(
     const record = daemonRecordToChatSessionRecord(exported, resolvedIndexMeta)
     await io.saveSession(sessionId, record).catch(() => {})
     return record
+  }
+  catch {
+    return null
+  }
+}
+
+/** Injection seam for the index enumeration helper (mirrors `HydratableSessionIO`). */
+export interface ChatSessionIndexIO {
+  getStoreIndex: () => Promise<ChatSessionsIndex | null>
+  getRepoIndex: (userId: string) => Promise<ChatSessionsIndex | null>
+}
+
+export interface GetChatSessionIndexOptions {
+  io?: Partial<ChatSessionIndexIO>
+}
+
+async function defaultIndexIO(): Promise<ChatSessionIndexIO> {
+  return {
+    // Exception to static import: session-store statically imports this
+    // module, so a static import back would form a cycle (same exception
+    // as `defaultHydrateIO`'s `loadSession` leg).
+    getStoreIndex: async () => {
+      try {
+        const { useChatSessionStore } = await import('../stores/chat/session-store')
+        return useChatSessionStore().index ?? null
+      }
+      catch {
+        return null
+      }
+    },
+    // Exception to static import: mirrors `defaultHydrateIO`'s repo leg,
+    // resolved lazily so IDB-only suites never pull the storage stack here.
+    getRepoIndex: async (userId) => {
+      const { chatSessionsRepo } = await import('../database/repos/chat-sessions.repo')
+      return chatSessionsRepo.getIndex(userId)
+    },
+  }
+}
+
+/**
+ * Enumerate the chat-session index store-first (T-final R4).
+ *
+ * The session store's initialized index is authoritative: it folds the
+ * legacy `characters['default']` key, reconstructs orphan IDB records,
+ * and carries daemon-merged rows the IDB index snapshot may lag. Only
+ * when the store has no index yet (uninitialized, or a suite that
+ * stubs the store seam without an `index`) does this fall back to
+ * `chatSessionsRepo.getIndex(userId)` — the caller's prior behavior —
+ * so repo-mocking suites keep working unchanged. Any failure returns
+ * null — the caller's prior empty behavior — never throws.
+ *
+ * Per-character `activeSessionId` + `messageCount` semantics stay
+ * TS-index-only: the returned rows keep those fields exactly as the
+ * store holds them; this never consults `sessions.list`.
+ *
+ * All I/O is injected (store read, repo read) so consumer suites that
+ * mock either seam keep working; the defaults are the real seams.
+ */
+export async function getChatSessionIndex(
+  userId: string,
+  options: GetChatSessionIndexOptions = {},
+): Promise<ChatSessionsIndex | null> {
+  const io = { ...(await defaultIndexIO()), ...options.io }
+  try {
+    const stored = await io.getStoreIndex()
+    if (stored)
+      return stored
+  }
+  catch {
+  }
+  try {
+    return await io.getRepoIndex(userId)
   }
   catch {
     return null
