@@ -818,8 +818,12 @@ impl ChatService {
     /// attachment descriptors in the user message's `attachments` metadata.
     /// `persona` is the client-supplied joined persona prompt; it precedes the
     /// daemon-owned A2UI and grounding suffixes. `a2ui` opts into the same GenUI
-    /// system instruction as [`Self::send_message_with_a2ui`]. Attachments are
-    /// stored, not forwarded to the model — the VLM hop is a separate decision.
+    /// system instruction as [`Self::send_message_with_a2ui`]. Image
+    /// attachments are described by the turn's provider before the primary
+    /// completion and injected as a turn-scoped `[IMAGE ANALYSIS]` grounding
+    /// block, mirroring the TS forward hop (`chat.ts`): the persisted user
+    /// row keeps its raw text, and a failed description degrades to an
+    /// explicit unavailable-analysis block instead of failing the turn.
     /// `trigger_only` skips the user-row insert so the turn re-triggers
     /// generation over existing history; persona, grounding, and events
     /// are unchanged. Callers that do not set it keep the insert.
@@ -898,13 +902,34 @@ impl ChatService {
             self.messages.insert(&user_message)?;
         }
 
+        // VLM forward hop (TS `chat.ts` forward mode): describe each image
+        // attachment with the turn provider and inject the analysis as
+        // turn-scoped grounding. Runs after the user-row insert above, so
+        // the bubble persists instantly; the analysis never mutates the
+        // stored message, and `cap_prompt_history` stays text-only (images
+        // stripped), so retries cannot double-inject. Trigger-only turns
+        // carry no new attachments and skip the hop.
+        let vlm_analysis = if trigger_only {
+            None
+        } else {
+            self.describe_attachments(provider_id, &config, model, attachments)
+                .await
+        };
+
         let history = self.messages.list(&session_id)?;
         // Bound only the prompt copy. The pure compaction helpers cannot fail,
         // so this never aborts the turn, and `history` is borrowed, never
         // mutated — every persisted row stays exactly where it was.
         let messages = cap_prompt_history(&history);
         let system = self
-            .build_system_prompt_with_persona(&session_id, text, a2ui, persona, scene_hint)
+            .build_system_prompt_with_persona(
+                &session_id,
+                text,
+                a2ui,
+                persona,
+                scene_hint,
+                vlm_analysis.as_deref(),
+            )
             .await?;
         let mut tools = if tools_enabled {
             match tools_override {
@@ -1097,8 +1122,11 @@ impl ChatService {
         a2ui: bool,
         persona: &str,
         scene_hint: Option<&str>,
+        vlm_analysis: Option<&str>,
     ) -> Result<Option<String>> {
-        let grounding = self.build_system_prompt(session_id, query, a2ui).await?;
+        let grounding = self
+            .build_system_prompt_inner(session_id, query, a2ui, vlm_analysis)
+            .await?;
         let base = join_system_sections(persona, grounding.as_deref());
         match format_scene_hint_block(scene_hint) {
             Some(scene) => Ok(Some(match base {
@@ -1116,11 +1144,23 @@ impl ChatService {
     /// unconditional (TS `createDatetimeContext`), so ordinary turns now
     /// always carry a prompt; persona still precedes it (see
     /// `build_system_prompt_with_persona`).
+    #[cfg(test)]
     async fn build_system_prompt(
         &self,
         session_id: &str,
         query: &str,
         a2ui: bool,
+    ) -> Result<Option<String>> {
+        self.build_system_prompt_inner(session_id, query, a2ui, None)
+            .await
+    }
+
+    async fn build_system_prompt_inner(
+        &self,
+        session_id: &str,
+        query: &str,
+        a2ui: bool,
+        vlm_analysis: Option<&str>,
     ) -> Result<Option<String>> {
         let now_ms = now_ms();
         let days = recent_utc_day_keys(now_ms / 1000);
@@ -1132,7 +1172,17 @@ impl ChatService {
                 tracing::warn!("short-term memory grounding skipped: {err:#}");
                 String::new()
             });
+        // VLM forward analysis leads the grounding blocks (TS grounding
+        // order), ahead of continuity; `assemble` applies the budget to it
+        // like any other block. Turn-scoped: never persisted.
         let mut blocks = Vec::new();
+        if let Some(analysis) = vlm_analysis {
+            if !analysis.trim().is_empty() {
+                blocks.push(GroundingBlock::Vlm {
+                    analysis: analysis.to_string(),
+                });
+            }
+        }
         if !context.is_empty() {
             blocks.push(GroundingBlock::short_term_memory(context));
         }
@@ -2153,6 +2203,57 @@ impl ChatService {
         })
     }
 
+    /// Describe this turn's image attachments through the turn provider
+    /// (`vision.describe` core), one call per image, and join the captions
+    /// into one analysis string for [`GroundingBlock::Vlm`]. Fail-soft per
+    /// image (TS `chat.ts` Task 3): a failed or empty description contributes
+    /// the unavailable-analysis placeholder instead of failing the turn;
+    /// non-image attachments are skipped. Returns `None` when the turn
+    /// carries no image attachment, so text-only turns pay nothing.
+    async fn describe_attachments(
+        &self,
+        provider_id: &str,
+        config: &ProviderConfig,
+        model: &str,
+        attachments: &[anima_channel::wire::AttachmentDescriptor],
+    ) -> Option<String> {
+        let images: Vec<&anima_channel::wire::AttachmentDescriptor> = attachments
+            .iter()
+            .filter(|a| a.mime_type.to_ascii_lowercase().starts_with("image/"))
+            .collect();
+        if images.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::with_capacity(images.len());
+        for image in images {
+            let request = anima_channel::wire::VisionDescribeRequest {
+                provider_id: Some(provider_id.to_string()),
+                model: Some(model.to_string()),
+                image_b64: image.data.clone(),
+                mime_type: image.mime_type.clone(),
+                prompt: None,
+                timeout_ms: None,
+            };
+            match self
+                .describe_vision(provider_id, config.clone(), model, request)
+                .await
+            {
+                Ok(reply) if !reply.caption.trim().is_empty() => {
+                    parts.push(reply.caption.trim().to_string())
+                }
+                Ok(_) => {
+                    tracing::warn!("chat attachment VLM hop: empty description skipped");
+                    parts.push("[Visual analysis unavailable due to provider error]".to_string())
+                }
+                Err(err) => {
+                    tracing::warn!("chat attachment VLM hop failed, continuing without image context: {err:#}");
+                    parts.push("[Visual analysis unavailable due to provider error]".to_string())
+                }
+            }
+        }
+        Some(parts.join("\n\n"))
+    }
+
     /// Test seam: run a turn over an explicit tool list, bypassing MCP config.
     #[cfg(test)]
     pub(crate) async fn stream_inner_for_test(
@@ -2697,6 +2798,7 @@ mod tests {
     struct Round {
         text: String,
         calls: Vec<anima_llm::ToolCall>,
+        fail: bool,
     }
 
     impl Round {
@@ -2704,6 +2806,7 @@ mod tests {
             Self {
                 text: text.to_string(),
                 calls: Vec::new(),
+                fail: false,
             }
         }
 
@@ -2715,6 +2818,17 @@ mod tests {
                     name: name.to_string(),
                     arguments: arguments.to_string(),
                 }],
+                fail: false,
+            }
+        }
+
+        /// One provider call that fails at stream construction, so
+        /// `collect_completion` (the `describe_vision` path) errors.
+        fn fail() -> Self {
+            Self {
+                text: String::new(),
+                calls: Vec::new(),
+                fail: true,
             }
         }
     }
@@ -2815,6 +2929,11 @@ mod tests {
                     }
                     guard.remove(0)
                 };
+                if round.fail {
+                    return Err(anima_llm::LlmError::Provider(
+                        "mock provider boom".to_string(),
+                    ));
+                }
                 if !round.text.is_empty() {
                     events.push(Ok(ChatChunk::text(round.text)));
                 }
@@ -5520,4 +5639,158 @@ mod tests {
             "re-issued requests keep advertising the hosted spec"
         );
     }
+    fn image_attachment() -> anima_channel::wire::AttachmentDescriptor {
+        anima_channel::wire::AttachmentDescriptor {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+            file_name: Some("shot.png".into()),
+            url: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn image_attachment_turn_injects_vlm_grounding_block() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        let service = ChatService::new(db);
+        // First provider call is the `describe_vision` hop (image part,
+        // no system); the second is the primary turn.
+        let (client, requests) = MockChatClient::scripting(vec![
+            Round::text("A small calico kitten asleep on a rug."),
+            Round::text("What a cute kitten!"),
+        ]);
+        service.register_client("mock", Arc::new(client));
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "look at my pet",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[image_attachment()],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "What a cute kitten!");
+
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2, "describe hop, then the primary turn");
+        assert!(recorded[0].system.is_none(), "describe call carries no system");
+        assert_eq!(recorded[0].messages[0].images.len(), 1);
+        assert_eq!(recorded[0].messages[0].images[0].mime_type, "image/png");
+        assert_eq!(recorded[0].messages[0].images[0].data_b64, "aGVsbG8=");
+        let primary = recorded
+            .iter()
+            .find(|req| req.messages.iter().any(|m| m.content == "look at my pet"))
+            .expect("primary turn must reach the provider");
+        let system = primary.system.as_deref().expect("primary turn has a system prompt");
+        assert!(system.contains("[IMAGE ANALYSIS]"), "missing VLM block: {system:?}");
+        assert!(
+            system.contains("A small calico kitten asleep on a rug."),
+            "caption must land in the block: {system:?}"
+        );
+        assert!(
+            primary.messages.iter().all(|m| m.images.is_empty()),
+            "images are stripped from the primary turn (text-only)"
+        );
+        drop(recorded);
+
+        // Turn-scoped: the persisted user row keeps its raw text.
+        let messages = anima_store::MessageRepo::new(verify_db)
+            .list(&outcome.session_id)
+            .unwrap();
+        let user = messages.iter().find(|m| m.role == "user").unwrap();
+        assert_eq!(user.content, "look at my pet");
+    }
+
+    #[tokio::test]
+    async fn image_attachment_vlm_failure_still_completes_turn() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::scripting(vec![
+            Round::fail(),
+            Round::text("Sorry, I had trouble processing that image."),
+        ]);
+        service.register_client("mock", Arc::new(client));
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "check this out",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[image_attachment()],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "Sorry, I had trouble processing that image.");
+
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2, "failed describe hop, then the primary turn");
+        let primary = recorded
+            .iter()
+            .find(|req| req.messages.iter().any(|m| m.content == "check this out"))
+            .expect("primary turn must reach the provider");
+        let system = primary.system.as_deref().expect("primary turn has a system prompt");
+        assert!(system.contains("[IMAGE ANALYSIS]"), "missing VLM block: {system:?}");
+        assert!(
+            system.contains("[Visual analysis unavailable due to provider error]"),
+            "failure must degrade to the unavailable placeholder: {system:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_image_attachment_skips_vlm_hop() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["ok"]);
+        service.register_client("mock", Arc::new(client));
+        let attachment = anima_channel::wire::AttachmentDescriptor {
+            mime_type: "application/pdf".into(),
+            data: "aGVsbG8=".into(),
+            file_name: Some("doc.pdf".into()),
+            url: None,
+        };
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "read this",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[attachment],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "ok");
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 1, "no describe hop for non-image attachments");
+        let system = recorded[0].system.as_deref().unwrap_or("");
+        assert!(!system.contains("[IMAGE ANALYSIS]"), "no VLM block: {system:?}");
+    }
+
 }
