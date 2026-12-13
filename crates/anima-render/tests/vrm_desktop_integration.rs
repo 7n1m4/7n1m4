@@ -57,7 +57,7 @@ use anima_render::contract::{
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm"
+    "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
 );
 
 /// Edge length of the shaded output surface, mirrored from the driver.
