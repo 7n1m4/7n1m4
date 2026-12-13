@@ -15,6 +15,7 @@ import 'dart:async';
 import '../../daemon_client/stt_session_client.dart';
 import '../../speech/mic_input.dart';
 import '../../speech/record_mic_input.dart';
+import 'vad_gate.dart';
 
 /// What a transcript frame means to the live-transcribe section.
 enum SttTranscriptKind { interim, finalLine, error }
@@ -38,10 +39,12 @@ class SttSessionController {
   SttSessionController({
     SttSessionClient? client,
     MicInput? mic,
+    VadGate? vadGate,
     void Function(SttSessionState state)? onStateChanged,
     void Function(SttTranscriptLine line)? onTranscript,
   }) : _client = client,
        _mic = mic,
+       _gateSlot = vadGate ?? VadGate.disabled(),
        _onStateChanged = onStateChanged,
        _onTranscript = onTranscript;
 
@@ -49,6 +52,16 @@ class SttSessionController {
   final void Function(SttSessionState)? _onStateChanged;
   final void Function(SttTranscriptLine)? _onTranscript;
   final MicInput? _mic;
+  VadGate _gateSlot;
+  VadGate get _vadGate => _gateSlot;
+
+  /// Swap the VAD gate (chat glue applies the persisted hearing settings
+  /// here before each dictation start). Resets any buffered frames so a
+  /// settings change never leaks pre-roll across sessions.
+  void setVadGate(VadGate gate) {
+    _gateSlot = gate;
+    _gateSlot.reset();
+  }
 
   final StreamController<SttSessionState> _states =
       StreamController<SttSessionState>.broadcast();
@@ -152,16 +165,20 @@ class SttSessionController {
     if (_state != SttSessionState.connected) return;
     final client = _client;
     if (client == null || chunk.pcm16Bytes.isEmpty) return;
-    unawaited(
-      client
-          .sendChunk(chunk.pcm16Bytes)
-          .then((ok) {
-            if (!ok) _emitState(SttSessionState.unavailable);
-          })
-          .onError((Object _, StackTrace _) {
-            _emitState(SttSessionState.unavailable);
-          }),
-    );
+    // VAD gate: silence is dropped before it costs a streaming send (and
+    // cannot hallucinate transcripts). Disabled gates pass chunks through.
+    for (final pass in _vadGate.filter(chunk)) {
+      unawaited(
+        client
+            .sendChunk(pass.pcm16Bytes)
+            .then((ok) {
+              if (!ok) _emitState(SttSessionState.unavailable);
+            })
+            .onError((Object _, StackTrace _) {
+              _emitState(SttSessionState.unavailable);
+            }),
+      );
+    }
   }
 
   Future<void> _stopMic() async {

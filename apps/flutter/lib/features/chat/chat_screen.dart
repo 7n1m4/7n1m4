@@ -17,6 +17,7 @@ import '../../speech/mic_input.dart';
 import '../../speech/record_mic_input.dart';
 import '../sessions/sessions_screen.dart';
 import '../speech/stt_session_controller.dart';
+import '../speech/vad_gate.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import 'chat_fence_balancer.dart';
@@ -164,6 +165,7 @@ class ChatScreenState extends State<ChatScreen> {
   // nothing auto-sends — the user edits and presses Send. The baseline is
   // the typed draft snapshot at start, mirroring TS `resetDictationBuffers`.
   ChatMicDictation? _ownMicDictation;
+  SttSessionController? _ownSttController;
   StreamSubscription<SttSessionState>? _micStateSub;
   StreamSubscription<SttTranscriptLine>? _micTranscriptSub;
   bool _micListening = false;
@@ -181,7 +183,7 @@ class ChatScreenState extends State<ChatScreen> {
     if (injected != null) return injected;
     final existing = _ownMicDictation;
     if (existing != null) return existing;
-    final controller = SttSessionController(
+    final controller = _ownSttController = SttSessionController(
       client: SttSessionClient(client: widget.client),
       mic: widget.micInput ?? RecordMicInput(),
     );
@@ -196,6 +198,21 @@ class ChatScreenState extends State<ChatScreen> {
       interimText: () => controller.interimText,
       dispose: controller.dispose,
     );
+  }
+
+  /// Apply the persisted hearing VAD settings (`settings/hearing`:
+  /// `vadThreshold` + `detectionMode`) to the owned controller before a
+  /// dictation start, so silence is gated client-side. Fail-soft: any read
+  /// error leaves the gate disabled (pass-through), never blocks dictation.
+  Future<void> _applyVadSettings() async {
+    final controller = _ownSttController;
+    if (controller == null) return;
+    try {
+      final hearing = await widget.client.settingsGet('hearing');
+      controller.setVadGate(VadGate.fromSettings(hearing));
+    } on Object {
+      controller.setVadGate(VadGate.disabled());
+    }
   }
 
   /// Join dictated text the way the TS composer does
@@ -238,6 +255,7 @@ class ChatScreenState extends State<ChatScreen> {
     // until the first tap. Subscribed once; cancelled in dispose.
     _micStateSub ??= _micDictation.stateStream.listen(_onMicState);
     _micTranscriptSub ??= _micDictation.transcripts.listen(_onMicTranscript);
+    await _applyVadSettings();
     try {
       final state = await _micDictation.start();
       if (!mounted) return;
