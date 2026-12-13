@@ -15,6 +15,10 @@ import '../../daemon_client/daemon_client.dart';
 import '../../daemon_client/stt_session_client.dart';
 import '../../speech/mic_input.dart';
 import '../../speech/record_mic_input.dart';
+import '../../speech/pcm_player.dart';
+import '../../speech/speech_intent_queue.dart';
+import '../speech/pacing_decisions.dart';
+import '../speech/turn_pacing_controller.dart';
 import '../sessions/sessions_screen.dart';
 import '../speech/stt_session_controller.dart';
 import '../speech/vad_gate.dart';
@@ -56,6 +60,25 @@ class ChatMicDictation {
   final Future<void> Function()? dispose;
 }
 
+/// Injectable thinking-filler surface for the chat turn, mirroring
+/// [ChatMicDictation]. Production wraps a [TurnPacingController] over the
+/// daemon's `speech.synthesize` verb and a [PcmPlayer]; tests inject fakes so
+/// no network or audio device is touched. When null, the composer builds the
+/// production controller lazily on the first paced send.
+class ChatPacingPorts {
+  const ChatPacingPorts({
+    required this.synthesize,
+    required this.play,
+    required this.nowMs,
+    required this.scheduleTimer,
+  });
+
+  final FillerSynthesizer synthesize;
+  final FillerPlayer play;
+  final int Function() nowMs;
+  final Timer Function(Duration, void Function()) scheduleTimer;
+}
+
 /// Minimal chat surface: sends `chat.send` RPCs and renders streamed
 /// `token.delta` events. View state only; the daemon owns sessions.
 ///
@@ -70,6 +93,8 @@ class ChatScreen extends StatefulWidget {
     this.onOpenProviderSettings,
     this.micDictation,
     this.micInput,
+    this.pacingPorts,
+    this.speechQueue,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -94,6 +119,17 @@ class ChatScreen extends StatefulWidget {
   /// builds without a capture plugin.
   final MicInput? micInput;
 
+  /// Injected thinking-filler ports in tests; production builds the
+  /// controller over the daemon `speech.synthesize` verb lazily on the
+  /// first paced send.
+  final ChatPacingPorts? pacingPorts;
+
+  /// Shared answer-speech queue. When set, a completed answer utterance is
+  /// enqueued here instead of through the local engine/player path, so a
+  /// playing filler never overlaps the answer. Null keeps the main.dart
+  /// `speakCompletedTurns` behavior untouched.
+  final SpeechIntentQueue? speechQueue;
+
   @override
   State<ChatScreen> createState() => ChatScreenState();
 }
@@ -109,6 +145,13 @@ class ChatScreenState extends State<ChatScreen> {
   /// Explicit persona key from the active card's `airi.rwkv.archetype`.
   /// Null (or unknown) means fail-closed neutral — never sniff message text.
   String? _cardArchetypeKey;
+  Map<String, dynamic>? _pacingCardDocument;
+  Map<String, dynamic>? _pacingSpeechSettings;
+  TurnPacingController? _ownPacing;
+  int? _pacingTurnStartedMs;
+  bool _pacingAnswerSeen = false;
+  String? _pendingAnswerText;
+  bool _pendingAnswerReady = false;
   bool _sessionPanelOpen = false;
   String? _contextError;
   bool _sessionActionBusy = false;
@@ -377,6 +420,7 @@ class ChatScreenState extends State<ChatScreen> {
           final pinned = _isAtBottom;
           _followBottomIfPinned(pinned);
           setState(() => _messages.add(_ChatMessage.user(text)));
+          _startPacingTurn();
         }
       },
     );
@@ -411,6 +455,7 @@ class ChatScreenState extends State<ChatScreen> {
     _unsubscribeEvent?.call();
     _requestEventRpc('event.unsubscribe');
     _composer.dispose();
+    _ownPacing?.dispose();
     _micStateSub?.cancel();
     _micTranscriptSub?.cancel();
     // Only dispose a surface that was actually used: reading [_micDictation]
@@ -588,6 +633,7 @@ class ChatScreenState extends State<ChatScreen> {
     required bool failedTurn,
   }) {
     if (!mounted) return;
+    _notePacingToken(delta, terminal, failedTurn);
     // Exactly once, and only for an attributed terminal: an early or stale
     // terminal must not finalize an id before its frame has been applied.
     if (terminal && mid.isNotEmpty) _rememberFinalizedMessage(mid);
@@ -629,6 +675,7 @@ class ChatScreenState extends State<ChatScreen> {
       // Attributed above: an empty id never reaches here, and a stale final
       // was dropped before mutating anything.
       _composer.finishTurn(turnId: mid);
+      unawaited(_enqueueCompletedAnswer());
       if (!failedTurn) _finishGenUiTurn();
     }
   }
@@ -668,6 +715,8 @@ class ChatScreenState extends State<ChatScreen> {
       case 'chat':
       case 'chat-provider':
         unawaited(_composer.loadContextSettings());
+      case 'speech':
+        unawaited(_loadPacingSpeechSettings());
     }
   }
 
@@ -887,9 +936,147 @@ class ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// Thinking-filler pacing (T3-5b :62-C): the composer owns send/stop; this
+  /// widget owns the token lifecycle the pure pacing core drives off.
+  TurnPacingController? get _pacing {
+    final injected = widget.pacingPorts;
+    if (injected != null) {
+      return _ownPacing ??= TurnPacingController(
+        synthesize: injected.synthesize,
+        play: injected.play,
+        nowMs: injected.nowMs,
+        scheduleTimer: injected.scheduleTimer,
+      );
+    }
+    // Production synthesizer is provider-bound at build time; the turn
+    // gate below refuses to start pacing without a parsed provider, so
+    // this instance only ever speaks with the provider configured at
+    // first use. Provider changes take effect on the next screen build
+    // after a speech-settings reload disposes the stale controller.
+    return _ownPacing ??= TurnPacingController(
+      synthesize: daemonFillerSynthesizer(
+        widget.client.speechSynthesize,
+        '',
+        null,
+      ),
+      play: pcmFillerPlayer(PcmPlayer()),
+    );
+  }
+
+  Future<void> _startPacingTurn() async {
+    if (!mounted) return;
+    _pacingAnswerSeen = false;
+    _pendingAnswerText = null;
+    _pendingAnswerReady = false;
+    _pacingTurnStartedMs = widget.now().millisecondsSinceEpoch;
+    if (_pacingCardDocument == null && _selectedCardId != null) {
+      await _loadPacingCardDocument(_selectedCardId);
+    }
+    if (_pacingSpeechSettings == null) {
+      await _loadPacingSpeechSettings();
+    }
+    if (!mounted || _pacingAnswerSeen) return;
+    final parsed = parsePacingConfig(
+      _pacingCardDocument,
+      _pacingSpeechSettings,
+    );
+    _startPacingTurnLoaded(parsed);
+  }
+
+  void _startPacingTurnLoaded(ParsedPacingConfig parsed) {
+
+    if (parsed.providerId == null) {
+      // No active speech provider: the production synthesizer above was
+      // built with an empty provider and would fail every preparation.
+      // Gate honestly instead of arming a turn that cannot speak.
+      _ownPacing?.cancelTurn();
+      return;
+    }
+    _ttftRing ??= TtftWindow();
+    _pacing?.startTurn(
+      policy: parsed.policy,
+      ttft: _ttftRing!,
+      providerId: parsed.providerId,
+      voice: parsed.voice,
+      onAnswerReady: _releasePendingAnswer,
+    );
+  }
+
+  TtftWindow? _ttftRing;
+
+  void _notePacingToken(String delta, bool terminal, bool failedTurn) {
+    final pacing = _ownPacing;
+    if (pacing == null) return;
+    if (failedTurn) {
+      pacing.cancelTurn();
+      return;
+    }
+    if (terminal) {
+      pacing.onAssistantEnd();
+      return;
+    }
+    if (delta.trim().isEmpty || _pacingAnswerSeen) return;
+    _pacingAnswerSeen = true;
+    final started = _pacingTurnStartedMs;
+    if (started != null) {
+      pacing.recordTtft(
+        (widget.now().millisecondsSinceEpoch - started).toDouble(),
+      );
+    }
+    pacing.onAnswer();
+  }
+
+  void _releasePendingAnswer() {
+    if (!_pendingAnswerReady || _pendingAnswerText == null) return;
+    final text = _pendingAnswerText!;
+    _pendingAnswerText = null;
+    _pendingAnswerReady = false;
+    widget.speechQueue?.openIntent(text: text);
+  }
+
+  Future<void> _enqueueCompletedAnswer() async {
+    final queue = widget.speechQueue;
+    if (queue == null) return;
+    final text = _lastAssistantIndex() != null
+        ? _messages[_lastAssistantIndex()!].text.trim()
+        : '';
+    if (text.isEmpty) return;
+    _pendingAnswerText = text;
+    _pendingAnswerReady = true;
+    if (_ownPacing?.fillerPlaying ?? false) return;
+    queue.openIntent(text: text);
+    _pendingAnswerText = null;
+    _pendingAnswerReady = false;
+  }
+
+  Future<void> _loadPacingSpeechSettings() async {
+    try {
+      final settings = await widget.client.settingsGet('speech');
+      if (!mounted) return;
+      _pacingSpeechSettings = settings;
+    } on Object {
+      // An unreadable section leaves pacing gated off until the next reload.
+    }
+  }
+
+  Future<void> _loadPacingCardDocument(String? id) async {
+    if (id == null || id.isEmpty) {
+      _pacingCardDocument = null;
+      return;
+    }
+    try {
+      final card = await widget.client.cardsGet(id);
+      if (!mounted || _selectedCardId != id) return;
+      _pacingCardDocument = card;
+    } on Object {
+      if (mounted && _selectedCardId == id) _pacingCardDocument = null;
+    }
+  }
+
   /// Stop the in-flight turn via the daemon's `chat.cancel` verb.
   Future<void> _stop() async {
     final cancelled = await _composer.stopGeneration();
+    _ownPacing?.cancelTurn();
     if (!mounted || !cancelled) return;
     final pinned = _isAtBottom;
     _followBottomIfPinned(pinned);
@@ -1138,6 +1325,12 @@ class ChatScreenState extends State<ChatScreen> {
       });
       unawaited(_loadCardMetadata(_selectedCardId));
       unawaited(_loadCardArchetypeKey(_selectedCardId));
+      if (_pacingCardDocument == null) {
+        unawaited(_loadPacingCardDocument(_selectedCardId));
+      }
+      if (_pacingSpeechSettings == null) {
+        unawaited(_loadPacingSpeechSettings());
+      }
     } on Object catch (e) {
       if (!mounted || generation != _contextReadGeneration) return;
       setState(
@@ -1493,6 +1686,7 @@ class ChatScreenState extends State<ChatScreen> {
                         setState(() => _selectedCardId = value);
                         unawaited(_loadCardMetadata(value));
                         unawaited(_loadCardArchetypeKey(value));
+                        unawaited(_loadPacingCardDocument(value));
                       },
                     ),
                   ],

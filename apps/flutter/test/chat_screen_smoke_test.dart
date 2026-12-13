@@ -17,6 +17,8 @@ import 'package:anima_control/speech/record_mic_input.dart';
 import 'package:genui/genui.dart';
 
 import 'support/fakes.dart';
+import 'package:anima_control/speech/pcm_source.dart';
+import 'package:anima_control/speech/speech_intent_queue.dart';
 
 /// Fake mic for the composer dictation tests (playground precedent in
 /// stt_session_section_test.dart).
@@ -660,4 +662,318 @@ void main() {
       expect(_draftText(tester), 'hello');
     },
   );
+  _pacingGroup();
+}
+
+/// Fake-clock pacing harness: timers fire only when the test advances the
+/// clock; synthesis/play are recorded instead of touching audio devices.
+class _FakePacingClock {
+  int nowMs = 1000000;
+  final List<({int atMs, void Function() callback, bool canceled})> _timers =
+      <({int atMs, void Function() callback, bool canceled})>[];
+
+  int now() => nowMs;
+
+  Timer schedule(Duration duration, void Function() callback) {
+    final entry = (
+      atMs: nowMs + duration.inMilliseconds,
+      callback: callback,
+      canceled: false,
+    );
+    _timers.add(entry);
+    return _FakeTimer(() {
+      final index = _timers.indexOf(entry);
+      if (index >= 0) {
+        _timers[index] = (
+          atMs: entry.atMs,
+          callback: entry.callback,
+          canceled: true,
+        );
+      }
+    });
+  }
+
+  void advance(int ms) {
+    nowMs += ms;
+    final due = _timers.where((t) => !t.canceled && t.atMs <= nowMs).toList();
+    _timers.removeWhere((t) => !t.canceled && t.atMs <= nowMs);
+    for (final timer in due) {
+      timer.callback();
+    }
+  }
+}
+
+class _FakeTimer implements Timer {
+  _FakeTimer(this._cancel);
+  final void Function() _cancel;
+  @override
+  void cancel() => _cancel();
+  @override
+  bool get isActive => false;
+  @override
+  int get tick => 0;
+}
+
+class _FakePacingPorts {
+  final _FakePacingClock clock = _FakePacingClock();
+  final List<String> synthesized = <String>[];
+  final List<String> played = <String>[];
+  Completer<(List<int>, int)?>? synthGate;
+  Completer<void>? playGate;
+
+  ChatPacingPorts get ports => ChatPacingPorts(
+    synthesize: (text) async {
+      synthesized.add(text);
+      final gate = synthGate;
+      if (gate != null) return gate.future;
+      return (<int>[1, 2, 3, 4], 24000);
+    },
+    play: (pcm, sampleRate, abort) async {
+      played.add('played');
+      final gate = playGate;
+      if (gate != null) await gate.future;
+    },
+    nowMs: clock.now,
+    scheduleTimer: clock.schedule,
+  );
+}
+
+Map<String, dynamic> _pacingCard() => <String, dynamic>{
+  'extensions': <String, dynamic>{
+    'airi': <String, dynamic>{
+      'acting': <String, dynamic>{
+        'pacing': <String, dynamic>{
+          'enabled': true,
+          'armMinMs': 900,
+          'armMaxMs': 900,
+          'fillers': <Object?>[
+            <String, dynamic>{
+              'text': 'Hmm, let me think.',
+              'category': 'generic',
+              'enabled': true,
+            },
+          ],
+        },
+      },
+    },
+  },
+};
+
+Future<FakeChatClient> _pacingScreen(
+  WidgetTester tester,
+  _FakePacingPorts pacing, {
+  SpeechIntentQueue? speechQueue,
+}) async {
+  final client = FakeChatClient();
+  addTearDown(client.dispose);
+  final card = _pacingCard();
+  client.onCall = (action, payload) {
+    if (action == 'settings.get' && payload?['section'] == 'speech') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'settings': <String, dynamic>{
+            'activeProvider': 'speech-test',
+            'voice': 'voice-1',
+          },
+        },
+      );
+    }
+    if (action == 'settings.get' && payload?['section'] == 'cards') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'settings': <String, dynamic>{'activeCardId': 'card-1'},
+        },
+      );
+    }
+    if (action == 'cards.get') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'card': card},
+      );
+    }
+    if (action == 'cards.list') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'cards': <Object?>[
+            <String, dynamic>{'id': 'card-1', 'name': 'Nova'},
+          ],
+        },
+      );
+    }
+    if (action == 'sessions.list') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'sessions': <Object?>[]},
+      );
+    }
+    if (action == 'chat.send') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'sessionId': 's1',
+          'messageId': 'm-1',
+          'accepted': true,
+        },
+      );
+    }
+    return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  };
+  client.emitStatus(DaemonConnectionState.connected);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: ChatScreen(
+          client: client,
+          pacingPorts: pacing.ports,
+          speechQueue: speechQueue,
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+  await tester.enterText(find.byType(TextField), 'hi');
+  tester
+      .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+      .onPressed!();
+  await tester.pump();
+  await tester.pump();
+  await tester.pump();
+  await tester.pump();
+  return client;
+}
+
+void _pacingGroup() {
+  group('thinking filler pacing (:62-C)', () {
+    testWidgets('long-running turn speaks a filler before the first token', (
+      tester,
+    ) async {
+      final pacing = _FakePacingPorts();
+      final client = await _pacingScreen(tester, pacing);
+      await tester.pump();
+      // No TTFT history: the core arms at the 1800ms default deadline,
+      // clamped by the test policy's 900ms max.
+      pacing.clock.advance(900);
+      await tester.pump();
+      await tester.pump();
+      expect(pacing.synthesized, <String>['Hmm, let me think.']);
+      expect(pacing.played, hasLength(1));
+      client.emitEvent(tokenDelta(delta: '', isFinal: true));
+      await tester.pump();
+    });
+
+    testWidgets('fast turn never synthesizes a filler', (tester) async {
+      final pacing = _FakePacingPorts();
+      final client = await _pacingScreen(tester, pacing);
+      client.emitEvent(tokenDelta(delta: 'Hi', messageId: 'm-1'));
+      await tester.pump();
+      client.emitEvent(
+        tokenDelta(delta: '', messageId: 'm-1', isFinal: true),
+      );
+      await tester.pump();
+      pacing.clock.advance(5000);
+      await tester.pump();
+      expect(pacing.synthesized, isEmpty);
+      expect(pacing.played, isEmpty);
+    });
+
+    testWidgets('first token cancels a filler still being prepared', (
+      tester,
+    ) async {
+      final pacing = _FakePacingPorts();
+      pacing.synthGate = Completer<(List<int>, int)?>();
+      final client = await _pacingScreen(tester, pacing);
+      pacing.clock.advance(900);
+      await tester.pump();
+      expect(pacing.synthesized, hasLength(1));
+      expect(pacing.played, isEmpty);
+      client.emitEvent(tokenDelta(delta: 'Answer', messageId: 'm-1'));
+      await tester.pump();
+      pacing.synthGate!.complete((<int>[1], 24000));
+      await tester.pump();
+      await tester.pump();
+      expect(pacing.played, isEmpty);
+      client.emitEvent(
+        tokenDelta(delta: '', messageId: 'm-1', isFinal: true),
+      );
+      await tester.pump();
+    });
+
+    testWidgets('user cancel cleans up a pending filler', (tester) async {
+      final pacing = _FakePacingPorts();
+      pacing.synthGate = Completer<(List<int>, int)?>();
+      final client = await _pacingScreen(tester, pacing);
+      pacing.clock.advance(900);
+      await tester.pump();
+      expect(pacing.synthesized, hasLength(1));
+      tester
+          .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.stop))
+          .onPressed!();
+      await tester.pump();
+      pacing.synthGate!.complete((<int>[1], 24000));
+      await tester.pump();
+      await tester.pump();
+      expect(pacing.played, isEmpty);
+      expect(client.cancelledSessions, <String>['s1']);
+    });
+
+    testWidgets('a failed turn cancels pacing without speaking', (
+      tester,
+    ) async {
+      final pacing = _FakePacingPorts();
+      final client = await _pacingScreen(tester, pacing);
+      client.emitEvent(
+        tokenDelta(
+          delta: '',
+          messageId: 'm-1',
+          isFinal: true,
+          reason: 'error',
+        ),
+      );
+      await tester.pump();
+      pacing.clock.advance(5000);
+      await tester.pump();
+      expect(pacing.synthesized, isEmpty);
+      expect(pacing.played, isEmpty);
+    });
+
+    testWidgets('answer utterance waits for a playing filler', (
+      tester,
+    ) async {
+      final pacing = _FakePacingPorts();
+      pacing.playGate = Completer<void>();
+      final spoken = <String>[];
+      final queue = SpeechIntentQueue(
+        sink: (text, {AbortHandle? abort}) async => spoken.add(text),
+      );
+      final client = await _pacingScreen(tester, pacing, speechQueue: queue);
+      pacing.clock.advance(900);
+      await tester.pump();
+      await tester.pump();
+      expect(pacing.played, hasLength(1));
+      client.emitEvent(tokenDelta(delta: 'Hello', messageId: 'm-1'));
+      await tester.pump();
+      client.emitEvent(
+        tokenDelta(delta: '', messageId: 'm-1', isFinal: true),
+      );
+      await tester.pump();
+      await tester.pump();
+      // Filler still playing: the answer must not have been enqueued yet.
+      expect(spoken, isEmpty);
+      pacing.playGate!.complete();
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(spoken, <String>['Hello']);
+    });
+  });
 }
