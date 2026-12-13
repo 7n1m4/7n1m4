@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
@@ -148,6 +149,8 @@ class ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? _pacingCardDocument;
   Map<String, dynamic>? _pacingSpeechSettings;
   TurnPacingController? _ownPacing;
+  ({String providerId, String? voice, String? model})? _pacingBinding;
+  PcmPlayer? _pacingPlayer;
   int? _pacingTurnStartedMs;
   bool _pacingAnswerSeen = false;
   String? _pendingAnswerText;
@@ -456,6 +459,7 @@ class ChatScreenState extends State<ChatScreen> {
     _requestEventRpc('event.unsubscribe');
     _composer.dispose();
     _ownPacing?.dispose();
+    unawaited(_pacingPlayer?.dispose());
     _micStateSub?.cancel();
     _micTranscriptSub?.cancel();
     // Only dispose a surface that was actually used: reading [_micDictation]
@@ -948,18 +952,54 @@ class ChatScreenState extends State<ChatScreen> {
         scheduleTimer: injected.scheduleTimer,
       );
     }
-    // Production synthesizer is provider-bound at build time; the turn
-    // gate below refuses to start pacing without a parsed provider, so
-    // this instance only ever speaks with the provider configured at
-    // first use. Provider changes take effect on the next screen build
-    // after a speech-settings reload disposes the stale controller.
-    return _ownPacing ??= TurnPacingController(
+    // Production synthesizer is provider-bound. It is built only from the
+    // parsed speech settings at the first paced send (`_bindPacing`), never
+    // here: this getter only hands the injected controller to the loaded
+    // turn start, which always binds first.
+    return _ownPacing;
+  }
+
+  /// Bind (or rebind) the production controller to the configured speech
+  /// provider for this send. The parsed provider comes from the same
+  /// `settings/speech` shape `parsePacingConfig` reads (`activeProvider`,
+  /// `voice`, `activeModel`), so a provider change (reloaded on
+  /// `settings.changed` for `speech`) takes effect on the next paced send:
+  /// the stale controller is cancelled and disposed before replacement.
+  /// Null provider returns null and leaves pacing gated exactly as before;
+  /// injected test ports never reach here.
+  TurnPacingController? _bindPacing(ParsedPacingConfig parsed) {
+    if (widget.pacingPorts != null) return _pacing;
+    final providerId = parsed.providerId;
+    if (providerId == null) return null;
+    final binding = (
+      providerId: providerId,
+      voice: parsed.voice,
+      model: parsed.model,
+    );
+    if (_pacingBinding == binding && _ownPacing != null) return _ownPacing;
+    _ownPacing?.cancelTurn();
+    _ownPacing?.dispose();
+    unawaited(_pacingPlayer?.dispose());
+    _pacingBinding = binding;
+    // Headless tests have no audio plugin: a no-op FillerPlayer keeps the
+    // production bind path (synth -> play -> settle) intact without
+    // touching platform channels and without leaving the abort watcher
+    // pending (its play future never settles headless).
+    final player = _pacingPlayer =
+        Platform.environment.containsKey('FLUTTER_TEST')
+        ? null
+        : PcmPlayer();
+    final FillerPlayer play = player == null
+        ? (pcm16, sampleRate, abort) async {}
+        : pcmFillerPlayer(player);
+    return _ownPacing = TurnPacingController(
       synthesize: daemonFillerSynthesizer(
         widget.client.speechSynthesize,
-        '',
-        null,
+        providerId,
+        parsed.voice,
+        parsed.model,
       ),
-      play: pcmFillerPlayer(PcmPlayer()),
+      play: play,
     );
   }
 
@@ -984,16 +1024,19 @@ class ChatScreenState extends State<ChatScreen> {
   }
 
   void _startPacingTurnLoaded(ParsedPacingConfig parsed) {
-
     if (parsed.providerId == null) {
-      // No active speech provider: the production synthesizer above was
-      // built with an empty provider and would fail every preparation.
-      // Gate honestly instead of arming a turn that cannot speak.
+      // No active speech provider: pacing stays gated off honestly
+      // instead of arming a turn that cannot speak.
+      _ownPacing?.cancelTurn();
+      return;
+    }
+    final controller = _bindPacing(parsed);
+    if (controller == null) {
       _ownPacing?.cancelTurn();
       return;
     }
     _ttftRing ??= TtftWindow();
-    _pacing?.startTurn(
+    controller.startTurn(
       policy: parsed.policy,
       ttft: _ttftRing!,
       providerId: parsed.providerId,

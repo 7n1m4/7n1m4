@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -776,6 +777,7 @@ Future<FakeChatClient> _pacingScreen(
           'settings': <String, dynamic>{
             'activeProvider': 'speech-test',
             'voice': 'voice-1',
+            'activeModel': 'model-1',
           },
         },
       );
@@ -850,6 +852,106 @@ Future<FakeChatClient> _pacingScreen(
   await tester.pump();
   await tester.pump();
   return client;
+}
+
+/// Production-path pacing: no injected ports, so the composer builds the
+/// daemon-bound controller from the parsed speech settings at the first
+/// paced send. [speechSettings] is the `settings/speech` payload the fake
+/// client answers with; `null` keeps [includeSpeechSettings] to a bare map.
+Future<({FakeChatClient client, List<Map<String, dynamic>?> synthPayloads})>
+_productionPacingScreen(
+  WidgetTester tester, {
+  Map<String, dynamic>? speechSettings,
+}) async {
+  final client = FakeChatClient();
+  addTearDown(client.dispose);
+  final card = _pacingCard();
+  final synthPayloads = <Map<String, dynamic>?>[];
+  client.onCall = (action, payload) {
+    if (action == 'speech.synthesize') {
+      synthPayloads.add(payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'audio': base64Encode(Uint8List.fromList(<int>[1, 2, 3, 4])),
+          'bytes': 4,
+        },
+      );
+    }
+    if (action == 'settings.get' && payload?['section'] == 'speech') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'settings': speechSettings ?? <String, dynamic>{},
+        },
+      );
+    }
+    if (action == 'settings.get' && payload?['section'] == 'cards') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'settings': <String, dynamic>{'activeCardId': 'card-1'},
+        },
+      );
+    }
+    if (action == 'cards.get') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'card': card},
+      );
+    }
+    if (action == 'cards.list') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'cards': <Object?>[
+            <String, dynamic>{'id': 'card-1', 'name': 'Nova'},
+          ],
+        },
+      );
+    }
+    if (action == 'sessions.list') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'sessions': <Object?>[]},
+      );
+    }
+    if (action == 'chat.send') {
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'sessionId': 's1',
+          'messageId': 'm-1',
+          'accepted': true,
+        },
+      );
+    }
+    return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  };
+  client.emitStatus(DaemonConnectionState.connected);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(body: ChatScreen(client: client)),
+    ),
+  );
+  await tester.pump();
+  await tester.pump();
+  await tester.enterText(find.byType(TextField), 'hi');
+  tester
+      .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+      .onPressed!();
+  await tester.pump();
+  await tester.pump();
+  await tester.pump();
+  await tester.pump();
+  return (client: client, synthPayloads: synthPayloads);
 }
 
 void _pacingGroup() {
@@ -974,6 +1076,55 @@ void _pacingGroup() {
       await tester.pump();
       await tester.pump();
       expect(spoken, <String>['Hello']);
+    });
+
+    testWidgets(
+      'production path threads the configured provider into the synth call',
+      (tester) async {
+        final harness = await _productionPacingScreen(
+          tester,
+          speechSettings: <String, dynamic>{
+            'activeProvider': 'speech-prod',
+            'voice': 'voice-prod',
+            'activeModel': 'model-prod',
+          },
+        );
+        // Production pacing uses a real Timer and real DateTime.now():
+        // the fake clock fires the arm timer at real +0ms and the core
+        // refuses (deadline is the fixture's 900ms). Wait in real time
+        // past the deadline inside runAsync, then advance the fake
+        // clock so the arm callback chain runs to synthesis.
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1200)),
+        );
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pump();
+        await tester.pump();
+        final payload = harness.synthPayloads.first;
+        expect(payload?['provider_id'], 'speech-prod');
+        expect(payload?['voice'], 'voice-prod');
+        expect(payload?['model'], 'model-prod');
+        expect(payload?['text'], 'Hmm, let me think.');
+        harness.client.emitEvent(
+          tokenDelta(delta: 'Hi', messageId: 'm-1'),
+        );
+        await tester.pump();
+        harness.client.emitEvent(
+          tokenDelta(delta: '', messageId: 'm-1', isFinal: true),
+        );
+        // Let the (no-op) playback settle so the abort watcher cancels.
+        await tester.pump();
+        await tester.pump();
+      },
+    );
+
+    testWidgets('production path with no provider never synthesizes', (
+      tester,
+    ) async {
+      final harness = await _productionPacingScreen(tester);
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(harness.synthPayloads, isEmpty);
     });
   });
 }

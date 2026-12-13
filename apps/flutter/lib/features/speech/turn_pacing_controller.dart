@@ -52,7 +52,7 @@ ThinkingFillerCategory _categoryFromWire(Object? value) => switch (value) {
 /// controller gates on it. Mirrors the TS policy assembly in
 /// `use-turn-pacing.ts:109-127` restricted to the fields this core consults.
 typedef ParsedPacingConfig =
-    ({PacingPolicy policy, String? providerId, String? voice});
+    ({PacingPolicy policy, String? providerId, String? voice, String? model});
 
 ParsedPacingConfig parsePacingConfig(
   Map<String, dynamic>? cardDocument,
@@ -81,6 +81,7 @@ ParsedPacingConfig parsePacingConfig(
 
   final provider = speechSettings?['activeProvider'];
   final voice = speechSettings?['voice'];
+  final model = speechSettings?['activeModel'];
   return (
     policy: PacingPolicy(
       enabled: pacing?['enabled'] == true,
@@ -98,6 +99,7 @@ ParsedPacingConfig parsePacingConfig(
     ),
     providerId: provider is String && provider.isNotEmpty ? provider : null,
     voice: voice is String && voice.isNotEmpty ? voice : null,
+    model: model is String && model.isNotEmpty ? model : null,
   );
 }
 
@@ -109,16 +111,19 @@ FillerSynthesizer daemonFillerSynthesizer(
     required String providerId,
     required String text,
     String? voice,
+    String? model,
   })
   synthesize,
   String providerId,
   String? voice,
+  String? model,
 ) {
   return (text) async {
     final reply = await synthesize(
       providerId: providerId,
       text: text,
       voice: voice,
+      model: model,
     );
     final encoded = reply['audio'];
     if (encoded is! String || encoded.isEmpty) return null;
