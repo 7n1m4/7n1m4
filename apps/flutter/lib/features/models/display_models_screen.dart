@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
+import 'model_customizer_screen.dart';
 
 /// Bundled client presets. The daemon catalog wins on id conflict (R-019);
 /// these only fill gaps the daemon does not know about. Their binaries stay
@@ -314,9 +315,27 @@ class _DisplayModelsScreenState extends State<DisplayModelsScreen> {
                         '${_daemonIds.contains(model.id) ? model.source : 'Client preset'}',
                       ),
                       selected: model.id == _selectedId,
-                      trailing: model.id == _selectedId
-                          ? const Icon(Icons.check)
-                          : null,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          if (model.id == _selectedId) const Icon(Icons.check),
+                          IconButton(
+                            key: ValueKey<String>(
+                              'display-model-customize-${model.id}',
+                            ),
+                            icon: const Icon(Icons.tune_outlined),
+                            tooltip: 'Customize model',
+                            onPressed: () => Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => ModelCustomizerScreen(
+                                  client: widget.client,
+                                  modelId: model.id,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                       onTap: _busy ? null : () => _select(model),
                     ),
               ],
