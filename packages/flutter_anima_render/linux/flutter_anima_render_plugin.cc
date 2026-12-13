@@ -43,7 +43,7 @@ struct KindEntry {
   airi_render_backend* backend = nullptr;
   FlMethodChannel* channel = nullptr;
   LoadedModel* loading_model = nullptr;
-  std::map<uint64_t, LoadedModel> models;
+  std::string loading_path;
 };
 
 struct FlutterAnimaRenderPlugin {
@@ -79,6 +79,22 @@ static KindEntry* kind_entry_from_ctx(void* ctx) {
   return static_cast<KindEntry*>(ctx);
 }
 
+static void emit_load_progress(KindEntry* entry, const char* stage,
+                               const char* detail) {
+  if (entry == nullptr || entry->channel == nullptr ||
+      entry->loading_path.empty()) {
+    return;
+  }
+  g_autoptr(FlValue) args = fl_value_new_map();
+  fl_value_set_string_take(args, "path",
+                           fl_value_new_string(entry->loading_path.c_str()));
+  fl_value_set_string_take(args, "stage", fl_value_new_string(stage));
+  fl_value_set_string_take(args, "detail",
+                           fl_value_new_string(detail != nullptr ? detail : ""));
+  fl_method_channel_invoke_method(entry->channel, "onLoadProgress", args,
+                                  nullptr, nullptr, nullptr);
+}
+
 static uint32_t platform_register_texture(void* ctx, uint32_t width,
                                           uint32_t height) {
   auto* entry = kind_entry_from_ctx(ctx);
@@ -101,6 +117,9 @@ static uint32_t platform_register_texture(void* ctx, uint32_t width,
   }
   if (entry->loading_model != nullptr) {
     entry->loading_model->textures.push_back(platform);
+    const std::string size = std::to_string(width) + "x" +
+                             std::to_string(height);
+    emit_load_progress(entry, "texture", size.c_str());
   } else {
     // A texture minted outside a load (there is none today) is owned by the
     // plugin and released with it.
@@ -319,18 +338,24 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     LoadedModel model;
     model.handle = handle;
     entry->loading_model = &model;
+    entry->loading_path = path;
+    emit_load_progress(entry, "begin", "");
     if (airi_render_load(backend, path.c_str(), &handle) != 0) {
       // The backend has finished releasing the native pages; tear down any
       // platform textures (including failed registrations) still owned by
       // the in-flight model before dropping it.
       release_all_textures(entry->plugin, model);
+      emit_load_progress(entry, "failed", "");
       entry->loading_model = nullptr;
+      entry->loading_path.clear();
       const char* reason = airi_render_last_error(backend);
       respond_error(call, "load-failed",
                     reason != nullptr ? reason : "airi_render_load failed");
       return;
     }
     entry->loading_model = nullptr;
+    emit_load_progress(entry, "loaded", "");
+    entry->loading_path.clear();
     model.handle = handle;
     // Upload base colours once and the shaded output page immediately, so
     // the very first presented frame has real pixels instead of a blank

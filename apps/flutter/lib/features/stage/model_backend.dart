@@ -4,7 +4,7 @@
 // A backend owns one loaded model and translates the small runtime vocabulary
 // (load / lip-sync / emotion / ambient / dispose) into calls on the platform side. It
 // knows nothing about cards, daemon RPC or asset discovery.
-
+import 'dart:async';
 import 'model_asset_resolver.dart';
 import 'model_failure.dart';
 import 'model_expression.dart';
@@ -21,6 +21,36 @@ class NativeModelHandle {
   final int? textureId;
 }
 
+/// One staged progress signal from a backend load.
+///
+/// The frozen C ABI loads a model in opaque synchronous stages: the plugin
+/// can only observe the load beginning, each texture page it mints during
+/// the load, and the load finishing. Events therefore carry the asset path
+/// plus a stage detail, never a percentage — no backend reports how much of
+/// a model remains, and inventing one would lie to the user.
+class ModelLoadProgress {
+  const ModelLoadProgress({
+    required this.path,
+    required this.stage,
+    this.detail = '',
+  });
+
+  /// Asset path the load was invoked with.
+  final String path;
+
+  /// Load stage: `begin`, `texture`, `loaded`, or `failed`.
+  final String stage;
+
+  /// Stage detail, e.g. the minted page's `512x1024` size.
+  final String detail;
+
+  /// One-line rendering for status surfaces: `basename · stage detail`.
+  String get label {
+    final base = path.split(RegExp(r'[/\\]')).last;
+    return detail.isEmpty ? '$base · $stage' : '$base · $stage $detail';
+  }
+}
+
 /// Adapter to one platform model renderer (VRM, Spine, MMD, Live2D).
 abstract class ModelBackend {
   /// Kind this adapter can load.
@@ -29,6 +59,10 @@ abstract class ModelBackend {
   /// Load [asset] and return an opaque handle. Must throw on failure; never
   /// return a handle to an unloaded model.
   Future<NativeModelHandle> load(ResolvedModelAsset asset);
+
+  /// Staged progress for loads on this backend, from `begin` through
+  /// `loaded`/`failed`. Empty for backends that cannot report stages.
+  Stream<ModelLoadProgress> get loadProgress;
 
   /// Set a continuous mouth-open weight in `[0, 1]`.
   Future<void> setLipSync(NativeModelHandle handle, double weight);
@@ -80,6 +114,10 @@ class UnavailableModelBackend implements ModelBackend {
 
   @override
   Future<void> dispose(NativeModelHandle handle) async {}
+
+  @override
+  Stream<ModelLoadProgress> get loadProgress =>
+      const Stream<ModelLoadProgress>.empty();
 }
 
 /// A loud, typed native-renderer failure.
@@ -126,6 +164,22 @@ class ModelBackendRegistry {
     return ModelBackendRegistry(backends);
   }
 
+  /// Merged staged progress from every registered backend. Merge
+  /// subscriptions live as long as the registry (one per stage screen);
+  /// there is no close hook because the registry itself is never disposed.
+  Stream<ModelLoadProgress>? _mergedLoadProgress;
+
+  Stream<ModelLoadProgress> get loadProgress =>
+      _mergedLoadProgress ??= _mergeLoadProgress();
+
+  Stream<ModelLoadProgress> _mergeLoadProgress() {
+    final controller = StreamController<ModelLoadProgress>.broadcast();
+    for (final backend in _backends.values) {
+      backend.loadProgress.listen(controller.add, onError: controller.addError);
+    }
+    return controller.stream;
+  }
+
   ModelBackend backendFor(ModelKind kind) {
     final backend = _backends[kind];
     if (backend == null) {
@@ -153,6 +207,15 @@ class RecordingModelBackend implements ModelBackend {
   final List<NativeModelHandle> disposed = <NativeModelHandle>[];
   int _next = 0;
   Future<void> Function(ResolvedModelAsset)? onLoad;
+  final StreamController<ModelLoadProgress> progressController =
+      StreamController<ModelLoadProgress>.broadcast();
+
+  @override
+  Stream<ModelLoadProgress> get loadProgress => progressController.stream;
+
+  /// Emit a fake progress event, for tests driving progress consumers.
+  void emitProgress(ModelLoadProgress event) => progressController.add(event);
+
 
   @override
   Future<NativeModelHandle> load(ResolvedModelAsset asset) async {

@@ -3,17 +3,17 @@
 // Parity port of the Vue resource-status island: a pill that appears on the
 // first loading transition, delays *later* transitions by 5s (detail 10s),
 // and flips to "Ready!" when the load finishes — mirroring Vue's
-// `refDelayed(..., { immediate: true })`. Flutter has no per-module
-// progress callback (`MethodChannelModelBackend.load` returns a handle only),
-// so the sole input is the boolean `ModelStageStatus.loading` condition, plus
-// whatever detail lines the caller can supply. No native channel or wire type
-// is involved.
+// `refDelayed(..., { immediate: true })`. [progress] carries staged
+// per-file events from the backend load (begin / texture page / loaded /
+// failed); they render as rows in the detail panel and never drive the
+// delayed pill timing, which stays keyed to the boolean status.
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import 'model_stage_state.dart';
+import 'model_backend.dart' show ModelLoadProgress;
 
 /// Cancel handle returned by a timer factory. Wrapping `Timer.cancel` keeps the
 /// clock injectable without exposing `Timer` to test doubles.
@@ -41,11 +41,16 @@ class ResourceStatusIsland extends StatefulWidget {
     this.detail = const <String>[],
     this.delay5s = const Duration(seconds: 5),
     this.delay10s = const Duration(seconds: 10),
+    this.progress,
     this.timerFactory,
   });
 
   final ModelStageStatus status;
   final List<String> detail;
+
+  /// Staged load progress from the backend; each event appends its
+  /// [ModelLoadProgress.label] to the detail rows.
+  final Stream<ModelLoadProgress>? progress;
 
   /// Defaults match the Vue reference's 5s/10s delayed flags.
   final Duration delay5s;
@@ -62,6 +67,8 @@ class _ResourceStatusIslandState extends State<ResourceStatusIsland> {
   late ResourceTimerFactory _createTimer;
   ResourceCancel? _cancelPill;
   ResourceCancel? _cancelDetail;
+  StreamSubscription<ModelLoadProgress>? _progressSub;
+  final List<String> _progressLines = <String>[];
   late bool _loading;
   bool _firstChange = true;
   bool _showPill = false;
@@ -87,6 +94,11 @@ class _ResourceStatusIslandState extends State<ResourceStatusIsland> {
     _showPill = _loading;
     _showDetail = _loading;
     _expanded = _loading;
+
+    _progressSub = widget.progress?.listen((event) {
+      if (!mounted) return;
+      setState(() => _progressLines.add(event.label));
+    });
   }
 
   @override
@@ -94,6 +106,14 @@ class _ResourceStatusIslandState extends State<ResourceStatusIsland> {
     super.didUpdateWidget(oldWidget);
     _createTimer = widget.timerFactory ?? _defaultTimerFactory;
     final loading = _isLoading;
+    if (oldWidget.progress != widget.progress) {
+      _progressSub?.cancel();
+      _progressLines.clear();
+      _progressSub = widget.progress?.listen((event) {
+        if (!mounted) return;
+        setState(() => _progressLines.add(event.label));
+      });
+    }
     if (loading == _loading) return;
     _cancelPill?.call();
     _cancelDetail?.call();
@@ -128,6 +148,7 @@ class _ResourceStatusIslandState extends State<ResourceStatusIsland> {
 
   @override
   void dispose() {
+    _progressSub?.cancel();
     _cancelPill?.call();
     _cancelDetail?.call();
     super.dispose();
@@ -197,6 +218,8 @@ class _ResourceStatusIslandState extends State<ResourceStatusIsland> {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   for (final line in widget.detail)
+                    Text(line, style: Theme.of(context).textTheme.bodySmall),
+                  for (final line in _progressLines)
                     Text(line, style: Theme.of(context).textTheme.bodySmall),
                 ],
               ),

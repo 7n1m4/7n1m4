@@ -5,8 +5,11 @@
 // duration is needed to cross the 5s/10s thresholds. Vue's `refDelayed` uses
 // `immediate: true`, so the first transition is instant and later ones delay.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:anima_control/features/stage/model_backend.dart';
 import 'package:anima_control/features/stage/model_stage_state.dart';
 import 'package:anima_control/features/stage/resource_status_island.dart';
 
@@ -54,6 +57,7 @@ Widget _island(
   _ManualClock clock,
   ModelStageStatus status, {
   List<String> detail = const <String>[],
+  Stream<ModelLoadProgress>? progress,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -62,6 +66,7 @@ Widget _island(
           ResourceStatusIsland(
             status: status,
             detail: detail,
+            progress: progress,
             timerFactory: clock.create,
           ),
         ],
@@ -175,6 +180,60 @@ void main() {
       timer.fire();
     }
     await tester.pump();
+    expect(find.byKey(_pillKey), findsNothing);
+  });
+
+  testWidgets('progress events render as per-file detail rows', (
+    tester,
+  ) async {
+    final clock = _ManualClock();
+    final events = StreamController<ModelLoadProgress>.broadcast();
+    addTearDown(events.close);
+    await tester.pumpWidget(
+      _island(clock, ModelStageStatus.loading, progress: events.stream),
+    );
+    await tester.pump();
+    expect(find.byKey(_detailKey), findsOneWidget);
+
+    await tester.runAsync(() async {
+      events.add(
+        const ModelLoadProgress(path: '/models/AvatarSample_A.vrm', stage: 'begin'),
+      );
+      events.add(
+        const ModelLoadProgress(
+          path: '/models/AvatarSample_A.vrm',
+          stage: 'texture',
+          detail: '512x1024',
+        ),
+      );
+      events.add(
+        const ModelLoadProgress(
+          path: '/models/AvatarSample_A.vrm',
+          stage: 'loaded',
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pump();
+
+    expect(find.text('AvatarSample_A.vrm · begin'), findsOneWidget);
+    expect(find.text('AvatarSample_A.vrm · texture 512x1024'), findsOneWidget);
+    expect(find.text('AvatarSample_A.vrm · loaded'), findsOneWidget);
+  });
+
+  testWidgets('progress events after dispose are inert', (tester) async {
+    final clock = _ManualClock();
+    final events = StreamController<ModelLoadProgress>.broadcast();
+    addTearDown(events.close);
+    await tester.pumpWidget(
+      _island(clock, ModelStageStatus.loading, progress: events.stream),
+    );
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    events.add(
+      const ModelLoadProgress(path: '/models/late.vrm', stage: 'begin'),
+    );
+    await tester.pump();
+    expect(find.textContaining('late.vrm'), findsNothing);
     expect(find.byKey(_pillKey), findsNothing);
   });
 }

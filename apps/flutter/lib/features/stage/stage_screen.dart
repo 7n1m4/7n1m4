@@ -425,7 +425,10 @@ class _StageScreenState extends State<StageScreen> {
           top: 12,
           child: PresenceStatusChip(client: widget.client),
         ),
-        ResourceStatusIsland(status: _resourceStatus),
+        ResourceStatusIsland(
+          status: _resourceStatus,
+          progress: _backends.loadProgress,
+        ),
         Positioned(
           right: 12,
           bottom: 12,

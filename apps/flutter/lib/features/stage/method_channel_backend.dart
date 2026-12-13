@@ -20,18 +20,52 @@ import 'model_asset_resolver.dart';
 /// Channel: `org.moeru.airi/anima/model/<kind>` (see [ModelRuntimeInfo]).
 /// Methods: `load(path)`, `setLipSync(handle, weight)`,
 /// `setEmotion(handle, tag, kind, intensity, seq, tsMs)`, `dispose(handle)`.
+/// The platform may also call back `onLoadProgress(path, stage, detail)`
+/// during a load; those staged events are re-emitted on [loadProgress].
 /// A failed call is surfaced as [ModelBackendException], never swallowed.
 class MethodChannelModelBackend implements ModelBackend {
   MethodChannelModelBackend(
     this.kind,
     this.channelName, {
     MethodChannel? channel,
-  }) : _channel = channel ?? MethodChannel(channelName);
+  }) : _channel = channel ?? MethodChannel(channelName) {
+    _channel.setMethodCallHandler(_onPlatformCall);
+  }
 
   @override
   final ModelKind kind;
   final String channelName;
   final MethodChannel _channel;
+  final StreamController<ModelLoadProgress> _progressController =
+      StreamController<ModelLoadProgress>.broadcast();
+
+  @override
+  Stream<ModelLoadProgress> get loadProgress => _progressController.stream;
+
+  Future<dynamic> _onPlatformCall(MethodCall call) async {
+    if (call.method != 'onLoadProgress') {
+      throw MissingPluginException(
+        'No handler for platform call ${call.method} on $channelName.',
+      );
+    }
+    final args = call.arguments;
+    if (args is Map) {
+      final path = args['path'];
+      final stage = args['stage'];
+      final detail = args['detail'];
+      if (path is String && stage is String) {
+        _progressController.add(
+          ModelLoadProgress(
+            path: path,
+            stage: stage,
+            detail: detail is String ? detail : '',
+          ),
+        );
+      }
+    }
+    return null;
+  }
+
 
   @override
   Future<NativeModelHandle> load(ResolvedModelAsset asset) async {

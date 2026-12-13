@@ -35,6 +35,8 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_anima_render/flutter_anima_render.dart';
+import 'package:anima_control/features/stage/method_channel_backend.dart';
+import 'package:anima_control/features/stage/model_backend.dart';
 import 'package:anima_control/features/stage/model_runtime.dart';
 import 'package:anima_control/ui/model_stage.dart';
 
@@ -159,6 +161,14 @@ void main() {
     expect(source, contains('platform_release_texture'));
     // The output page is pumped into the platform texture on a timer.
     expect(source, contains('mark_texture_frame_available'));
+    // Staged load progress is emitted on the same frozen channel: begin,
+    // one event per texture page minted during the load, loaded/failed.
+    expect(source, contains('fl_method_channel_invoke_method'));
+    expect(source, contains('"onLoadProgress"'));
+    expect(source, contains('"begin"'));
+    expect(source, contains('"texture"'));
+    expect(source, contains('"loaded"'));
+    expect(source, contains('"failed"'));
     expect(source, contains('g_timeout_add'));
   });
 
@@ -213,5 +223,35 @@ void main() {
     await texture.dispose();
     expect(minted, isEmpty);
     expect(released, <int>[100]);
+  });
+
+  test('platform onLoadProgress calls reach the backend loadProgress stream', () async {
+    const channelName = '${kAnimaRenderChannelPrefix}vrm';
+    final backend = MethodChannelModelBackend(
+      ModelKind.vrm,
+      channelName,
+      channel: const MethodChannel(channelName),
+    );
+    final events = <ModelLoadProgress>[];
+    final sub = backend.loadProgress.listen(events.add);
+    addTearDown(sub.cancel);
+
+    final messenger =
+        TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    await messenger.handlePlatformMessage(
+      channelName,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('onLoadProgress', <String, dynamic>{
+          'path': '/models/AvatarSample_A.vrm',
+          'stage': 'texture',
+          'detail': '512x1024',
+        }),
+      ),
+      (_) {},
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(events, hasLength(1));
+    expect(events.single.label, 'AvatarSample_A.vrm · texture 512x1024');
   });
 }
