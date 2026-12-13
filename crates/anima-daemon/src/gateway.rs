@@ -5777,12 +5777,18 @@ fn fork_session(
     .map_err(|e| e.to_string())
 }
 
-/// Set only the `universeId` key in a session's metadata blob, preserving every
-/// other key. Validation happens before any write so a bad universe id or an
-/// unknown session leaves the stored metadata untouched; the read-modify-write
-/// is one transaction, mirroring [`fork_session`]. Only the metadata column is
-/// touched — sibling artifacts (STMM, journal, echo, backgrounds, lifetime) are
-/// deliberately not retagged; there is no column or writer for a universe id.
+/// Set only the `universeId` key in a session's metadata blob, preserving
+/// every other key, then retag this session's universe-scoped artifacts
+/// (`journal_entries`, `summaries`, `echo_chips`) from the session's
+/// previous universe to the new one — the daemon counterpart of the TS
+/// `migrateSessionUniverse` artifact rewrite (T3-5b :56). Validation
+/// happens before any write so a bad universe id or an unknown session
+/// leaves the stored metadata untouched; the metadata write and the
+/// retagging are one transaction, mirroring [`fork_session`], so a
+/// failure anywhere rolls every write back. A session with no previous
+/// `universeId` has nothing to retag from and moves no rows; artifacts
+/// in other universes and NULL-scoped (global) rows are untouched, and
+/// re-running with the same universe is a no-op.
 fn set_session_universe(
     db: &anima_store::Database,
     session_id: &str,
@@ -5820,6 +5826,12 @@ fn set_session_universe(
             )
             .into());
         }
+        let previous_universe_id = value
+            .get("universeId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         value
             .as_object_mut()
             .expect("metadata coerced to object above")
@@ -5835,6 +5847,9 @@ fn set_session_universe(
                 session_id
             ],
         )?;
+        if let Some(previous) = &previous_universe_id {
+            anima_store::retag_universe(conn, previous, universe_id)?;
+        }
         tx.commit()?;
         Ok(())
     })
@@ -10056,6 +10071,112 @@ mod tests {
             sessions.get("uni-6").unwrap().unwrap().metadata,
             serde_json::json!([])
         );
+    }
+
+    // Contract (T3-5b :56): `sessions.universe.set` retags artifacts from
+    // the session's previous universe in the same call; other-universe and
+    // NULL-scoped rows stay put, and a session with no previous universe
+    // moves nothing.
+    #[test]
+    fn sessions_universe_set_retags_artifacts_from_previous_universe() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let db = gateway.core.db().unwrap();
+        let sessions = anima_store::SessionRepo::new(db.clone());
+        sessions.create("uni-move", "moving session").unwrap();
+        sessions
+            .update(
+                "uni-move",
+                None,
+                Some(&serde_json::json!({ "universeId": "u-old" })),
+            )
+            .unwrap();
+        sessions.create("uni-fresh", "fresh session").unwrap();
+
+        let journal = anima_store::JournalRepo::new(db.clone());
+        let scope = |universe_id: &str| anima_store::JournalScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some(universe_id.to_string()),
+        };
+        journal
+            .append_scoped("note", "old entry", None, &scope("u-old"))
+            .unwrap();
+        journal
+            .append_scoped("note", "other entry", None, &scope("u-other"))
+            .unwrap();
+        journal.append("note", "global entry", None).unwrap();
+
+        let summaries = anima_store::SummaryRepo::new(db.clone());
+        let mk = |id: &str, universe_id: Option<&str>| anima_store::StoredSummary {
+            id: id.to_string(),
+            day: "2026-11-10".to_string(),
+            content: format!("body {id}"),
+            source_session_ids: vec!["uni-move".to_string()],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: Some("hero".to_string()),
+            universe_id: universe_id.map(str::to_string),
+        };
+        summaries.insert(&mk("sum-old", Some("u-old"))).unwrap();
+        summaries
+            .insert(&mk("sum-other", Some("u-other")))
+            .unwrap();
+        summaries.insert(&mk("sum-global", None)).unwrap();
+
+        let echoes = anima_store::EchoChipRepo::new(db.clone());
+        let mk_chip = |id: &str, universe_id: Option<&str>| anima_store::StoredEchoChip {
+            id: id.to_string(),
+            character_id: "hero".to_string(),
+            universe_id: universe_id.map(str::to_string),
+            chip_json: format!("{{\"id\":\"{id}\"}}"),
+            created_at: 1,
+        };
+        echoes.insert_chip(&mk_chip("chip-old", Some("u-old"))).unwrap();
+        echoes
+            .insert_chip(&mk_chip("chip-other", Some("u-other")))
+            .unwrap();
+        echoes.insert_chip(&mk_chip("chip-global", None)).unwrap();
+
+        let handlers = handlers(&gateway);
+        let set = handlers.get("sessions.universe.set").unwrap();
+        set(
+            "sessions.universe.set",
+            &serde_json::json!({ "session_id": "uni-move", "universe_id": "u-new" }),
+        )
+        .unwrap();
+        // No previous universeId on uni-fresh: must move nothing.
+        set(
+            "sessions.universe.set",
+            &serde_json::json!({ "session_id": "uni-fresh", "universe_id": "u-fresh" }),
+        )
+        .unwrap();
+
+        let entries = journal.list_recent(10).unwrap();
+        let by_content: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|e| (e.content.as_str(), e.universe_id.as_deref()))
+            .collect();
+        assert!(by_content.contains(&("old entry", Some("u-new"))), "{by_content:?}");
+        assert!(by_content.contains(&("other entry", Some("u-other"))));
+        assert!(by_content.contains(&("global entry", None)));
+
+        let rows = summaries.list_by_day("2026-11-10").unwrap();
+        let by_id: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.universe_id.as_deref()))
+            .collect();
+        assert!(by_id.contains(&("sum-old", Some("u-new"))));
+        assert!(by_id.contains(&("sum-other", Some("u-other"))));
+        assert!(by_id.contains(&("sum-global", None)));
+
+        let chips = echoes.list_by_character("hero").unwrap();
+        let by_id: Vec<(&str, Option<&str>)> = chips
+            .iter()
+            .map(|c| (c.id.as_str(), c.universe_id.as_deref()))
+            .collect();
+        assert!(by_id.contains(&("chip-old", Some("u-new"))));
+        assert!(by_id.contains(&("chip-other", Some("u-other"))));
+        assert!(by_id.contains(&("chip-global", None)));
     }
 
     // Contract: `sessions.universe.set` is a write, so it stays denied until

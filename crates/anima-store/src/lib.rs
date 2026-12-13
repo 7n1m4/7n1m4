@@ -31,7 +31,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v10: wave-6 `stickers` (daemon-owned sticker bytes).
 /// v11: summaries gain nullable `character_id`/`universe_id` scoping columns.
 /// v12: stickers gain nullable `label`/`character_id`/`mime_type` columns.
-const SCHEMA_VERSION: i32 = 12;
+/// v13: echo_chips gain nullable `universe_id` scoping column (artifact
+/// retagging on universe switch, T3-5b :56).
+const SCHEMA_VERSION: i32 = 13;
 /// Application data directory name.
 const APP_DIR_NAME: &str = "airi-slint";
 /// Database file name.
@@ -371,7 +373,8 @@ impl Database {
                     id text primary key,
                     character_id text not null default '',
                     chip_json text not null,
-                    created_at integer not null default 0
+                    created_at integer not null default 0,
+                    universe_id text
                 );
                 create index if not exists idx_echo_chips_character on echo_chips(character_id);
                 "#,
@@ -445,6 +448,28 @@ impl Database {
                 }
             }
         }
+        if current < 13 {
+            // Add nullable universe scoping column to echo_chips
+            // (journal-v8/summaries-v11 precedent, T3-5b :56 retagging).
+            // Existing rows keep NULLs (legacy/global). Guarded so a
+            // re-run is safe.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'echo_chips')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut cols: Vec<String> = Vec::new();
+                let mut stmt = tx.prepare("pragma table_info(echo_chips)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+                if !cols.iter().any(|c| c == "universe_id") {
+                    tx.execute_batch("alter table echo_chips add column universe_id text;")?;
+                }
+            }
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -458,6 +483,57 @@ impl Database {
         let conn = self.conn.lock().expect("database mutex poisoned");
         f(&conn)
     }
+}
+
+/// Artifact rows moved by [`retag_universe`], per table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RetaggedArtifacts {
+    /// `journal_entries` rows retagged.
+    pub journal_entries: usize,
+    /// `summaries` rows retagged.
+    pub summaries: usize,
+    /// `echo_chips` rows retagged.
+    pub echo_chips: usize,
+}
+
+/// Retag every universe-scoped artifact row from `from_id` to `to_id`
+/// (T3-5b :56): `journal_entries`, `summaries`, and `echo_chips` rows whose
+/// `universe_id` equals `from_id` are moved to `to_id`, one statement per
+/// table. Only the scoping column is touched — journal content and
+/// timestamps stay untouched, preserving the append-only invariant
+/// (`updated_at == created_at`). Rows in other universes and NULL-scoped
+/// (legacy/global, R-047) rows are untouched, so a re-run matches nothing
+/// and is a no-op success.
+///
+/// Executes on the caller's connection without opening a transaction of its
+/// own, so it composes inside the caller's transaction (the
+/// `sessions.universe.set` handler runs it in the session-metadata
+/// transaction). Wrap in a transaction for standalone atomicity.
+pub fn retag_universe(
+    conn: &Connection,
+    from_id: &str,
+    to_id: &str,
+) -> Result<RetaggedArtifacts> {
+    if from_id == to_id {
+        return Ok(RetaggedArtifacts::default());
+    }
+    let journal_entries = conn.execute(
+        "update journal_entries set universe_id = ?2 where universe_id = ?1",
+        params![from_id, to_id],
+    )?;
+    let summaries = conn.execute(
+        "update summaries set universe_id = ?2 where universe_id = ?1",
+        params![from_id, to_id],
+    )?;
+    let echo_chips = conn.execute(
+        "update echo_chips set universe_id = ?2 where universe_id = ?1",
+        params![from_id, to_id],
+    )?;
+    Ok(RetaggedArtifacts {
+        journal_entries,
+        summaries,
+        echo_chips,
+    })
 }
 
 fn now_ms() -> i64 {
@@ -889,6 +965,9 @@ pub struct StoredEchoChip {
     pub id: String,
     /// Character id.
     pub character_id: String,
+    /// Owning universe id; `None` = legacy/global row readable by every scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe_id: Option<String>,
     /// Chip JSON payload.
     pub chip_json: String,
     /// Created timestamp (ms).
@@ -928,29 +1007,44 @@ impl EchoChipRepo {
         };
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
-            "insert into echo_chips (id, character_id, chip_json, created_at) values (?1, ?2, ?3, ?4)
-             on conflict(id) do update set character_id = excluded.character_id, chip_json = excluded.chip_json, created_at = excluded.created_at",
-            params![chip.id, chip.character_id, chip.chip_json, ts],
+            "insert into echo_chips (id, character_id, chip_json, created_at, universe_id) values (?1, ?2, ?3, ?4, ?5)
+             on conflict(id) do update set character_id = excluded.character_id, chip_json = excluded.chip_json, created_at = excluded.created_at, universe_id = excluded.universe_id",
+            params![chip.id, chip.character_id, chip.chip_json, ts, chip.universe_id],
         )?;
         Ok(())
     }
 
-    /// List echo chips for a character.
-    pub fn list_by_character(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
+    /// List echo chips for a character visible under an optional universe
+    /// scope (R-047 summaries semantics): a `Some` scope admits rows tagged
+    /// with it plus NULL-scoped (legacy/global) rows; `None` admits all rows
+    /// for the character.
+    pub fn list_by_character_scoped(
+        &self,
+        character_id: &str,
+        universe_id: Option<&str>,
+    ) -> Result<Vec<StoredEchoChip>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let mut stmt = conn.prepare(
-            "select id, character_id, chip_json, created_at from echo_chips where character_id = ?1 order by created_at desc",
+            "select id, character_id, chip_json, created_at, universe_id from echo_chips
+             where character_id = ?1 and (?2 is null or universe_id is null or universe_id = ?2)
+             order by created_at desc",
         )?;
-        let rows = stmt.query_map(params![character_id], |row| {
+        let rows = stmt.query_map(params![character_id, universe_id], |row| {
             Ok(StoredEchoChip {
                 id: row.get(0)?,
                 character_id: row.get(1)?,
                 chip_json: row.get(2)?,
                 created_at: row.get(3)?,
+                universe_id: row.get(4)?,
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// List echo chips for a character.
+    pub fn list_by_character(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
+        self.list_by_character_scoped(character_id, None)
     }
 
     /// Alias for [`Self::list_by_character`].
@@ -3122,6 +3216,184 @@ mod tests {
         };
         let rows = repo.list_recent_scoped(10, &hero_only).unwrap();
         assert_eq!(rows.len(), 3);
+    }
+
+    // Contract (T3-5b :56, v13): retag_universe moves every row tagged
+    // `u-old` to `u-new` across all three universe-scoped tables, leaves
+    // other-universe and NULL-scoped rows untouched, preserves journal
+    // timestamps (append-only invariant), and is idempotent.
+    #[test]
+    fn retag_universe_moves_only_matching_rows_and_is_idempotent() {
+        let db = test_db();
+        let journal = JournalRepo::new(db.clone());
+        let old_id = journal
+            .append_scoped(
+                "note",
+                "old universe entry",
+                None,
+                &JournalScope {
+                    character_id: Some("hero".to_string()),
+                    universe_id: Some("u-old".to_string()),
+                },
+            )
+            .unwrap();
+        journal
+            .append_scoped(
+                "note",
+                "other universe entry",
+                None,
+                &JournalScope {
+                    character_id: Some("hero".to_string()),
+                    universe_id: Some("u-other".to_string()),
+                },
+            )
+            .unwrap();
+        journal.append("note", "global entry", None).unwrap();
+
+        let summaries = SummaryRepo::new(db.clone());
+        let mk_summary = |id: &str, universe_id: Option<&str>| StoredSummary {
+            id: id.to_string(),
+            day: "2026-11-10".to_string(),
+            content: format!("body {id}"),
+            source_session_ids: vec!["s1".to_string()],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: Some("hero".to_string()),
+            universe_id: universe_id.map(str::to_string),
+        };
+        summaries.insert(&mk_summary("sum-old", Some("u-old"))).unwrap();
+        summaries
+            .insert(&mk_summary("sum-other", Some("u-other")))
+            .unwrap();
+        summaries.insert(&mk_summary("sum-global", None)).unwrap();
+
+        let echoes = EchoChipRepo::new(db.clone());
+        let mk_chip = |id: &str, universe_id: Option<&str>| StoredEchoChip {
+            id: id.to_string(),
+            character_id: "hero".to_string(),
+            universe_id: universe_id.map(str::to_string),
+            chip_json: format!("{{\"id\":\"{id}\"}}"),
+            created_at: 1,
+        };
+        echoes.insert_chip(&mk_chip("chip-old", Some("u-old"))).unwrap();
+        echoes
+            .insert_chip(&mk_chip("chip-other", Some("u-other")))
+            .unwrap();
+        echoes.insert_chip(&mk_chip("chip-global", None)).unwrap();
+
+        // Scoped echo reads (R-047 semantics): u-old sees old + global.
+        let scoped = echoes
+            .list_by_character_scoped("hero", Some("u-old"))
+            .unwrap();
+        let mut ids: Vec<&str> = scoped.iter().map(|c| c.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["chip-global", "chip-old"]);
+
+        let counts = db
+            .with_connection(|conn| retag_universe(conn, "u-old", "u-new"))
+            .unwrap();
+        assert_eq!(
+            counts,
+            RetaggedArtifacts {
+                journal_entries: 1,
+                summaries: 1,
+                echo_chips: 1,
+            }
+        );
+
+        let entries = journal.list_recent(10).unwrap();
+        let moved = entries.iter().find(|e| e.id == old_id).unwrap();
+        assert_eq!(moved.universe_id.as_deref(), Some("u-new"));
+        assert_eq!(moved.content, "old universe entry");
+        assert_eq!(
+            moved.updated_at, moved.created_at,
+            "retag must not mutate journal timestamps"
+        );
+        let by_content: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|e| (e.content.as_str(), e.universe_id.as_deref()))
+            .collect();
+        assert!(by_content.contains(&("other universe entry", Some("u-other"))));
+        assert!(by_content.contains(&("global entry", None)));
+
+        let rows = summaries.list_by_day("2026-11-10").unwrap();
+        let by_id: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .map(|r| (r.id.as_str(), r.universe_id.as_deref()))
+            .collect();
+        assert!(by_id.contains(&("sum-old", Some("u-new"))));
+        assert!(by_id.contains(&("sum-other", Some("u-other"))));
+        assert!(by_id.contains(&("sum-global", None)));
+
+        let chips = echoes.list_by_character("hero").unwrap();
+        let by_id: Vec<(&str, Option<&str>)> = chips
+            .iter()
+            .map(|c| (c.id.as_str(), c.universe_id.as_deref()))
+            .collect();
+        assert!(by_id.contains(&("chip-old", Some("u-new"))));
+        assert!(by_id.contains(&("chip-other", Some("u-other"))));
+        assert!(by_id.contains(&("chip-global", None)));
+
+        // Idempotent: a second run (and a same-universe run) moves nothing.
+        let again = db
+            .with_connection(|conn| retag_universe(conn, "u-old", "u-new"))
+            .unwrap();
+        assert_eq!(again, RetaggedArtifacts::default());
+        let same = db
+            .with_connection(|conn| retag_universe(conn, "u-new", "u-new"))
+            .unwrap();
+        assert_eq!(same, RetaggedArtifacts::default());
+    }
+
+    // Contract (v13): a pre-v13 echo_chips table (no universe_id column)
+    // gains the column on reopen migration with existing rows intact.
+    #[test]
+    fn migration_v13_adds_echo_universe_column_to_existing_table() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("echo-v13.sqlite");
+        {
+            let db = Database::open(&path).expect("open db");
+            db.with_connection(|c| {
+                c.execute_batch(
+                    "alter table echo_chips rename to echo_chips_v13_legacy;
+                     create table echo_chips (
+                         id text primary key,
+                         character_id text not null default '',
+                         chip_json text not null,
+                         created_at integer not null default 0
+                     );
+                    insert into echo_chips (id, character_id, chip_json, created_at) values ('legacy-chip', 'hero', '{}', 1);
+                    drop table echo_chips_v13_legacy;",
+                )?;
+                c.pragma_update(None, "user_version", 12_i32)?;
+                Ok(())
+            })
+            .expect("downgrade echo table to v12 shape");
+        }
+        // Reopen migrates the downgraded file to v13.
+        let db = Database::open(&path).expect("reopen and migrate");
+        let version: i32 = db
+            .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+            .expect("read user_version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let cols: Vec<String> = db
+            .with_connection(|c| {
+                let mut stmt = c.prepare("pragma table_info(echo_chips)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
+                }
+                Ok(out)
+            })
+            .expect("read echo columns");
+        assert!(cols.iter().any(|c| c == "universe_id"), "cols: {cols:?}");
+        let chips = EchoChipRepo::new(db)
+            .list_by_character("hero")
+            .expect("list after migration");
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].id, "legacy-chip");
+        assert_eq!(chips[0].universe_id, None);
     }
 
     #[test]

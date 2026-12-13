@@ -51,6 +51,7 @@ impl EchoService {
         self.repo.insert_chip(&StoredEchoChip {
             id: chip.id.clone(),
             character_id: chip.character_id.clone(),
+            universe_id: None,
             chip_json: chip.chip_json.clone(),
             created_at: 0,
         })
