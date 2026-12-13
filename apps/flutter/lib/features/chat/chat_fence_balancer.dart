@@ -85,6 +85,19 @@ String balanceChatCodeFences(String text) {
     // revisited as openers — the same break-on-all-matched behavior as the
     // original pass loop. An unmatched opener re-scans the remaining lines
     // from `i`, which is where a later fence can become a fresh opener.
+    //
+    // An unmatched fence line with a non-empty info string and only blank
+    // lines after it is demoted to a plain prose line once its synthetic
+    // closer is inserted: left as an opener, Markdown reads the info string
+    // as a language tag and the trailing prose (e.g. the `after` after a
+    // malformed A2UI fence) vanishes from the bubble.
+    var restBlank = true;
+    for (var k = i; k < lines.length; k++) {
+      if (lines[k].trim().isNotEmpty) {
+        restBlank = false;
+        break;
+      }
+    }
     var j = i;
     for (; j < lines.length && !_closes(lines[j], opener); j++) {}
     if (j < lines.length) {
@@ -98,6 +111,9 @@ String balanceChatCodeFences(String text) {
     // a hostile input from producing unbounded inserted lines.
     if (closersAdded < 256) {
       out.insert(closerSlot, '${opener.prefix}${opener.marker}');
+      if (restBlank && opener.info.isNotEmpty) {
+        out.add(opener.prefix + opener.info);
+      }
       closersAdded++;
     }
   }
