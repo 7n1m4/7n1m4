@@ -371,11 +371,18 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'hello');
       await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-      // handleSend is now suspended inside _refreshPersona's cards.get.
-      for (var i = 0; i < 20 && client.cardsGetCalls <= cardsGetBaseline; i++) {
+      // handleSend suspends after two cards.get reads past the baseline:
+      // onMessageCommitted's _startPacingTurn loads the pacing card doc
+      // (_loadPacingCardDocument, chat_screen.dart), then _refreshPersona
+      // loads the persona card doc. Both are legitimate always-on reads.
+      for (
+        var i = 0;
+        i < 20 && client.cardsGetCalls <= cardsGetBaseline + 1;
+        i++
+      ) {
         await tester.pump();
       }
-      expect(client.cardsGetCalls, cardsGetBaseline + 1);
+      expect(client.cardsGetCalls, cardsGetBaseline + 2);
 
       // Switch sessions while the persona refresh is still in flight.
       await tester.tap(find.byKey(const Key('chat-sessions-button')));
@@ -415,10 +422,12 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'hello');
       await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      // Two cards.get reads past baseline: pacing card doc (committed
+      // callback) + persona card doc (_refreshPersona). See line 378.
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
         await tester.pump();
       }
-      expect(client.cardsGetCalls, baseline + 1);
+      expect(client.cardsGetCalls, baseline + 2);
 
       // The screen learns s1 from the first delta while send is still in flight.
       client.emitEvent(
@@ -452,10 +461,10 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
       await tester.pump();
     }
-    expect(client.cardsGetCalls, baseline + 1);
+    expect(client.cardsGetCalls, baseline + 2);
 
     await _switchToSession(tester, 'Second session');
     expect(find.text('Session s2'), findsOneWidget);
@@ -479,10 +488,10 @@ void main() {
 
     await tester.enterText(find.byType(TextField), 'A');
     await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
       await tester.pump();
     }
-    expect(client.cardsGetCalls, baseline + 1);
+    expect(client.cardsGetCalls, baseline + 2);
 
     await _switchToSession(tester, 'Second session');
     await _switchToSession(tester, 'First session');
@@ -527,10 +536,10 @@ void main() {
     client.heldCardsGet = held;
     await tester.enterText(find.byType(TextField), 'hello');
     await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
       await tester.pump();
     }
-    expect(client.cardsGetCalls, baseline + 1);
+    expect(client.cardsGetCalls, baseline + 2);
 
     await _switchToSession(tester, 'Second session');
     expect(find.text('Session s2'), findsOneWidget);
@@ -562,10 +571,10 @@ void main() {
       // A starts and suspends inside its held persona read.
       await tester.enterText(find.byType(TextField), 'A');
       await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
         await tester.pump();
       }
-      expect(client.cardsGetCalls, baseline + 1);
+      expect(client.cardsGetCalls, baseline + 2);
 
       // A's first delta binds turn id m-A while its ack is still held.
       heldCards.complete(<String, dynamic>{
@@ -713,10 +722,10 @@ void main() {
       // A starts and suspends inside its held persona read.
       await tester.enterText(find.byType(TextField), 'A');
       await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
         await tester.pump();
       }
-      expect(client.cardsGetCalls, baseline + 1);
+      expect(client.cardsGetCalls, baseline + 2);
 
       // A resumes into its held ack, then Stop cancels it while that ack is
       // still in flight.
@@ -863,10 +872,10 @@ void main() {
     // A's ack binds m-A, then A's delta is attributed.
     await tester.enterText(find.byType(TextField), 'A');
     await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+    for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
       await tester.pump();
     }
-    expect(client.cardsGetCalls, baseline + 1);
+    expect(client.cardsGetCalls, baseline + 2);
     heldCards.complete(<String, dynamic>{
       'name': 'Card One',
       'description': 'A card',
@@ -951,10 +960,10 @@ void main() {
       // A starts and resumes into its held ack.
       await tester.enterText(find.byType(TextField), 'A');
       await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
-      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline; i++) {
+      for (var i = 0; i < 20 && client.cardsGetCalls <= baseline + 1; i++) {
         await tester.pump();
       }
-      expect(client.cardsGetCalls, baseline + 1);
+      expect(client.cardsGetCalls, baseline + 2);
       heldCards.complete(<String, dynamic>{
         'name': 'Card One',
         'description': 'A card',

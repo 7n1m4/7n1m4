@@ -565,11 +565,16 @@ class ChatScreenState extends State<ChatScreen> {
     if (_composer.isComposing &&
         mid.isNotEmpty &&
         !_composer.isActiveTurn(mid)) {
-      if (mid.isNotEmpty) {
-        _composer.bufferEarlyFrame(mid, data);
-      }
+      _composer.bufferEarlyFrame(mid, data);
       return;
     }
+    // An empty-mid terminal is the daemon's session-level cancel echo
+    // (gateway chat.cancel handler publishes message_id ""). It carries no
+    // turn identity, so it can never be attributed to the streaming turn:
+    // applying it here would discard that turn's live bubble. Drop it while
+    // composing; stopGeneration already released the lock on its ack, and a
+    // real final for the owning turn arrives with its bound id.
+    if (_composer.isComposing && mid.isEmpty && terminal) return;
     if (!_acceptTokenFrame(mid, data, terminal)) return;
 
     final delta = data['delta'] as String? ?? '';
