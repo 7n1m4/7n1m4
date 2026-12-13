@@ -64,7 +64,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Window managers** | RETIRED — `apps/stage-tamagotchi/src/main/windows/`. Live: Flutter `apps/flutter/lib/navigation/navigation_shell.dart` + `features/stage/stage_screen.dart`. |
 | **Renderer bootstrap** | RETIRED — `apps/stage-tamagotchi/src/renderer/`. Live: Flutter `apps/flutter/lib/app.dart`. |
 | **Renderer build config** | RETIRED — `apps/stage-tamagotchi/electrobun.config.ts`. Live: `apps/flutter/` host configs. |
-| **Web app entry** | RETIRED — `apps/stage-web/src/App.vue` (deleted web-death C1 `c331e8ed`). Live: Flutter `apps/flutter/lib/app.dart`. |
+| **Web app entry** | RETIRED — `apps/stage-web/src/App.vue` (deleted web-death C1 `c2abbdff3`). Live: Flutter `apps/flutter/lib/app.dart`. |
 | **Main process services** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/`. Live: daemon `crates/anima-daemon/src/gateway.rs` handlers. |
 
 ---
@@ -139,7 +139,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Journal Strip (Chips)** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter chat/memory screens |
 | **Mood / Vibe Indicator** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter stage presence chip (`presence_status_chip.dart`) |
 | **Toolbar Strip** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter chat composer |
-| **Image Attachments (Drop Zone)** | `packages/ui/src/components/form/textarea/basic-text-area.vue` — file drop handling |
+| **Image Attachments (Drop Zone)** | `apps/flutter/lib/features/chat/` (composer image attach, bounded descriptors); legacy `packages/ui/.../basic-text-area.vue` RETIRED (purge batch v1 `8f252e5ac`) |
 
 ---
 
@@ -151,20 +151,20 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 - **Unified storage layer**: RETIRED — `packages/stage-ui/src/database/storage.ts` (`unstorage`, IndexedDB `local:`/`outbox:`) deleted web-death C3. Live: daemon-owned persistence (`crates/anima-store`, `docs/data-catalog.md sessions/summaries/journal` tables); no client-side `local:*` writer survives.
 - **Database repos**: RETIRED — `packages/stage-ui/src/database/repos/` (web-death C3). Live: daemon `crates/anima-store` + `crates/anima-core/src/memory/` repos.
 
-### Key Namespaces (quick reference)
-| Namespace | Stores | Sync Behavior |
-| :--- | :--- | :--- |
-| `local:airi-cards` | All character cards | Merged per-card by timestamp |
-| `local:chat/sessions/{id}` | Full chat records | Merged messages + conflict detection |
-| `local:chat/index/{userId}` | Session index (organized by character) | Merged per-session |
-| `local:memory/text-journal/{userId}` | Long-term memory entries | Merged by ID |
-| `local:memory/short-term/{userId}` | Daily summary blocks | Merged by ID |
-| `local:memory/lifetime/{characterId}` | Eternal thread artifacts | Universe-scoped key (`{characterId}:{universeId}`); data merged by artifact id (LWW) |
-| `local:memory/echo-chips/{userId}` | Semantic bursts | Merged by ID |
-| `local:director/sessions/{id}` | Director notes | Full LWW, conflict-protected |
-| `local:characters` | Community character catalog | Full LWW |
-| `local:providers` | Provider configurations | Full LWW |
-| `local:sync-metadata/*` | Internal sync tracking | Skipped by sync |
+### Key Namespaces (quick reference) — RETIRED (deleted web-death C3 `f40c2d277`; live homes in right column)
+| Namespace | Status |
+| :--- | :--- |
+| `local:airi-cards` | RETIRED (web-death C3); live: daemon `cards.*` + `crates/anima-store` |
+| `local:chat/sessions/{id}` | RETIRED (web-death C3); live: daemon `sessions.*` + `crates/anima-store` `sessions` table |
+| `local:chat/index/{userId}` | RETIRED (web-death C3); live: daemon `sessions.list` |
+| `local:memory/text-journal/{userId}` | RETIRED (web-death C3); live: daemon `journal.append`/`journal.search` + `crates/anima-store` |
+| `local:memory/short-term/{userId}` | RETIRED (web-death C3); live: daemon `stmm.*` verbs + `summaries` table |
+| `local:memory/lifetime/{characterId}` | RETIRED (web-death C3); no live home — lifetime synthesis was TS-only (see §9) |
+| `local:memory/echo-chips/{userId}` | RETIRED (web-death C3); live: daemon `crates/anima-core/src/memory/echo.rs` + `echo_chips` table |
+| `local:director/sessions/{id}` | RETIRED (web-death C3); live: daemon director handling (`crates/anima-daemon/src/gateway.rs`) |
+| `local:characters` | RETIRED (web-death C3); live: daemon `cards.*` |
+| `local:providers` | RETIRED (web-death C3); live: daemon `providers.*` |
+| `local:sync-metadata/*` | RETIRED (web-death C3; BYOS Batch D) — no live sync metadata |
 
 ### Binary Assets (localforage — separate IndexedDB)
 | Asset | Key Pattern | Store File |
@@ -193,7 +193,7 @@ For a complete, categorized index of every registered provider, see **[`docs/pro
 | **Provider Type Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/types.ts` (web-death C2/C3). Live: `crates/anima-channel/src/wire.rs` provider DTOs + Flutter `speech_provider_registry.dart` |
 | **Database Persistence Repo** | RETIRED — `packages/stage-ui/src/database/repos/providers.repo.ts` (web-death C3). Live: daemon `crates/anima-store` provider tables |
 
-### Credential Contract (`requiresCredentials`)
+### Credential Contract (`requiresCredentials`) — RETIRED (web-death C2 `864e17d21` + C3 `f40c2d277`; historical contract below, live credential shapes in daemon `providers.*` + `crates/anima-channel/src/wire.rs`)
 
 The provider credential contract is a **tri-state**, declared on both
 `ProviderDefinition` (`libs/providers/types.ts`) and the converted
@@ -235,7 +235,7 @@ onboarding consciousness/hearing steps.
 > optional-key provider. Any provider declaring `requiresCredentials: true` whose
 > free tier works keyless should migrate to `{ optional: true }`.
 
-### Provider Contract
+### Provider Contract — RETIRED (deleted web-death C2/C3; live contract is daemon `providers.*` RPC + wire DTOs in `crates/anima-channel/src/wire.rs`)
 Every provider implements this shape (defined in `providers.ts`):
 ```typescript
 interface ProviderMetadata {
@@ -259,399 +259,398 @@ interface ProviderMetadata {
 }
 ```
 
-### Inference Protocol (Local Models)
-- **Protocol contract**: `packages/stage-ui/src/libs/inference/protocol.ts` — message types (`load-model`, `run-inference`, `cancel`, `unload-model`) and responses (`progress`, `model-ready`, `inference-result`, `error`).
-- **Coordinator**: `packages/stage-ui/src/libs/inference/coordinator.ts` — serialized model loads via `getLoadQueue()`.
-- **GPU Resource Coordinator**: `packages/stage-ui/src/libs/inference/gpu-resource-coordinator.ts` — VRAM bookkeeping, pressure telemetry, device-loss fallback.
-- **WebGPU detection**: `packages/stage-shared/src/webgpu/detect.ts`.
-- **Workers vs Adapters**: Worker implementations live in **`packages/stage-ui/src/workers/`** (`kokoro`, `web-llm`, `web-rwkv`, `vad`, `blip`, `moondream`, `attention-guard`, `background-removal`, `moss`, `pocket-tts`); thin **`adapters/`** in `libs/inference/` bridge workers → provider contract. **Exception**: `whisper` worker is at `libs/workers/worker.ts`, not under `workers/`.
+### Inference Protocol (Local Models) — RETIRED (deleted web-death C3 `f40c2d277`; live: daemon local-inference handlers + Flutter speech engines, see §6 notes above)
+- **Protocol contract**: RETIRED — `packages/stage-ui/src/libs/inference/protocol.ts` (web-death C3)
+- **Coordinator**: RETIRED — `packages/stage-ui/src/libs/inference/coordinator.ts` (web-death C3)
+- **GPU Resource Coordinator**: RETIRED — `packages/stage-ui/src/libs/inference/gpu-resource-coordinator.ts` (web-death C3)
+- **WebGPU detection**: RETIRED — `packages/stage-shared/src/webgpu/detect.ts` (web-death C3)
+- **Workers vs Adapters**: RETIRED — `packages/stage-ui/src/workers/` + `libs/inference/adapters/` (web-death C3). Exception note (whisper worker under `libs/workers/`) is historical.
 
-### Local TTS Reference (Kokoro)
-- **Worker**: `packages/stage-ui/src/workers/kokoro/worker.ts`
-- **Adapter**: `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` — uses load queue, GPU coordinator, device-loss promotion.
-- **Provider page**: `packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue`
+### Local TTS Reference (Kokoro) — RETIRED (deleted web-death C3 `f40c2d277`); live: `crates/anima-speech/src/client_kokoro.rs`
+- **Worker**: RETIRED — `packages/stage-ui/src/workers/kokoro/worker.ts` (web-death C3)
+- **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` (web-death C3)
+- **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/speech/kokoro-local.vue` (web-death C1)
 
-### Local VLM Reference (Moondream2)
-- **Worker**: `packages/stage-ui/src/workers/moondream/worker.ts`
-- **Adapter**: `packages/stage-ui/src/libs/inference/adapters/moondream.ts` — uses `createGpuWorkerHost`, priority queuing, OOM circuit breaker.
-- **Provider store**: `packages/stage-ui/src/stores/providers/moondream/index.ts` — `createMoondreamChatProvider` implementing `ChatProvider` with `/chat/completions` interception.
-- **Provider page**: `packages/stage-pages/src/pages/settings/providers/chat/moondream-local.vue`
+### Local VLM Reference (Moondream2) — RETIRED (deleted web-death C3 `f40c2d277`); live: Flutter `apps/flutter/lib/features/vision/` + daemon vision handling
+- **Worker**: RETIRED — `packages/stage-ui/src/workers/moondream/worker.ts` (web-death C3)
+- **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/moondream.ts` (web-death C3)
+- **Provider store**: RETIRED — `packages/stage-ui/src/stores/providers/moondream/index.ts` (web-death C3)
+- **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/chat/moondream-local.vue` (web-death C1)
 
-### Local LLM Reference (Web-RWKV)
-- **Worker**: `packages/stage-ui/src/workers/web-rwkv/worker.ts` — WebGPU RNN executor using `@cryscan/web-rwkv-wasm`.
-- **Adapter**: `packages/stage-ui/src/libs/inference/adapters/web-rwkv.ts` — manages OPFS cache, VRAM estimates, load tokens, and quantization resolution.
-- **Provider store**: `packages/stage-ui/src/stores/providers/web-rwkv/index.ts` — `createWebRwkvChatProvider` with single-slot model caching and streaming chat loops.
-- **Provider page**: `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue`
+### Local Web-RWKV — RETIRED as web surface (deleted web-death C3 `f40c2d277`); live RWKV work is native (`crates/anima-core` references) — see quantization design doc below
+- **Worker**: RETIRED — `packages/stage-ui/src/workers/web-rwkv/worker.ts` (web-death C3)
+- **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/web-rwkv.ts` (web-death C3)
+- **Provider store**: RETIRED — `packages/stage-ui/src/stores/providers/web-rwkv/index.ts` (web-death C3)
+- **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue` (web-death C1)
 - **Domain skill**: [`.agents/skills/airi-rwkv-webgpu-engine/SKILL.md`](../.agents/skills/airi-rwkv-webgpu-engine/SKILL.md)
 - **Quantization Architecture**: See [`docs/design-web-rwkv-quantization-architecture.md`](./design-web-rwkv-quantization-architecture.md). Always use `Session.from_prefab` for quantized models (Int8/NF4); `Session.from_reader` in-browser shader quantization corrupts weights.
 
 ---
 
-## 7. Module System
+## 7. Module System — RETIRED as TS stores (deleted web-death C3 `f40c2d277`); live module homes are daemon `crates/anima-core/src/` services + Flutter `apps/flutter/lib/features/{modules,speech,vision,providers}/` screens
 
-AIRI's "modules" are feature domains stored in `packages/stage-ui/src/stores/modules/`. They come in two flavors:
+AIRI's "modules" were feature domains stored in the deleted `packages/stage-ui/src/stores/modules/`. They came in two flavors:
 
 ### Card-Embedded Modules
 These are serialized inside the AIRI card (`extensions.airi`) and travel with the character profile.
 
 | Module | Store File | Config Location |
 | :--- | :--- | :--- |
-| **Consciousness (LLM)** | `packages/stage-ui/src/stores/modules/consciousness.ts` | `extensions.airi.modules.consciousness` (provider, model) |
-| **Speech (TTS)** | `packages/stage-ui/src/stores/modules/speech.ts` | `extensions.airi.modules.speech` (provider, model, voice_id, pitch, rate, ssml, language) |
-| **VRM** | (card editor only) | `extensions.airi.modules.vrm` (source: file/url) |
-| **Live2D** | (card editor only) | `extensions.airi.modules.live2d` (source, expressions, model params, motion mappings) |
-| **Artistry (Image Gen)** | `packages/stage-ui/src/stores/modules/artistry.ts` | `extensions.airi.artistry` (provider, model, prompt, spawnMode, autonomous) |
-| **Generation** | (card editor only) | `extensions.airi.generation` (maxTokens, temperature, topP, contextWidth, compaction) |
-| **Acting** | (card editor only) | `extensions.airi.acting` (modelExpressionPrompt, speechExpressionPrompt, idleAnimations) |
-| **Heartbeats / Proactivity** | `packages/stage-ui/src/stores/proactivity.ts` (runtime) | `extensions.airi.heartbeats` (interval, prompt, schedule) |
-| **Screen Watching** | `packages/stage-ui/src/stores/modules/screen-watcher.ts` (runtime) | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags; see `docs/design-attention-ecology-screen-watching.md`) |
-| **Short-Term Memory** | `packages/stage-ui/src/stores/memory-short-term.ts` (runtime) | `extensions.airi.shortTermMemory` (windowSize, tokenBudgetPerDay) |
+| **Consciousness (LLM)** | RETIRED — `packages/stage-ui/src/stores/modules/consciousness.ts` (web-death C3); live: daemon LLM handling + Flutter `features/modules/modules_screen.dart` (`consciousness` section) | `extensions.airi.modules.consciousness` (provider, model) |
+| **Speech (TTS)** | RETIRED — `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3); live: `crates/anima-speech` + Flutter `lib/speech/` | `extensions.airi.modules.speech` (provider, model, voice_id, pitch, rate, ssml, language) |
+| **VRM** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.modules.vrm` (source: file/url) |
+| **Live2D** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.modules.live2d` (source, expressions, model params, motion mappings) |
+| **Artistry (Image Gen)** | RETIRED — `packages/stage-ui/src/stores/modules/artistry.ts` (web-death C3); image generation disabled (deprecated 2026-11-25) | `extensions.airi.artistry` (provider, model, prompt, spawnMode, autonomous) |
+| **Generation** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.generation` (maxTokens, temperature, topP, contextWidth, compaction) |
+| **Acting** | (card editor only) RETIRED — Flutter cards screen | `extensions.airi.acting` (modelExpressionPrompt, speechExpressionPrompt, idleAnimations) |
+| **Heartbeats / Proactivity** | RETIRED — `packages/stage-ui/src/stores/proactivity.ts` (web-death C3); live: daemon heartbeat handling + `crates/anima-core/src/cards.rs` heartbeat config | `extensions.airi.heartbeats` (interval, prompt, schedule) |
+| **Screen Watching** | RETIRED — `packages/stage-ui/src/stores/modules/screen-watcher.ts` (web-death C3); no live home | `extensions.airi.screenWatching` (sourceId, interval, gatingMode, sentinel, interestTags; see `docs/design-attention-ecology-screen-watching.md`) |
+| **Short-Term Memory** | RETIRED — `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3); live: daemon `stmm.*` + `crates/anima-core/src/memory/short_term.rs` | `extensions.airi.shortTermMemory` (windowSize, tokenBudgetPerDay) |
 
 ### Standalone Modules
 These use `localStorage` for settings and are **not** serialized inside the AIRI card.
 
 | Module | Store File | Settings Page | Settings Key |
 | :--- | :--- | :--- | :--- |
-| **Hearing (STT)** | `packages/stage-ui/src/stores/modules/hearing.ts` | `modules/hearing.vue` | `settings/hearing/*` |
-| **Vision (VLM)** | `packages/stage-ui/src/stores/modules/vision.ts` | `modules/vision.vue` | `settings/vision/*` |
-| **Discord** | `packages/stage-ui/src/stores/modules/discord.ts` | `modules/messaging-discord.vue` | `settings/discord/*` |
-| **Twitter** | `packages/stage-ui/src/stores/modules/twitter.ts` | — | `settings/twitter/*` |
-| **Live Session (Gemini)** | `packages/stage-ui/src/stores/modules/live-session.ts` | `notice/gemini.vue` | `settings/gemini/*` |
-| **Artistry Autonomous** | `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` | — | in-memory (director notes in IndexedDB) |
-| **Gaming: Factorio** | `packages/stage-ui/src/stores/modules/gaming-factorio.ts` | — | `settings/factorio/*` |
-| **System 1 (Jev / Laya)** | `packages/stage-ui/src/stores/modules/system-one.ts` | `modules/system-one.vue` | `settings/system-one/*` (fast non-autoregressive discrete decisions; see `docs/design-jev-integrations.md`) |
+| **Hearing (STT)** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` | `modules/hearing` RETIRED (web-death C1) | `settings/hearing/*` (daemon section) |
+| **Vision (VLM)** | RETIRED — `packages/stage-ui/src/stores/modules/vision.ts` (web-death C3); live: Flutter `features/vision/` | `modules/vision` RETIRED (web-death C1) | `settings/vision/*` (daemon section) |
+| **Discord** | RETIRED — `packages/stage-ui/src/stores/modules/discord.ts` (web-death C3); live: daemon `discord.*` + Flutter `features/modules/discord_settings_patch.dart` | `modules/messaging-discord` RETIRED (web-death C1) | `settings/discord/*` (daemon section) |
+| **Twitter** | RETIRED — `packages/stage-ui/src/stores/modules/twitter.ts` (web-death C3); no live home | — | `settings/twitter/*` RETIRED |
+| **Live Session (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `crates/anima-daemon/src/live_relay.rs` + Flutter `live_session_client.dart` | `notice/gemini` RETIRED (web-death C1) | `settings/gemini/*` RETIRED |
+| **Artistry Autonomous** | RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled | — | in-memory (director notes in IndexedDB) RETIRED |
+| **Gaming: Factorio** | RETIRED — `packages/stage-ui/src/stores/modules/gaming-factorio.ts` (web-death C3); no live home | — | `settings/factorio/*` RETIRED |
+| **System 1 (Jev / Laya)** | RETIRED — `packages/stage-ui/src/stores/modules/system-one.ts` (web-death C3; Laya Batch B `9322ccba6`); no live home | `modules/system-one` RETIRED (web-death C1) | `settings/system-one/*` RETIRED (fast non-autoregressive discrete decisions; see `docs/design-jev-integrations.md`) |
 
-### Module Wiring Pattern
-Each module typically follows:
-1. A **Pinia store** in `stores/modules/` with `useLocalStorage`-backed settings (or IndexedDB via `storage`)
-2. A **provider adapter** in the provider system (for LLM/TTS/STT/Vision modules)
-3. A **settings page** in `packages/stage-pages/src/pages/settings/modules/`
-4. For card-embedded modules: a slot in `extensions.airi.*` inside `AiriExtension`
+### Module Wiring Pattern — RETIRED (historical)
+Each module historically followed:
+1. A **Pinia store** in the deleted `stores/modules/` with `useLocalStorage`-backed settings (or IndexedDB via `storage`) — RETIRED web-death C3
+2. A **provider adapter** in the provider system (for LLM/TTS/STT/Vision modules) — RETIRED web-death C2/C3; live: daemon `providers.*`
+3. A **settings page** in the deleted `packages/stage-pages/src/pages/settings/modules/` (web-death C1) — live: Flutter `features/settings/` + `features/modules/`
+4. For card-embedded modules: a slot in `extensions.airi.*` inside `AiriExtension` (live: `crates/anima-core/src/cards.rs`)
 
 ---
 
 ## 8. Audio Pipeline
 
-### TTS Flow (Output)
+### TTS Flow (Output) — RETIRED as web pipeline (deleted web-death C3 `f40c2d277`); live flow is daemon speech (`crates/anima-speech`) → Flutter `lib/speech/` playback (`speech_intent_queue.dart`, `pcm_player.dart`):
 ```text
 LLM output text → VoiceProfile (effects + UST transforms) → SpeechProvider.speech().fetch() → Worker inference → PCM → WAV → Playback
 ```
 
 Implementation guides: [speech runtime](../.agents/skills/airi-speech-runtime/SKILL.md) owns intents, host lifetime, cancellation and playback ordering; [conversational pacing](../.agents/skills/airi-conversational-pacing/SKILL.md) owns filler policy, preparation and answer handoff.
 
-### Thinking filler recovery
+### Thinking filler recovery — RETIRED (deleted web-death C3 `f40c2d277`); live pacing core: `crates/anima-core/src/pacing.rs` + Flutter `features/speech/turn_pacing_controller.dart`
 
 `libs/pacing/turn-pacing-coordinator.ts` keeps retry diagnostics (`cacheMissReason` / `cacheMissError`) separate from terminal `cutoffReason`; setting the latter on a recoverable miss prevents the playback bridge from admitting subsequent fillers. In `use-turn-pacing.ts`, coordinator cancellation callbacks stop bridge preparation/playback without recursively canceling the turn. `pacing-playback-bridge.ts` checks cancellation after cache lookup and decode, and persists fallback bytes only after successful decoding and duration validation. `maxFillerSynthesisBudgetMs` independently budgets uncached phrases, so saved `maxSynthesisBudgetMs` values only constrain dynamic asides. Keep the synthesis budget defaults and bounds aligned across `types/pacing.ts`, `types/card.schema.ts`, and the card editor.
 
-### STT Flow (Input)
+### STT Flow (Input) — RETIRED as web pipeline (deleted web-death C3 `f40c2d277`); live: `crates/anima-stt` + Flutter `stt_session_controller.dart`:
 ```text
 Microphone → VadDetector → AudioBuffer → STTProvider inference → text → chatOrchestrator.ingest
 ```
 
-### Key Files
+### Key Files — RETIRED entries marked inline; live homes noted per row
 | Concept | Path |
 | :--- | :--- |
-| **Speech provider selection** | `packages/stage-ui/src/stores/modules/speech.ts` — active provider, model, voice, pitch, rate, SSML, language |
-| **Hearing provider selection** | `packages/stage-ui/src/stores/modules/hearing.ts` — active provider, model, auto-send, detection mode (VAD/manual), device settings |
-| **Speech runtime** | `packages/stage-ui/src/stores/speech-runtime.ts` — wraps `createSpeechPipelineRuntime()` |
-| **Audio context / character speaking** | `packages/stage-ui/src/stores/audio.ts` — `audio-context` and `character-speaking` stores |
-| **Audio input devices** | `packages/stage-ui/src/stores/settings/audio-device.ts` |
-| **Voice profiles** | `settings/speech/voice-profiles` (localStorage) — `VoiceProfile[]` with effects (pitch, rate, volume, equalizer, ASMR, radio, robot, reverb, spatial) and UST (universal speech transformer) config |
-| **UST processing** | Packaged within the provider fetch flow — strips asterisks, mutes narrative brackets, replaces tildes, strips emojis before text reaches TTS |
-| **Audio Studio** | [`feat-audio-studio.md`](./feat-audio-studio.md) — full spec for the voice profile management UI |
-| **Kokoro worker** | `packages/stage-ui/src/workers/kokoro/worker.ts` — reference local TTS implementation |
-| **Kokoro adapter** | `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` — load queue, GPU coordinator, device-loss promotion, WAV encoding |
-| **Whisper worker** | `packages/stage-ui/src/libs/workers/worker.ts` — reference local STT implementation (note: lives under `libs/workers/`, NOT `workers/`) |
-| **Whisper adapter** | `packages/stage-ui/src/libs/inference/adapters/whisper.ts` |
-| **Audio Studio UST proposal** | [`proposal-higgs-audio-v3-tts-integration.md`](./proposal-higgs-audio-v3-tts-integration.md) |
-| **MOSS-TTS-Nano proposal** | [`proposal-moss-tts-nano-provider-unified-webgpu.md`](./proposal-moss-tts-nano-provider-unified-webgpu.md) |
-| **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — dynamic audio thinking fillers, CoT cue interception, post-CoT text velocity |
-| **GPT-SoVITS ONNX analysis** | [`analysis-gpt-sovits-onnx-webgpu-viability.md`](./analysis-gpt-sovits-onnx-webgpu-viability.md) — technical evaluation & ONNX WebGPU vetting checklist |
+| **Speech provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3); live: Flutter `lib/speech/speech_provider_registry.dart` + daemon `providers.*` |
+| **Hearing provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
+| **Speech runtime** | RETIRED — `packages/stage-ui/src/stores/speech-runtime.ts` (web-death C3); live: Flutter `speech_intent_queue.dart` + daemon `crates/anima-speech` |
+| **Audio context / character speaking** | RETIRED — `packages/stage-ui/src/stores/audio.ts` (web-death C3); live: Flutter `lib/speech/` (amplitude/lip-sync) |
+| **Audio input devices** | RETIRED — `packages/stage-ui/src/stores/settings/audio-device.ts` (web-death C3); live: Flutter `features/settings/` (`audio-device` section) |
+| **Voice profiles** | RETIRED (`settings/speech/voice-profiles` localStorage, web-death C3); live: daemon `settings/speech` section + Flutter `lib/speech/` |
+| **UST processing** | RETIRED as TS helper (web-death C3); live: Flutter `lib/speech/ust_transform.dart` |
+| **Audio Studio** | [`feat-audio-studio.md`](./feat-audio-studio.md) — full spec for the voice profile management UI (historical) |
+| **Kokoro worker** | RETIRED — `packages/stage-ui/src/workers/kokoro/worker.ts` (web-death C3); live: `crates/anima-speech/src/client_kokoro.rs` |
+| **Kokoro adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/kokoro.ts` (web-death C3); live: `crates/anima-speech` client |
+| **Whisper worker** | RETIRED — `packages/stage-ui/src/libs/workers/worker.ts` (web-death C3); live: `crates/anima-stt/src/stt/whisper_local.rs` |
+| **Whisper adapter** | RETIRED — `packages/stage-ui/src/libs/inference/adapters/whisper.ts` (web-death C3); live: `crates/anima-stt` |
+| **Audio Studio UST proposal** | [`proposal-higgs-audio-v3-tts-integration.md`](./proposal-higgs-audio-v3-tts-integration.md) (historical) |
+| **MOSS-TTS-Nano proposal** | [`proposal-moss-tts-nano-provider-unified-webgpu.md`](./proposal-moss-tts-nano-provider-unified-webgpu.md) (historical) |
+| **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — dynamic audio thinking fillers, CoT cue interception, post-CoT text velocity (historical; live: `crates/anima-core/src/pacing.rs`) |
+| **GPT-SoVITS ONNX analysis** | [`analysis-gpt-sovits-onnx-webgpu-viability.md`](./analysis-gpt-sovits-onnx-webgpu-viability.md) — technical evaluation & ONNX WebGPU vetting checklist (historical) |
 | **Text-to-Motion design** | [`design-text-to-motion.md`](./design-text-to-motion.md) (supercedes `proposal-text-to-vrma-system.md`) |
-| **Audio pipelines (transcribe)** | `packages/audio-pipelines-transcribe/` — audio transcription pipeline implementations |
-| **Audio pipelines (general)** | `packages/pipelines-audio/` — general audio pipeline utilities |
-| **Model drivers** | `packages/model-driver-lipsync/` (lipsync) \| `packages/model-driver-mediapipe/` (face/body tracking) |
-
+| **Audio pipelines (transcribe)** | `packages/audio-pipelines-transcribe/` — live survivor; audio transcription pipeline implementations |
+| **Audio pipelines (general)** | `packages/pipelines-audio/` — live survivor; general audio pipeline utilities |
+| **Model drivers** | `packages/model-driver-lipsync/` (lipsync) \| `packages/model-driver-mediapipe/` (face/body tracking) — live survivors |
 ---
 
 ## 9. Memory Systems
 
-### Long-Term Memory (Text Journal)
-- **Store**: `packages/stage-ui/src/stores/memory-text-journal.ts`
-- **Repo**: `packages/stage-ui/src/database/repos/text-journal.repo.ts` — `local:memory/text-journal/{userId}`
-- **Tool integration**: `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/text-journal.ts` — exposes `create` and `search` actions to the LLM
-- **Search index**: `packages/stage-ui/src/libs/search/layered-memory.ts` — `Transformers.js` / Orama / Voy, stored in separate `airi-search-index` IndexedDB
+### Long-Term Memory (Text Journal) — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon `journal.*` + `crates/anima-core/src/memory/journal.rs`
+- **Store**: RETIRED — `packages/stage-ui/src/stores/memory-text-journal.ts` (web-death C3)
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/text-journal.repo.ts` — `local:memory/text-journal/{userId}` (web-death C3); live: daemon `journal.append`/`journal.search` + `crates/anima-store`
+- **Tool integration**: RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/text-journal.ts` (deleted with `apps/stage-tamagotchi`, T3-5a); live: daemon tool bridge (`crates/anima-core/src/tool_bridge.rs`)
+- **Search index**: RETIRED — `packages/stage-ui/src/libs/search/layered-memory.ts` (`Transformers.js` / Orama / Voy, `airi-search-index` IndexedDB) (web-death C3); live: daemon `retrieval.status` + `crates/anima-core/src/memory/retrieval.rs`
 
-### Knowledge Graph (Entity Ledger)
-- **Store**: `packages/stage-ui/src/stores/entity-ledger.ts`
-- **Repo**: `packages/stage-ui/src/database/repos/entity-ledger.repo.ts` — `local:entity-ledger:{characterId}`
-- **Priming Engine**: `packages/stage-ui/src/libs/search/ledger-priming.ts` — Turn knowledge extraction, System 1 zero-shot entity classification, candidate mention proposal
-- **Core Lib**: `packages/stage-ui/src/libs/search/entity-ledger.ts` — in-memory normalized Maps (`entities`, `claims`, `sources`, `byAlias`, `byObjectPredicate`)
-- **Inspector Modal**: `packages/stage-pages/src/pages/settings/modules/components/EntityDetailModal.vue` — cognitive audit trail, dialogue turn provenance, manual classification, noise deletion
+### Knowledge Graph (Entity Ledger) — RETIRED (deleted web-death C3 `f40c2d277`); no live home
+- **Store**: RETIRED — `packages/stage-ui/src/stores/entity-ledger.ts` (web-death C3)
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/entity-ledger.repo.ts` — `local:entity-ledger:{characterId}` (web-death C3)
+- **Priming Engine**: RETIRED — `packages/stage-ui/src/libs/search/ledger-priming.ts` (web-death C3)
+- **Core Lib**: RETIRED — `packages/stage-ui/src/libs/search/entity-ledger.ts` (web-death C3)
+- **Inspector Modal**: RETIRED — `packages/stage-pages/src/pages/settings/modules/components/EntityDetailModal.vue` (web-death C1)
 
-### Short-Term Memory (Daily Summaries)
-- **Store**: `packages/stage-ui/src/stores/memory-short-term.ts`
-- **Repo**: `packages/stage-ui/src/database/repos/short-term-memory.repo.ts` — `local:memory/short-term/{userId}`
-- **Settings**: `packages/stage-pages/src/pages/settings/modules/memory-short-term.vue`
-- **Config**: `extensions.airi.shortTermMemory` — `windowSize` (default 3) and `tokenBudgetPerDay` (default 1000)
-- **Rebuilding**: `rebuildFromHistory()` and `rebuildToday()` process daily buckets scoped to the character's `tokenBudgetPerDay`
+### Short-Term Memory (Daily Summaries) — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon `stmm.*` + `crates/anima-core/src/memory/short_term.rs`
+- **Store**: RETIRED — `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3)
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/short-term-memory.repo.ts` — `local:memory/short-term/{userId}` (web-death C3); live: daemon `summaries` table + `stmm.*` verbs
+- **Settings**: RETIRED — `packages/stage-pages/src/pages/settings/modules/memory-short-term.vue` (web-death C1); live: Flutter `features/settings/memory_signals_screen.dart` + memory screen
+- **Config**: `extensions.airi.shortTermMemory` — `windowSize` (default 3) and `tokenBudgetPerDay` (default 1000) (live home: `crates/anima-core/src/cards.rs`)
+- **Rebuilding**: `rebuildFromHistory()` and `rebuildToday()` (RETIRED web-death C3); live: daemon `stmm.rebuild` / `stmm.rebuild_today` / `stmm.ensure_yesterday`
 
-### Lifetime Memory (Eternal Thread)
-- **Store**: `packages/stage-ui/src/stores/memory-lifetime.ts`
-- **Repo**: `packages/stage-ui/src/database/repos/lifetime-memory.repo.ts`
-- **Provisioning session repo**: `packages/stage-ui/src/database/repos/provisioning-session.repo.ts`
-- **Pipeline**:
+### Lifetime Memory (Eternal Thread) — RETIRED (deleted web-death C3 `f40c2d277`); no live home (synthesis was TS-only)
+- **Store**: RETIRED — `packages/stage-ui/src/stores/memory-lifetime.ts` (web-death C3)
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/lifetime-memory.repo.ts` (web-death C3)
+- **Provisioning session repo**: RETIRED — `packages/stage-ui/src/database/repos/provisioning-session.repo.ts` (web-death C3)
+- **Pipeline** (historical):
   1. `collectSourceDocs()` aggregates data across three tiers: raw turn history (`chatSessionsRepo`), short-term memory blocks (`shortTermMemoryRepo`), long-term journal entries (`textJournalRepo`)
   2. Chunking processes documents in chunks defined by `contextLimitTokens` (~64K tokens default), extracting key facts using `ChunkArchiveJsonSchema`
   3. Base synthesis flattens facts and writes the first canonical profile via `buildBaseArchivePrompt` with `LifetimeArchiveJsonSchema`
   4. **Pass 1 (Dedupe & Core Framing)**: Compresses base content into bullet lists using `DistillPass1Schema`; desired bullet counts scaled dynamically by `ratio = targetTokens / 1000`
   5. **Pass 2 (Caveman Refinement)**: Final compaction to `targetTokens`, removing articles/pleasantries, pruning duplicates
-- **Modals**: `packages/stage-pages/src/pages/settings/modules/components/LifetimeProvisioningModal.vue` | `LifetimeHistoryModal.vue`
+- **Modals**: RETIRED — `packages/stage-pages/src/pages/settings/modules/components/LifetimeProvisioningModal.vue` | `LifetimeHistoryModal.vue` (web-death C1)
 
-### Echo Chips
-- **Store**: `packages/stage-ui/src/stores/echo-chips.ts`
-- **Repo**: `packages/stage-ui/src/database/repos/echo-chips.repo.ts` — `local:memory/echo-chips/{userId}`
-- **Salience Gate (provenance)**: Echo-Chips now rides on a 0.1B RWKV-7 WebGPU state-vector salience sensor (Phase 4b provenance: L9–L11 Δh vote-2of3 @ 1.5× gave Recall 0.818 / Precision 0.90 / F1 0.857 / FPR 0.125). It marks high-intensity turns before the Echo-Chips batch is considered; the 0.1B model itself does **not** generate the tags (Phase 3 showed 0/14 structured output — capability ceiling on raw prompt completion).
+### Echo Chips — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon `crates/anima-core/src/memory/echo.rs` + `echo_chips` table
+- **Store**: RETIRED — `packages/stage-ui/src/stores/echo-chips.ts` (web-death C3)
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/echo-chips.repo.ts` — `local:memory/echo-chips/{userId}` (web-death C3); live: daemon `echo_chips` table
+- **Salience Gate (provenance)**: Echo-Chips now rides on a 0.1B RWKV-7 WebGPU state-vector salience sensor (Phase 4b provenance: L9–L11 Δh vote-2of3 @ 1.5× gave Recall 0.818 / Precision 0.90 / F1 0.857 / FPR 0.125). It marks high-intensity turns before the Echo-Chips batch is considered; the 0.1B model itself does **not** generate the tags (Phase 3 showed 0/14 structured output — capability ceiling on raw prompt completion). (Historical provenance retained.)
 
 ### Director Notes
 
 Implementation guide: [Director orchestration](../.agents/skills/airi-director-orchestration/SKILL.md) covers Studio Base/Layer ownership, actor manifestations and decision/note lifecycle.
 
-- **Repo**: `packages/stage-ui/src/database/repos/director-notes.repo.ts` — `local:director/sessions/{sessionId}`
-- **Autonomous execution**: `packages/stage-ui/src/stores/modules/artistry-autonomous.ts`
+- **Repo**: RETIRED — `packages/stage-ui/src/database/repos/director-notes.repo.ts` — `local:director/sessions/{sessionId}` (web-death C3); live: daemon director handling (`crates/anima-daemon/src/gateway.rs`)
+- **Autonomous execution**: RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled
 
-### Proactivity / Heartbeats
-- **Store**: `packages/stage-ui/src/stores/proactivity.ts` — idle heartbeat loop, sensor compilation, registered tool resolution
+### Proactivity / Heartbeats — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon heartbeat handling + `crates/anima-core/src/cards.rs` heartbeat config
+- **Store**: RETIRED — `packages/stage-ui/src/stores/proactivity.ts` (web-death C3) — idle heartbeat loop, sensor compilation, registered tool resolution (historical)
 
-### Peers & Nap-chat
-- **Peer types & predicates**: `packages/stage-shared/src/peers.ts` — `Peer` (`SameAccountDevice` | `ExternalFriend`), `isNapChatEligible`, `isCompanionAllowedForFriend`, `resolveAmbassadorTagline`
-- **Roster store**: `packages/stage-ui/src/stores/peers.ts` — `usePeersStore` (`roster`, `friends`, `devices`) | **Repo**: `packages/stage-ui/src/database/repos/peers.repo.ts` — `local:peers/roster`
-- **Nap-chat state**: `packages/stage-ui/src/stores/nap-chat.ts` — `useNapChatStore` (controls, candidate selection, recap delivery) | **Coordinator**: `packages/stage-ui/src/stores/nap-chat-coordinator.ts` — `useNapChatCoordinatorStore` (trigger evaluation + turn state machine)
-- **Dialog sessions**: per-pair nap-chat sessions live in the `napchat` universe (`universeId`), keyed by `napPeerId` on `ChatSessionMeta` — see `packages/stage-ui/src/stores/chat/session-store.ts` `createSession`
-- **Idle predicate**: `packages/stage-ui/src/stores/proactivity-telemetry.ts` — `isUserAway(currentIdleSec?, afkThresholdMinutes)` (pure; an absent reading means the user is present)
+### Peers & Nap-chat — RETIRED (deleted web-death C3 `f40c2d277`); live predicates: Flutter `features/peers/peer_predicates.dart`
+- **Peer types & predicates**: RETIRED — `packages/stage-shared/src/peers.ts` (web-death C3); live: Flutter `apps/flutter/lib/features/peers/peer_predicates.dart` (`Peer`, `SameAccountDevice` | `ExternalFriend`, `isNapChatEligible`, `isCompanionAllowedForFriend`, `resolveAmbassadorTagline` equivalents)
+- **Roster store**: RETIRED — `packages/stage-ui/src/stores/peers.ts` + repo `packages/stage-ui/src/database/repos/peers.repo.ts` — `local:peers/roster` (web-death C3); no live home
+- **Nap-chat state**: RETIRED — `packages/stage-ui/src/stores/nap-chat.ts` + coordinator `packages/stage-ui/src/stores/nap-chat-coordinator.ts` (web-death C3); no live home
+- **Dialog sessions**: RETIRED — per-pair nap-chat sessions in the `napchat` universe (`packages/stage-ui/src/stores/chat/session-store.ts` `createSession`) (web-death C3); live sessions: daemon `sessions.*`
+- **Idle predicate**: RETIRED — `packages/stage-ui/src/stores/proactivity-telemetry.ts` (web-death C3); no live home
 
-### Transport Seam (pluggable adapters)
-Canonical contract (upstream-aligned):
-- **Canonical module**: `packages/stage-shared/src/transport.ts` — `TransportAdapter` interface: `TransportId` (`'cloudflare-edge' | 'libp2p-mesh' | 'loopback'`), `TransportStatus`, `TransportMessage<T>`, `TransportHandler<T>`, and the upstream lifecycle/delivery methods `start` / `stop` / `sendToPeer` / `broadcast` / `subscribe`. Also exports `CloudflareEdgeTransportConfig` and `createLoopbackTransport()`.
+### Transport Seam (pluggable adapters) — RETIRED (deleted web-death C3 `f40c2d277` + T3-5a `7c945b5d4`); live transport is daemon WS/wss gateway (`crates/anima-daemon` + `crates/anima-channel`)
+Canonical contract (upstream-aligned, historical):
+- **Canonical module**: RETIRED — `packages/stage-shared/src/transport.ts` (web-death C3) — `TransportAdapter` interface: `TransportId` (`'cloudflare-edge' | 'libp2p-mesh' | 'loopback'`), `TransportStatus`, `TransportMessage<T>`, `TransportHandler<T>`, and the upstream lifecycle/delivery methods `start` / `stop` / `sendToPeer` / `broadcast` / `subscribe`. Also exports `CloudflareEdgeTransportConfig` and `createLoopbackTransport()`.
 - **Optional sovereignty extras (fork-only, all optional so upstream adapters port verbatim)**: `TransportCapabilities` (`isLocalOnly`, `supportsMultiParty`, `supportsMeshGossip`, `requiresExternalRelay`) exposed as `capabilities?`, plus `initialize?`, `dispose?`, `publish?`. Sovereign builds gate relay-requiring adapters via `capabilities?.requiresExternalRelay`.
-- **Back-compat shim**: `packages/stage-shared/src/transport-adapter.ts` re-exports `./transport` (legacy `@proj-anima/stage-shared/transport-adapter` imports keep resolving).
-- **Registry contract**: `packages/stage-shared/src/transport-registry.ts` — `TransportRegistry` (`register` / `get` / `list` / `initialize(id, sovereign)`).
-- **Sovereign implementation**: `apps/stage-tamagotchi/src/main/services/airi/transport-registry.ts` — `createTransportRegistry()`; refuses adapters with `requiresExternalRelay === true` in sovereign mode and calls `adapter.initialize ?? adapter.start`.
-- **Adapters**: `apps/stage-tamagotchi/src/main/services/airi/libp2p/transport-adapter.ts` (`createLibp2pTransportAdapter`); `packages/stage-ui/src/libs/transport/cloudflare-edge-transport.ts`; `packages/stage-ui/src/libs/transport/embassy-socket.ts`.
-- **Exports**: `packages/stage-shared/src/index.ts` re-exports `./transport` (and the legacy `./transport-adapter`); `packages/stage-shared/package.json` exposes a `./transport` subpath.
+- **Back-compat shim**: RETIRED — `packages/stage-shared/src/transport-adapter.ts` (web-death C3)
+- **Registry contract**: RETIRED — `packages/stage-shared/src/transport-registry.ts` (web-death C3)
+- **Sovereign implementation**: RETIRED — `apps/stage-tamagotchi/src/main/services/airi/transport-registry.ts` (T3-5a `7c945b5d4`)
+- **Adapters**: RETIRED — `apps/stage-tamagotchi/src/main/services/airi/libp2p/transport-adapter.ts` (T3-5a); `packages/stage-ui/src/libs/transport/cloudflare-edge-transport.ts`; `packages/stage-ui/src/libs/transport/embassy-socket.ts` (web-death C3)
+- **Exports**: RETIRED — `packages/stage-shared/src/index.ts` + `package.json` `./transport` subpath (web-death C3)
 
 ---
 
-## 10. Engine & Subsystems
+## 10. Engine & Subsystems — RETIRED web rows marked inline (web-death C1/C3 + T3-5a); live homes are daemon `crates/anima-core/src/` + Flutter `apps/flutter/lib/`
 
 | Concept | Path |
 | :--- | :--- |
-| **ACT Pipeline (Parser)** | `packages/stage-ui/src/composables/llm-marker-parser.ts` |
-| **ACT Pipeline (Execution)** | `packages/stage-ui-three/src/composables/vrm/expression.ts` |
-| **Artistry / ComfyUI** | `apps/stage-tamagotchi/src/main/services/airi/widgets/providers/comfyui.ts` |
-| **Artistry Bridge** | `apps/stage-tamagotchi/src/main/services/airi/widgets/artistry-bridge.ts` |
-| **Scene / Background Layer** \| `packages/stage-ui/src/components/scenes/RendererStage.vue` (Layer) \| `packages/stage-pages/src/pages/settings/scene/index.vue` (UI) |
-| **Background Picker Dialog** | `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue` |
-| **Image Journal Store** | `packages/stage-ui/src/stores/background.ts` |
-| **Stage Style / Gallery** | `packages/stage-pages/src/pages/settings/scene/index.vue` |
-| **Model Position / Lights** | `packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue` |
-| **Control Island State** \| `packages/stage-ui/src/stores/settings/controls-island.ts` (Shared) \| `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` (Renderer) |
-| **VRM Animations** \| `packages/stage-ui-three/src/assets/vrm/animations/index.ts` (Assets) \| `packages/stage-ui-three/src/stores/model-store.ts` (State) |
-| **Custom VRM Animations** | `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` |
-| **Spine Store** | `packages/stage-ui-spine/src/stores/spine.ts` — model loading, animation state |
-| **MMD Store** | `packages/stage-ui-mmd/src/stores/mmd.ts` — model loading, animation state |
-| **Character Artistry DNA** | `packages/stage-ui/src/constants/prompts/character-defaults.ts` |
-| **STT / Microphone** \| `apps/stage-tamagotchi/src/renderer/pages/index.vue` (Tamagotchi) \| `apps/stage-web/src/pages/index.vue` (Web) |
-| **Gemini Live (Bidi WebSocket)** | `packages/stage-ui/src/stores/modules/live-session.ts` |
-| **LLM Meta-Tools** | `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/` |
-| **Multi-Step Tool Gating** | `packages/stage-ui/src/stores/llm.ts` — `maxSteps: 10` |
+| **ACT Pipeline (Parser)** | RETIRED — `packages/stage-ui/src/composables/llm-marker-parser.ts` (web-death C3); live: daemon marker parsing (`crates/anima-daemon/src/events.rs`) + Flutter chat/stage decoders |
+| **ACT Pipeline (Execution)** | RETIRED — `packages/stage-ui-three/src/composables/vrm/expression.ts` (web-death C3); live: `crates/anima-render/src/vrm/expression.rs` + Flutter `features/stage/model_expression.dart` |
+| **Artistry / ComfyUI** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/widgets/providers/comfyui.ts` (T3-5a `7c945b5d4`); image generation disabled (deprecated 2026-11-25) |
+| **Artistry Bridge** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/widgets/artistry-bridge.ts` (T3-5a); no live home |
+| **Scene / Background Layer** | RETIRED — `packages/stage-ui/src/components/scenes/RendererStage.vue` (web-death C3) + `packages/stage-pages/src/pages/settings/scene/index.vue` (web-death C1); live: Flutter `features/stage/stage_screen.dart` + `ui/model_stage.dart` |
+| **Background Picker Dialog** | RETIRED — `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue` (web-death C3); live: Flutter `features/stage/stage_scene_manager.dart` |
+| **Image Journal Store** | RETIRED — `packages/stage-ui/src/stores/background.ts` (web-death C3); live: Flutter stage scene/background state |
+| **Stage Style / Gallery** | RETIRED — `packages/stage-pages/src/pages/settings/scene/index.vue` (web-death C1); live: Flutter `features/stage/` |
+| **Model Position / Lights** | RETIRED — `packages/stage-ui/src/components/scenarios/settings/model-settings/vrm.vue` (web-death C3); live: Flutter model customizer screen |
+| **Control Island State** | RETIRED — `packages/stage-ui/src/stores/settings/controls-island.ts` (web-death C3) + `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` (T3-5a); live: daemon `settings/control-strip` + Flutter `stage_control_strip_state.dart` |
+| **VRM Animations** | RETIRED — `packages/stage-ui-three/src/assets/vrm/animations/index.ts` + `packages/stage-ui-three/src/stores/model-store.ts` (web-death C3); live: `packages/flutter_anima_render` + Flutter `ui/model_stage.dart` |
+| **Custom VRM Animations** | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); no live equivalent (Flutter model stage has no custom-VRMA store) |
+| **Spine Store** | RETIRED — `packages/stage-ui-spine/src/stores/spine.ts` (web-death C3); live: `crates/anima-render/src/spine/` + `packages/flutter_anima_render` |
+| **MMD Store** | RETIRED — `packages/stage-ui-mmd/src/stores/mmd.ts` (web-death C3); live: `crates/anima-render/src/mmd_native/` + `packages/flutter_anima_render` |
+| **Character Artistry DNA** | RETIRED — `packages/stage-ui/src/constants/prompts/character-defaults.ts` (web-death C3); live: Flutter `features/onboarding/starter_cards.dart` |
+| **STT / Microphone** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/index.vue` (T3-5a) + `apps/stage-web/src/pages/index.vue` (web-death C1); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
+| **Gemini Live (Bidi WebSocket)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` + Flutter `live_session_client.dart` |
+| **LLM Meta-Tools** | RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/` (T3-5a); live: daemon tool bridge (`crates/anima-core/src/tool_bridge.rs`) |
+| **Multi-Step Tool Gating** | RETIRED — `packages/stage-ui/src/stores/llm.ts` — `maxSteps: 10` (web-death C3); live: daemon chat/tool handling (`crates/anima-core/src/chat.rs`) |
 
-### System Prompt Builder
+### System Prompt Builder — RETIRED as TS stores (web-death C3 `f40c2d277`); live builder: daemon `crates/anima-core/src/chat.rs` (`build_system_prompt_with_persona` → `build_system_prompt_inner`) + grounding (`crates/anima-core/src/grounding.rs`)
 
 The "system prompt builder" is the composition layer that templates all the moving parts — character card fields, acting prompts, artistry instructions, memory context, and runtime overlays (like dating sim storyline guidance) — into a single system prompt at runtime.
 
 | Concept | Path |
 | :--- | :--- |
-| **Core builder** | `packages/stage-ui/src/stores/modules/airi-card.ts` — `buildSystemPrompt()` (line 1170). Composes: `card.systemPrompt` + nickname + description + personality + scenario + greetings + acting prompts + artistry widget instruction + dating sim storyline (if active). Exported as computed `systemPrompt` on the store. |
-| **Session enrichment** | `packages/stage-ui/src/stores/chat/session-store.ts` — `refreshActiveSystemMessage()` (line 745). Takes the base system prompt and further injects memory context (short-term summaries, lifetime memory), environmental awareness, and context awareness. Manages persona blocks (head + tail) to prevent prompt pollution across sessions. |
-| **Short-term memory injection** | `packages/stage-ui/src/stores/chat/session-store.ts` — `buildShortTermMemoryContext()` (line 199). Slices daily summaries by `windowSize` and appends as hidden context. |
-| **Dating sim hooks** | `packages/stage-ui/src/stores/modules/airi-card.ts` — `buildSystemPrompt()` checks `datingSimStore.enabled` and `activeStoryline`, then injects: storyline premise, character appearances for the story, scene/setting. Disables the default `card.scenario` when dating sim is active. |
-| **Producer composables** | `packages/stage-ui/src/composables/use-producer.ts` — composes system prompts for interactive roleplay scenarios. |
-| **Artistry autonomous** | `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` — composes system prompts for visual interest grading. |
-| **Memory lifetime** | `packages/stage-ui/src/stores/memory-lifetime.ts` — composes system prompts for the lifetime memory synthesis pipeline. |
-| **Live session** | `packages/stage-ui/src/stores/modules/live-session.ts` — injects `systemPrompt` into Gemini Live WebSocket context. |
+| **Core builder** | RETIRED — `packages/stage-ui/src/stores/modules/airi-card.ts` — `buildSystemPrompt()` (line 1170) (web-death C3); live: daemon `crates/anima-core/src/chat.rs` (`build_system_prompt_with_persona`). Composed: `card.systemPrompt` + nickname + description + personality + scenario + greetings + acting prompts + artistry widget instruction + dating sim storyline (if active). |
+| **Session enrichment** | RETIRED — `packages/stage-ui/src/stores/chat/session-store.ts` — `refreshActiveSystemMessage()` (line 745) (web-death C3); live: daemon `crates/anima-core/src/chat.rs` (`build_system_prompt_inner`) + `grounding.rs` memory injection. |
+| **Short-term memory injection** | RETIRED — `packages/stage-ui/src/stores/chat/session-store.ts` — `buildShortTermMemoryContext()` (line 199) (web-death C3); live: daemon grounding STMM continuity (`crates/anima-core/src/grounding.rs`). |
+| **Dating sim hooks** | RETIRED — `packages/stage-ui/src/stores/modules/airi-card.ts` — `buildSystemPrompt()` dating-sim check (web-death C3); live: daemon grounding + `crates/anima-core/src/dating_sim.rs` (core only, no verb) |
+| **Producer composables** | RETIRED — `packages/stage-ui/src/composables/use-producer.ts` (web-death C3); no live home |
+| **Artistry autonomous** | RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled |
+| **Memory lifetime** | RETIRED — `packages/stage-ui/src/stores/memory-lifetime.ts` (web-death C3); no live home |
+| **Live session** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` |
 
-### Dating Sim Engine
+### Dating Sim Engine — RETIRED as TS store/UI (web-death C3 `f40c2d277` + C1 `c2abbdff3`); live: pure core `crates/anima-core/src/dating_sim.rs` + `dating_sim_choices.rs` + Flutter `features/dating_sim/dating_screen.dart` (no daemon verb)
 
 A game layer on top of the Actor Stage with deep Live2D integration. Implements Amagami-inspired mechanics (intimacy, tension, action points, time-of-day) with branching choices, storyline presets, and mood-driven character reactions.
 
 | Concept | Path |
 | :--- | :--- |
-| **Store** | `packages/stage-ui/src/stores/dating-sim.ts` — game state, variables, choices, settings, mood computation |
-| **Overlay UI** | `packages/stage-ui/src/components/scenes/DatingSimOverlay.vue` — renders choices, subtitles, game HUD on stage |
-| **Story Selector** | `packages/stage-ui/src/components/scenes/StorySelectorModal.vue` — curated storyline presets picker |
-| **Storyline presets** | `packages/stage-ui/src/constants/dating-sim/storylines.ts` — preset definitions |
-| **Settings page** | `packages/stage-pages/src/pages/settings/dating-sim.vue` |
-| **Renderer Stage integration** | `packages/stage-ui/src/components/scenes/RendererStage.vue` — listens for dating-sim events (motion triggers, expression changes, costume swaps) |
-| **Control Strip integration** | `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue` — adjusts stage size when dating sim is on/off |
+| **Store** | RETIRED — `packages/stage-ui/src/stores/dating-sim.ts` (web-death C3); live core: `crates/anima-core/src/dating_sim.rs` (`DatingSim`/`Variables`) + `dating_sim_choices.rs` (choice parser) |
+| **Overlay UI** | RETIRED — `packages/stage-ui/src/components/scenes/DatingSimOverlay.vue` (web-death C3); live: Flutter `features/dating_sim/dating_screen.dart` |
+| **Story Selector** | RETIRED — `packages/stage-ui/src/components/scenes/StorySelectorModal.vue` (web-death C3); live: Flutter dating screen |
+| **Storyline presets** | RETIRED — `packages/stage-ui/src/constants/dating-sim/storylines.ts` (web-death C3); live: `crates/anima-core/src/storylines.rs` |
+| **Settings page** | RETIRED — `packages/stage-pages/src/pages/settings/dating-sim.vue` (web-death C1); no live equivalent |
+| **Renderer Stage integration** | RETIRED — `packages/stage-ui/src/components/scenes/RendererStage.vue` (web-death C3); live: Flutter stage surfaces |
+| **Control Strip integration** | RETIRED — `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue` (web-death C3); live: Flutter control strip |
 
-**Key types:** `GamePhase` (`'idle' | 'conversation' | 'map' | 'action'`), `MoodState` (`'low' | 'normal' | 'high' | 'max'`), `Choice`
+**Key types:** `GamePhase` (`'idle' | 'conversation' | 'map' | 'action'`), `MoodState` (`'low' | 'normal' | 'high' | 'max'`), `Choice` (historical; live core types in `crates/anima-core/src/dating_sim.rs`)
 
-**Settings (localStorage):** `airi:dating-sim:game-mode` (`open_ended`/`goal_driven`), `airi:dating-sim:max-score`, `airi:dating-sim:max-turns-temp`, `airi:dating-sim:scenery-route`, `airi:dating-sim:show-choice-weights`, `airi:producer:context-depth`
+**Settings (localStorage):** `airi:dating-sim:game-mode` (`open_ended`/`goal_driven`), `airi:dating-sim:max-score`, `airi:dating-sim:max-turns-temp`, `airi:dating-sim:scenery-route`, `airi:dating-sim:show-choice-weights`, `airi:producer:context-depth` — RETIRED (web-death C3); no live settings keys
 
 ---
 
-## 11. Discord Integration
+## 11. Discord Integration — RETIRED as Electrobun service (T3-5a `7c945b5d4`); live: daemon `discord.*` (`crates/anima-daemon/src/gateway.rs`) + Flutter modules screen
 
 | Concept | Path |
 | :--- | :--- |
-| **Service (main process)** | `apps/stage-tamagotchi/src/main/services/airi/discord/index.ts` |
-| **Slash command definitions** | `packages/stage-ui/src/stores/modules/discord.ts` (`COMMANDS_VERSION` — currently `11`; bump on command-shape change to force re-registration) |
-| **Settings store** | `packages/stage-ui/src/stores/modules/discord.ts` |
-| **Settings page** | `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue` |
-| **Vision plumbing** | Intercepts Discord attachments → `chatOrchestrator.ingest` as base64 |
-| **Tool call availability** | Discord messages flow through the same `performSend` pipeline as desktop inputs. Tools are NOT passed explicitly by the Discord store, but `chat.ts:297` falls through to `toolsResolver.value` (set to `builtinTools` at `index.vue:728`). All built-in tools (text journal, widgets, stickers, MCP, dating sim) are available from Discord. The only exception is VLM turns (image attachments) — tools are stripped for all sources, not just Discord. |
-| **Full spec** | [`feat-discord-revamp.md`](./feat-discord-revamp.md) |
-| **Architecture doc** | [`design-discord-bot-integration.md`](./design-discord-bot-integration.md) |
+| **Service (main process)** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/discord/index.ts` (T3-5a); live: daemon `discord.status`/`discord.start`/`discord.stop` (`gateway.rs`) |
+| **Slash command definitions** | RETIRED — `packages/stage-ui/src/stores/modules/discord.ts` (`COMMANDS_VERSION` — currently `11`; bump on command-shape change to force re-registration) (web-death C3); no live equivalent recorded |
+| **Settings store** | RETIRED — `packages/stage-ui/src/stores/modules/discord.ts` (web-death C3); live: daemon `settings/discord` section + Flutter `features/modules/discord_settings_patch.dart` |
+| **Settings page** | RETIRED — `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue` (web-death C1); live: Flutter `features/modules/modules_screen.dart` (Discord editor) |
+| **Vision plumbing** | RETIRED — intercepted Discord attachments → `chatOrchestrator.ingest` as base64 (web-death C3); live: daemon chat ingest |
+| **Tool call availability** | RETIRED — Discord messages flowed through the same `performSend` pipeline as desktop inputs; tools fell through to `toolsResolver.value` (`chat.ts:297`, `index.vue:728`) (web-death C3/T3-5a); live: daemon tool bridge |
+| **Full spec** | [`feat-discord-revamp.md`](./feat-discord-revamp.md) (historical) |
+| **Architecture doc** | [`design-discord-bot-integration.md`](./design-discord-bot-integration.md) (historical) |
 
 ---
 
-## 12. MCP Architecture
+## 12. MCP Architecture — RETIRED as Electrobun surface (T3-5a `7c945b5d4` + web-death C3 `f40c2d277`); live: daemon `mcp.*` verbs (`crates/anima-daemon/src/gateway.rs`) + `crates/anima-mcp` + Flutter `features/modules/mcp_config_screen.dart`
 
 | Concept | Path |
 | :--- | :--- |
-| **Config file** | `%AppData%/airi/mcp.json` (Electrobun `userData`) |
-| **Electrobun service manager** | `apps/stage-tamagotchi/src/main/services/airi/mcp-servers/index.ts` — stdio connection, lifecycle, tool listing/delegation |
-| **IPC Eventa contracts** | `electronMcpListTools`, `electronMcpCallTool` in `apps/stage-tamagotchi/src/shared/eventa.ts` |
-| **Renderer bridge** | `packages/stage-ui/src/stores/mcp-tool-bridge.ts` — exposes `listTools()`, `callTool()`, `getRuntimeStatus()` cross-window via `window.__AIRI_MCP_BRIDGE__` |
-| **Builtin meta-tools** | `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/mcp.ts` — `mcp_list_tools`, `mcp_call_tool` |
-| **Settings** | `packages/stage-ui/src/stores/mcp.ts` — server command, args, connected state |
-| **Google Search Grounding (Gemini)** | `packages/stage-ui/src/stores/modules/live-session.ts` — conditioned on `isGroundingEnabled` |
+| **Config file** | RETIRED — `%AppData%/airi/mcp.json` (Electrobun `userData`) (T3-5a); live: daemon `mcp.config.get`/`.set` |
+| **Electrobun service manager** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/mcp-servers/index.ts` (T3-5a); live: `crates/anima-mcp/src/client.rs` (stdio client) |
+| **IPC Eventa contracts** | RETIRED — `electronMcpListTools`, `electronMcpCallTool` in `apps/stage-tamagotchi/src/shared/eventa.ts` (T3-5a); live: daemon wire (`crates/anima-channel`) |
+| **Renderer bridge** | RETIRED — `packages/stage-ui/src/stores/mcp-tool-bridge.ts` (web-death C3); live: daemon tool bridge |
+| **Builtin meta-tools** | RETIRED — `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/mcp.ts` (T3-5a); live: daemon `mcp.tools_call` |
+| **Settings** | RETIRED — `packages/stage-ui/src/stores/mcp.ts` (web-death C3); live: daemon `mcp.config.*` + Flutter `mcp_config_screen.dart` |
+| **Google Search Grounding (Gemini)** | RETIRED — `packages/stage-ui/src/stores/modules/live-session.ts` (web-death C3); live: daemon `live_relay.rs` |
 
 ---
 
-## 13. BroadcastChannels
+## 13. BroadcastChannels — RETIRED (deleted web-death C1/C3 + T3-5a `7c945b5d4`); live cross-surface sync is daemon WebSocket events (`crates/anima-channel` + Flutter `daemon_client`)
 
-Cross-window communication relies on named `BroadcastChannel` instances. This is the **canonical registry** — the source of truth is the code (`grep -r "BroadcastChannel" packages apps`), not this table; keep both in sync when adding a channel.
+Cross-window communication historically relied on named `BroadcastChannel` instances. This was the **canonical registry** below — the source of truth was the (now deleted) code, not this table. Retained as historical evidence.
 
-> ⚠️ **Two API styles coexist.** Most channels use VueUse `useBroadcastChannel({ name })`; two use the raw `new BroadcastChannel(...)` constructor (`airi::beat-sync`, `dating-sim-sync`). **Naming is inconsistent** — three conventions are in use: `airi-kebab`, `airi:snake`, and the odd `airi::beat-sync` (double colon). Match the exact existing string when adding a sender or receiver; do not "normalize."
+> ⚠️ **Two API styles coexisted.** Most channels used VueUse `useBroadcastChannel({ name })`; two used the raw `new BroadcastChannel(...)` constructor (`airi::beat-sync`, `dating-sim-sync`). **Naming was inconsistent** — three conventions were in use: `airi-kebab`, `airi:snake`, and the odd `airi::beat-sync` (double colon).
 >
-> **Ownership rules** (no `pinia-plugin-synced` in this fork): single persistence owner per namespace (`isMainWindow()` leader writes, secondaries `hydrateFromStorage()` + live deltas), follower-only secondaries, watchers never re-emit snapshots. Full SOPs in `airi-broadcast-channels` §2.5–2.7.
+> **Ownership rules** (no `pinia-plugin-synced` in this fork): single persistence owner per namespace (`isMainWindow()` leader writes, secondaries `hydrateFromStorage()` + live deltas), follower-only secondaries, watchers never re-emit snapshots. Full SOPs in `airi-broadcast-channels` §2.5–2.7 (historical).
 
-| Channel Name | Publisher / Domain | Purpose |
-| :--- | :--- | :--- |
-| `airi-chat-input-bridge` | chat orchestrator | Ingestion pipeline — secondary windows post input to main window |
-| `airi-chat-stream` (`CHAT_STREAM_CHANNEL_NAME`) | `stores/chat/session-store.ts` (constant) | Streaming LLM deltas + journal refresh events across windows |
-| `airi-chat-present` | `scenes/ControlStripHost.vue` | Chat presence/active-state relay |
-| `airi-caption-overlay` | caption window | Caption text relay to the overlay window |
-| `airi:cards-sync` | `modules/airi-card.ts` | AIRI card modifications across windows |
-| `airi:background-sync` | `stores/background.ts` | Background image changes |
-| `airi:display-models-sync` | `stores/display-models.ts` | Display model import/deletion |
-| `airi:director-notes-sync` | director-notes system | Director note creation/archival (see §16) |
-| `airi:short-term-memory-sync` | `stores/memory-short-term.ts` | Short-term memory block updates |
-| `airi:lifetime-memory-sync` | `stores/memory-lifetime.ts` | Lifetime memory artifact changes |
-| `airi-stores-live2d` | `stage-ui-three/src/stores/model-store.ts` | **Three.js / VRM** model-store sync (misleading name — it is VRM, not Live2D) |
-| `airi-stores-stage-ui-live2d` | `stage-ui-live2d/src/stores/live2d.ts` | **Live2D** model-store sync (view updates, emotion/motion triggers) |
-| `airi-stores-stage-ui-spine` | `stage-ui-spine/src/stores/spine.ts` | **Spine** model animation-state sync |
-| `airi-stores-stage-ui-mmd` | `stage-ui-mmd/src/stores/mmd.ts` | **MMD/PMX** model animation-state sync |
-| `airi-stage-model-ready` | `renderer/pages/actor.vue` | Model-loaded handshake so secondary windows know the stage model is ready |
-| `airi-speaking-state` | `scenes/ControlStripHost.vue` | Character-speaking on/off relay for view sync |
-| `airi:stage-capture` | `settings/airi-card/CardListItem.vue` | Stage screenshot / capture request (avatar preview snapshots) |
-| `airi:stage-selfie-viewfinder` | `renderer/pages/actor.vue` | Selfie camera viewfinder overlay toggle (WYSIWYG selfie feature) |
-| `airi-intrusion-staging` | `stores/chat/intrusion-staging.ts` | Staged chat "intrusion"/proactive-message relay across windows |
-| `airi:context-bridge-dedupe` | `stores/mods/api/context-bridge.ts` | Dedupes context-bridge messages across windows |
-| `airi:store-reload` | `stores/sync-engine.ts` | Signals windows to reload in-memory store state after a sync/import |
-| `airi:artistry-processing-state` | `modules/artistry-autonomous.ts` | Artistry generation in-progress state relay |
-| `airi-theme-sync` | `packages/ui/src/composables/use-theme.ts` | Theme/hue changes across windows |
-| `airi-control-strip-actions` | `renderer/pages/customizer.vue` | Control-strip customizer action bus |
-| `airi:custom-vrma-sync` | `stage-ui-three/src/stores/custom-vrm-animations.ts` | Custom VRMA animation import/deletion sync |
-| `airi::beat-sync` | `stage-shared/src/beat-sync/eventa.ts` | **(raw `new BroadcastChannel`, note `::`)** Audio beat detection & lip-sync amplitude relay across processes/windows |
-| `dating-sim-sync` | `stores/dating-sim.ts` | **(raw `new BroadcastChannel`)** Dating-sim game-state sync across windows; a dedicated `live2d-dsl-bridge` channel relays DSL motion commands |
-| `airi:inference:web-llm` | `stage-ui/src/libs/inference/adapters/web-llm-channel.ts` | Single-owner WebLLM coordinator (leader election over BroadcastChannel, preventing multi-window VRAM duplication) |
-| `airi:nan0:state-sync` | `stage-ui/src/stores/modules/nan0.ts` | Single-owner Nan0 cognition state sync (Main Stage Window leader broadcasts emotional vectors, reflex badges, and executive decisions to secondary windows like Chatbox) |
+| Channel Name | Publisher / Domain | Purpose | Status |
+| :--- | :--- | :--- | :--- |
+| `airi-chat-input-bridge` | chat orchestrator | Ingestion pipeline — secondary windows post input to main window | RETIRED (web-death C3) |
+| `airi-chat-stream` (`CHAT_STREAM_CHANNEL_NAME`) | `stores/chat/session-store.ts` (constant) | Streaming LLM deltas + journal refresh events across windows | RETIRED (web-death C3) |
+| `airi-chat-present` | `scenes/ControlStripHost.vue` | Chat presence/active-state relay | RETIRED (web-death C3) |
+| `airi-caption-overlay` | caption window | Caption text relay to the overlay window | RETIRED (web-death C3) |
+| `airi:cards-sync` | `modules/airi-card.ts` | AIRI card modifications across windows | RETIRED (web-death C3) |
+| `airi:background-sync` | `stores/background.ts` | Background image changes | RETIRED (web-death C3) |
+| `airi:display-models-sync` | `stores/display-models.ts` | Display model import/deletion | RETIRED (web-death C3) |
+| `airi:director-notes-sync` | director-notes system | Director note creation/archival (see §16) | RETIRED (web-death C3) |
+| `airi:short-term-memory-sync` | `stores/memory-short-term.ts` | Short-term memory block updates | RETIRED (web-death C3) |
+| `airi:lifetime-memory-sync` | `stores/memory-lifetime.ts` | Lifetime memory artifact changes | RETIRED (web-death C3) |
+| `airi-stores-live2d` | `stage-ui-three/src/stores/model-store.ts` | **Three.js / VRM** model-store sync (misleading name — it is VRM, not Live2D) | RETIRED (web-death C3) |
+| `airi-stores-stage-ui-live2d` | `stage-ui-live2d/src/stores/live2d.ts` | **Live2D** model-store sync (view updates, emotion/motion triggers) | RETIRED (web-death C3) |
+| `airi-stores-stage-ui-spine` | `stage-ui-spine/src/stores/spine.ts` | **Spine** model animation-state sync | RETIRED (web-death C3) |
+| `airi-stores-stage-ui-mmd` | `stage-ui-mmd/src/stores/mmd.ts` | **MMD/PMX** model animation-state sync | RETIRED (web-death C3) |
+| `airi-stage-model-ready` | `renderer/pages/actor.vue` | Model-loaded handshake so secondary windows know the stage model is ready | RETIRED (T3-5a) |
+| `airi-speaking-state` | `scenes/ControlStripHost.vue` | Character-speaking on/off relay for view sync | RETIRED (web-death C3) |
+| `airi:stage-capture` | `settings/airi-card/CardListItem.vue` | Stage screenshot / capture request (avatar preview snapshots) | RETIRED (web-death C3) |
+| `airi:stage-selfie-viewfinder` | `renderer/pages/actor.vue` | Selfie camera viewfinder overlay toggle (WYSIWYG selfie feature) | RETIRED (T3-5a) |
+| `airi-intrusion-staging` | `stores/chat/intrusion-staging.ts` | Staged chat "intrusion"/proactive-message relay across windows | RETIRED (web-death C3) |
+| `airi:context-bridge-dedupe` | `stores/mods/api/context-bridge.ts` | Dedupes context-bridge messages across windows | RETIRED (web-death C3) |
+| `airi:store-reload` | `stores/sync-engine.ts` | Signals windows to reload in-memory store state after a sync/import | RETIRED (web-death C3) |
+| `airi:artistry-processing-state` | `modules/artistry-autonomous.ts` | Artistry generation in-progress state relay | RETIRED (web-death C3) |
+| `airi-theme-sync` | `packages/ui/src/composables/use-theme.ts` | Theme/hue changes across windows | RETIRED (purge batch v1 `8f252e5ac`) |
+| `airi-control-strip-actions` | `renderer/pages/customizer.vue` | Control-strip customizer action bus | RETIRED (T3-5a/web-death C1) |
+| `airi:custom-vrma-sync` | `stage-ui-three/src/stores/custom-vrm-animations.ts` | Custom VRMA animation import/deletion sync | RETIRED (web-death C3) |
+| `airi::beat-sync` | `stage-shared/src/beat-sync/eventa.ts` | **(raw `new BroadcastChannel`, note `::`)** Audio beat detection & lip-sync amplitude relay across processes/windows | RETIRED (web-death C3) |
+| `dating-sim-sync` | `stores/dating-sim.ts` | **(raw `new BroadcastChannel`)** Dating-sim game-state sync across windows; a dedicated `live2d-dsl-bridge` channel relays DSL motion commands | RETIRED (web-death C3) |
+| `airi:inference:web-llm` | `stage-ui/src/libs/inference/adapters/web-llm-channel.ts` | Single-owner WebLLM coordinator (leader election over BroadcastChannel, preventing multi-window VRAM duplication) | RETIRED (web-death C3) |
+| `airi:nan0:state-sync` | `stage-ui/src/stores/modules/nan0.ts` | Single-owner Nan0 cognition state sync (Main Stage Window leader broadcasts emotional vectors, reflex badges, and executive decisions to secondary windows like Chatbox) | RETIRED (web-death C3) |
 
 ---
 
 
-## 14. Key Directories
+## 14. Key Directories — RETIRED rows marked inline (web-death C1–C3 + T3-5a); live rows are daemon/Flutter and surviving packages
 
 | Directory | Role |
 | :--- | :--- |
-| `packages/stage-ui` | Core business logic, components, Pinia stores, database layer, inference |
-| `packages/stage-ui/src/stores/modules/` | All feature modules (consciousness, speech, hearing, vision, discord, artistry, etc.) |
-| `packages/stage-ui/src/stores/chat/` | Chat-specific stores (session, stream, context, orchestrator) & decomposed pure helpers (error-formatter, tool-bridge, intrusions, grounding-assembler) |
-| `packages/stage-ui/src/stores/providers/` | Provider adapter helpers and converters |
-| `packages/stage-ui/src/database/` | `storage.ts` + `repos/` (persistence layer) |
-| `packages/stage-ui/src/libs/inference/` | Protocol, coordinator, GPU resource tracking, per-model adapters |
-| `packages/stage-ui/src/libs/search/` | Semantic search index (`layered-memory.ts`) |
-| `packages/stage-ui/src/workers/` | Web Worker implementations (kokoro, whisper, moss-nano) |
-| `packages/stage-ui/src/composables/` | Business-oriented Vue composables |
-| `packages/stage-ui/src/components/scenarios/` | Scenario-specific UI components |
-| `packages/stage-ui-three` | Three.js 3D rendering, VRM |
-| `packages/stage-ui-live2d` | Live2D rendering |
-| `packages/stage-ui-spine` | Spine rendering |
-| `packages/stage-ui-mmd` | MMD/PMX rendering (MikuMikuDance) |
-| `packages/stage-ui-three-performance-runtime` | Performance runtime for three.js |
-| `packages/stage-pages` | Shared settings pages, card editor, module pages |
-| `packages/stage-shared` | Constants (`emotions.ts`, `events.ts`), utilities (`text.ts` — `healMozibake`) |
-| `packages/stage-layouts` | Layout components shared across apps |
-| `packages/ui` | Primitive components built on reka-ui |
-| `packages/i18n` | Central translations (YAML managed via `scripts/yaml-manager.js`) |
-| `packages/audio-pipelines-transcribe/` | Audio transcription pipelines |
-| `packages/model-driver-lipsync/` | Lipsync driver for model expressions |
-| `packages/model-driver-mediapipe/` | MediaPipe driver for face/body tracking |
-| `packages/plugin-protocol/` | Plugin protocol definitions |
-| `packages/plugin-sdk/` | Plugin SDK for extensions |
-| `packages/server-runtime/` | Server runtime (powers services/ and plugins/) |
-| `packages/server-sdk/` | Server SDK |
-| `packages/server-shared/` | Shared server types |
-| `packages/stream-kit/` | Streaming utilities |
-| `packages/electron-eventa/` | Electron Eventa bindings |
-| `packages/font-*` | Font packages (allseto, departure-mono, xiaolai) |
-| `apps/flutter` | Flutter — primary and sole active renderer on desktop and mobile (`lib/daemon_client/`, `lib/speech/`, `lib/features/`, `lib/ui/`); full stage-UI surface including native character/model rendering. Holds view state and client-local audio only. |
+| `packages/stage-ui` | RETIRED (web-death C3 `f40c2d277`) — was: core business logic, components, Pinia stores, database layer, inference |
+| `packages/stage-ui/src/stores/modules/` | RETIRED (web-death C3) — was: all feature modules (consciousness, speech, hearing, vision, discord, artistry, etc.) |
+| `packages/stage-ui/src/stores/chat/` | RETIRED (web-death C3) — was: chat-specific stores (session, stream, context, orchestrator) & decomposed pure helpers (error-formatter, tool-bridge, intrusions, grounding-assembler) |
+| `packages/stage-ui/src/stores/providers/` | RETIRED (web-death C2/C3) — was: provider adapter helpers and converters |
+| `packages/stage-ui/src/database/` | RETIRED (web-death C3) — was: `storage.ts` + `repos/` (persistence layer) |
+| `packages/stage-ui/src/libs/inference/` | RETIRED (web-death C3) — was: protocol, coordinator, GPU resource tracking, per-model adapters |
+| `packages/stage-ui/src/libs/search/` | RETIRED (web-death C3) — was: semantic search index (`layered-memory.ts`) |
+| `packages/stage-ui/src/workers/` | RETIRED (web-death C3) — was: Web Worker implementations (kokoro, whisper, moss-nano) |
+| `packages/stage-ui/src/composables/` | RETIRED (web-death C3) — was: business-oriented Vue composables |
+| `packages/stage-ui/src/components/scenarios/` | RETIRED (web-death C3) — was: scenario-specific UI components |
+| `packages/stage-ui-three` | RETIRED (web-death C3) — was: Three.js 3D rendering, VRM |
+| `packages/stage-ui-live2d` | RETIRED (web-death C3) — was: Live2D rendering |
+| `packages/stage-ui-spine` | RETIRED (web-death C3) — was: Spine rendering |
+| `packages/stage-ui-mmd` | RETIRED (web-death C3) — was: MMD/PMX rendering (MikuMikuDance) |
+| `packages/stage-ui-three-performance-runtime` | RETIRED (web-death C3) — was: performance runtime for three.js |
+| `packages/stage-pages` | RETIRED (web-death C1 `c2abbdff3`) — was: shared settings pages, card editor, module pages |
+| `packages/stage-shared` | RETIRED (web-death C3) — was: constants (`emotions.ts`, `events.ts`), utilities (`text.ts` — `healMozibake`) |
+| `packages/stage-layouts` | RETIRED (web-death C1 `c2abbdff3`) — was: layout components shared across apps |
+| `packages/ui` | Primitive components (survivor; was reka-ui based). Live: tracked package (48 files) — verify before citing as active UI |
+| `packages/i18n` | RETIRED (web-death C3) — was: central translations (YAML managed via `scripts/yaml-manager.js`) |
+| `packages/audio-pipelines-transcribe/` | Audio transcription pipelines (live survivor) |
+| `packages/model-driver-lipsync/` | Lipsync driver for model expressions (live survivor) |
+| `packages/model-driver-mediapipe/` | MediaPipe driver for face/body tracking (live survivor) |
+| `packages/plugin-protocol/` | Plugin protocol definitions (live survivor) |
+| `packages/plugin-sdk/` | Plugin SDK for extensions (live survivor) |
+| `packages/server-runtime/` | Server runtime (powers services/ and plugins/) (live survivor) |
+| `packages/server-sdk/` | Server SDK (live survivor) |
+| `packages/server-shared/` | Shared server types (live survivor) |
+| `packages/stream-kit/` | Streaming utilities (live survivor) |
+| `packages/electron-eventa/` | RETIRED as active surface — Electron Eventa bindings (tracked files remain; Electrobun app deleted T3-5a) |
+| `packages/font-*` | Font packages (allseto, departure-mono, xiaolai) (live survivors) |
+| `apps/flutter` | Flutter — primary and sole active renderer on desktop and mobile (`lib/daemon_client/`, `lib/speech/`, `lib/features/`, `lib/ui/`); full stage surface including native character/model rendering. Holds view state and client-local audio only. |
 | `godot/` | ❌ Retired 2026-11-25 — Godot purged from the active architecture by user decision; not a maintained surface or parity target. Historical research: `docs/research-godot-renderer-spike.md`. |
-| `apps/stage-tamagotchi` | Electrobun app (main + renderer). Behaviour reference for the Flutter port; re-backed to the daemon when it answers on the session bus, with an in-app fallback elsewhere. Its TS shell is parity-gated, not a second renderer. |
-| `apps/stage-web` | Vue web UI — behaviour reference for Flutter parity, hosted at `/airi/web-stage/` on GitHub Pages via `.github/workflows/deploy-frontends.yml` (build with `pnpm run build:web:pages`). Its opt-in TS remote-sync backend (`apps/server`) is a separate business-logic slice under the maintainer-approved, in-progress `airi-3cp`/`airi-h8du` cutover, not a renderer dependency. |
+| `apps/stage-tamagotchi` | RETIRED — Electrobun app (main + renderer) deleted T3-5a `7c945b5d4` (web-death). Was: behaviour reference for the Flutter port. |
+| `apps/stage-web` | RETIRED — Vue web UI deleted web-death C1 `c2abbdff3`. Was: behaviour reference for Flutter parity. Its opt-in TS remote-sync backend (`apps/server`) is a separate business-logic slice under the maintainer-approved `airi-3cp`/`airi-h8du` cutover, not a renderer dependency. |
 | `apps/stage-pocket` | ❌ Purged 2026-11. Capacitor mobile app replaced by Flutter (`apps/flutter`), which ships to Android/iOS as a thin daemon client. |
-| `apps/server` | Dedicated backend service for the Web Stage (`apps/stage-web`) topology (WebSocket channel server, API proxy, storage). Required for web-stage deployments. |
-| `.github/workflows/deploy-frontends.yml` | Frontends CI deploy workflow (builds Docs to `/airi/` root and Web Stage to `/airi/web-stage/`; local build via `pnpm run build:pages`) |
-| `docs/design-web-stage-pages-deployment.md` | Web Stage GitHub Pages deployment architecture & surface reference |
-| `apps/stage-tamagotchi/src/main/services/airi/` | Main process services (discord, widgets, MCP) |
+| `apps/server` | RETIRED as web-stage backend — dedicated backend service for the deleted Web Stage topology (WebSocket channel server, API proxy, storage) (web-death C1). Tracked files remain; not required for Flutter/daemon topology. |
+| `.github/workflows/deploy-frontends.yml` | RETIRED (deleted web-death C4 `ba26e1d8b`) — was: frontends CI deploy workflow |
+| `docs/design-web-stage-pages-deployment.md` | Web Stage GitHub Pages deployment architecture & surface reference (historical) |
+| `apps/stage-tamagotchi/src/main/services/airi/` | RETIRED (T3-5a) — was: main process services (discord, widgets, MCP) |
 | `scripts/` | Utility scripts (`yaml-manager.js`, `pr_summary.sh`) |
 | `crates/` | Rust runtime core: `anima-daemon` (owns state; hosts the WS/wss gateway via `anima-channel`), `anima-core`, and domain crates (stt / llm / speech / render / store / sync / ...). The Slint native shell was removed; the Godot renderer is retired and Flutter is the sole active renderer. |
 | `docs/` | Proposal docs, reference sheets, how-to guides |
 | `docs/content/en/docs/` | In-app manual content |
 | `scripts/motion-export/` | ONNX texture-export lineage (`compile_onnx.py`, `inspect_sampler.py`, `test_onnx_parity.py`) |
-| `docs/proposal-echo-chips-rwkv-synthesis.md` | Echo chips synthesis proposal |
-| `docs/memory_lab/` | Memory-lab experimental docs (rich journal, activation, STMM/LTMM specs) |
+| `docs/proposal-echo-chips-rwkv-synthesis.md` | Echo chips synthesis proposal (historical) |
+| `docs/memory_lab/` | Memory-lab experimental docs (rich journal, activation, STMM/LTMM specs) (historical) |
 | `docs/design-text-to-motion.md` | Supersedes `proposal-text-to-vrma-system.md` as canonical motion design |
 | `docs/project-testing-parity.md` | Canonical test suite catalog, assertion boundaries, runner matrix, and regression protection blueprint |
 
 ---
 
-## 15. Nicknames Index
+## 15. Nicknames Index — RETIRED resolutions updated; live homes are Flutter/daemon (§§2–14)
 
 | Nickname | Resolves To |
 | :--- | :--- |
-| **"chatbox"** | `ChatArea.vue` / `InteractiveArea.vue` / `renderer/pages/chat.vue` |
-| **"control strip" / "the strip"** | `ControlStrip.vue` / `ControlStripHost.vue` (always-on-top status bar / mini-control tray) |
-| **"the island" / "original island" / "og island"** | ❌ Deprecated — was `controls-island/index.vue` (removed `e10223f2e`). Now resolves to the Control Strip (`ControlStripHost.vue`) — see §17. |
-| **"the floating widget" / "the standalone window" / "the tamagotchi"** | Actor Stage Window — window manager `apps/stage-tamagotchi/src/main/windows/stage/`, UI `packages/stage-ui/src/components/scenes/RendererStage.vue` (formerly `scenes/Stage.vue`, §17). |
-| **"the rich journal"** | `design-prospective-rich-journal.md` |
-| **"dreaming"** | Memory consolidation via proactive idle tasks |
-| **"vibe indicator"** | Emotional dashboard in the chatbox |
-| **"pencil artistry"** | `CardCreationTabArtistry.vue` |
-| **"the staging_widgets thing"** | `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/widgets.ts` |
-| **"the backends"** | `packages/stage-ui/src/stores/providers.ts` |
-| **"the brain"** | `packages/stage-ui/src/stores/modules/` |
-| **"chat bubble context menu"** | `action-menu/index.vue` |
-| **"bubble layer" / "user bubble layer"** | `user-item.vue` |
-| **"edit mode"** | Inline editing inside `user-item.vue` |
-| **"system prompt builder"** | `buildSystemPrompt()` in `airi-card.ts` (core) + `refreshActiveSystemMessage()` in `session-store.ts` (enrichment). The composition layer that templates character card, acting, artistry, memory, and runtime overlays into the final system prompt. |
+| **"chatbox"** | RETIRED — was `ChatArea.vue` / `InteractiveArea.vue` / `renderer/pages/chat.vue` (web-death C1/C3 + T3-5a); live: Flutter `features/chat/chat_screen.dart` |
+| **"control strip" / "the strip"** | RETIRED — was `ControlStrip.vue` / `ControlStripHost.vue` (web-death C3); live: Flutter `features/stage/stage_control_strip.dart` |
+| **"the island" / "original island" / "og island"** | ❌ Deprecated — was `controls-island/index.vue` (removed `e10223f2e`); its successor retired web-death C1–C3. Live analogue: Control Strip (§17). |
+| **"the floating widget" / "the standalone window" / "the tamagotchi"** | RETIRED — was Actor Stage Window (`apps/stage-tamagotchi/src/main/windows/stage/`, `packages/stage-ui/src/components/scenes/RendererStage.vue`; formerly `scenes/Stage.vue`, §17) (T3-5a/web-death C3); live: Flutter stage screen |
+| **"the rich journal"** | `design-prospective-rich-journal.md` (historical design doc) |
+| **"dreaming"** | Memory consolidation via proactive idle tasks (historical; live heartbeat config in daemon `crates/anima-core/src/cards.rs`) |
+| **"vibe indicator"** | RETIRED — was emotional dashboard in the chatbox (web-death C3); live: Flutter stage presence chip |
+| **"pencil artistry"** | RETIRED — was `CardCreationTabArtistry.vue` (web-death C1); image generation disabled — no live equivalent |
+| **"the staging_widgets thing"** | RETIRED — was `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/widgets.ts` (T3-5a); live: Flutter GenUI surfaces |
+| **"the backends"** | RETIRED — was `packages/stage-ui/src/stores/providers.ts` (web-death C2/C3); live: daemon `providers.*` |
+| **"the brain"** | RETIRED — was `packages/stage-ui/src/stores/modules/` (web-death C3); live: daemon `crates/anima-core/src/` services |
+| **"chat bubble context menu"** | RETIRED — was `action-menu/index.vue` (web-death C3); live: Flutter chat bubble actions |
+| **"bubble layer" / "user bubble layer"** | RETIRED — was `user-item.vue` (web-death C3); live: Flutter chat screen |
+| **"edit mode"** | RETIRED — was inline editing inside `user-item.vue` (web-death C3); no live equivalent recorded |
+| **"system prompt builder"** | RETIRED — was `buildSystemPrompt()` in `airi-card.ts` (core) + `refreshActiveSystemMessage()` in `session-store.ts` (enrichment); live: daemon `crates/anima-core/src/chat.rs` (§10). The composition layer templates character card, acting, artistry, memory, and runtime overlays into the final system prompt. |
 
 ---
 
-## 16. Lessons Learned
+## 16. Lessons Learned — RETIRED/HISTORICAL (web-death C1–C3 + T3-5a; retained as dated evidence, not live homes)
 
 ### Ingestion & Input Pipeline
 
@@ -721,21 +720,23 @@ Cross-window communication relies on named `BroadcastChannel` instances. This is
 
 > **Do not resurrect these paths.** They were removed deliberately. Cite them as deprecated; if you find a reference, retarget it to the current replacement.
 >
-> ⚠️ **Upstream Divergence Warning (`controls-island`)**: Upstream (`moeru-ai/airi`) still actively maintains and patches `controls-island` (e.g. Wayland hover fixes, menus). In this fork, the entire monolithic island was deleted in `e10223f2e` when the desktop architecture was decoupled into the standalone **Actor Stage** (`windows/stage`, `RendererStage.vue`) and **Control Strip** (`windows/main`, `ControlStrip.vue`). All upstream PRs or commits modifying `controls-island` are obsolete for this fork and must be ignored during upstream review.
+> ⚠️ **Upstream Divergence Warning (`controls-island`)**: Upstream (`moeru-ai/airi`) still actively maintains and patches `controls-island` (e.g. Wayland hover fixes, menus). In this fork, the entire monolithic island was deleted in `e10223f2e` when the desktop architecture was decoupled into the standalone **Actor Stage** (`windows/stage`, `RendererStage.vue`) and **Control Strip** (`windows/main`, `ControlStrip.vue`). All upstream PRs or commits modifying `controls-island` are obsolete for this fork and must be ignored during upstream review. Both successors later retired with the web tree (web-death C1–C3 + T3-5a); live homes are §2/§14.
 
 | Removed path | Removed in | Replaced by | Why removed |
 | :--- | :--- | :--- | :--- |
-| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/index.vue` | `e10223f2e` | `packages/stage-ui/src/components/scenes/ControlStripHost.vue` + settings stores `packages/stage-ui/src/stores/settings/controls-island.ts` (shared) & `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` (renderer) | Control UI consolidated into the Control Strip + settings stores; stray "island" assets removed in the captions overhaul |
-| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/gemini-controls.vue` | `e10223f2e` | `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `stores/modules/live-session.ts` | Gemini Bidi session UI moved to a dedicated `notice` panel, out of the island overlay |
-| `packages/stage-ui/src/components/scenes/Stage.vue` | `0cd85fb09` | `packages/stage-ui/src/components/scenes/RendererStage.vue` | Stage/background layer rewritten; the WYSIWYG selfie/camera capture feature landed on `RendererStage.vue` |
+| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/index.vue` | `e10223f2e` | RETIRED successor — was `packages/stage-ui/src/components/scenes/ControlStripHost.vue` + settings stores (web-death C3); live: Flutter control strip (§2) | Control UI consolidated into the Control Strip + settings stores; stray "island" assets removed in the captions overhaul |
+| `apps/stage-tamagotchi/src/renderer/components/stage-islands/controls-island/gemini-controls.vue` | `e10223f2e` | RETIRED successor — was `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `stores/modules/live-session.ts` (T3-5a/web-death C3); live: Flutter live-session surfaces | Gemini Bidi session UI moved to a dedicated `notice` panel, out of the island overlay |
+| `packages/stage-ui/src/components/scenes/Stage.vue` | `0cd85fb09` | RETIRED successor — was `packages/stage-ui/src/components/scenes/RendererStage.vue` (web-death C3); live: Flutter `ui/model_stage.dart` | Stage/background layer rewritten; the WYSIWYG selfie/camera capture feature landed on `RendererStage.vue` |
+| `apps/stage-web` + `packages/stage-ui*` + `packages/stage-pages` + `packages/stage-layouts` + `packages/stage-shared` | web-death C1 `c2abbdff3`, C2 `864e17d21`, C3 `f40c2d277` | Flutter `apps/flutter` + daemon `crates/` | Web tree deleted 2026-12-13; git history is the sole behaviour reference |
+| `apps/stage-tamagotchi` | T3-5a `7c945b5d4` | Flutter `apps/flutter` + daemon gateway | Electrobun desktop deleted; daemon WS/wss is the data plane |
 
-### Partially alive (name kept, surface changed)
+### Partially alive (name kept, surface changed) — all rows RETIRED below (web-death C1–C3 + T3-5a)
 
 | Surface | Status | Current home |
 | :--- | :--- | :--- |
-| Control Strip / "the strip" / `controls-island` **store** | ✅ **Active** | `packages/stage-ui/src/stores/settings/controls-island.ts` (shared) + `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` (renderer) + `packages/stage-ui/src/components/scenes/ControlStripHost.vue` (UI shell). The *settings stores* still exist under the old `controls-island` name; the old *component directory* is gone. |
-| `customizer` window / `pages/customizer.vue` | ✅ **Active** | Unchanged — Control Strip customizer action bus uses `airi-control-strip-actions` channel (§13) |
-| `widgets` window / `artistry-bridge.ts` | ✅ **Active** | `main/services/airi/widgets/` + `renderer/stores/tools/builtin/widgets.ts` |
+| Control Strip / "the strip" / `controls-island` **store** | ❌ **RETIRED** (was Active) | Was: `packages/stage-ui/src/stores/settings/controls-island.ts` + `apps/stage-tamagotchi/src/renderer/stores/controls-island.ts` + `ControlStripHost.vue` (web-death C3/T3-5a). Live: daemon `settings/control-strip` + Flutter `stage_control_strip_state.dart`. |
+| `customizer` window / `pages/customizer.vue` | ❌ **RETIRED** (was Active) | Was: Control Strip customizer action bus `airi-control-strip-actions` (§13) (T3-5a/web-death C1). No live equivalent recorded. |
+| `widgets` window / `artistry-bridge.ts` | ❌ **RETIRED** (was Active) | Was: `main/services/airi/widgets/` + `renderer/stores/tools/builtin/widgets.ts` (T3-5a). Live analogue: Flutter GenUI surfaces; image generation disabled. |
 
 ## Relevant Skills
 
