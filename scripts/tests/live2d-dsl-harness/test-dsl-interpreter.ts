@@ -28,7 +28,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 
 import { DSLVirtualMachine } from '../../../packages/live2d-runtime/src/dsl/interpreter'
-import { captureDslGroups } from '../../../packages/stage-ui-live2d/src/runtime/dsl-capture'
+import { captureDslGroups } from '../../../packages/live2d-runtime/src/dsl/capture'
 
 // ---------------------------------------------------------------------------
 // Fixture locations (two pre-extracted model manifests).
