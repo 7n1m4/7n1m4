@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Pure Amagami dating-sim state and tick core, ported from the Vue reference
-//! `packages/stage-ui/src/stores/dating-sim.ts:28-49,163-196,502-508,593-622`.
+//! Pure Amagami dating-sim state and tick core, ported from the deleted
+//! Vue reference
+//! `packages/stage-ui/src/stores/dating-sim.ts:28-49,163-196,502-508,593-622`
+//! (web-death C3, `f40c2d277`).
 //!
 //! This module owns no store, daemon verb, DTO, wire type, persistence, event,
 //! clock/rAF loop, inference hook, or terminal hook. The only "outcome" is a

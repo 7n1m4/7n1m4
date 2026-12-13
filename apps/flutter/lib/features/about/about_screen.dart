@@ -57,9 +57,11 @@ class AboutScreen extends StatelessWidget {
   }
 }
 
-/// Official links, kept in sync with
-/// `apps/stage-tamagotchi/src/renderer/pages/about.vue:27-31` and
-/// `packages/stage-ui/src/components/scenarios/about/about-content.vue:16-19`.
+/// Official links, formerly kept in sync with the deleted
+/// `apps/stage-tamagotchi/src/renderer/pages/about.vue:27-31`
+/// (deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`) and
+/// `packages/stage-ui/src/components/scenarios/about/about-content.vue:16-19`
+/// (deleted web-death C3, `f40c2d277`).
 const List<({String label, String url, IconData icon})> aboutLinks =
     <({String label, String url, IconData icon})>[
   (

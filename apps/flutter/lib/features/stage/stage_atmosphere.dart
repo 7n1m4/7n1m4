@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Client-local atmosphere particle presets, ported from the Vue reference
-// (`packages/stage-ui/src/constants/atmosphere.ts` and the per-card /
-// stage-vs-chat selection in `packages/stage-ui/src/stores/background.ts`).
+// Client-local atmosphere particle presets, ported from the deleted Vue
+// reference (`packages/stage-ui/src/constants/atmosphere.ts`, web-death C3
+// `f40c2d277`, and the per-card / stage-vs-chat selection in
+// `packages/stage-ui/src/stores/background.ts`, web-death C3 `f40c2d277`).
 // Ids, labels and descriptions are copied verbatim so the picker reads the
 // same as the reference (`petals` shows as "Sakura", `notes` as "Melody").
 //

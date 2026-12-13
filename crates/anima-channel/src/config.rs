@@ -2,8 +2,10 @@
 
 //! Auto-healing `server-channel/config.json` persistence.
 //!
-//! Mirrors the Electron stage-tamagotchi contract (`createConfig('server-channel',
-//! 'config.json', …, { autoHeal: true })`): if the file is missing or invalid,
+//! Mirrors the deleted Electron stage-tamagotchi contract
+//! (`createConfig('server-channel', 'config.json', …, { autoHeal: true })`,
+//! deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`): if the file is
+//! missing or invalid,
 //! a fresh random `authToken` (UUIDv4) is generated and the file is rewritten.
 //! The token is stored in **plaintext** — same posture as the Electron build,
 //! no worse, no better. Protect the data dir accordingly.

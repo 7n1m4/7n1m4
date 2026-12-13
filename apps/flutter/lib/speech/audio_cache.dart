@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// In-process algorithmic mirror of packages/stage-ui/src/services/speech/
-// audio-cache.ts: key builder (44-66), bounds (92-93), get/has/set (129-191)
+// In-process algorithmic mirror of the deleted
+// packages/stage-ui/src/services/speech/audio-cache.ts (web-death C3,
+// `f40c2d277`): key builder (44-66), bounds (92-93), get/has/set (129-191)
 // and evict/clear (259-296). BroadcastChannel sync, the global singleton,
 // message associations/isMessageCached and engine wiring are deliberately not
 // ported. No replay caller exists in the Flutter client yet, so this is not

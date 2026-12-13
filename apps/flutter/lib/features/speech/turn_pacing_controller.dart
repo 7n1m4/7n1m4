@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Live chat-turn wiring for the pure pacing core in `pacing_decisions.dart`.
-// Mirrors the TS observable contract in
-// `packages/stage-ui/src/composables/use-turn-pacing.ts` (startTurn gates),
-// `libs/pacing/turn-pacing-coordinator.ts` (deadline from dispatch, arm /
-// cancel / settle) and `libs/pacing/pacing-playback-bridge.ts` (phrase
-// resolution, bounded synthesis, no overlap with the answer). No audio cache
+// Mirrors the deleted TS observable contract in
+// `packages/stage-ui/src/composables/use-turn-pacing.ts` (web-death C3,
+// `f40c2d277`; startTurn gates), `libs/pacing/turn-pacing-coordinator.ts`
+// (deadline from dispatch, arm / cancel / settle) and
+// `libs/pacing/pacing-playback-bridge.ts` (phrase resolution, bounded
+// synthesis, no overlap with the answer). No audio cache
 // and no reasoning channel exist on this client yet, so every opportunity is
 // an uncached preparation bounded by the selection's prepare budget; a
 // failed preparation settles the turn's pacing instead of retrying, because

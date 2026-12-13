@@ -2,8 +2,9 @@
 
 /// Pure value object describing how to reach an `anima-daemon` gateway.
 ///
-/// This mirrors the derivation rules of the Vue reference
-/// `resolveWebSocketUrl` (`packages/stage-ui/src/stores/mods/api/channel-server.ts`)
+/// This mirrors the derivation rules of the deleted Vue reference
+/// `resolveWebSocketUrl` (`packages/stage-ui/src/stores/mods/api/channel-server.ts`,
+/// deleted web-death C3 `f40c2d277`)
 /// and the settings form `ConnectionSettings.vue`: an empty/derived endpoint
 /// uses the daemon-mirrored gateway settings, and a non-loopback `ws://` URL is
 /// fail-closed to `wss://` because the daemon forces TLS beyond loopback.

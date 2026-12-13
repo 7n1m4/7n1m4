@@ -37,9 +37,11 @@ class SettingsSearchItem {
 }
 
 /// A bounded, in-memory index over the settings catalog plus hydrated cards
-/// and providers. Mirrors `packages/stage-ui/src/constants/settings-search-index.ts`
-/// and `SettingsSearchBar.vue`: dedupe by route (id fallback), title hits
-/// first, at most 12 results, and the first 8 items as empty-query suggestions.
+/// and providers. Mirrors the deleted
+/// `packages/stage-ui/src/constants/settings-search-index.ts`
+/// (web-death C3, `f40c2d277`) and `SettingsSearchBar.vue`: dedupe by
+/// route (id fallback), title hits first, at most 12 results, and the
+/// first 8 items as empty-query suggestions.
 @immutable
 class SettingsSearchIndex {
   const SettingsSearchIndex._(this.items);

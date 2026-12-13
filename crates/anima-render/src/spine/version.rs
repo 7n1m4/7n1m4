@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Detection of the Spine editor version a skeleton was exported with.
 //!
-//! Mirrors `packages/stage-ui-spine/src/utils/spine-version.ts`: JSON
+//! Mirrors the deleted `packages/stage-ui-spine/src/utils/spine-version.ts`
+//! (web-death C3, `f40c2d277`): JSON
 //! skeletons expose `skeleton.spine`; binary `.skel` files carry an
 //! 8-byte hash followed by a varint-prefixed version string (4.0+) — or a
 //! varint-prefixed hash followed by the version for 3.8-and-below files.

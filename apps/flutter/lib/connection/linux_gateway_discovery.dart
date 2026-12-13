@@ -7,8 +7,9 @@ import 'connection_settings.dart';
 
 /// Minimal seam over `Process.run`: literal executable + argv, no shell.
 ///
-/// Mirrors the Node reference
-/// `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts:67-107`.
+/// Mirrors the deleted Node reference
+/// `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts:67-107`
+/// (deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`).
 typedef ProcessRunner = Future<ProcessResult> Function(
   String executable,
   List<String> arguments,

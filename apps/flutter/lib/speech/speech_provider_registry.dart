@@ -3,8 +3,9 @@
 // Pure-Dart core of the speech provider registry. Ports the zero-IO subset of
 // the deleted `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3,
 // `f40c2d277`; capability precedence, openai-compatible fallback voice,
-// transform bypass) and `packages/stage-ui/src/stores/providers/registry/speech.ts`
-// (speech-noop and virtual profile listing).
+// transform bypass) and the deleted
+// `packages/stage-ui/src/stores/providers/registry/speech.ts` (web-death C2,
+// `864e17d21`; speech-noop and virtual profile listing).
 //
 // No IO, network, WebGPU or daemon wire. Providers whose voices/capabilities
 // are fetched remotely (AIRI Audio Server, OpenAI-compatible probing, local

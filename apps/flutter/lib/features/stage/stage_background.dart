@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Client-local stage background state. Ported from the Vue background store
-// (`packages/stage-ui/src/stores/background.ts`): a stage backdrop is either
+// Client-local stage background state. Ported from the deleted Vue
+// background store (`packages/stage-ui/src/stores/background.ts`, web-death
+// C3, `f40c2d277`): a stage backdrop is either
 // absent (`none`), a flat tint, or an image the user supplied. Only the
 // client-local selection lives here — the daemon owns cards and settings, and
 // no background verb exists on the wire, so nothing is written back.

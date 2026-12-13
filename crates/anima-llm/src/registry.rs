@@ -2,8 +2,9 @@
 
 //! Data-driven provider registry.
 //!
-//! Static [`PROVIDER_DEFS`] list mirroring the Vue `defineProvider()` fleet in
-//! `packages/stage-ui/src/libs/providers/providers/`. Provider ids match
+//! Static [`PROVIDER_DEFS`] list mirroring the deleted Vue `defineProvider()`
+//! fleet in `packages/stage-ui/src/libs/providers/providers/` (web-death C3,
+//! `f40c2d277`). Provider ids match
 //! `docs/port-manifest/providers.md` (44 ids) plus the port-native `llama-cpp-local`
 //! registry row (45 total). OpenAI-compatible providers are
 //! config rows, not new code: [`ProviderKind::OpenAiCompatible`] and
@@ -306,7 +307,7 @@ const fn def(
 }
 
 const ARK_NOTE: Option<&'static str> = Some(
-    "Volcengine Ark wire is OpenAI-compatible (createOpenAI in stage-ui); manifest's OpenAI-compatible:no reflects custom validators, not the wire protocol",
+    "Volcengine Ark wire is OpenAI-compatible (createOpenAI in the deleted stage-ui, web-death C3 f40c2d277); manifest's OpenAI-compatible:no reflects custom validators, not the wire protocol",
 );
 
 /// Static registry of the 44 provider ids from `docs/port-manifest/providers.md` plus

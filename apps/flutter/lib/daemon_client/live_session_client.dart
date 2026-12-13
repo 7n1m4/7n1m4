@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Flutter client leg of the daemon Gemini Live Bidi relay (T-final T3-6,
-// leg-3). Protocol reference: packages/stage-ui/src/stores/modules/
-// live-session.ts (`startViaDaemon` / `handleLiveFrame` /
-// `sendLiveMessage`) and buildLiveSetupMessage in gemini-live-seams.ts;
+// leg-3). Protocol reference (deleted web-death C3, `f40c2d277`):
+// packages/stage-ui/src/stores/modules/live-session.ts
+// (`startViaDaemon` / `handleLiveFrame` / `sendLiveMessage`) and
+// buildLiveSetupMessage in gemini-live-seams.ts;
 // wire shapes are LiveSessionConnect/Send/Close + LiveSessionFrameData in
 // crates/anima-channel/src/wire.rs. The daemon holds the Google key and
 // forwards Bidi frames verbatim; this client never sends or receives a key.

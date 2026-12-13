@@ -2,8 +2,9 @@
 
 //! Public value types exchanged with an MCP server.
 //!
-//! These mirror, in struct form, the renderer-side types in
-//! `packages/stage-ui/src/stores/mcp-tool-bridge.ts`:
+//! These mirror, in struct form, the deleted renderer-side types in
+//! `packages/stage-ui/src/stores/mcp-tool-bridge.ts` (web-death C3,
+//! `f40c2d277`):
 //! [`McpToolDescriptor`] matches `McpToolDescriptor`, and the structured
 //! payload of a `tools/call` response is broken into [`McpToolResult`] /
 //! [`McpToolContent`] matching `McpCallToolResult`.

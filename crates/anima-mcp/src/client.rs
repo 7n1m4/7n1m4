@@ -37,9 +37,10 @@ type PendingMap = HashMap<u64, mpsc::Sender<Result<Value, McpError>>>;
 /// transports: one JSON object per line, requests carry a numeric id,
 /// notifications do not.
 ///
-/// Behaviour notes vs the Electron implementation
+/// Behaviour notes vs the deleted Electron implementation
 /// (`apps/stage-tamagotchi/src/main/services/airi/mcp-servers/index.ts`,
-/// which uses `@modelcontextprotocol/sdk`):
+/// deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`, which used
+/// `@modelcontextprotocol/sdk`):
 ///
 /// * **Environment**: provided `env` entries are layered on top of the
 ///   inherited parent environment (`Command::env` semantics). The SDK merged

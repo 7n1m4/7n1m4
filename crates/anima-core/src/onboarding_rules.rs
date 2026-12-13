@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![deny(missing_docs)]
 
-//! Pure onboarding V3 quick-start rules, frozen from the Vue reference at
-//! `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue`.
+//! Pure onboarding V3 quick-start rules, frozen from the deleted Vue
+//! reference at
+//! `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue`
+//! (web-death C3, `f40c2d277`).
 //!
 //! This module is a read-only asset: it owns no store, daemon verb, wire type
 //! or UI state. The completion flag `onboarding/v3-completed` must never be

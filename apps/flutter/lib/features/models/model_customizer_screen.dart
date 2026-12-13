@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Flutter parity for the Vue ModelCustomizer
-// (packages/stage-ui/src/components/scenarios/settings/model-settings/
-// ModelCustomizer.vue): per-display-model expression/motion capability
+// Flutter parity for the deleted Vue ModelCustomizer
+// (`packages/stage-ui/src/components/scenarios/settings/model-settings/
+// ModelCustomizer.vue`, web-death C3 `f40c2d277`): per-display-model
+// expression/motion capability
 // labels and usable flags, outfit slots, and VFX keyword bindings.
 //
 // Capability enumeration is daemon-first, mirroring the TS store resolver
@@ -35,8 +36,9 @@ import '../../daemon_client/daemon_client.dart';
 
 const String _kSection = 'stage-model';
 
-/// Default VFX keyword bindings, mirrored from the TS AuraController
-/// (`DEFAULT_VFX_MAPPINGS` in packages/stage-ui-three/src/vfx/auras/).
+/// Default VFX keyword bindings, mirrored from the deleted TS
+/// AuraController (`DEFAULT_VFX_MAPPINGS` in
+/// `packages/stage-ui-three/src/vfx/auras/`, web-death C3 `f40c2d277`).
 const Map<String, List<String>> _kDefaultVfxMappings = <String, List<String>>{
   'fire': <String>['angry', 'anger', 'rage', 'furious', 'fire', 'burn'],
   'electric': <String>[

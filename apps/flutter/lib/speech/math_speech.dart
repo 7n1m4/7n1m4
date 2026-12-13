@@ -6,7 +6,7 @@
 //   packages/speech-transformer-chem/src/chem.ts:189-208    (spellFormula)
 //   packages/speech-transformer-chem/src/chem.ts:224-287    (speakChemistry)
 //   packages/speech-transformer-chem/src/locales/en.ts:6-29 (English words)
-//   packages/stage-ui/src/utils/math-speech.ts:31-58,139-199 (helpers)
+//   packages/stage-ui/src/utils/math-speech.ts:31-58,139-199 (helpers; deleted web-death C3, `f40c2d277`)
 // Not package parity: no TeX/KaTeX/MathJSON/mhchemparser parser is ported.
 // speakChemistry takes an already-shaped MathJSON value: a String head or
 // quoted text, a Map with a 'num' key, or a List whose first item is the head.

@@ -86,9 +86,10 @@ struct PendingPermission {
 /// Protocol (`https://agentclientprotocol.com`): one JSON object per line,
 /// requests carry a numeric id, notifications do not.
 ///
-/// Behaviour notes vs the Electron implementation
+/// Behaviour notes vs the deleted Electron implementation
 /// (`apps/stage-tamagotchi/src/main/services/airi/acp-agents/index.ts`,
-/// which drives `@agentclientprotocol/sdk`):
+/// deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`, which drove
+/// `@agentclientprotocol/sdk`):
 ///
 /// * **Timeouts are bounded** (the SDK waited indefinitely): short RPCs use
 ///   10 s by default ([`crate::DEFAULT_REQUEST_TIMEOUT`]); a prompt

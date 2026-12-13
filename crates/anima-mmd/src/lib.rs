@@ -75,8 +75,9 @@
 //! cargo fmt -p anima-mmd --check
 //! ```
 //!
-//! The suite iterates the 14 `.vmd` motions vendored in this repo
-//! (`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/`) and
+//! The suite iterates the 14 `.vmd` motions formerly vendored in this repo
+//! (`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/`,
+//! deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`) and
 //! asserts each parses; it fails if the directory is empty or missing. See
 //! `docs/archive/qt-port/p10-lane-mmd-m0.md` for the fixture strategy and
 //! honesty notes (what is verified vs assumed).

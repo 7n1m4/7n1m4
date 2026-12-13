@@ -4,9 +4,10 @@
 //! Memory services: short-term daily summaries and the append-only text
 //! journal.
 //!
-//! Ported from the Electron stage-ui stores
+//! Ported from the deleted Electron stage-ui stores
 //! (`packages/stage-ui/src/stores/memory-short-term.ts` and
-//! `memory-text-journal.ts`) to typed Rust on top of `airi-store`.
+//! `memory-text-journal.ts`, web-death C3, `f40c2d277`) to typed Rust on top
+//! of `airi-store`.
 //!
 //! Lane ownership (P7):
 //!

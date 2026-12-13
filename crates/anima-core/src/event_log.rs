@@ -3,8 +3,9 @@
 
 //! In-memory event log (system event ledger).
 //!
-//! Ported from `packages/stage-ui/src/stores/event-log.ts`. Persistence is
-//! in-memory for this first slice; file/SQLite persistence can follow.
+//! Ported from the deleted `packages/stage-ui/src/stores/event-log.ts`
+//! (web-death C3, `f40c2d277`). Persistence is in-memory for this first
+//! slice; file/SQLite persistence can follow.
 
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};

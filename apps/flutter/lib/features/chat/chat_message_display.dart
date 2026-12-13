@@ -8,10 +8,11 @@ export 'chat_archetype_style.dart'
 
 /// Display-time cleanup for AIRI LLM markers.
 ///
-/// Ported from `stripMarkers` in
-/// `packages/stage-ui/src/composables/response-categoriser.ts` so the Flutter
-/// bubble shows the same text as the Vue stage. Only call this when rendering
-/// text: the raw accumulated turn must stay intact for GenUI parsing.
+/// Ported from `stripMarkers` in the deleted
+/// `packages/stage-ui/src/composables/response-categoriser.ts`
+/// (web-death C3, `f40c2d277`) so the Flutter bubble shows the same text
+/// as the Vue stage. Only call this when rendering text: the raw
+/// accumulated turn must stay intact for GenUI parsing.
 final RegExp _closedMarker = RegExp(r'<\|[\s\S]*?\|>');
 
 /// NOTICE: older AIRI card prompts taught some models to close ACT-family tags

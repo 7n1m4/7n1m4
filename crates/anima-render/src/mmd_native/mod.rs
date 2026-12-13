@@ -66,8 +66,9 @@ const MOUTH_OPEN_CAP: f32 = 0.7;
 // Logical morph slots
 // ---------------------------------------------------------------------------
 
-/// Logical morph slots AIRI drives, mirroring
-/// `packages/stage-ui-mmd/src/constants/morphs.ts`.
+/// Logical morph slots AIRI drives, mirroring the deleted
+/// `packages/stage-ui-mmd/src/constants/morphs.ts` (web-death C3,
+/// `f40c2d277`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MorphSlot {
     /// Mouth vowel `あ`.
@@ -181,14 +182,16 @@ fn slot_index(slot: MorphSlot) -> usize {
         .expect("every slot is in ALL")
 }
 
-/// One emotion's target morph weights, mirroring `EMOTION_MORPHS` in
-/// `packages/stage-ui-mmd/src/constants/morphs.ts`.
+/// One emotion's target morph weights, mirroring `EMOTION_MORPHS` in the
+/// deleted `packages/stage-ui-mmd/src/constants/morphs.ts` (web-death C3,
+/// `f40c2d277`).
 struct EmotionPreset {
     influences: &'static [(MorphSlot, f32)],
 }
 
 /// The emotion table, keyed by the shared AIRI emotion vocabulary
-/// (`packages/stage-ui-mmd/src/constants/emotions.ts`).
+/// (`packages/stage-ui-mmd/src/constants/emotions.ts`, deleted web-death C3,
+/// `f40c2d277`).
 fn emotion_preset(tag: &str) -> Option<EmotionPreset> {
     use MorphSlot::*;
     let preset = match tag {
@@ -425,8 +428,9 @@ fn sample_morph_run(run: &[anima_mmd::VmdMorphKey], frame: f32) -> Option<f32> {
 
 /// The logical-slot view over a document's morph table.
 ///
-/// Resolution mirrors `createMorphController` in
-/// `packages/stage-ui-mmd/src/composables/mmd/morph.ts`: a slot binds to the
+/// Resolution mirrors `createMorphController` in the deleted
+/// `packages/stage-ui-mmd/src/composables/mmd/morph.ts` (web-death C3,
+/// `f40c2d277`): a slot binds to the
 /// first candidate name the document actually has, and a slot the document
 /// cannot satisfy stays unbound (never a fabricated morph).
 #[derive(Debug, Clone, Default)]

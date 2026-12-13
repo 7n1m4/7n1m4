@@ -3,7 +3,9 @@
 
 //! Short-term memory: daily summary blocks.
 //!
-//! Ported from the Electron store `packages/stage-ui/src/stores/memory-short-term.ts`.
+//! Ported from the deleted Electron store
+//! `packages/stage-ui/src/stores/memory-short-term.ts` (web-death C3,
+//! `f40c2d277`).
 //! Semantics kept:
 //!
 //! - One summary block per local-calendar day, keyed by a `YYYY-MM-DD`

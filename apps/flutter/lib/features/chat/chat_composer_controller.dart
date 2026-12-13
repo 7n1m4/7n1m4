@@ -124,7 +124,7 @@ class ChatComposerAttachment {
 /// mirrored below). Audio and other non-image attachments stay refused
 /// locally — the daemon would reject them — and the draft stays intact.
 ///
-/// Mirrors `useChatComposer` (packages/stage-ui/src/composables/use-chat-composer.ts)
+/// Mirrors the deleted `useChatComposer` (packages/stage-ui/src/composables/use-chat-composer.ts, web-death C3 `f40c2d277`)
 /// and `WhisperComposerBar.onSubmit`: the draft is cleared only once a send is
 /// committed, a failed send puts the text back, and Stop cancels the in-flight
 /// turn through `chat.cancel`. The unsent text is mirrored client-locally in

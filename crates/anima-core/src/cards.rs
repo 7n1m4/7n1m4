@@ -9,13 +9,15 @@
 //!   CC v2 (`spec: "chara_card_v2"`) and v3 (`spec: "chara_card_v3"`) data.
 //!   Both share one flat [`CardData`] object (as the TS `DataV1 & DataV2 &
 //!   DataV3` intersection does), serialized snake_case.
-//! - `packages/stage-ui/src/types/card.schema.ts` — the AIRI extension
-//!   (`extensions.airi.*`), typed as far as reasonable and kept under
-//!   [`Extensions::airi`].
-//! - `packages/stage-ui/src/stores/modules/airi-card.ts` — usage semantics
-//!   for `extensions.airi` (see [`AiriExtension`]).
-//! - `packages/stage-ui/src/types/card.schema.ts` (`AiriCardSchema`) — the
-//!   AIRI card editor document shape, see [`AiriCard`].
+//! - `packages/stage-ui/src/types/card.schema.ts` (deleted web-death C3,
+//!   `f40c2d277`) — the AIRI extension (`extensions.airi.*`), typed as far as
+//!   reasonable and kept under [`Extensions::airi`].
+//! - `packages/stage-ui/src/stores/modules/airi-card.ts` (deleted web-death
+//!   C3, `f40c2d277`) — usage semantics for `extensions.airi` (see
+//!   [`AiriExtension`]).
+//! - `packages/stage-ui/src/types/card.schema.ts` (`AiriCardSchema`, deleted
+//!   web-death C3, `f40c2d277`) — the AIRI card editor document shape, see
+//!   [`AiriCard`].
 //!
 //! Serialization policy: structured, typed structs at every modelled level;
 //! `BTreeMap<String, serde_json::Value>` only at explicit extension
@@ -1655,7 +1657,9 @@ pub struct AiriActiveState {
 }
 
 /// Pure expression transition for applying an outfit, ported from
-/// `applyOutfit` in `packages/stage-ui/src/stores/modules/airi-card.ts`.
+/// `applyOutfit` in the deleted
+/// `packages/stage-ui/src/stores/modules/airi-card.ts` (web-death C3,
+/// `f40c2d277`).
 ///
 /// Takes the card's outfits (`extensions.airi.outfits`) and its active state,
 /// returning the next active state. All other state fields and expression keys

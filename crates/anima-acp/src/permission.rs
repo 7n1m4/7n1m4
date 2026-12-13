@@ -3,8 +3,9 @@
 //! Permission-policy decision logic for `session/request_permission`.
 //!
 //! Kept pure (no I/O) so the policy table can be unit-tested exhaustively.
-//! The Electron main-process implementation
-//! (`apps/stage-tamagotchi/src/main/services/airi/acp-agents/index.ts`) had
+//! The deleted Electron main-process implementation
+//! (`apps/stage-tamagotchi/src/main/services/airi/acp-agents/index.ts`,
+//! deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`) had
 //! three branches: `auto-all` and `auto-read` were byte-identical (both pick
 //! the first `kind.startsWith("allow")` option, falling back to
 //! `options[0]`) — i.e. `auto-read` never actually inspected the tool call.

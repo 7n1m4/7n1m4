@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Client-local background library, ported in behavior from the Vue
-// `useBackgroundStore` (packages/stage-ui/src/stores/background.ts). The
-// daemon has no background verb, so entries are persisted only in this
-// client's application-support directory. Per-card backdrop ids are seeded
+// Client-local background library, ported in behavior from the deleted
+// Vue `useBackgroundStore` (packages/stage-ui/src/stores/background.ts,
+// web-death C3, `f40c2d277`). The daemon has no background verb, so
+// entries are persisted only in this client's application-support
+// directory. Per-card backdrop ids are seeded
 // from daemon card documents (`extensions.airi.modules.activeBackgroundId`,
 // mirrored under `data.extensions.airi.modules`); this store never writes a
 // card, leaving that to the owning UI via `cards.update`.

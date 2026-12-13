@@ -8,7 +8,8 @@ import 'package:url_launcher/url_launcher.dart';
 typedef ModelExploreLaunchUrl = Future<bool> Function(Uri url);
 
 /// One community spotlight entry, mirrored from `SPOTLIGHT_MODELS` in
-/// `packages/stage-ui/src/constants/marketplaces.ts` (the Vue explore page).
+/// the deleted `packages/stage-ui/src/constants/marketplaces.ts`
+/// (web-death C3, `f40c2d277`; the former Vue explore page).
 /// Only the fields this screen renders are carried.
 class _SpotlightEntry {
   const _SpotlightEntry({

@@ -2,7 +2,9 @@
 
 //! Disk-backed LRU speech audio cache.
 //!
-//! Mirrors `SpeechAudioCache` (packages/stage-ui/src/services/speech/audio-cache.ts):
+//! Mirrors `SpeechAudioCache` in the deleted
+//! `packages/stage-ui/src/services/speech/audio-cache.ts` (web-death C3,
+//! `f40c2d277`):
 //! 200 entries / 50 MB cap, least-recently-used eviction. Unlike the Vue original it is
 //! backed by the filesystem (`<data>/airi-slint/speech-cache/<sha256>.<ext>`) instead of an
 //! in-memory Map, so decoded-once audio survives restarts. An in-memory index is rebuilt

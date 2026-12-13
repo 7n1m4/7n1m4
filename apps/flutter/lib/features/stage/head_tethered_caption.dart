@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Head-tethered caption plank for the Flutter stage. Behavior ported from
-// the Vue reference (`packages/stage-ui/src/components/scenes/
-// HeadTetheredCaption.vue` + `packages/stage-shared/src/utils/
-// caption-perspective.ts`): the active sentence rides a plank anchored
+// the deleted Vue reference (`packages/stage-ui/src/components/scenes/
+// HeadTetheredCaption.vue`, web-death C3 `f40c2d277`, +
+// `packages/stage-shared/src/utils/caption-perspective.ts`, web-death C3
+// `f40c2d277`): the active sentence rides a plank anchored
 // above the model's head, sub-chunked at clause boundaries and paced at a
 // reading speed, with a fake-perspective squash/skew from the head pose.
 //

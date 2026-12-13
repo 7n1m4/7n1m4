@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Client-local state of the stage's control strip (Vue
-// `packages/stage-ui/src/stores/settings/control-strip.ts` +
-// `ControlStrip.vue` + `ControlStripHost.vue`), reduced to what a thin client
+// Client-local state of the stage's control strip (deleted Vue
+// `packages/stage-ui/src/stores/settings/control-strip.ts`, web-death C3
+// `f40c2d277`, + `ControlStrip.vue` + `ControlStripHost.vue`), reduced to
+// what a thin client
 // can own. The daemon owns the settings section (`settings/control-strip` via
 // `settings.get`); this class holds only the button ids this build surfaces
 // and the transient host state (collapsed, open panel). Nothing is written

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![deny(missing_docs)]
 
-//! Pure dating-sim storyline presets, frozen from the Vue reference at
-//! `packages/stage-ui/src/constants/dating-sim/storylines.ts:1-135`.
+//! Pure dating-sim storyline presets, frozen from the deleted Vue
+//! reference at
+//! `packages/stage-ui/src/constants/dating-sim/storylines.ts:1-135`
+//! (web-death C3, `f40c2d277`).
 //!
 //! This module owns the catalog plus a pure dating-sim mini-script interpreter;
 //! it owns no store, daemon verb, wire type, persistence, LLM hook or UI state.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Pure-Dart port of the price-verbalization helpers from
-// packages/stage-ui/src/stores/modules/speech.ts:35-103. English-only, like
+// Pure-Dart port of the price-verbalization helpers from the deleted
+// `packages/stage-ui/src/stores/modules/speech.ts:35-103` (web-death C3,
+// `f40c2d277`). English-only, like
 // the TS source; the `_language` argument is kept for signature parity.
 
 /// Converts a non-negative (or negative) integer into English words.

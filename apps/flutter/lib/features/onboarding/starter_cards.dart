@@ -2,9 +2,10 @@
 
 /// Starter companion card payloads for the first-run wizard.
 ///
-/// The three starter personas mirror the Vue reference
+/// The three starter personas mirror the deleted Vue reference
 /// (`packages/stage-ui/src/constants/prompts/character-defaults.ts` and the
-/// `quick-start.vue` starter triad) so a card created from the Flutter wizard
+/// `quick-start.vue` starter triad, web-death C3 `f40c2d277`) so a card
+/// created from the Flutter wizard
 /// carries the same persona substance as the web flow. Only fields the Vue
 /// compiler emits are produced; nothing here talks to a daemon.
 library;

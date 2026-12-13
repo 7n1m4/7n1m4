@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The stage's canonical routing seam, copied from the Vue reference
-// (`packages/stage-ui/src/components/scenes/RendererStage.vue`): kind check
+// The stage's canonical routing seam, copied from the deleted Vue reference
+// (`packages/stage-ui/src/components/scenes/RendererStage.vue`, web-death C3,
+// `f40c2d277`): kind check
 // first, then asset-presence check, then render. A card that names an asset
 // this client cannot resolve fails loudly instead of falling back to a
 // fabricated model. Once the descriptor is valid, [NativeModelSurface] drives

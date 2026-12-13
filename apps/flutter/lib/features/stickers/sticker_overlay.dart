@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Stage sticker overlay: the Flutter port of the Vue sticker stack
+// Stage sticker overlay: the Flutter port of the deleted Vue sticker stack
 // (`components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue`
 // over the `useStickersStore` placements in
-// `packages/stage-ui/src/stores/stickers.ts`).
+// `packages/stage-ui/src/stores/stickers.ts`, web-death C3 `f40c2d277`).
 //
 // Placements are ephemeral client state: spawn defaults (rotation jitter,
 // omitted duration = no expiry, 10-90% viewport scatter) and the 2s expiry

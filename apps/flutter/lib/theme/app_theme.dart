@@ -40,8 +40,9 @@ abstract final class AppTheme {
   /// derive a bounded saturation/chroma at a mid-tone lightness. This is an
   /// approximation of the Vue OKLCH palette, not a second source of settings.
   static Color seedColor(double hue, double chromaMultiplier) {
-    // Mirrors packages/stage-ui/src/stores/settings/theme.ts's
-    // getEffectiveChroma(): base chroma varies with the hue angle.
+    // Mirrors the deleted packages/stage-ui/src/stores/settings/theme.ts's
+    // (web-death C3, `f40c2d277`) getEffectiveChroma(): base chroma varies
+    // with the hue angle.
     final degrees = ((hue % 360) + 360) % 360;
     final chroma = (0.18 + math.cos(degrees * math.pi / 180.0) * 0.04) *
         chromaMultiplier;

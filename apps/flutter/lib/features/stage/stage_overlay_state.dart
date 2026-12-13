@@ -2,9 +2,10 @@
 
 // Client-local render state for the stage's parity surfaces: caption overlay,
 // background layers, control-strip host state, idle/ambient motion and
-// emotion/motion cue rendering. Ported in behavior from the Vue reference
-// (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`,
-// `RendererStage.vue`, `ControlStripHost.vue`) but reduced to what a thin
+// emotion/motion cue rendering. Ported in behavior from the deleted Vue
+// reference (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`,
+// `RendererStage.vue`, `ControlStripHost.vue`, web-death C3 `f40c2d277`)
+// but reduced to what a thin
 // remote client can own: nothing here is persisted and nothing is written
 // back to the daemon. The daemon owns cards, sessions and settings.
 

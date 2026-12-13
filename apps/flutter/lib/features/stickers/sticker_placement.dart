@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// One ephemeral sticker instance on the stage (Vue `StickerPlacement` in
-/// `packages/stage-ui/src/stores/stickers.ts`).
+/// One ephemeral sticker instance on the stage (deleted Vue
+/// `StickerPlacement` in `packages/stage-ui/src/stores/stickers.ts`,
+/// web-death C3 `f40c2d277`).
 ///
 /// `x`/`y` are logical pixels from the stage stack's top-left; `rotation` is
 /// degrees. Placements are client-local render state only: nothing about

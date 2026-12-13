@@ -3,9 +3,10 @@
 
 //! `airi-acp` — native Rust ACP (Agent Client Protocol) agent client for AIRI.
 //!
-//! Ports the stdio side of the Electron main-process implementation
-//! (`apps/stage-tamagotchi/src/main/services/airi/acp-agents/index.ts`, which
-//! drives `@agentclientprotocol/sdk`) to a std-only, synchronous client:
+//! Ports the stdio side of the deleted Electron main-process implementation
+//! (`apps/stage-tamagotchi/src/main/services/airi/acp-agents/index.ts`, deleted
+//! with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`; it drove
+//! `@agentclientprotocol/sdk`) to a std-only, synchronous client:
 //!
 //! * [`AcpAgentClient::spawn`] launches the agent as a child process and
 //!   wires its stdin/stdout; a background reader thread parses the

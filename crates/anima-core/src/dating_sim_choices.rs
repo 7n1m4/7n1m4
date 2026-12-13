@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Pure parsing/evaluation of LLM-generated dating-sim payloads, ported from
-//! the Vue reference `packages/stage-ui/src/stores/dating-sim.ts:297-310,423-439,476-490`.
+//! the deleted Vue reference
+//! `packages/stage-ui/src/stores/dating-sim.ts:297-310,423-439,476-490`
+//! (web-death C3, `f40c2d277`).
 //!
 //! Like [`crate::dating_sim`], this module owns no store, verb, wire type,
 //! event, clock, inference call, or consumer. Every entry point takes raw text

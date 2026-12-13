@@ -4,7 +4,8 @@
 // decoded PCM chunks to the queue-mode [PcmPlayer], parses transcript/
 // turnComplete from raw frames, and (slice B) forwards microphone chunks
 // through [buildAudioPayload] to the relay while connected.
-// TS reference: packages/stage-ui/src/stores/modules/live-session.ts
+// TS reference (deleted web-death C3, `f40c2d277`):
+// packages/stage-ui/src/stores/modules/live-session.ts
 // (handleLiveFrame :382-560, sendText :870-907, sendRealtimeAudio :909-932,
 // sendAudioStreamEnd :934-948).
 //

@@ -2,8 +2,9 @@
 
 //! Expression engine.
 //!
-//! Mirrors the semantics of
-//! `packages/stage-ui-three/src/composables/vrm/expression.ts`
+//! Mirrors the semantics of the deleted
+//! `packages/stage-ui-three/src/composables/vrm/expression.ts` (web-death
+//! C3, `f40c2d277`)
 //! (`useVRMEmote`):
 //! - ease-in-out-cubic interpolation over `durationMs` (default 500),
 //! - previously-managed expressions fade out additively on emotion switch,

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Caption/subtitle overlay for the Flutter stage. Behavior ported from the
-// Vue reference (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`):
+// deleted Vue reference (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`,
+// web-death C3, `f40c2d277`):
 // speaker nameplate, sentence-sync segments with an active accent, a
 // top/bottom docking edge, opacity and font-scale from the daemon's
 // `captions` settings section. The `head` docking edge and the

@@ -3,8 +3,9 @@
 
 //! Pure recent-topic extraction and scoring.
 //!
-//! Rust port of the pure logic in
-//! `packages/stage-ui/src/stores/chat/recent-topics.ts`: stopword filtering,
+//! Rust port of the pure logic in the deleted
+//! `packages/stage-ui/src/stores/chat/recent-topics.ts` (web-death C3,
+//! `f40c2d277`): stopword filtering,
 //! unigram/bigram extraction (minimum token length three), recency decay,
 //! echo-chip triple weighting, and the top-ten selection. The caller supplies
 //! the three text sources in the same order as the TypeScript store; this

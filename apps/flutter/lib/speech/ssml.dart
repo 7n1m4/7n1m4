@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Pure Dart port of packages/stage-ui/src/stores/modules/speech.ts:
+// Pure Dart port of the deleted packages/stage-ui/src/stores/modules/speech.ts
+// (web-death C3, `f40c2d277`):
 // toSignedPercent and generateSSML. The zero-IO registry core lives in
 // speech_provider_registry.dart; IO-backed voice/capability providers are
 // deferred to a follow-up bead.

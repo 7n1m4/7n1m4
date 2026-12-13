@@ -3,7 +3,9 @@
 
 //! Pure grounding-context formatter and assembler.
 //!
-//! Rust port of `packages/stage-ui/src/stores/chat/grounding-assembler.ts`.
+//! Rust port of the deleted
+//! `packages/stage-ui/src/stores/chat/grounding-assembler.ts` (web-death C3,
+//! `f40c2d277`).
 //! It formats retrieved context (vision analysis, sensor telemetry, memory,
 //! topics, Director scratchpad, salience) into system-prompt blocks, applies
 //! the TypeScript per-block and total character budgets, and joins the

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Animation-track conventions and name resolution for spine models.
 //!
-//! Direct port of the semantics in
+//! Direct port of the semantics in the deleted
 //! `packages/stage-ui-spine/src/composables/spine/animation-manager.ts`
-//! and `constants/emotions.ts`: track 0 is the persistent looping idle,
+//! (web-death C3, `f40c2d277`) and `constants/emotions.ts` (same deletion):
+//! track 0 is the persistent looping idle,
 //! track 1 layers one-shot
 //! emotion animations over it; names are resolved case-insensitively with
 //! substring fallbacks; a generic `idle` request falls back to any
