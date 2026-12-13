@@ -24,7 +24,7 @@ use anima_render::vrm_native::{VrmNativeError, VrmNativeRenderer};
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm"
+    "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
 );
 
 /// Recording platform double: mints monotonic texture ids starting at 1,

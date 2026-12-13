@@ -1008,7 +1008,7 @@ mod engine_tests {
     fn bundled_model() -> Option<std::path::PathBuf> {
         let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let candidate = manifest.join(
-            "../../../../packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm",
+            "../../apps/flutter/test/fixtures/AvatarSample_A.vrm",
         );
         candidate.exists().then_some(candidate)
     }

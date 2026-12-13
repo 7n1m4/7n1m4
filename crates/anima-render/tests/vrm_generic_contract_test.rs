@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm"
+    "/../../apps/flutter/test/fixtures/AvatarSample_A.vrm"
 );
 /// Edge length of the shaded output surface, mirrored from the driver.
 const OUTPUT_SIZE: u32 = 512;
