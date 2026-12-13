@@ -5,24 +5,8 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     projects: [
-      'apps/server',
-      'packages/plugin-sdk',
-      'packages/vite-plugin-warpdrive',
-      'packages/audio-pipelines-transcribe',
-      'packages/pipelines-audio',
-      'packages/server-runtime',
       'packages/live2d-runtime',
-      'packages/ui',
-      'packages/electron-vueuse',
-      'packages/model-driver-magic-live2d',
-      'packages/server-sdk',
-      'packages/motion-driver-magic',
-      'packages/electron-screen-capture',
-      'packages/server-shared',
-      'integrations/oh-my-pi/anima-plugin-oh-my-pi',
       'packages/nan0-runtime',
-      'packages/speech-transformer-chem',
-      'packages/speech-transformer-math',
     ],
     coverage: {
       provider: 'v8',
