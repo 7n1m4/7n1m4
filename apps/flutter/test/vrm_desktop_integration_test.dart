@@ -35,13 +35,10 @@ import 'support/fakes.dart';
 /// The bundled VRM the Rust gate renders through the C ABI.
 final String _vrmAsset =
     '${Directory.current.parent.parent.path}'
-    '${Platform.pathSeparator}packages'
-    '${Platform.pathSeparator}stage-ui'
-    '${Platform.pathSeparator}src'
-    '${Platform.pathSeparator}assets'
-    '${Platform.pathSeparator}vrm'
-    '${Platform.pathSeparator}models'
-    '${Platform.pathSeparator}AvatarSample-A'
+    '${Platform.pathSeparator}apps'
+    '${Platform.pathSeparator}flutter'
+    '${Platform.pathSeparator}test'
+    '${Platform.pathSeparator}fixtures'
     '${Platform.pathSeparator}AvatarSample_A.vrm';
 
 const String _vrmChannel = 'org.moeru.airi/anima/model/vrm';

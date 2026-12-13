@@ -685,11 +685,12 @@ void main() {
     expect(controller.attachments, isEmpty);
   });
 
-  // Wave52 L1: the same frozen JSON that drives buildPersonaPrompt in TS drives
-  // personaFromCardDocument here, with identical tag expansion on both sides.
+  // Wave52 L1: the frozen JSON (restored from pre-web-death
+  // stage-ui at C3, frozen) drives personaFromCardDocument here, with
+  // identical tag expansion on both sides.
   test('shared PersonaPrompt fixture expands tagged cases across TS and Dart', () {
     const fixtureRelative =
-        'packages/stage-ui/src/stores/modules/persona-prompt.fixtures.json';
+        'apps/flutter/test/fixtures/persona-prompt.fixtures.json';
     final cwd = Directory.current.path.replaceAll(r'\', '/');
     final repoRoot = cwd.endsWith('/apps/flutter')
         ? cwd.substring(0, cwd.length - '/apps/flutter'.length)
