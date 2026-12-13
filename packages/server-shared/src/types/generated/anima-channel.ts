@@ -373,6 +373,31 @@ export type ChatSendRequest = {
 };
 
 /**
+ *  Reply of `control_strip.dispatch`: the persisted visibility now in
+ *  effect for the dispatched action.
+ */
+export type ControlStripDispatchReply = {
+	/**  Dispatched button id, echoed back. */
+	action: string,
+	/**  Persisted visibility after the dispatch. */
+	visible: boolean,
+};
+
+/**
+ *  Request of `control_strip.dispatch`: apply one control-strip action's
+ *  daemon-owned effect. `visible`, when present, sets the requested
+ *  visibility explicitly; when absent the daemon toggles the current value.
+ *  Only `stage` and `caption` carry a daemon-owned effect today; any other
+ *  action id is rejected with a typed error.
+ */
+export type ControlStripDispatchRequest = {
+	/**  Control-strip button id (`stage`, `caption`). */
+	action: string,
+	/**  Explicit visibility target; `None` toggles the persisted value. */
+	visible?: boolean | null,
+};
+
+/**
  *  `data` payload of a `core.status` reply (read-only, additive).
  *
  *  Carries only coarse, secret-free health information. It MUST NOT contain

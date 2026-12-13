@@ -689,5 +689,173 @@ void main() {
       expect(strip.isEnabled('stage'), isFalse);
       expect(strip.activeButtons, <String>['caption']);
     });
+
+  group('control_strip.dispatch wiring', () {
+    // Records every RPC the fake receives so the tests assert the actual
+    // wire payloads, not just call counts.
+    final calls = <(String, Map<String, dynamic>?)>[];
+
+    setUp(() {
+      calls.clear();
+      client.onCall = (action, payload) {
+        calls.add((action, payload));
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': _cardWith(<String, dynamic>{
+              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
+            }),
+            'action': payload?['action'],
+            'visible': true,
+          },
+        );
+      };
+    });
+
+    test('wrapper sends the bare toggle payload and returns persisted visibility', () async {
+      expect(await client.controlStripDispatch('stage'), isTrue);
+      expect(calls.last.$1, 'control_strip.dispatch');
+      expect(calls.last.$2, <String, dynamic>{'action': 'stage'});
+    });
+
+    test('wrapper sends an explicit visible when given one', () async {
+      expect(await client.controlStripDispatch('caption', visible: false), isTrue);
+      expect(calls.last.$1, 'control_strip.dispatch');
+      expect(calls.last.$2, <String, dynamic>{'action': 'caption', 'visible': false});
+    });
+
+    test('wrapper rejects a reply without a bool visible', () async {
+      client.onCall = (action, payload) => RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{'action': 'stage'},
+      );
+      await expectLater(
+        client.controlStripDispatch('stage'),
+        throwsA(
+          isA<DaemonClientException>().having(
+            (e) => e.kind,
+            'kind',
+            DaemonFailureKind.protocol,
+          ),
+        ),
+      );
+    });
+
+    testWidgets('a stage tap dispatches and toggles the local panel', (tester) async {
+      await pumpStage(tester);
+      // pumpStage installed its own handler; reinstall the recording one.
+      client.onCall = (action, payload) {
+        calls.add((action, payload));
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': _cardWith(<String, dynamic>{
+              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
+            }),
+            'action': payload?['action'],
+            'visible': true,
+          },
+        );
+      };
+      calls.clear();
+      await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
+      await tester.pump();
+      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+      expect(
+        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+        <String, dynamic>{'action': 'stage'},
+      );
+    });
+
+    testWidgets('a chat tap routes through the dispatch verb', (tester) async {
+      // Enable `chat` so its icon renders; the daemon rejects it today, so
+      // the tap must surface the verb's error path instead of silence.
+      final strip = StageControlStripState(
+        enabledButtons: <String>{'stage', 'caption', 'chat'},
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StageScreen(
+              backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+                ModelKind.vrm: backend,
+              }),
+              resolver: InMemoryResolver(asset),
+              client: client,
+              cardId: 'card-1',
+              frames: frames.stream,
+              actorId: 'pet-1',
+              stripState: strip,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      calls.clear();
+      await tester.tap(find.byIcon(Icons.chat_bubble_outline));
+      await tester.pump();
+      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+      expect(
+        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+        <String, dynamic>{'action': 'chat'},
+      );
+    });
+
+    testWidgets('a rejected stage dispatch rolls the panel back', (tester) async {
+      final strip = StageControlStripState();
+      client.onCall = (action, payload) {
+        calls.add((action, payload));
+        if (action == 'control_strip.dispatch') {
+          throw const DaemonClientException(
+            kind: DaemonFailureKind.protocol,
+            message: 'control_strip.dispatch: unknown action: stage',
+          );
+        }
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': _cardWith(<String, dynamic>{
+              'vrm': <String, dynamic>{'source': 'file', 'file': asset.path},
+            }),
+          },
+        );
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StageScreen(
+              backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+                ModelKind.vrm: backend,
+              }),
+              resolver: InMemoryResolver(asset),
+              client: client,
+              cardId: 'card-1',
+              frames: frames.stream,
+              actorId: 'pet-1',
+              stripState: strip,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(strip.openPanel, isNull);
+      await tester.tap(find.byIcon(Icons.theater_comedy_outlined));
+      await tester.pump();
+      await tester.pump();
+      // The optimistic panel toggle must not outlive the daemon rejection.
+      expect(strip.openPanel, isNull);
+      expect(calls.map((c) => c.$1), contains('control_strip.dispatch'));
+      expect(
+        calls.where((c) => c.$1 == 'control_strip.dispatch').single.$2,
+        <String, dynamic>{'action': 'stage'},
+      );
+    });
+  });
   });
 }

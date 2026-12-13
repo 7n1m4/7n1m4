@@ -1422,6 +1422,32 @@ pub struct GamingPingReply {
     pub latency_ms: Option<u64>,
 }
 
+/// Request of `control_strip.dispatch`: apply one control-strip action's
+/// daemon-owned effect. `visible`, when present, sets the requested
+/// visibility explicitly; when absent the daemon toggles the current value.
+/// Only `stage` and `caption` carry a daemon-owned effect today; any other
+/// action id is rejected with a typed error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlStripDispatchRequest {
+    /// Control-strip button id (`stage`, `caption`).
+    pub action: String,
+    /// Explicit visibility target; `None` toggles the persisted value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+}
+
+/// Reply of `control_strip.dispatch`: the persisted visibility now in
+/// effect for the dispatched action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlStripDispatchReply {
+    /// Dispatched button id, echoed back.
+    pub action: String,
+    /// Persisted visibility after the dispatch.
+    pub visible: bool,
+}
+
 /// Sticker descriptor returned by `stickers.list` / `stickers.put`
 /// (metadata only; bytes cross the wire as base64 on `stickers.get`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -2520,6 +2546,8 @@ pub fn type_collection() -> specta::Types {
         .register::<DisplayModelListReply>()
         .register::<GamingPingRequest>()
         .register::<GamingPingReply>()
+        .register::<ControlStripDispatchRequest>()
+        .register::<ControlStripDispatchReply>()
         .register::<StickerInfo>()
         .register::<StickerListReply>()
         .register::<StickerPutRequest>()
@@ -3357,6 +3385,42 @@ mod tests {
         assert_eq!(value["model"], json!("whisper-1"));
         let round: SttTranscribeRequest = serde_json::from_value(value).unwrap();
         assert_eq!(round, full);
+    }
+
+    #[test]
+    fn control_strip_dispatch_request_defaults_omit_optional_keys() {
+        let decoded: ControlStripDispatchRequest =
+            serde_json::from_value(json!({ "action": "stage" })).unwrap();
+        assert_eq!(decoded.action, "stage");
+        assert!(decoded.visible.is_none());
+        let value = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(value, json!({ "action": "stage" }));
+        assert!(value.get("visible").is_none());
+    }
+
+    #[test]
+    fn control_strip_dispatch_round_trip_uses_camel_case() {
+        let request: ControlStripDispatchRequest = serde_json::from_value(json!({
+            "action": "caption",
+            "visible": false,
+        }))
+        .unwrap();
+        assert_eq!(request.action, "caption");
+        assert_eq!(request.visible, Some(false));
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["action"], json!("caption"));
+        assert_eq!(value["visible"], json!(false));
+        let round: ControlStripDispatchRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(round, request);
+
+        let reply = ControlStripDispatchReply {
+            action: "stage".to_string(),
+            visible: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            json!({ "action": "stage", "visible": true })
+        );
     }
 
     #[test]

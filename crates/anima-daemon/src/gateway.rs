@@ -1323,6 +1323,62 @@ impl Gateway {
             );
         }
         {
+            // Control-strip action dispatch: apply one catalog action's
+            // daemon-owned effect. `stage` flips `settings/stage-window.visible`
+            // and `caption` flips `settings/control-strip.captionOpen`; an
+            // explicit `visible` sets the field, otherwise the persisted value
+            // toggles. Any other action id is a typed error, never a silent
+            // ok. The reply carries the persisted visibility so the client
+            // applies the daemon-confirmed state locally.
+            let core = core.clone();
+            m.insert(
+                "control_strip.dispatch".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::ControlStripDispatchRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let (section, field): (&str, &str) = match req.action.as_str() {
+                            "stage" => ("stage-window", "visible"),
+                            "caption" => ("control-strip", "captionOpen"),
+                            other => {
+                                return Err(format!(
+                                    "control_strip.dispatch: unknown action: {other}"
+                                ));
+                            }
+                        };
+                        // Read the persisted section through the canonical
+                        // settings path, then PATCH only the one field so
+                        // sibling keys survive (`settings_set` merges).
+                        // Errors scrubbed per the verb-landing precedent.
+                        let current = core
+                            .settings_get(section)
+                            .map_err(|e| crate::core::sanitize_provider_error(&e))?;
+                        let stored: serde_json::Value =
+                            serde_json::from_str(&current.settings)
+                                .map_err(|e| crate::core::sanitize_provider_error(&e.to_string()))?;
+                        let persisted = stored
+                            .get(field)
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        let visible = req.visible.unwrap_or(!persisted);
+                        core.settings_set(
+                            section,
+                            serde_json::json!({ field: visible }),
+                        )
+                        .map_err(|e| crate::core::sanitize_provider_error(&e))?;
+                        serde_json::to_value(anima_channel::wire::ControlStripDispatchReply {
+                            action: req.action,
+                            visible,
+                        })
+                        .map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
             let core = core.clone();
             m.insert(
                 "stickers.list".to_string(),
@@ -8057,6 +8113,129 @@ mod tests {
         let settings: serde_json::Value = serde_json::from_str(settings_str).unwrap();
         assert_eq!(settings.get("sendMode").unwrap(), "enter");
         assert_eq!(settings.get("suggestMode").unwrap(), "ctrl-enter");
+    }
+
+    #[test]
+    fn control_strip_dispatch_gated_blocks_until_allow_actions() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        let dispatch = handlers
+            .get("control_strip.dispatch")
+            .expect("control_strip.dispatch registered");
+        let err = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "stage" }),
+        )
+        .expect_err("gate must block without allowActions");
+        assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "got: {err}");
+    }
+
+    #[test]
+    fn control_strip_dispatch_stage_toggles_stage_window_visible() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let dispatch = handlers
+            .get("control_strip.dispatch")
+            .expect("control_strip.dispatch registered");
+        // Default `stage-window.visible` is true; a bare dispatch toggles it.
+        let reply = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "stage" }),
+        )
+        .expect("stage dispatch Ok");
+        assert_eq!(reply, serde_json::json!({ "action": "stage", "visible": false }));
+        // Round-trips through the canonical settings section.
+        let get_handler = handlers
+            .get("settings.get")
+            .expect("settings.get registered");
+        let get_reply = get_handler(
+            "settings.get",
+            &serde_json::json!({ "section": "stage-window" }),
+        )
+        .expect("settings.get Ok");
+        let stored: serde_json::Value =
+            serde_json::from_str(get_reply["settings"].as_str().unwrap()).unwrap();
+        assert_eq!(stored["visible"], serde_json::json!(false));
+        // Sibling geometry survives the single-field PATCH.
+        assert_eq!(stored["width"], serde_json::json!(450.0));
+        assert_eq!(stored["height"], serde_json::json!(600.0));
+        // Toggle back.
+        let reply = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "stage" }),
+        )
+        .expect("stage dispatch Ok");
+        assert_eq!(reply, serde_json::json!({ "action": "stage", "visible": true }));
+    }
+
+    #[test]
+    fn control_strip_dispatch_explicit_visible_sets_caption_open() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let dispatch = handlers
+            .get("control_strip.dispatch")
+            .expect("control_strip.dispatch registered");
+        // Default `captionOpen` is false; explicit visible:true sets it.
+        let reply = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "caption", "visible": true }),
+        )
+        .expect("caption dispatch Ok");
+        assert_eq!(reply, serde_json::json!({ "action": "caption", "visible": true }));
+        let get_handler = handlers
+            .get("settings.get")
+            .expect("settings.get registered");
+        let get_reply = get_handler(
+            "settings.get",
+            &serde_json::json!({ "section": "control-strip" }),
+        )
+        .expect("settings.get Ok");
+        let stored: serde_json::Value =
+            serde_json::from_str(get_reply["settings"].as_str().unwrap()).unwrap();
+        assert_eq!(stored["captionOpen"], serde_json::json!(true));
+        // Explicit set is idempotent, not a toggle.
+        let reply = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "caption", "visible": true }),
+        )
+        .expect("caption dispatch Ok");
+        assert_eq!(reply, serde_json::json!({ "action": "caption", "visible": true }));
+    }
+
+    #[test]
+    fn control_strip_dispatch_unknown_action_is_typed_error() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let dispatch = handlers
+            .get("control_strip.dispatch")
+            .expect("control_strip.dispatch registered");
+        // Catalog ids without a daemon-owned effect are rejected, never
+        // silently ok.
+        for action in ["chat", "mic", "actor", "atmosphere", "nope", ""] {
+            let err = dispatch(
+                "control_strip.dispatch",
+                &serde_json::json!({ "action": action }),
+            )
+            .expect_err("unknown action must Err");
+            assert_eq!(
+                err,
+                format!("control_strip.dispatch: unknown action: {action}"),
+                "action {action:?}"
+            );
+        }
+        // Malformed payloads fail closed too.
+        let err = dispatch("control_strip.dispatch", &serde_json::json!({}))
+            .expect_err("missing action must Err");
+        assert_eq!(err, "invalid request");
+        let err = dispatch(
+            "control_strip.dispatch",
+            &serde_json::json!({ "action": "stage", "visible": "yes" }),
+        )
+        .expect_err("non-bool visible must Err");
+        assert_eq!(err, "invalid request");
     }
 
     #[test]

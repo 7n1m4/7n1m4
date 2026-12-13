@@ -1033,6 +1033,29 @@ class DaemonClient {
     return data is Map<String, dynamic> && data['ok'] == true;
   }
 
+  /// Apply one control-strip action's daemon-owned effect
+  /// (`control_strip.dispatch`). `visible`, when null, toggles the persisted
+  /// value daemon-side; otherwise it sets it explicitly. Returns the
+  /// persisted visibility now in effect; an unknown action or a disabled
+  /// gateway surfaces as a [DaemonClientException] from `_callOk`.
+  Future<bool> controlStripDispatch(String action, {bool? visible}) async {
+    final reply = await _callOk(
+      'control_strip.dispatch',
+      payload: <String, dynamic>{
+        'action': action,
+        if (visible != null) 'visible': visible,
+      },
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic> || data['visible'] is! bool) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'control_strip.dispatch returned invalid shape',
+      );
+    }
+    return data['visible'] as bool;
+  }
+
   /// List models for a provider (`providers.models`).
   Future<(String providerId, List<Map<String, dynamic>> models)>
   providersModels(String providerId) async {

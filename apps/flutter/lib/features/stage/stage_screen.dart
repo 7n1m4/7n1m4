@@ -10,7 +10,9 @@
 // Everything the overlays show is client-local render state; the daemon keeps
 // ownership of cards, sessions and settings. The strip's `caption` button
 // persists its visibility flip through `settings.set` (`captions.docking`);
-// every other strip intent stays reported-only.
+// `stage` and every other catalog id route through the gated
+// `control_strip.dispatch` verb (the daemon persists `stage-window.visible`
+// for `stage` and rejects ids without a daemon-owned effect).
 
 import 'dart:async';
 
@@ -297,14 +299,17 @@ class _StageScreenState extends State<StageScreen> {
         _strip.setCollapsed(false);
         setState(() {});
       case 'stage':
-        // Vue toggles the persisted `stageEnabled` control-strip flag. That
-        // flag gates the desktop Stage window itself, which has no Flutter
-        // equivalent (the stage is this screen). TODO(airi-84fo): no client
-        // verb exists for the daemon's stage-window visibility toggle, so
-        // only the panel toggle is applied locally; the daemon field stays
-        // untouched.
+        // Vue flips `stageEnabled` (control-strip section), which gates the
+        // desktop Stage window. There is no separate Flutter stage window
+        // (the stage is this screen), so the daemon persists the intent in
+        // `settings/stage-window.visible` via `control_strip.dispatch` and
+        // this client applies only the local panel toggle. The panel flips
+        // optimistically and rolls back if the daemon rejects the write, so
+        // the strip never claims a state the daemon refused.
+        final previousPanel = _strip.openPanel;
         _strip.togglePanel('stage');
         setState(() {});
+        unawaited(_applyStripDispatch(action.buttonId, rollbackPanel: previousPanel));
       case 'caption':
         // Vue flips `captionOpen` (control-strip section), which the shell
         // mirrors into the standalone caption window. Here the caption
@@ -325,10 +330,33 @@ class _StageScreenState extends State<StageScreen> {
                   : _render.captionStyle.docking.name);
         unawaited(_applyCaptionVisibility(docking: docking, enabled: enabled));
       default:
-        // TODO(airi-84fo): no daemon action dispatch exists for this button
-        // id yet. It stays a reported intent only; do not render it as if it
-        // were wired.
-        break;
+        // Every other catalog id (`chat`, `actor`, `mic`, `atmosphere`, …)
+        // has no daemon-owned effect on this client yet. Route it through
+        // `control_strip.dispatch` anyway so the verb stays the single
+        // dispatch surface: the daemon accepts only `stage`/`caption`
+        // today and rejects the rest with a typed error, which surfaces
+        // here instead of a silent no-op.
+        unawaited(_applyStripDispatch(action.buttonId));
+    }
+  }
+
+  /// Route one control-strip action through `control_strip.dispatch` and
+  /// surface a daemon rejection. For `stage`, [rollbackPanel] restores the
+  /// pre-tap panel state on failure; the daemon's persisted visibility is
+  /// the source of truth and the local panel never outlives a rejection.
+  Future<void> _applyStripDispatch(String buttonId, {String? rollbackPanel}) async {
+    try {
+      await widget.client.controlStripDispatch(buttonId);
+    } on Object catch (error) {
+      if (!mounted) return;
+      if (buttonId == 'stage') {
+        _strip.openPanel = rollbackPanel;
+        setState(() {});
+      }
+      showAppSnackbar(
+        context,
+        userSafeConnectionError(error, context: 'control_strip.dispatch:$buttonId'),
+      );
     }
   }
 
