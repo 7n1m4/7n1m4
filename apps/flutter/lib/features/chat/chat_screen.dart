@@ -12,6 +12,11 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../../core/async/latest_operation.dart';
 import '../../daemon_client/daemon_client.dart';
+import '../../daemon_client/stt_session_client.dart';
+import '../../speech/mic_input.dart';
+import '../../speech/record_mic_input.dart';
+import '../sessions/sessions_screen.dart';
+import '../speech/stt_session_controller.dart';
 import 'chat_archetype_style.dart';
 import 'chat_composer_controller.dart';
 import 'chat_fence_balancer.dart';
@@ -19,7 +24,36 @@ import 'chat_message_display.dart';
 import 'chat_provider_nudge.dart';
 import 'chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
-import '../sessions/sessions_screen.dart';
+
+/// Injectable mic-dictation surface for the chat composer, mirroring the
+/// playground's `SttSessionPorts`. Production wraps a
+/// [SttSessionController] over a [RecordMicInput]; tests inject fakes so no
+/// network or audio device is touched. When null (and no [micInput]
+/// override), the composer builds the production controller lazily on the
+/// first mic tap.
+class ChatMicDictation {
+  const ChatMicDictation({
+    required this.start,
+    required this.stop,
+    required this.stateStream,
+    required this.transcripts,
+    required this.unavailableReason,
+    required this.micActive,
+    required this.micUnavailableReason,
+    this.interimText,
+    this.dispose,
+  });
+
+  final Future<SttSessionState> Function() start;
+  final Future<void> Function() stop;
+  final Stream<SttSessionState> stateStream;
+  final Stream<SttTranscriptLine> transcripts;
+  final String? Function() unavailableReason;
+  final bool Function() micActive;
+  final String? Function() micUnavailableReason;
+  final String? Function()? interimText;
+  final Future<void> Function()? dispose;
+}
 
 /// Minimal chat surface: sends `chat.send` RPCs and renders streamed
 /// `token.delta` events. View state only; the daemon owns sessions.
@@ -33,6 +67,8 @@ class ChatScreen extends StatefulWidget {
     required this.client,
     this.initialSessionId,
     this.onOpenProviderSettings,
+    this.micDictation,
+    this.micInput,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -47,6 +83,15 @@ class ChatScreen extends StatefulWidget {
   /// Optional hook for the provider-setup nudge. When omitted the nudge is
   /// informational only: this surface makes no global navigation assumption.
   final VoidCallback? onOpenProviderSettings;
+
+  /// Injected mic-dictation ports in tests; production builds a controller
+  /// over [RecordMicInput] (or [micInput] when supplied) on first tap.
+  final ChatMicDictation? micDictation;
+
+  /// Capture override for tests/headless builds. Production defaults to
+  /// [RecordMicInput] lazily; [NoopMicInput] stays available here for
+  /// builds without a capture plugin.
+  final MicInput? micInput;
 
   @override
   State<ChatScreen> createState() => ChatScreenState();
@@ -114,6 +159,190 @@ class ChatScreenState extends State<ChatScreen> {
   // a later single Enter cannot inherit the previous turn's timestamp.
   int _lastComposerEnterMs = 0;
 
+  // Mic dictation (toggle button, `WhisperComposerBar` semantics): interim
+  // transcripts preview inside the draft, finals commit into the draft, and
+  // nothing auto-sends — the user edits and presses Send. The baseline is
+  // the typed draft snapshot at start, mirroring TS `resetDictationBuffers`.
+  ChatMicDictation? _ownMicDictation;
+  StreamSubscription<SttSessionState>? _micStateSub;
+  StreamSubscription<SttTranscriptLine>? _micTranscriptSub;
+  bool _micListening = false;
+  bool _micBusy = false;
+  String? _micError;
+  String _dictationBaseline = '';
+  String _dictationCommitted = '';
+  String _dictationInterim = '';
+
+  /// Production dictation surface, built lazily on the first mic tap so a
+  /// screen that never dictates never touches the capture plugin. Tests
+  /// inject [ChatScreen.micDictation] or a fake [ChatScreen.micInput].
+  ChatMicDictation get _micDictation {
+    final injected = widget.micDictation;
+    if (injected != null) return injected;
+    final existing = _ownMicDictation;
+    if (existing != null) return existing;
+    final controller = SttSessionController(
+      client: SttSessionClient(client: widget.client),
+      mic: widget.micInput ?? RecordMicInput(),
+    );
+    return _ownMicDictation = ChatMicDictation(
+      start: controller.start,
+      stop: controller.stop,
+      stateStream: controller.stateStream,
+      transcripts: controller.transcripts,
+      unavailableReason: () => controller.unavailableReason,
+      micActive: () => controller.micActive,
+      micUnavailableReason: () => controller.micUnavailableReason,
+      interimText: () => controller.interimText,
+      dispose: controller.dispose,
+    );
+  }
+
+  /// Join dictated text the way the TS composer does
+  /// (`appendDraftText` in composer-draft-bridge.ts): trim the addition,
+  /// single-space join, empty addition is a no-op.
+  static String _appendDictationText(String current, String text) {
+    final addition = text.trim();
+    if (addition.isEmpty) return current;
+    final base = current.trimRight();
+    return base.isEmpty ? addition : '$base $addition';
+  }
+
+  void _updateDictationDraft() {
+    final text = _appendDictationText(
+      _appendDictationText(_dictationBaseline, _dictationCommitted),
+      _dictationInterim,
+    );
+    _composer.input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  /// Toggle dictation (`WhisperComposerBar.handleVoiceClick` dictation
+  /// branch): the mic button is both start and stop. Fail-soft: errors land
+  /// in [_micError], never throw into the frame loop.
+  Future<void> _toggleMic() async {
+    if (_micBusy) return;
+    if (_micListening) {
+      await _stopMicDictation();
+      return;
+    }
+    _micBusy = true;
+    _dictationBaseline = _composer.input.text.trim();
+    _dictationCommitted = '';
+    _dictationInterim = '';
+    if (mounted) setState(() => _micError = null);
+    // Subscribe here, not in initState: accessing [_micDictation] builds the
+    // production controller (and its capture plugin), which must stay lazy
+    // until the first tap. Subscribed once; cancelled in dispose.
+    _micStateSub ??= _micDictation.stateStream.listen(_onMicState);
+    _micTranscriptSub ??= _micDictation.transcripts.listen(_onMicTranscript);
+    try {
+      final state = await _micDictation.start();
+      if (!mounted) return;
+      if (state == SttSessionState.connected) {
+        setState(() {
+          _micListening = true;
+          _micBusy = false;
+        });
+        _surfaceMicReasonIfAny();
+      } else {
+        setState(() {
+          _micListening = false;
+          _micBusy = false;
+          _micError =
+              _micDictation.unavailableReason() ??
+              _micDictation.micUnavailableReason() ??
+              'Microphone unavailable.';
+        });
+      }
+    } on Object catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _micListening = false;
+        _micBusy = false;
+        _micError = 'Microphone unavailable: $e';
+      });
+    }
+  }
+
+  Future<void> _stopMicDictation() async {
+    if (_micBusy && !_micListening) return;
+    _micBusy = true;
+    // Commit whatever interim is on screen before the session closes, so a
+    // trailing partial is not lost with the teardown.
+    if (_dictationInterim.trim().isNotEmpty) {
+      _dictationCommitted = _appendDictationText(
+        _dictationCommitted,
+        _dictationInterim,
+      );
+      _dictationInterim = '';
+    }
+    _updateDictationDraft();
+    try {
+      await _micDictation.stop();
+    } on Object {
+      // Fail-soft: local listening state still lands off below.
+    }
+    if (!mounted) return;
+    setState(() {
+      _micListening = false;
+      _micBusy = false;
+    });
+    _dictationBaseline = '';
+    _dictationCommitted = '';
+    _dictationInterim = '';
+  }
+
+  void _onMicState(SttSessionState state) {
+    if (!mounted) return;
+    if (state == SttSessionState.unavailable) {
+      setState(() {
+        _micListening = false;
+        _micBusy = false;
+        _micError =
+            _micDictation.unavailableReason() ??
+            _micDictation.micUnavailableReason() ??
+            'Microphone unavailable.';
+      });
+      return;
+    }
+    if (state == SttSessionState.closed && _micListening) {
+      setState(() {
+        _micListening = false;
+        _micBusy = false;
+      });
+    }
+  }
+
+  void _onMicTranscript(SttTranscriptLine line) {
+    if (!mounted || !_micListening) return;
+    switch (line.kind) {
+      case SttTranscriptKind.interim:
+        _dictationInterim = line.text.trim();
+        _updateDictationDraft();
+      case SttTranscriptKind.finalLine:
+        _dictationCommitted = _appendDictationText(
+          _dictationCommitted,
+          line.text,
+        );
+        _dictationInterim = '';
+        _updateDictationDraft();
+      case SttTranscriptKind.error:
+        setState(() => _micError = line.text);
+        unawaited(_stopMicDictation());
+    }
+  }
+
+  /// Permission denial surfaces only after connect (capture starts on the
+  /// connected transition), as composer status text.
+  void _surfaceMicReasonIfAny() {
+    final reason = _micDictation.micUnavailableReason();
+    if (reason == null || !mounted) return;
+    setState(() => _micError = reason);
+  }
+
   /// Session the composer currently targets. The shell reads this to bind
   /// stage captions to the active chat session; null means no session yet.
   String? get activeSessionId => _composer.sessionId;
@@ -164,6 +393,11 @@ class ChatScreenState extends State<ChatScreen> {
     _unsubscribeEvent?.call();
     _requestEventRpc('event.unsubscribe');
     _composer.dispose();
+    _micStateSub?.cancel();
+    _micTranscriptSub?.cancel();
+    // Only dispose a surface that was actually used: reading [_micDictation]
+    // here would build the production controller just to tear it down.
+    (widget.micDictation ?? _ownMicDictation)?.dispose?.call();
     _genUi.dispose();
     _metadataOperation.dispose();
     _scrollController.removeListener(_onScroll);
@@ -658,6 +892,10 @@ class ChatScreenState extends State<ChatScreen> {
       unawaited(_stop());
       return;
     }
+    // Dictation never outlives a send: stop capture first so no session
+    // leaks past the turn it dictated (the TS composer stops listening
+    // before ingest for the same reason).
+    if (_micListening) unawaited(_stopMicDictation());
     unawaited(_composer.handleSend());
   }
 
@@ -1578,6 +1816,21 @@ class ChatScreenState extends State<ChatScreen> {
                 ],
               ),
             ),
+          if (_micError != null)
+            Padding(
+              key: const Key('chat-mic-error'),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                _micError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_micListening)
+            const Padding(
+              key: Key('chat-mic-listening'),
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text('Listening… tap the mic again to stop.'),
+            ),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -1606,6 +1859,20 @@ class ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  IconButton(
+                    key: const Key('chat-mic-button'),
+                    onPressed: (sending || _micBusy)
+                        ? null
+                        : () => unawaited(_toggleMic()),
+                    icon: Icon(
+                      _micListening ? Icons.mic : Icons.mic_none_outlined,
+                      color: _micListening
+                          ? Theme.of(context).colorScheme.error
+                          : null,
+                    ),
+                    tooltip: _micListening ? 'Stop dictation' : 'Voice input',
+                  ),
+                  const SizedBox(width: 4),
                   IconButton(
                     key: const Key('chat-attach-image'),
                     onPressed: sending ? null : () => unawaited(_onPickImage()),

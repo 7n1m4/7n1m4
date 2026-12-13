@@ -1,14 +1,127 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
+
+import 'package:anima_control/daemon_client/stt_session_client.dart';
 import 'package:anima_control/features/chat/chat_screen.dart';
 import 'package:anima_control/features/chat/chat_composer_controller.dart';
+import 'package:anima_control/features/speech/stt_session_controller.dart';
+import 'package:anima_control/speech/mic_input.dart';
+import 'package:anima_control/speech/record_mic_input.dart';
 import 'package:genui/genui.dart';
 
 import 'support/fakes.dart';
+
+/// Fake mic for the composer dictation tests (playground precedent in
+/// stt_session_section_test.dart).
+class _FakeComposerMic implements MicInput, MicReasonProbe {
+  final StreamController<MicChunk> chunks =
+      StreamController<MicChunk>.broadcast();
+  bool started = false;
+  bool stopped = false;
+  String? reason;
+
+  @override
+  String? get micUnavailableReason => reason;
+
+  @override
+  Stream<MicChunk> start() {
+    started = true;
+    return chunks.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+  }
+}
+
+/// Fake dictation ports: start/stop backed by broadcast streams the test
+/// drives explicitly. Mirrors `_FakeStt` in stt_session_section_test.dart.
+class _FakeComposerDictation {
+  final StreamController<SttSessionState> states =
+      StreamController<SttSessionState>.broadcast();
+  final StreamController<SttTranscriptLine> lines =
+      StreamController<SttTranscriptLine>.broadcast();
+  SttSessionState current = SttSessionState.idle;
+  String? reason;
+  bool failStart = false;
+  String? micReason;
+  String interim = '';
+  int startCalls = 0;
+  int stopCalls = 0;
+  int disposeCalls = 0;
+
+  ChatMicDictation get ports => ChatMicDictation(
+    start: () async {
+      startCalls++;
+      if (failStart) {
+        current = SttSessionState.unavailable;
+        reason = 'stt disabled in test';
+      } else {
+        current = SttSessionState.connected;
+      }
+      states.add(current);
+      return current;
+    },
+    stop: () async {
+      stopCalls++;
+      current = SttSessionState.closed;
+      states.add(current);
+    },
+    stateStream: states.stream,
+    transcripts: lines.stream,
+    unavailableReason: () => reason,
+    micActive: () => current == SttSessionState.connected,
+    micUnavailableReason: () => micReason,
+    interimText: () => interim,
+    dispose: () async => disposeCalls++,
+  );
+
+  void emitInterim(String text) {
+    interim = text;
+    lines.add(SttTranscriptLine(kind: SttTranscriptKind.interim, text: text));
+  }
+
+  void emitFinal(String text) {
+    interim = '';
+    lines.add(SttTranscriptLine(kind: SttTranscriptKind.finalLine, text: text));
+  }
+
+  void emitError(String text) =>
+      lines.add(SttTranscriptLine(kind: SttTranscriptKind.error, text: text));
+
+  Future<void> closeStreams() async {
+    await states.close();
+    await lines.close();
+  }
+}
+
+Future<void> _tapMic(WidgetTester tester) async {
+  // Direct onPressed invoke: a real tap loads the ink shader, which cannot
+  // be decoded in this headless test environment (smoke-test precedent).
+  tester
+      .widget<IconButton>(find.byKey(const Key('chat-mic-button')))
+      .onPressed!();
+  await tester.pump();
+  await tester.pump();
+}
+
+String _draftText(WidgetTester tester) =>
+    tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+Widget _hostChat(FakeChatClient client, {_FakeComposerDictation? dictation}) =>
+    MaterialApp(
+      home: Scaffold(
+        body: ChatScreen(client: client, micDictation: dictation?.ports),
+      ),
+    );
 
 class _FailingCancelClient extends FakeChatClient {
   @override
@@ -33,10 +146,10 @@ void main() {
       final client = FakeChatClient();
       addTearDown(client.dispose);
       client.onCall = (action, payload) => RpcReply(
-            action: action,
-            ok: false,
-            error: const RpcError(code: 'internal', message: 'boom'),
-          );
+        action: action,
+        ok: false,
+        error: const RpcError(code: 'internal', message: 'boom'),
+      );
       client.emitStatus(DaemonConnectionState.connected);
       final controller = ChatComposerController(client: client);
       controller.input.text = 'hi';
@@ -49,15 +162,12 @@ void main() {
       final client = FakeChatClient();
       addTearDown(client.dispose);
       client.onCall = (action, payload) => RpcReply(
-            action: action,
-            ok: true,
-            data: action == 'chat.send'
-                ? <String, dynamic>{
-                    'sessionId': 's1',
-                    'messageId': 'm-1',
-                  }
-                : <String, dynamic>{},
-          );
+        action: action,
+        ok: true,
+        data: action == 'chat.send'
+            ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+            : <String, dynamic>{},
+      );
       client.emitStatus(DaemonConnectionState.connected);
       final controller = ChatComposerController(client: client);
       controller.input.text = 'hi';
@@ -68,61 +178,67 @@ void main() {
       controller.finishTurn();
       expect(controller.isComposing, isFalse);
     });
-    test('stopGeneration clears composing and reports a failed cancel', () async {
-      final client = FakeChatClient();
-      addTearDown(client.dispose);
-      client.onCall = (action, payload) => RpcReply(
-            action: action,
-            ok: true,
-            data: action == 'chat.send'
-                ? <String, dynamic>{
-                    'sessionId': 's1',
-                    'messageId': 'm-1',
-                  }
-                : <String, dynamic>{},
-          );
-      client.emitStatus(DaemonConnectionState.connected);
-      final controller = ChatComposerController(client: client);
-      controller.input.text = 'hi';
-      await controller.handleSend();
-      expect(await controller.stopGeneration(), isTrue);
-      expect(controller.isComposing, isFalse);
-      expect(client.cancelledSessions, <String>['s1']);
+    test(
+      'stopGeneration clears composing and reports a failed cancel',
+      () async {
+        final client = FakeChatClient();
+        addTearDown(client.dispose);
+        client.onCall = (action, payload) => RpcReply(
+          action: action,
+          ok: true,
+          data: action == 'chat.send'
+              ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+              : <String, dynamic>{},
+        );
+        client.emitStatus(DaemonConnectionState.connected);
+        final controller = ChatComposerController(client: client);
+        controller.input.text = 'hi';
+        await controller.handleSend();
+        expect(await controller.stopGeneration(), isTrue);
+        expect(controller.isComposing, isFalse);
+        expect(client.cancelledSessions, <String>['s1']);
 
-      final failingClient = _FailingCancelClient();
-      addTearDown(failingClient.dispose);
-      failingClient.emitStatus(DaemonConnectionState.connected);
-      final controller2 = ChatComposerController(client: failingClient);
-      controller2.input.text = 'hi';
-      failingClient.onCall = (action, payload) => RpcReply(
-            action: action,
-            ok: true,
-            data: action == 'chat.send'
-                ? <String, dynamic>{
-                    'sessionId': 's1',
-                    'messageId': 'm-1',
-                  }
-                : <String, dynamic>{},
-          );
-      await controller2.handleSend();
-      await controller2.stopGeneration();
-      expect(controller2.error, 'No active turn to cancel.');
-    });
+        final failingClient = _FailingCancelClient();
+        addTearDown(failingClient.dispose);
+        failingClient.emitStatus(DaemonConnectionState.connected);
+        final controller2 = ChatComposerController(client: failingClient);
+        controller2.input.text = 'hi';
+        failingClient.onCall = (action, payload) => RpcReply(
+          action: action,
+          ok: true,
+          data: action == 'chat.send'
+              ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+              : <String, dynamic>{},
+        );
+        await controller2.handleSend();
+        await controller2.stopGeneration();
+        expect(controller2.error, 'No active turn to cancel.');
+      },
+    );
   });
   testWidgets('ChatScreen renders with a disconnected client', (tester) async {
     final client = DaemonClient();
     addTearDown(client.dispose);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatScreen(client: client))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
     await tester.pump();
     expect(find.byType(TextField), findsOneWidget);
     expect(find.byIcon(Icons.send), findsOneWidget);
   });
 
-  testWidgets('empty message_id still yields one assistant bubble per turn',
-      (tester) async {
+  testWidgets('empty message_id still yields one assistant bubble per turn', (
+    tester,
+  ) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatScreen(client: client))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
     await tester.pump();
 
     client.emitEvent(tokenDelta(delta: 'Hel'));
@@ -143,23 +259,29 @@ void main() {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     client.onCall = (action, payload) => RpcReply(
-          action: action,
-          ok: true,
-          data: action == 'chat.send'
-              ? <String, dynamic>{
-                  'sessionId': 's1',
-                  'messageId': 'm-1',
-                  'accepted': true,
-                }
-              : <String, dynamic>{},
-        );
+      action: action,
+      ok: true,
+      data: action == 'chat.send'
+          ? <String, dynamic>{
+              'sessionId': 's1',
+              'messageId': 'm-1',
+              'accepted': true,
+            }
+          : <String, dynamic>{},
+    );
     client.emitStatus(DaemonConnectionState.connected);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatScreen(client: client))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'hi');
     // Invoke the callback directly: a real tap loads the ink shader, which
     // cannot be decoded in this headless test environment.
-    tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send)).onPressed!();
+    tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+        .onPressed!();
     await tester.pump();
     return client;
   }
@@ -167,13 +289,17 @@ void main() {
   testWidgets('chat.send camelCase ack ids reach chat.cancel', (tester) async {
     final client = await sentScreen(tester);
 
-    tester.widget<IconButton>(find.widgetWithIcon(IconButton, Icons.stop)).onPressed!();
+    tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.stop))
+        .onPressed!();
     await tester.pump();
 
     expect(client.cancelledSessions, <String>['s1']);
   });
 
-  testWidgets('early chat.send ack does not kill the Stop button', (tester) async {
+  testWidgets('early chat.send ack does not kill the Stop button', (
+    tester,
+  ) async {
     final client = await sentScreen(tester);
 
     expect(find.byIcon(Icons.stop), findsOneWidget);
@@ -186,8 +312,9 @@ void main() {
     expect(find.byIcon(Icons.send), findsOneWidget);
   });
 
-  testWidgets('a real reconnect keeps the active mid-turn bubble',
-      (tester) async {
+  testWidgets('a real reconnect keeps the active mid-turn bubble', (
+    tester,
+  ) async {
     final client = await sentScreen(tester);
     client.emitEvent(tokenDelta(delta: 'Hel'));
     await tester.pump();
@@ -217,51 +344,57 @@ void main() {
   });
 
   testWidgets(
-      'markers are hidden in the bubble but the raw turn still parses GenUI',
-      (tester) async {
-    final client = FakeChatClient();
-    addTearDown(client.dispose);
-    await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
-    );
-    await tester.pump();
-
-    const catalogId =
-        'https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json';
-    const stream = '<|ACTOR|>{excited}\n'
-        '```json\n'
-        '{"version":"v0.9","createSurface":'
-        '{"surfaceId":"marker-card","catalogId":"$catalogId"}}\n'
-        '```\n'
-        '```json\n'
-        '{"version":"v0.9","updateComponents":{"surfaceId":"marker-card",'
-        '"components":[{"id":"root","component":"Text",'
-        '"text":"Marker widget"}]}}\n'
-        '```\n';
-    for (var i = 0; i < stream.length; i += 37) {
-      client.emitEvent(
-        tokenDelta(
-          delta: stream.substring(i, (i + 37).clamp(0, stream.length)),
+    'markers are hidden in the bubble but the raw turn still parses GenUI',
+    (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ChatScreen(client: client)),
         ),
       );
       await tester.pump();
-    }
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(milliseconds: 10));
-    await tester.pumpAndSettle();
 
-    // The unstripped stream was fed to GenUI, so the widget still renders.
-    expect(find.byType(Surface), findsOneWidget);
-    expect(find.text('Marker widget'), findsOneWidget);
-    // Only the displayed bubble hides the marker.
-    expect(find.textContaining('<|ACTOR|>'), findsNothing);
-  });
+      const catalogId =
+          'https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json';
+      const stream =
+          '<|ACTOR|>{excited}\n'
+          '```json\n'
+          '{"version":"v0.9","createSurface":'
+          '{"surfaceId":"marker-card","catalogId":"$catalogId"}}\n'
+          '```\n'
+          '```json\n'
+          '{"version":"v0.9","updateComponents":{"surfaceId":"marker-card",'
+          '"components":[{"id":"root","component":"Text",'
+          '"text":"Marker widget"}]}}\n'
+          '```\n';
+      for (var i = 0; i < stream.length; i += 37) {
+        client.emitEvent(
+          tokenDelta(
+            delta: stream.substring(i, (i + 37).clamp(0, stream.length)),
+          ),
+        );
+        await tester.pump();
+      }
+      client.emitEvent(tokenDelta(delta: '', isFinal: true));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.pumpAndSettle();
 
-  testWidgets('ChatScreen unregisters its event listener on dispose', (tester) async {
+      // The unstripped stream was fed to GenUI, so the widget still renders.
+      expect(find.byType(Surface), findsOneWidget);
+      expect(find.text('Marker widget'), findsOneWidget);
+      // Only the displayed bubble hides the marker.
+      expect(find.textContaining('<|ACTOR|>'), findsNothing);
+    },
+  );
+
+  testWidgets('ChatScreen unregisters its event listener on dispose', (
+    tester,
+  ) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     final actions = <String, Map<String, dynamic>?>{};
@@ -270,19 +403,261 @@ void main() {
       return RpcReply(action: action, ok: true, data: <String, dynamic>{});
     };
     client.emitStatus(DaemonConnectionState.connected);
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatScreen(client: client))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
     await tester.pump();
     expect(client.listeners, hasLength(1));
     expect(actions['event.subscribe']?['topics'], <String>['emotion.tag']);
 
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
     await tester.pump();
     expect(client.listeners, isEmpty);
     expect(actions['event.unsubscribe']?['topics'], <String>['emotion.tag']);
 
     // A later screen can subscribe without going deaf on a stale listener.
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ChatScreen(client: client))));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
     await tester.pump();
     expect(client.listeners, hasLength(1));
   });
+
+  // --- Composer mic dictation (T3-5b :62-A) ---
+  // TS semantics: toggle dictation, interim previews inside the draft,
+  // finals commit into the draft, nothing auto-sends.
+
+  testWidgets('mic toggle starts dictation; interim previews, final commits', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final dictation = _FakeComposerDictation();
+    addTearDown(dictation.closeStreams);
+    await tester.pumpWidget(_hostChat(client, dictation: dictation));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'Notes:');
+
+    await _tapMic(tester);
+    expect(dictation.startCalls, 1);
+    expect(find.byKey(const Key('chat-mic-listening')), findsOneWidget);
+
+    dictation.emitInterim('hel');
+    await tester.pump();
+    expect(_draftText(tester), 'Notes: hel');
+
+    dictation.emitFinal('hello');
+    await tester.pump();
+    expect(_draftText(tester), 'Notes: hello');
+
+    dictation.emitInterim('wor');
+    await tester.pump();
+    expect(_draftText(tester), 'Notes: hello wor');
+
+    await _tapMic(tester);
+    await tester.pump();
+    expect(dictation.stopCalls, 1);
+    expect(_draftText(tester), 'Notes: hello wor');
+    expect(find.byKey(const Key('chat-mic-listening')), findsNothing);
+  });
+
+  testWidgets('send stops dictation first and sends the dictated draft', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final sent = <String, Map<String, dynamic>?>{};
+    client.onCall = (action, payload) {
+      sent[action] = payload;
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: action == 'chat.send'
+            ? <String, dynamic>{
+                'sessionId': 's1',
+                'messageId': 'm-1',
+                'accepted': true,
+              }
+            : <String, dynamic>{},
+      );
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final dictation = _FakeComposerDictation();
+    addTearDown(dictation.closeStreams);
+    await tester.pumpWidget(_hostChat(client, dictation: dictation));
+    await tester.pump();
+
+    await _tapMic(tester);
+    dictation.emitFinal('hello there');
+    await tester.pump();
+    expect(_draftText(tester), 'hello there');
+
+    tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump();
+
+    expect(dictation.stopCalls, 1);
+    expect(sent['chat.send']?['content'], 'hello there');
+  });
+
+  testWidgets('dispose while listening disposes the dictation surface', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final dictation = _FakeComposerDictation();
+    addTearDown(dictation.closeStreams);
+    await tester.pumpWidget(_hostChat(client, dictation: dictation));
+    await tester.pump();
+
+    await _tapMic(tester);
+    expect(find.byKey(const Key('chat-mic-listening')), findsOneWidget);
+
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: SizedBox())),
+    );
+    await tester.pump();
+    expect(dictation.disposeCalls, 1);
+  });
+
+  testWidgets('STT error surfaces as composer status and stops listening', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final dictation = _FakeComposerDictation();
+    addTearDown(dictation.closeStreams);
+    await tester.pumpWidget(_hostChat(client, dictation: dictation));
+    await tester.pump();
+
+    await _tapMic(tester);
+    dictation.emitError('stt blew up');
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const Key('chat-mic-error')), findsOneWidget);
+    expect(find.text('stt blew up'), findsOneWidget);
+    expect(dictation.stopCalls, 1);
+    expect(find.byKey(const Key('chat-mic-listening')), findsNothing);
+  });
+
+  testWidgets('failed start surfaces the unavailable reason, stays usable', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final dictation = _FakeComposerDictation()..failStart = true;
+    addTearDown(dictation.closeStreams);
+    await tester.pumpWidget(_hostChat(client, dictation: dictation));
+    await tester.pump();
+
+    await _tapMic(tester);
+    expect(dictation.startCalls, 1);
+    expect(find.text('stt disabled in test'), findsOneWidget);
+    expect(find.byKey(const Key('chat-mic-listening')), findsNothing);
+    // The composer still accepts typed input after the failed start.
+    await tester.enterText(find.byType(TextField), 'still typed');
+    expect(_draftText(tester), 'still typed');
+  });
+
+  testWidgets(
+    'real controller forwards mic PCM to stt_session.send over fake transport',
+    (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final calls = <(String, Map<String, dynamic>?)>[];
+      client.onCall = (action, payload) {
+        calls.add((action, payload));
+        if (action == 'stt_session.connect') {
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'sessionId': 'composer-stt-1',
+              'providerId': 'deepgram-transcription',
+              'model': 'nova-3',
+            },
+          );
+        }
+        if (action == 'chat.send') {
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'sessionId': 's1',
+              'messageId': 'm-1',
+              'accepted': true,
+            },
+          );
+        }
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      client.emitStatus(DaemonConnectionState.connected);
+      final mic = _FakeComposerMic();
+      addTearDown(() async => mic.chunks.close());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatScreen(client: client, micInput: mic),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await _tapMic(tester);
+      await tester.pump();
+      await tester.pump();
+      expect(mic.started, isTrue);
+      expect(calls.where((c) => c.$1 == 'stt_session.connect'), hasLength(1));
+      expect(find.byKey(const Key('chat-mic-listening')), findsOneWidget);
+
+      mic.chunks.add(
+        MicChunk(
+          pcm16Bytes: Uint8List.fromList(<int>[1, 2, 3, 4]),
+          sampleRate: 16000,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(calls.where((c) => c.$1 == 'stt_session.send'), hasLength(1));
+
+      client.emitEvent(
+        GatewayEventFrame(
+          topic: EventTopic.sttSessionFrame,
+          rawTopic: EventTopic.sttSessionFrame.wireName,
+          data: <String, dynamic>{
+            'sessionId': 'composer-stt-1',
+            'kind': 'interim',
+            'text': 'hello',
+            'seq': 1,
+            'ts_ms': 1,
+          },
+        ),
+      );
+      await tester.pump();
+      expect(_draftText(tester), 'hello');
+
+      await _tapMic(tester);
+      // Controller stop chains sub-cancel → mic.stop → close RPC → state
+      // emit. Subscription-cancel futures do not settle under the widget
+      // test's fake-async zone (the playground precedent awaits stop()
+      // directly in a real-async test), so drain the real queue once.
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(mic.stopped, isTrue);
+      expect(calls.where((c) => c.$1 == 'stt_session.close'), hasLength(1));
+      expect(_draftText(tester), 'hello');
+    },
+  );
 }
