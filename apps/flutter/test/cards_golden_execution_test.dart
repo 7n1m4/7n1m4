@@ -240,16 +240,12 @@ void main() {
       // stored document byte-for-byte; cards.update.reply.json is {updated:true}.
       final cardId = createReply['id'] as String;
       expect(cardId, 'card-7');
-      final getAfterCreate = <String, dynamic>{
-        'card': <String, dynamic>{
-          ...(getGolden['card'] as Map<String, dynamic>),
-          'id': cardId,
-        },
-      };
+      // The daemon stores the document verbatim (no id inside it); the
+      // screen stamps the requested id onto the detail map itself.
+      final getAfterCreate = getGolden;
       final getAfterUpdate = <String, dynamic>{
         'card': <String, dynamic>{
           ...(getGolden['card'] as Map<String, dynamic>),
-          'id': cardId,
           'name': 'Aria v2',
         },
       };
@@ -329,9 +325,13 @@ void main() {
       expect(ariaRow, findsOneWidget);
 
       // Update: the detail form must send cards.update on the wire.
-      await _scrollTo(tester, find.widgetWithText(FilledButton, 'Save'));
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Save'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.enterText(_detailNameField(), 'Aria v2');
-      await _reveal(tester, find.widgetWithText(FilledButton, 'Save'));
       await tester.tap(find.widgetWithText(FilledButton, 'Save'));
       await tester.pump();
       await peer.drain(() => tester.pump());

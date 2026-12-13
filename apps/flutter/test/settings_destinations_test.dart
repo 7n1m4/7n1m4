@@ -64,6 +64,16 @@ void main() {
 
     final client = FakeChatClient()
       ..onCall = (action, payload) {
+        if (action == 'vault.secret_key_policy') {
+          return RpcReply(action: action, ok: true, data: <String, dynamic>{
+            'rule': 'Normalize; patterns are synthetic.',
+            'substrings': <dynamic>[],
+            'suffixes': <dynamic>[],
+            'storage_substrings': <dynamic>[],
+            'storage_prefixes': <dynamic>[],
+            'examples': <dynamic>[],
+          });
+        }
         if (action == 'settings.get' || action == 'core.status' || action == 'vault.status') {
           return RpcReply(action: action, ok: true, data: <String, dynamic>{'settings': <String, dynamic>{}});
         }

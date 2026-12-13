@@ -216,8 +216,10 @@ void main() {
     await _pump(tester);
     await tester.drag(find.byType(Scrollable).first, const Offset(0, -600));
     await tester.pumpAndSettle();
+    // Two dropdowns exist (echo-chip type above, kind filter below); the
+    // kind filter is the last one in tree order.
     final dropdown = tester.widget<DropdownButton<String>>(
-      find.byType(DropdownButton<String>),
+      find.byType(DropdownButton<String>).last,
     );
     dropdown.onChanged!('milestone');
     await tester.pump();

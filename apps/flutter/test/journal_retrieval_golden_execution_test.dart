@@ -140,7 +140,7 @@ void _reply(_Harness harness, String action, Object? data) {
   harness.transport.receive(frame);
 }
 
-/// Feed the five load verbs MemoryScreen._load issues, in order.
+/// Feed the load verbs MemoryScreen._load issues, in order.
 Future<void> _feedLoad(
   WidgetTester tester,
   _Harness harness, {
@@ -160,6 +160,14 @@ Future<void> _feedLoad(
   _reply(harness, 'retrieval.status', retrievalData);
   await tester.pump();
   _reply(harness, 'settings.get', settingsData);
+  await tester.pump();
+  _reply(harness, 'event_log.recent', <String, dynamic>{
+    'events': <dynamic>[],
+  });
+  await tester.pump();
+  _reply(harness, 'echo.list', <String, dynamic>{
+    'chips': <dynamic>[],
+  });
   await tester.pumpAndSettle();
 }
 

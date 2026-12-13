@@ -9,6 +9,7 @@ import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../theme/app_theme.dart';
 import '../cards/cards_screen.dart';
+import '../dating_sim/dating_screen.dart';
 import '../data/data_screen.dart';
 import '../memory/memory_screen.dart';
 import '../modules/modules_screen.dart';
@@ -528,6 +529,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _push(ModulesScreen(client: widget.client));
       case 'mod-audio-llm':
         _push(AudioLlmSettingsScreen(client: widget.client));
+      case 'mod-dating-sim':
+        _push(DatingScreen(client: widget.client));
       case 'area-sessions':
         _push(SessionsScreen(client: widget.client));
       case 'area-data':

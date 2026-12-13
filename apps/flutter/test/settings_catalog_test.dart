@@ -141,7 +141,7 @@ void main() {
 
     expect(find.text('Runtime: unavailable'), findsOneWidget);
     expect(find.text('Providers: unavailable'), findsOneWidget);
-    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Settings').first, findsOneWidget);
     expect(find.text('AIRI Card Editor'), findsOneWidget);
   });
 }

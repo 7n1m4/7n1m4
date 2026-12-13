@@ -160,7 +160,12 @@ class _CardsScreenState extends State<CardsScreen> {
       if (clearStatus) _status = null;
     });
     try {
-      final card = await widget.client.cardsGet(id);
+      final fetched = await widget.client.cardsGet(id);
+      // The daemon stores the document verbatim (no id inside it); the list
+      // row's id is the only join key, so stamp it onto the detail map.
+      final card = fetched == null
+          ? null
+          : <String, dynamic>{...fetched, 'id': id};
       final metadata = await widget.client.cardsMetadata(id);
       if (mounted) {
         setState(() {

@@ -263,6 +263,15 @@ void main() {
       _reply(harness, 'sessions.list', <String, dynamic>{
         'sessions': <dynamic>[],
       });
+      await tester.pump();
+      _reply(harness, 'vault.secret_key_policy', <String, dynamic>{
+        'rule': 'Normalize; patterns are synthetic.',
+        'substrings': <dynamic>[],
+        'suffixes': <dynamic>[],
+        'storage_substrings': <dynamic>[],
+        'storage_prefixes': <dynamic>[],
+        'examples': <dynamic>[],
+      });
       await tester.pumpAndSettle();
 
       // Availability and every stat leaf come from the golden, not from a fake.
@@ -322,6 +331,15 @@ void main() {
       _reply(harness, 'sessions.list', <String, dynamic>{
         'sessions': <dynamic>[],
       });
+      await tester.pump();
+      _reply(harness, 'vault.secret_key_policy', <String, dynamic>{
+        'rule': 'Normalize; patterns are synthetic.',
+        'substrings': <dynamic>[],
+        'suffixes': <dynamic>[],
+        'storage_substrings': <dynamic>[],
+        'storage_prefixes': <dynamic>[],
+        'examples': <dynamic>[],
+      });
       await tester.pumpAndSettle();
       final available = tester.widget<ListTile>(
         find.byKey(const Key('data-vault-available')),
@@ -336,6 +354,15 @@ void main() {
       _reply(harness, 'sessions.list', <String, dynamic>{
         'sessions': <dynamic>[],
       });
+      await tester.pump();
+      _reply(harness, 'vault.secret_key_policy', <String, dynamic>{
+        'rule': 'Normalize; patterns are synthetic.',
+        'substrings': <dynamic>[],
+        'suffixes': <dynamic>[],
+        'storage_substrings': <dynamic>[],
+        'storage_prefixes': <dynamic>[],
+        'examples': <dynamic>[],
+      });
       await tester.pumpAndSettle();
       _expectNoStats(tester);
 
@@ -348,6 +375,15 @@ void main() {
       await tester.pump();
       _reply(harness, 'sessions.list', <String, dynamic>{
         'sessions': <dynamic>[],
+      });
+      await tester.pump();
+      _reply(harness, 'vault.secret_key_policy', <String, dynamic>{
+        'rule': 'Normalize; patterns are synthetic.',
+        'substrings': <dynamic>[],
+        'suffixes': <dynamic>[],
+        'storage_substrings': <dynamic>[],
+        'storage_prefixes': <dynamic>[],
+        'examples': <dynamic>[],
       });
       await tester.pumpAndSettle();
       _expectNoStats(tester);

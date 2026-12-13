@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
@@ -200,6 +201,34 @@ void main() {
   late Directory temp;
 
   setUp(() async {
+    // NavigationShell mounts SpeechPlaygroundScreen, whose production ports
+    // construct RecordMicInput -> AudioRecorder (fires `create` on the record
+    // channel from its constructor) and an audioplayers-backed TTS sink
+    // (listens on the global events channel). Mock both so unhandled
+    // MissingPluginExceptions cannot land after tearDown.
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.record/messages'),
+      (call) async => null,
+    );
+    messenger.setMockStreamHandler(
+      const EventChannel('xyz.luan/audioplayers.global/events'),
+      MockStreamHandler.inline(
+        onListen: (args, events) {},
+        onCancel: (args) {},
+      ),
+    );
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('com.llfbandit.record/messages'),
+        null,
+      );
+      messenger.setMockStreamHandler(
+        const EventChannel('xyz.luan/audioplayers.global/events'),
+        null,
+      );
+    });
     temp = await Directory.systemTemp.createTemp('stage-card-selection-test-');
   });
 

@@ -211,6 +211,9 @@ void main() {
     };
     await _pump(tester, client);
 
+    // Archive tiles sit low in a lazy ListView; scroll them into view first.
+    await tester.drag(find.byType(ListView), const Offset(0, -1500));
+    await tester.pumpAndSettle();
     expect(
       (tester.widget<CheckboxListTile>(_domain('characters')).secondary! as Text).data,
       '128 B',
@@ -220,8 +223,6 @@ void main() {
       '256 B',
     );
     expect(tester.widget<CheckboxListTile>(_domain('memory')).secondary, isNull);
-    await tester.drag(find.byType(ListView), const Offset(0, -1500));
-    await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(_domain('backgrounds')).secondary, isNull);
   });
 

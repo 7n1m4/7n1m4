@@ -383,14 +383,23 @@ void main() {
     final client = await _pump(tester);
     await _openCard(tester);
 
-    await _scrollTo(tester, find.widgetWithText(FilledButton, 'Save'));
+    await tester.scrollUntilVisible(
+      find.widgetWithText(FilledButton, 'Save'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     await tester.enterText(_detailNameField(), '');
-    await _reveal(tester, find.widgetWithText(FilledButton, 'Save'));
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pump();
 
     expect(client.payloadsFor('cards.update'), isEmpty);
-    await _scrollToTop(tester, find.text('A name is required.'));
+    await tester.scrollUntilVisible(
+      find.text('A name is required.'),
+      -300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('A name is required.'), findsOneWidget);
   });
 
