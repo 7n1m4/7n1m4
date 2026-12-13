@@ -310,7 +310,9 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.stop), findsOneWidget);
 
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    // A real turn-final carries the ack's bound id; an empty-id terminal is
+    // the daemon's session-level cancel echo and is dropped by design.
+    client.emitEvent(tokenDelta(delta: '', messageId: 'm-1', isFinal: true));
     await tester.pump();
     expect(find.byIcon(Icons.send), findsOneWidget);
   });

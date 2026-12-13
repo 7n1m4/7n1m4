@@ -205,7 +205,9 @@ void main() {
     expect(input().text, isEmpty);
 
     // The early ack keeps the composer locked until a terminal delta arrives.
-    client.emitEvent(tokenDelta(delta: '', isFinal: true));
+    // The terminal carries the ack's bound id: an empty-id terminal is the
+    // daemon's session-level cancel echo, which the screen drops by design.
+    client.emitEvent(tokenDelta(delta: '', messageId: 'm-1', isFinal: true));
     await tester.pumpAndSettle();
 
     await tester.tap(find.byType(TextField));
