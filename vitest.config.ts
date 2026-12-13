@@ -6,7 +6,6 @@ export default defineConfig({
   test: {
     projects: [
       'packages/live2d-runtime',
-      'packages/nan0-runtime',
     ],
     coverage: {
       provider: 'v8',

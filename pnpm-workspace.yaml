@@ -33,7 +33,6 @@ overrides:
   vite: ~6.2.5
   yaml: 2.9.1
 patchedDependencies:
-  '@moeru/eventa': patches/@moeru__eventa.patch
 catalog:
   '@agentclientprotocol/sdk': ^2.0.2
   '@chainsafe/libp2p-gossipsub': 14.1.2

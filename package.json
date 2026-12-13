@@ -30,7 +30,6 @@
     "test:watch": "vitest --coverage",
     "test:dsl": "tsx scripts/tests/live2d-dsl-harness/test-dsl-interpreter.ts",
     "test:run": "vitest run",
-    "test:nan0": "tsx packages/nan0-runtime/scripts/nan0-cli.ts",
     "test:mcp-registry": "tsx scripts/tests/test-mcp-registry-health.ts",
     "test:catalog:audit": "node scripts/audit-test-catalog.mjs",
     "test:doc-citations": "node scripts/tests/audit-doc-citations.mjs",
