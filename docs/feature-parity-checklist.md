@@ -1,21 +1,35 @@
 # Feature-parity checklist
 
 Maps each daemon capability to its implementation status in the **Flutter renderer**
-(`apps/flutter`) — the primary and sole active renderer on desktop and mobile — against the
-**Vue stage UI** (`apps/stage-web` + `packages/stage-ui`), which is the *behaviour reference*
-for the port and not a second active renderer. A blank cell = not implemented. Rows marked
-**stub** return a "not implemented" error from the daemon or are explicitly out-of-scope.
-Rows marked **TS-core-remaining** have their full business logic in TypeScript with no
-daemon port yet — a gap to close, not a reason to reduce the renderer.
+(`apps/flutter`) — the primary and sole active renderer on desktop and mobile.
 
-Flutter must reach full Vue stage-UI feature parity: the Rust daemon owns all business logic
-and state, the client stays thin as no competing state writer, and the renderer feature
-surface is never reduced (user clarification 2026-11-25). That includes **native
-character/model rendering** (VRM, Live2D, MMD, Spine) inside Flutter — not a control/chat-only
-surface and not an external pet process. The Godot renderer was purged from the active
-architecture on 2026-11-25 and has no column here.
+> **Vue/web rows RETIRED (web-death C1–C3, 2026-12-13).** The Vue stage UI
+> (`apps/stage-web` + `packages/stage-ui` + `packages/stage-pages` +
+> `packages/stage-layouts`) and the Electrobun desktop app
+> (`apps/stage-tamagotchi`) were deleted: C1 `c331e8ed` (stage-web +
+> stage-pages + stage-layouts), C2 `f5d2d3a2` (Batch F provider subtree),
+> C3 `f40c2d277` (stage-ui remainder + satellites + package i18n), C4
+> `ba26e1d8b` (config/docs fallout). Historical rows below keep their
+> Vue-reference entries as dated evidence only — they no longer describe
+> live code. **Flutter parity tracking is the sole live column**; a blank
+> Flutter cell = not implemented. Rows marked **stub** return a "not
+> implemented" error from the daemon or are explicitly out-of-scope. Rows
+> marked **TS-core-remaining** are historical: their TypeScript business
+> logic was deleted with the web tree and any surviving gap is now tracked
+> in the Flutter column / the parity-gap notes, not as a reason to reduce
+> the renderer.
 
-| Capability | Flutter | Vue reference | Parity gap |
+Flutter is the sole renderer: the Rust daemon owns all business logic and
+state, the client stays thin as no competing state writer, and the renderer
+feature surface is never reduced (user clarification 2026-11-25). That
+includes **native character/model rendering** (VRM, Live2D, MMD, Spine)
+inside Flutter — not a control/chat-only surface and not an external pet
+process. The Godot renderer was purged from the active architecture on
+2026-11-25 and has no column here; the Vue web/Electrobun renderers were
+purged 2026-12-13 (web-death C1–C3, see banner above) and likewise have no
+live column. Git history is the sole behaviour reference now.
+
+| Capability | Flutter | Vue reference (RETIRED, historical) | Parity gap |
 |---|---|---|---|
 | `core.status` health probe | implemented | implemented | none |
 | `chat.send` / chat sessions | implemented | implemented | none |
@@ -76,9 +90,13 @@ Per `docs/decision-client-local-tts-pcm.md` (ratified Option B: on-device Piper-
 - Neither client-side path commits binaries/models; reproducible downloads, env/config names (`PIPER_PATH`, `PIPER_MODEL`, `SherpaTtsConfig` paths), and license verification steps are in [`docs/guide-client-local-tts-runtime.md`](./guide-client-local-tts-runtime.md). Missing assets must fail loudly, not yield fake PCM.
 - Parity is client-local: Flutter has an observable text → PCM → RMS → **generic** renderer path with local assets, and PCM playback of completed turns is now wired — `PcmPlayer` (`apps/flutter/lib/speech/pcm_player.dart`) wraps interleaved PCM in a RIFF/WAVE `BytesSource` and plays it through `audioplayers`, constructed in `main.dart` and passed into `_speakCompletedTurns`. The only remaining speech gap on this path is live mic capture (STT/VAD): `MicInput` defaults to `NoopMicInput` (`speech/mic_input.dart`), which yields nothing until a record plugin is wired. Do not claim daemon-published `lip_sync.rms`, committed model assets, or a functional mouth mesh.
 
-## Remaining TS business logic (not yet in daemon or the thin client)
+## Remaining gaps after web-death (formerly "Remaining TS business logic")
 
-- Every Vue stage-UI capability not yet in Flutter is a parity gap, not out-of-scope by default; exceptions are explicitly ratified dev-only surfaces.
+The Vue web/Electrobun trees were deleted (web-death C1–C3, 2026-12-13; see
+banner). The bullets below are retained as historical evidence: paths they
+cite no longer exist, and any capability still missing from Flutter is a
+gap tracked in the Flutter column above, not a live TypeScript store.
+- Every capability not yet in Flutter is a parity gap, not out-of-scope by default; exceptions are explicitly ratified dev-only surfaces.
 - **Currency price verbalization — now ported** — the pure Dart `integerToWords` / `verbalizePrices` core in `apps/flutter/lib/speech/price_speech.dart` mirrors the TS speech store with BigInt magnitude, out-of-range passthrough and zero-padded cents (`$0.5` → `fifty cents`) (`airi-pf3o`, commit `464d8232`; 56 tests, 1 pre-existing skip). This TS slice is no longer remaining business logic; it is a client-local Flutter port with no daemon verb.
 
 - **Auth / OAuth** — `packages/stage-ui/src/stores/auth.ts` (better-auth, Google/GitHub sign-in via `libs/auth.ts`). No daemon equivalent.
@@ -109,13 +127,14 @@ Final removal was executed under explicit dated maintainer approval (2026-11-25)
 When a new daemon capability lands, add a row here and mark whether Flutter implements it.
 A PR that adds a daemon capability without updating this checklist is incomplete.
 
-Vue is the behaviour reference, not a parity target: a `—` marks a scope where the reference
-is not expected to implement a daemon verb (for example client-local `lip_sync.rms`), not an
-open implementation gap. The Flutter column is the only one in scope for parity. A gap entry
-names the concrete follow-up bead (for example `airi-b2q` above) so the checklist never
-reports green while work is outstanding. The TS remote-sync retirement gate below is about
-TypeScript **business logic**, not about reducing the Flutter surface; it is blocked and must
-not start without explicit user authorization.
+The Vue column is RETIRED (historical evidence only, web-death C1–C3): a `—`
+marks a scope where the deleted reference did not implement a daemon verb
+(for example client-local `lip_sync.rms`), not an open implementation gap.
+The Flutter column is the sole live parity column. A gap entry names the
+concrete follow-up bead (for example `airi-b2q` above) so the checklist never
+reports green while work is outstanding. The TS remote-sync retirement gate
+below is historical evidence about TypeScript **business logic** (executed
+2026-11-25 under `airi-3cp`/`airi-h8du`); it does not gate the Flutter surface.
 
 `lip_sync.rms` is deliberately **not** daemon-published: speech capture and playback are
 client-local per `docs/decision-bridge-scope.md` (authoritative). `emotion.tag` remains
@@ -132,5 +151,5 @@ The Rust daemon/backend in `crates/anima-daemon/src/core.rs`
 lives in `apps/flutter/lib/daemon_client/`; the local TTS/PCM seam lives in
 `apps/flutter/lib/speech/` and is described by
 `docs/decision-client-local-tts-pcm.md` and
-`docs/guide-client-local-tts-runtime.md`. The Vue stage UI is the behaviour reference
-only.
+`docs/guide-client-local-tts-runtime.md`. Git history is the sole behaviour
+reference for the retired Vue stage UI.

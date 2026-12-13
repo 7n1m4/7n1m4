@@ -2,7 +2,7 @@
 
 Concept-to-file-path index for rapid context retrieval. Use this to find where anything lives — UI, data, providers, modules, audio, memory, or the integration plumbing between them.
 
-> **Architecture in one line (user-directed 2026-11-25):** the Rust daemon/backend is the single source of truth; **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, at full feature parity with the Vue stage UI including native character/model rendering. "Thin client" means no competing state writer, never a reduced UI surface. The Godot renderer was purged from the active architecture (historical files only); the Vue web UI (`apps/stage-web`) and the Electrobun desktop app remain the behaviour reference while parity is incomplete, not a second active renderer. TS business-logic retirement (the maintainer-approved, in-progress `airi-3cp`/`airi-h8du` remote-sync cutover) is a logic slice only; gateway trust gates remain in force. Canonical overview: [`docs/README.md`](./README.md); per-capability status: [`docs/feature-parity-checklist.md`](./feature-parity-checklist.md).
+> **Architecture in one line (user-directed 2026-11-25, updated 2026-12-13):** the Rust daemon/backend is the single source of truth; **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, including native character/model rendering. "Thin client" means no competing state writer, never a reduced UI surface. The Godot renderer was purged from the active architecture (historical files only); the Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1 `c331e8ed`, C2 `f5d2d3a2`, C3 `f40c2d277`, C4 `ba26e1d8b`) and survive only in git history. **RETIRED entries:** any row below whose path points into `apps/stage-web`, `apps/stage-tamagotchi`, `packages/stage-ui*`, `packages/stage-pages`, `packages/stage-layouts`, or `packages/stage-shared` describes deleted code — treat it as historical evidence, not a live home. Live homes today are the Rust daemon (`crates/anima-daemon/src/gateway.rs` handlers, `crates/anima-core`, `crates/anima-channel`) and the Flutter client (`apps/flutter/lib/`). TS business-logic retirement (`airi-3cp`/`airi-h8du` remote-sync cutover) is a logic slice only; gateway trust gates remain in force. Canonical overview: [`docs/README.md`](./README.md); per-capability status: [`docs/feature-parity-checklist.md`](./feature-parity-checklist.md).
 >
 > **Relationship to `.agents/skills/`:** The skills directory contains deep-dive domain guides (staged entry points, pitfalls, SOPs). This Rosetta Stone is the dense index layer — use it to locate where something lives; load the corresponding skill for implementation procedure.
 
@@ -14,9 +14,9 @@ Concept-to-file-path index for rapid context retrieval. Use this to find where a
 >
 > | If you are working on… | Go to § |
 > | :--- | :--- |
-> | App startup, window managers, DI wiring, the `eventa` contract | **1, 6 (providers)** |
-> | Any visible window/island/chat surface (Control Strip, Stage, Chatbox, islands) | **2, 3, 4** |
-> | Flutter-first architecture: Rust daemon backend + Flutter as the full-parity renderer (Vue stage UI is the behaviour reference) | **1, 1b, 14** (+ [`docs/README.md`](./README.md), [`feature-parity-checklist.md`](./feature-parity-checklist.md)) |
+> | App startup, daemon wiring, RPC dispatch | **1, 1b, 6 (providers)** |
+> | Any visible surface (Control Strip, Stage, Chat) | **2, 3, 4** (live homes in `apps/flutter/lib/features/stage|chat`) |
+> | Flutter-first architecture: Rust daemon backend + Flutter as the sole renderer (Vue/Electrobun RETIRED, web-death C1–C3) | **1, 1b, 14** (+ [`docs/README.md`](./README.md), [`feature-parity-checklist.md`](./feature-parity-checklist.md)) |
 > | Anything persisted — cards, chat logs, memory, sync, IndexedDB/localStorage keys | **5** (+ catalog) |
 > | Swapping LLM/TTS/STT/vision/image backends, `defineProvider`, local model inference | **6** |
 > | Feature modules (card-embedded vs standalone) — consciousness, speech, hearing, vision, discord, etc. | **7** |
@@ -32,23 +32,23 @@ Concept-to-file-path index for rapid context retrieval. Use this to find where a
 > | Removed/legacy surfaces & why they no longer exist (**controls-island, scenes/Stage.vue**) | **17** |
 >
 > **Glossary of load-bearing terms** (search these exact strings):
-> - **`eventa` / `defineInvokeEventa`** — typed IPC/RPC between main & renderer. §6 contract, §16 pitfalls.
-> - **`unstorage` + `localforage`** — two IndexedDB layers: structured (`local:`) vs binary blobs. §5.
-> - **`BroadcastChannel`** — cross-window sync. Two API styles: `useBroadcastChannel` (VueUse) and `new BroadcastChannel`. Naming is inconsistent (`airi-*` vs `airi:*` vs `airi::*`). §13.
-> - **`defineProvider()`** — modular backend registry. §6.
-> - **`AiriCard` / `AiriExtension`** — character card schema (CCv2/CCv3 + `extensions.airi`). §3, §7.
-> - **`stage-tamagotchi`** — the Electrobun desktop app (NOT the legacy Tauri `crates/`). §14.
-> - **Window managers vs UI** — every window has a main-process *manager* (`main/windows/<name>/`) and a renderer *page/component*. §2 pairs them.
+> - **`eventa` / `defineInvokeEventa`** — legacy Electrobun IPC (RETIRED with `apps/stage-tamagotchi`); live dispatch is daemon `gateway.rs` RPC. §1, §16 (historical).
+> - **`unstorage` + `localforage`** — legacy IndexedDB layers (RETIRED with the web tree); live persistence is daemon-owned (`crates/anima-store`, `docs/data-catalog.md`). §5 (historical).
+> - **`BroadcastChannel`** — legacy cross-window sync (RETIRED with stage-web/tamagotchi). Live sync is daemon WebSocket events. §13 (historical).
+> - **`defineProvider()`** — legacy TS provider registry (RETIRED, web-death C2/C3); live registry is daemon `providers.*` RPC + Flutter `providers_screen.dart`. §6.
+> - **`AiriCard` / `AiriExtension`** — character card schema (CCv2/CCv3 + `extensions.airi`); live homes `crates/anima-core/src/cards.rs` + Flutter `cards_screen.dart`. §3, §7.
+> - **`stage-tamagotchi` / `stage-web`** — RETIRED (deleted web-death C1–C3, 2026-12-13); git history only. §14.
+> - **Windows vs UI** — legacy split (RETIRED); live surfaces are Flutter screens under `apps/flutter/lib/features/`. §2 (historical pairing).
 
 ## Migrated to code docs
 
 Architecture-only Markdown policy: this index and `docs/` keep architecture, decisions and history; per-feature technical detail lives beside the code it documents. The documents below are the source of truth — the `docs/` files that used to carry that detail are architecture pointers only.
 
-- Live2D DSL / runtime — [`packages/live2d-runtime/src/dsl/README.md`](../packages/live2d-runtime/src/dsl/README.md), [`packages/stage-ui-live2d/src/runtime/README.md`](../packages/stage-ui-live2d/src/runtime/README.md)
-- Captions & scenes / actor tokens — [`packages/stage-ui/src/components/scenes/README.md`](../packages/stage-ui/src/components/scenes/README.md), [`CAPTIONS.md`](../packages/stage-ui/src/components/scenes/CAPTIONS.md), [`README-actor-token-pipeline.md`](../packages/stage-ui/src/components/scenes/README-actor-token-pipeline.md)
-- TTS transformer (UST) — [`packages/stage-ui/src/stores/modules/README-speech-transformer.md`](../packages/stage-ui/src/stores/modules/README-speech-transformer.md)
-- Storage / providers / text journal — [`packages/stage-ui/src/database/README.md`](../packages/stage-ui/src/database/README.md), [`repos/README-text-journal.md`](../packages/stage-ui/src/database/repos/README-text-journal.md), [`packages/stage-ui/src/stores/providers/README.md`](../packages/stage-ui/src/stores/providers/README.md)
-- Cards / CCC / Spine / image journal — [`packages/stage-pages/src/pages/settings/airi-card/README.md`](../packages/stage-pages/src/pages/settings/airi-card/README.md), [`packages/ccc/README.md`](../packages/ccc/README.md), [`packages/stage-ui-spine/README.md`](../packages/stage-ui-spine/README.md), [`packages/stage-ui/src/types/image-journal.ts`](../packages/stage-ui/src/types/image-journal.ts)
+- Live2D DSL / runtime — [`packages/live2d-runtime/src/dsl/README.md`](../packages/live2d-runtime/src/dsl/README.md) (live survivor); `packages/stage-ui-live2d/src/runtime/README.md` RETIRED (web-death C3)
+- Captions & scenes / actor tokens — RETIRED with `packages/stage-ui/src/components/scenes/` (web-death C3); live homes `apps/flutter/lib/features/stage/` (`stage_caption_overlay.dart`, `head_tethered_caption.dart`)
+- TTS transformer (UST) — RETIRED with `packages/stage-ui/src/stores/modules/README-speech-transformer.md` (web-death C3); live home `apps/flutter/lib/speech/ust_transform.dart`
+- Storage / providers / text journal — RETIRED with `packages/stage-ui/src/{database,stores/providers}/README.md` (web-death C2/C3); live homes daemon `crates/anima-core/src/memory/` + `crates/anima-store`
+- Cards / CCC / Spine / image journal — `packages/ccc/README.md` (live survivor); `packages/stage-pages/.../airi-card/README.md`, `packages/stage-ui-spine/README.md`, `packages/stage-ui/src/types/image-journal.ts` RETIRED (web-death C1/C3); live homes `apps/flutter/lib/features/{cards,models}/`, `crates/anima-core/src/cards.rs`
 - Content manual stubs — [`docs/content/en/docs/manual/`](./content/en/docs/manual/) — short user-facing stubs that link out to the code-colocated documents above.
 
 ---
@@ -59,13 +59,13 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 
 | Concept | Path | Notes |
 | :--- | :--- | :--- |
-| **DI composition root** | `apps/stage-tamagotchi/src/main/index.ts` | Where services are injected via `injeca`. Start here to trace how a service gets wired. |
-| **Eventa IPC contract** | `apps/stage-tamagotchi/src/shared/eventa.ts` | All typed IPC/RPC event definitions between main and renderer. |
-| **Window managers** | `apps/stage-tamagotchi/src/main/windows/` | One dir per window. Primary: `main/` (control strip), `stage/`, `chat/`, `caption/`, `widgets/`, `settings/`. Auxiliary: `about/`, `beat-sync/`, `customizer/`, `dashboard/`, `devtools/`, `inlay/`, `notice/`, `onboarding/`, plus `shared/` helpers. |
-| **Renderer bootstrap** | `apps/stage-tamagotchi/src/renderer/` | `App.vue`, `router.ts`, layouts at `layouts/settings.vue` |
-| **Renderer build config** | `apps/stage-tamagotchi/electrobun.config.ts` | Electrobun build config for the desktop renderer (the desktop app is Electrobun, not Electron) |
-| **Web app entry** | `apps/stage-web/src/App.vue` | `pages/`, `layouts/`; router config via `vite.config.ts` |
-| **Main process services** | `apps/stage-tamagotchi/src/main/services/airi/` | discord, widgets (comfyui, artistry-bridge), mcp-servers |
+| **DI composition root** | RETIRED — `apps/stage-tamagotchi/src/main/index.ts` (deleted T3-5a/web-death). Live: daemon `crates/anima-daemon/src/gateway.rs` (`renderer_handlers`) + Flutter `apps/flutter/lib/main.dart` / `app.dart`. |
+| **Eventa IPC contract** | RETIRED — `apps/stage-tamagotchi/src/shared/eventa.ts`. Live: daemon wire `crates/anima-channel/src/{wire,dispatch}.rs` + Flutter `apps/flutter/lib/daemon_client/`. |
+| **Window managers** | RETIRED — `apps/stage-tamagotchi/src/main/windows/`. Live: Flutter `apps/flutter/lib/navigation/navigation_shell.dart` + `features/stage/stage_screen.dart`. |
+| **Renderer bootstrap** | RETIRED — `apps/stage-tamagotchi/src/renderer/`. Live: Flutter `apps/flutter/lib/app.dart`. |
+| **Renderer build config** | RETIRED — `apps/stage-tamagotchi/electrobun.config.ts`. Live: `apps/flutter/` host configs. |
+| **Web app entry** | RETIRED — `apps/stage-web/src/App.vue` (deleted web-death C1 `c331e8ed`). Live: Flutter `apps/flutter/lib/app.dart`. |
+| **Main process services** | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/`. Live: daemon `crates/anima-daemon/src/gateway.rs` handlers. |
 
 ---
 
@@ -78,28 +78,28 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | `CoreStatusReply` (wire DTO) | `crates/anima-channel/src/wire.rs` | additive, read-only, no secrets. |
 | `core.status` (RPC action) | `crates/anima-channel/src/dispatch.rs` | resolves via renderer-handler registry by exact action name. |
 | `GatewayClient::core_status` | `crates/anima-channel/src/client.rs` | mirrors `runtime_status`. |
-| Daemon-vs-in-app gateway selection | `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts` | `getDaemonGatewayStatus` / `applyDaemonGatewayConfig` probe the session bus; the app falls back to its in-app path when the daemon does not answer. The old Slint `daemon_mode.rs` selector was removed. |
+| Daemon-vs-in-app gateway selection | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts`. Live: Flutter `apps/flutter/lib/connection/connection_settings.dart` (daemon WS/wss gateway, port 6121). |
 ## 2. Core UI & Surfaces
 
 | Concept | Path |
 | :--- | :--- |
-| **Control Strip (Main Window)** \| `apps/stage-tamagotchi/src/main/windows/main/index.ts` (Electrobun) \| `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue` (UI) |
-| **Actor Stage (Floating Island)** \| `apps/stage-tamagotchi/src/main/windows/stage/index.ts` (Electrobun) \| `packages/stage-ui/src/components/scenes/RendererStage.vue` (UI) |
-| **Chatbox Window** \| `apps/stage-tamagotchi/src/main/windows/chat/index.ts` (Electrobun) \| `apps/stage-tamagotchi/src/renderer/pages/chat.vue` (UI) \| `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue` (Host) |
-| **Control Island (Original)** | ❌ **DEPRECATED / REMOVED** — `stage-islands/controls-island/` removed in `e10223f2e`. Replaced by `ControlStripHost.vue` (scenes) + `controls-island` settings store. |
-| **Gemini Control Island** | ❌ **DEPRECATED / REMOVED** — `gemini-controls.vue` removed in `e10223f2e`. Gemini Bidi session moved to `packages/stage-ui/src/stores/modules/live-session.ts` + `pages/notice/gemini.vue` panel. |
-| **Whisperbox (Input)** | `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` |
-| **Resource Island** | `apps/stage-tamagotchi/src/renderer/components/stage-islands/resource-status-island/index.vue` |
-| **VRM Character** | `packages/stage-ui-three/src/components/Model/VRMModel.vue` |
-| **Live2D Character** \| `packages/stage-ui-live2d/src/components/scenes/live2d/Canvas.vue` \| `packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue` (renderer + DSL VM adapter; exposes `getDslState`/`dispatchDsl`/`selectDslChoice`) |
-| **Live2D DSL Playground** | `apps/stage-web/src/pages/playground/live2d.vue` (plan §4 — sandboxed `/playground/live2d`; intimacy keyed `__playground__/<name>`) |
-| **Spine Character** \| `packages/stage-ui-spine/src/components/scenes/Spine.vue` \| `packages/stage-ui-spine/src/components/scenes/spine/Model.vue` \| Spec: [`docs/design-spine-model.md`](./design-spine-model.md) |
-| **MMD Character** \| `packages/stage-ui-mmd/src/components/scenes/MMD.vue` \| `packages/stage-ui-mmd/src/components/scenes/mmd/Model.vue` |
-| **Gemini Panel** \| `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` (UI) \| `packages/stage-ui/src/stores/modules/live-session.ts` (Bidi WebSocket) |
-| **System Tray** | `apps/stage-tamagotchi/src/main/tray/index.ts` |
-| **Caption Overlay** \| `apps/stage-tamagotchi/src/renderer/pages/caption.vue` (UI) \| `apps/stage-tamagotchi/src/main/windows/caption/` (Manager) |
-| **Widgets Host** \| `apps/stage-tamagotchi/src/renderer/pages/widgets.vue` \| `apps/stage-tamagotchi/src/main/windows/widgets/index.ts` (Manager) |
-| **Onboarding V3 (Canonical)** | `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/onboarding-v3.vue` (UI) \| `apps/stage-tamagotchi/src/renderer/pages/onboarding-v3.vue` (Page `/onboarding-v3`) \| `apps/stage-tamagotchi/src/main/windows/onboarding/index.ts` (Electrobun window) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). *(V2 under `v2/` is deprecated reference)* |
+| **Control Strip** | `apps/flutter/lib/features/stage/stage_control_strip.dart` + `stage_control_strip_state.dart` (daemon `control_strip.dispatch`, see checklist) |
+| **Actor Stage** | `apps/flutter/lib/features/stage/stage_screen.dart` + `apps/flutter/lib/ui/model_stage.dart` (native backend `packages/flutter_anima_render`) |
+| **Chatbox** | `apps/flutter/lib/features/chat/chat_screen.dart` + `chat_composer_controller.dart` (daemon `chat.send`/`chat.history`/`chat.cancel`) |
+| **Control Island (Original)** | ❌ **DEPRECATED / REMOVED** — `stage-islands/controls-island/` removed in `e10223f2e`; successor retired with web-death C1–C3. Live: Control Strip above. |
+| **Gemini Control Island** | ❌ **DEPRECATED / REMOVED** — `gemini-controls.vue` removed in `e10223f2e`; successor retired web-death C3. Live: Flutter live-session surfaces under `apps/flutter/lib/features/speech/`. |
+| **Whisperbox (Input)** | RETIRED — `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` (web-death C3). Live: Flutter chat composer (`chat_composer_controller.dart`). |
+| **Resource Island** | `apps/flutter/lib/features/stage/resource_status_island.dart` |
+| **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
+| **Live2D Character** | `packages/live2d-runtime` (headless DSL runtime, live survivor) + Flutter stage surfaces; legacy `stage-ui-live2d` RETIRED (web-death C3) |
+| **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Live harness: `scripts/tests/live2d-dsl-harness/` + `packages/live2d-runtime/src/testing/harness.ts`. |
+| **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux) + [`docs/design-spine-model.md`](./design-spine-model.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
+| **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
+| **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). Live: Flutter `apps/flutter/lib/features/speech/` live-session controller. |
+| **System Tray** | RETIRED — `apps/stage-tamagotchi/src/main/tray/index.ts`. No live equivalent (Flutter host tray TBD). |
+| **Caption Overlay** | `apps/flutter/lib/features/stage/stage_caption_overlay.dart` + `head_tethered_caption.dart` |
+| **Widgets Host** | RETIRED as host windows (web-death C1); live GenUI surfaces `apps/flutter/lib/features/chat/genui_surface_controller.dart` |
+| **Onboarding V3 (Canonical)** | `apps/flutter/lib/features/onboarding/` (18-step flow) \| Spec: [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md). Legacy Vue surfaces RETIRED (web-death C1/C3). |
 
 ---
 
@@ -107,20 +107,20 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 
 | Concept | Path |
 | :--- | :--- |
-| **AIRI Card Editor** | `packages/stage-pages/src/pages/settings/airi-card/index.vue` |
-| **Character Wizard (Guided)** | `packages/stage-pages/src/pages/settings/airi-card/guided.vue` |
-| — Identity Tab | `.../tabs/CardCreationTabIdentity.vue` |
-| — Behavior Tab | `.../tabs/CardCreationTabBehavior.vue` |
-| — Generation Tab | `.../tabs/CardCreationTabGeneration.vue` |
-| — Acting Tab | `.../tabs/CardCreationTabActing.vue` |
-| — Artistry Tab | `.../tabs/CardCreationTabArtistry.vue` |
-| — Modules Tab | `.../tabs/CardCreationTabModules.vue` |
-| — Proactivity Tab | `.../tabs/CardCreationTabProactivity.vue` |
-| **Vision Settings** \| `packages/stage-pages/src/pages/settings/modules/vision.vue` \| `visionStore` |
-| **Module Settings Pages** | `packages/stage-pages/src/pages/settings/modules/` |
-| **Provider Config Pages** | `packages/stage-pages/src/pages/settings/providers/` |
-| **Docs Viewer Sidebar** | `apps/stage-tamagotchi/src/renderer/constants/docs-sidebar.ts` |
-| **Docs Viewer Router** | `apps/stage-tamagotchi/src/renderer/pages/settings/docs/[...path].vue` |
+| **AIRI Card Editor** | `apps/flutter/lib/features/cards/cards_screen.dart` (daemon `cards.*`); legacy `packages/stage-pages/.../airi-card/index.vue` RETIRED (web-death C1) |
+| **Character Wizard (Guided)** | `apps/flutter/lib/features/onboarding/` (draft store + starter-card commit); legacy `guided.vue` RETIRED (web-death C1) |
+| — Identity Tab | RETIRED — `CardCreationTabIdentity.vue` (web-death C1); live: Flutter cards/onboarding screens |
+| — Behavior Tab | RETIRED — `CardCreationTabBehavior.vue` (web-death C1); live: Flutter cards screen |
+| — Generation Tab | RETIRED — `CardCreationTabGeneration.vue` (web-death C1); live: Flutter cards screen |
+| — Acting Tab | RETIRED — `CardCreationTabActing.vue` (web-death C1); live: Flutter cards screen |
+| — Artistry Tab | RETIRED — `CardCreationTabArtistry.vue` (web-death C1); live: Flutter cards screen |
+| — Modules Tab | RETIRED — `CardCreationTabModules.vue` (web-death C1); live: Flutter cards screen |
+| — Proactivity Tab | RETIRED — `CardCreationTabProactivity.vue` (web-death C1); live: Flutter cards screen |
+| **Vision Settings** | `apps/flutter/lib/features/vision/` + `apps/flutter/lib/features/settings/`; legacy `vision.vue` RETIRED (web-death C1) |
+| **Module Settings Pages** | `apps/flutter/lib/features/settings/` + `apps/flutter/lib/features/modules/`; legacy `packages/stage-pages/.../modules/` RETIRED (web-death C1) |
+| **Provider Config Pages** | `apps/flutter/lib/features/providers/providers_screen.dart`; legacy `packages/stage-pages/.../providers/` RETIRED (web-death C1) |
+| **Docs Viewer Sidebar** | RETIRED — `apps/stage-tamagotchi/src/renderer/constants/docs-sidebar.ts` (web-death C1); no live Flutter docs viewer |
+| **Docs Viewer Router** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/settings/docs/[...path].vue` (web-death C1); no live equivalent |
 
 ---
 
@@ -128,17 +128,17 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 
 | Concept | Path |
 | :--- | :--- |
-| **Chat History (Host)** | `packages/stage-ui/src/components/scenarios/chat/history.vue` |
-| **Assistant Bubble** | `packages/stage-ui/src/components/scenarios/chat/assistant-item.vue` |
-| **User Bubble** | `packages/stage-ui/src/components/scenarios/chat/user-item.vue` |
-| **Bubble Actions Menu** | `packages/stage-ui/src/components/scenarios/chat/components/action-menu/index.vue` — Reka-based right-click/long-press menu offering copy, delete, edit, retry, fork, and journal moment options |
-| **Bubble Render Parts** | `packages/stage-ui/src/components/scenarios/chat/response-part.vue` (Reasoning drawer); `packages/stage-ui/src/components/scenarios/chat/tool-call-block.vue` (Tools) |
-| **Reasoning Drawer Width** | `assistant-item.vue` gives reasoning-bearing bubbles and `ChatActionMenu` full width within the placement cap. `response-part.vue` clips an out-of-flow, right-anchored text track; measurements only toggle the leading fade. Do not derive a sliced preview from its own intrinsic width. |
-| **Director Note Bubble** | `packages/stage-ui/src/components/scenarios/chat/DirectorNoteBubble.vue` |
-| **Chat Layout (Widget)** | `packages/stage-layouts/src/components/Widgets/ChatArea.vue` — main chat container, ACT bubble styling, image attachment state |
-| **Journal Strip (Chips)** | `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue` — scrollable image/text/episode previews |
-| **Mood / Vibe Indicator** | `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue` — emotional baseline display |
-| **Toolbar Strip** | `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue` — buttons: Grounding, Memory, Trash, Send |
+| **Chat History (Host)** | `apps/flutter/lib/features/chat/chat_screen.dart` + `feed/chat_feed_controller.dart` (daemon `chat.history`); legacy `history.vue` RETIRED (web-death C3) |
+| **Assistant Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart` (message rendering); legacy `assistant-item.vue` RETIRED (web-death C3) |
+| **User Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart`; legacy `user-item.vue` RETIRED (web-death C3) |
+| **Bubble Actions Menu** | `apps/flutter/lib/features/chat/chat_screen.dart` (action menu); legacy `action-menu/index.vue` RETIRED (web-death C3) |
+| **Bubble Render Parts** | `apps/flutter/lib/features/chat/chat_message_display.dart` + GenUI surfaces (`genui_surface_controller.dart`); legacy `response-part.vue`/`tool-call-block.vue` RETIRED (web-death C3) |
+| **Reasoning Drawer Width** | RETIRED — Vue `assistant-item.vue`/`response-part.vue` sizing rules (web-death C3); live sizing in Flutter `chat_screen.dart` |
+| **Director Note Bubble** | RETIRED — `DirectorNoteBubble.vue` (web-death C3); live: Flutter chat feed (director notes via daemon events) |
+| **Chat Layout (Widget)** | `apps/flutter/lib/features/chat/chat_screen.dart`; legacy `stage-layouts/ChatArea.vue` RETIRED (web-death C1) |
+| **Journal Strip (Chips)** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter chat/memory screens |
+| **Mood / Vibe Indicator** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter stage presence chip (`presence_status_chip.dart`) |
+| **Toolbar Strip** | RETIRED — `InteractiveArea.vue` (web-death C1); live: Flutter chat composer |
 | **Image Attachments (Drop Zone)** | `packages/ui/src/components/form/textarea/basic-text-area.vue` — file drop handling |
 
 ---
@@ -148,8 +148,8 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 The canonical reference for every storage key, type, and sync behavior is **[`docs/data-catalog.md`](./data-catalog.md)**. Below are the key entry points.
 
 ### Architecture
-- **Unified storage layer**: `packages/stage-ui/src/database/storage.ts` — `unstorage` with two IndexedDB mounts (`local:` for data, `outbox:` for sync queue). All writes automatically enqueue sync operations.
-- **Database repos**: `packages/stage-ui/src/database/repos/` — one file per domain (characters, chat sessions, text journal, short-term memory, lifetime memory, provisioning sessions, echo chips, director notes, providers).
+- **Unified storage layer**: RETIRED — `packages/stage-ui/src/database/storage.ts` (`unstorage`, IndexedDB `local:`/`outbox:`) deleted web-death C3. Live: daemon-owned persistence (`crates/anima-store`, `docs/data-catalog.md sessions/summaries/journal` tables); no client-side `local:*` writer survives.
+- **Database repos**: RETIRED — `packages/stage-ui/src/database/repos/` (web-death C3). Live: daemon `crates/anima-store` + `crates/anima-core/src/memory/` repos.
 
 ### Key Namespaces (quick reference)
 | Namespace | Stores | Sync Behavior |
@@ -169,14 +169,14 @@ The canonical reference for every storage key, type, and sync behavior is **[`do
 ### Binary Assets (localforage — separate IndexedDB)
 | Asset | Key Pattern | Store File |
 | :--- | :--- | :--- |
-| Background images | `bg-{nanoid}` | `packages/stage-ui/src/stores/background.ts` |
-| Display models (VRM/Live2D/Spine/MMD) | `display-model-{nanoid}` | `packages/stage-ui/src/stores/display-models.ts` |
-| Stickers | `sticker-data-{id}` | `packages/stage-ui/src/stores/stickers.ts` |
-| Custom VRM animations | `custom-vrma-animation-{id}` | `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` |
+| Background images | `bg-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/background.ts` (web-death C3); live: Flutter `features/stage/stage_scene_manager.dart` builtin scenes |
+| Display models (VRM/Live2D/Spine/MMD) | `display-model-{nanoid}` | RETIRED — `packages/stage-ui/src/stores/display-models.ts` (web-death C3); live: daemon `display-model.resolve` + Flutter `model_asset_resolver.dart` |
+| Stickers | `sticker-data-{id}` | RETIRED — `packages/stage-ui/src/stores/stickers.ts` (web-death C3); live: Flutter `features/stickers/` |
+| Custom VRM animations | `custom-vrma-animation-{id}` | RETIRED — `packages/stage-ui-three/src/stores/custom-vrm-animations.ts` (web-death C3); live: Flutter model stage (no custom-VRMA store) |
 
 ### Sync Engine
-- **Orchestrator**: `packages/stage-ui/src/stores/sync-engine.ts` — `StorageClient` interface, merge logic, reconciliation for backgrounds and models.
-- **Storage backends**: `ElectronFSClient` (local filesystem) and `S3StorageClient` (S3-compatible, including R2).
+- **Orchestrator**: RETIRED — `packages/stage-ui/src/stores/sync-engine.ts` (web-death C3; BYOS/sync deleted Batch D). No live sync engine; daemon owns state.
+- **Storage backends**: RETIRED — `ElectronFSClient` / `S3StorageClient` with the web tree.
 
 ---
 
@@ -186,16 +186,12 @@ The provider architecture lets TTS, LLM, STT, vision, and image generation backe
 
 For a complete, categorized index of every registered provider, see **[`docs/provider-catalog.md`](./provider-catalog.md)**.
 
-> **Modular Provider Registry:** Providers are defined modularly under `packages/stage-ui/src/libs/providers/providers/<provider-id>/index.ts` using `defineProvider()`, and registered centrally in `registry.ts`. Configurations and user catalog instances are persisted in IndexedDB via `providersRepo`.
-
-### Core Files
-| Concept | Path |
-| :--- | :--- |
-| **Provider Registry & API** | `packages/stage-ui/src/libs/providers/providers/registry.ts` — central registry (`defineProvider()`, `listProviders()`, `getDefinedProvider()`). |
-| **Provider Definitions** | `packages/stage-ui/src/libs/providers/providers/<provider-id>/index.ts` — individual provider schemas, UI metadata, and Zod validators (e.g. `ollama/`, `openai/`, `lm-studio/`, `web-rwkv/`, `web-llm/`). |
-| **Provider Store & Catalog** | `packages/stage-ui/src/stores/provider-catalog.ts` — Pinia store for configured catalog instances. |
-| **Provider Type Definitions** | `packages/stage-ui/src/libs/providers/types.ts` — `ProviderDefinition`, `ModelInfo`, `VoiceInfo`, `SpeechCapabilitiesInfo`. |
-| **Database Persistence Repo** | `packages/stage-ui/src/database/repos/providers.repo.ts` — persists configured provider instances in `local:providers`. |
+> **Modular Provider Registry (RETIRED):** the TS `defineProvider()` registry under `packages/stage-ui/src/libs/providers/` was deleted web-death C2 (`f5d2d3a2`, Batch F) + C3 (`f40c2d277`). Live registry: daemon `providers.*` RPC (`crates/anima-daemon/src/gateway.rs`) + Flutter `apps/flutter/lib/features/providers/providers_screen.dart`; provider definitions/catalog live in `crates/anima-core/src/providers.rs`.
+| **Provider Registry & API** | RETIRED — `packages/stage-ui/src/libs/providers/providers/registry.ts` (web-death C2/C3). Live: daemon `providers.list`/`.save`/`.delete` + Flutter `providers_screen.dart` |
+| **Provider Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/providers/<provider-id>/index.ts` (web-death C2/C3). Live: `crates/anima-core/src/providers.rs` + `crates/anima-speech/src/lib.rs` (TTS registry) |
+| **Provider Store & Catalog** | RETIRED — `packages/stage-ui/src/stores/provider-catalog.ts` (web-death C2/C3). Live: daemon `providers.catalog` RPC |
+| **Provider Type Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/types.ts` (web-death C2/C3). Live: `crates/anima-channel/src/wire.rs` provider DTOs + Flutter `speech_provider_registry.dart` |
+| **Database Persistence Repo** | RETIRED — `packages/stage-ui/src/database/repos/providers.repo.ts` (web-death C3). Live: daemon `crates/anima-store` provider tables |
 
 ### Credential Contract (`requiresCredentials`)
 
