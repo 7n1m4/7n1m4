@@ -2,9 +2,9 @@
 
 //! ElevenLabs native text-to-speech client.
 //!
-//! Faithful port of `packages/stage-ui/src/stores/providers/elevenlabs/native.ts`:
-//! `POST {base}/text-to-speech/{voiceId}` with `xi-api-key` header; body `{text, model_id,
-//! voice_settings:{stability, similarity_boost, style?, use_speaker_boost?}}`; response
+//! Faithful port of `packages/stage-ui/src/stores/providers/elevenlabs/native.ts`
+//! (deleted web-death C3, `f40c2d277`): `POST {base}/text-to-speech/{voiceId}` with
+//! `xi-api-key` header; body `{text, model_id, voice_settings:{stability, similarity_boost, style?, use_speaker_boost?}}`; response
 //! `audio/mpeg` (chunked). The `elevenlabs/` model prefix is stripped, matching the Vue code.
 
 use serde_json::{json, Map, Value};

@@ -23,8 +23,8 @@ How Anima's layered memory and continuity model is implemented in code.
 - Short-term daily summaries and the append-only text journal: [`crates/anima-core/src/memory/`](.) (`short_term.rs`, `journal.rs`, `mod.rs`), backed by `airi-store` tables `summaries` and `journal_entries`.
 - Embeddings, hybrid retrieval index, and 5W query hooks: [`crates/anima-core/src/memory/retrieval.rs`](retrieval.rs) and `embedding.rs` (table `memory_embeddings`).
 - Legacy import: [`packages/nan0-runtime/src/memory/LegacyMemoryImporter.ts`](../../../../packages/nan0-runtime/src/memory/LegacyMemoryImporter.ts).
-- Memory settings UI: [`packages/stage-pages/src/pages/settings/memory/index.vue`](../../../../packages/stage-pages/src/pages/settings/memory/index.vue).
-- Lifetime provisioning dialog: [`packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue`](../../../../packages/stage-ui/src/components/scenarios/dialogs/lifetime-memory/LifetimeProvisioningModal.vue).
+- Memory settings UI: retired with the Vue web tree (web-death C1-C3, `c331e8ed`/`f40c2d277`); the Flutter settings screen is the live home.
+- Lifetime provisioning dialog: retired with the Vue web tree (web-death C1-C3); see `apps/flutter` for the current provisioning surface.
 
 ## Memory Layers Explained
 

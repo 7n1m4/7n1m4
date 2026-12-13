@@ -3,9 +3,8 @@
 
 //! AIRI speech (TTS) crate — P5 lane.
 //!
-//! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`)
-//! to Rust: provider-family clients, an LRU disk cache, and a rodio-based playback pipeline
-//! with lip-sync amplitude events on a broadcast bus.
+//! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`,
+//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients, an LRU disk cache, and a rodio-based playback pipeline
 //!
 //! - [`SpeechSynthesizer`]: the provider trait. Implementations are plain HTTP clients
 //!   (plus one noop) and one in-process ONNX engine, [`KokoroSynthesizer`]; the

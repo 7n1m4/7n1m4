@@ -102,11 +102,11 @@ never redistributes them and never guesses a license for them.
 - Live tests are env-gated on a user-supplied path (`AIRI_TEST_MMD_MODEL`,
   `AIRI_TEST_MMD_ZIP`); nothing is fetched.
 
-Bundled motions: the 14 `.vmd` files in
-`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/` (mirrored at
-`apps/stage-web/public/assets/mmd/animations/`) are in-tree AIRI assets, shipped
-with the repository under GPL-3.0-or-later and carrying no separate license
-file. Each file's VMD header model-name field names a third-party model that is
+Bundled motions: the 14 `.vmd` files formerly mirrored in
+`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/` and
+`apps/stage-web/public/assets/mmd/animations/` (deleted web-death C1, `c331e8ed`)
+are in-tree AIRI assets in git history, shipped under GPL-3.0-or-later and
+carrying no separate license file. Each file's VMD header model-name field names a third-party model that is
 **not** distributed here — `Tonio 1.01`, `初音ミクver2 ちび`, `LOLA`,
 `Sweet Ann Yoi`, `Meme-chan`, `Bruno`, `Big-AL v1.00`, `LUKA v4x`, `Mermaid`,
 `Dex (Kemonomimi)`, `LEON`, `Luka base`, `hzeo式KAITOV3ver2.03`,

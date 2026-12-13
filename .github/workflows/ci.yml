@@ -37,11 +37,6 @@ jobs:
       - name: Boundary graph guard
         id: guard-boundary-graph
         run: node scripts/tests/flutter_boundary_graph.mjs && pnpm run test:boundary-graph-wiring
-      # docs/port-manifest/ is generated; the check mode fails on any drift
-      # between the checked-in markdown and a fresh regeneration.
-      - name: Port manifest freshness
-        id: guard-manifest-freshness
-        run: pnpm run test:manifest-freshness
 
   wire-types:
     name: Wire Types Drift Check
@@ -114,8 +109,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - app_name: stage-web
-            command: pnpm -F @proj-anima/stage-web run build && pnpm -F @proj-anima/stage-ui run story:build && mv ./packages/stage-ui/.histoire/dist ./apps/stage-web/dist/ui
 
           - app_name: ui-transitions
             command: pnpm -F @proj-anima/ui-transitions run play:build

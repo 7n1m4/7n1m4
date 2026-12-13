@@ -1,6 +1,6 @@
 import type { DslMotionGroup, MotionRef } from '../dsl/types'
 
-import { captureDslGroups } from '../../../stage-ui-live2d/src/runtime/dsl-capture'
+import { captureDslGroups } from '../dsl/capture'
 import { DSLVirtualMachine } from '../dsl/interpreter'
 
 export interface TestStep {

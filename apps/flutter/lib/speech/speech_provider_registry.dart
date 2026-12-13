@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Pure-Dart core of the speech provider registry. Ports the zero-IO subset of
-// packages/stage-ui/src/stores/modules/speech.ts (capability precedence,
-// openai-compatible fallback voice, transform bypass) and
-// packages/stage-ui/src/stores/providers/registry/speech.ts (speech-noop and
-// virtual profile listing).
+// the deleted `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3,
+// `f40c2d277`; capability precedence, openai-compatible fallback voice,
+// transform bypass) and `packages/stage-ui/src/stores/providers/registry/speech.ts`
+// (speech-noop and virtual profile listing).
 //
 // No IO, network, WebGPU or daemon wire. Providers whose voices/capabilities
 // are fetched remotely (AIRI Audio Server, OpenAI-compatible probing, local
-// inference engines, ...) remain in the TypeScript reference and are deferred
-// to a follow-up bead.
+// inference engines, ...) remain deferred to a follow-up bead.
 
 import 'ust_transform.dart';
 
 /// One language advertised by a [VoiceInfo]. Mirrors the `{ code, title }`
-/// entries of `VoiceInfo.languages` in
-/// `packages/stage-ui/src/stores/providers/types.ts:101-114`.
+/// entries of `VoiceInfo.languages` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:101-114` (web-death C2/C3).
 class VoiceLanguage {
   const VoiceLanguage({required this.code, required this.title});
 
@@ -23,8 +22,8 @@ class VoiceLanguage {
   final String title;
 }
 
-/// Mirrors `VoiceInfo` in
-/// `packages/stage-ui/src/stores/providers/types.ts:101-114`.
+/// Mirrors `VoiceInfo` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:101-114` (web-death C2/C3).
 class VoiceInfo {
   const VoiceInfo({
     required this.id,
@@ -49,8 +48,8 @@ class VoiceInfo {
   final String? previewURL;
 }
 
-/// Mirrors `SpeechExpressionTagInfo` in
-/// `packages/stage-ui/src/stores/providers/types.ts:116-120`.
+/// Mirrors `SpeechExpressionTagInfo` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:116-120` (web-death C2/C3).
 class SpeechExpressionTag {
   const SpeechExpressionTag({
     required this.tag,
@@ -63,8 +62,8 @@ class SpeechExpressionTag {
   final String? description;
 }
 
-/// Mirrors `SpeechMannerismInfo` in
-/// `packages/stage-ui/src/stores/providers/types.ts:122-126`.
+/// Mirrors `SpeechMannerismInfo` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:122-126` (web-death C2/C3).
 class SpeechMannerism {
   const SpeechMannerism({required this.id, required this.label});
 
@@ -72,8 +71,8 @@ class SpeechMannerism {
   final String label;
 }
 
-/// Mirrors `SpeechCapabilitiesInfo` in
-/// `packages/stage-ui/src/stores/providers/types.ts:128-136`.
+/// Mirrors `SpeechCapabilitiesInfo` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:128-136` (web-death C2/C3).
 class SpeechCapabilities {
   const SpeechCapabilities({
     this.supportsPresets = false,
@@ -142,8 +141,8 @@ List<VoiceInfo> listVoices(
   }
 }
 
-// Port of the virtual-audio-studio `listVoices` closure in
-// packages/stage-ui/src/stores/providers/registry/speech.ts:300-319.
+// Port of the virtual-audio-studio `listVoices` closure in the deleted
+// `packages/stage-ui/src/stores/providers/registry/speech.ts:300-319` (web-death C3).
 List<VoiceInfo> _virtualVoices(List<Map<String, dynamic>> profiles) {
   final voices = <VoiceInfo>[];
   for (final profile in profiles) {

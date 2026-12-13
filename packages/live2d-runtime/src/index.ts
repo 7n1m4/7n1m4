@@ -11,6 +11,7 @@ export { DSLVirtualMachine } from './dsl/interpreter'
 
 export type { VMHost, VMOptions } from './dsl/interpreter'
 
+export { captureDslGroups, hasDslPayload } from './dsl/capture'
 export { filterEligibleEntries, selectEntry, weightedPick } from './dsl/selector'
 export type { IClockLike, SelectionContext } from './dsl/selector'
 

@@ -2,7 +2,7 @@
 
 //! VOICEVOX-family localhost engines: VOICEVOX (:50021) and AivisSpeech (:10101).
 //!
-//! Faithful port of `packages/stage-ui/src/stores/providers/voicevox/engine.ts`.
+//! Faithful port of `packages/stage-ui/src/stores/providers/voicevox/engine.ts` (deleted web-death C3, `f40c2d277`).
 //! Two-step HTTP contract (all plain JSON POSTs):
 //!
 //! 1. `POST {base}audio_query?speaker={styleId}&text={text}` → audio query JSON

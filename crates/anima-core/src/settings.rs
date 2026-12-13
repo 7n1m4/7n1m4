@@ -20,7 +20,7 @@
 
 use anima_store::{Database, SettingsRepo};
 use anyhow::Result;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -438,23 +438,25 @@ impl ControlStripButtonDef {
 /// This is only for incompatible schema changes, not for catalog edits: the
 /// TS store's `mergeButtons` treats any version other than v4/v5 as invalid
 /// and resets every user's button arrangement to defaults (see the
-/// `BUTTONS_CATALOG_VERSION` comment in
-/// `packages/stage-ui/src/stores/settings/control-strip.ts`). The keyed merge
-/// appends/prunes defaults without wiping user layouts, so do not bump this
-/// when adding buttons or changing defaults.
+/// `BUTTONS_CATALOG_VERSION` comment in the deleted
+/// `packages/stage-ui/src/stores/settings/control-strip.ts`, web-death C3,
+/// `f40c2d277`). The keyed merge appends/prunes defaults without wiping user
+/// layouts, so do not bump this when adding buttons or changing defaults.
 pub const CONTROL_STRIP_BUTTONS_VERSION: &str = "v5";
 
-/// Canonical desktop (tamagotchi) control-strip button catalog, in display order.
+/// Canonical desktop control-strip button catalog, in display order.
 ///
-/// Rust is the source of truth for the id/label/icon triples mirrored by the
-/// TS store (`packages/stage-ui/src/stores/settings/control-strip.ts`,
-/// `DEFAULT_BUTTONS`) and the desktop customizer window
-/// (`apps/stage-tamagotchi/src/renderer/pages/customizer.vue`, `DEFAULT_ORDER`).
-/// [`default_control_strip_buttons`] derives the persisted defaults from this
-/// catalog, so its order and enabled flags are the shipped behavior.
+/// Rust is the source of truth. The TS mirrors (`DEFAULT_BUTTONS` in the
+/// deleted `packages/stage-ui/src/stores/settings/control-strip.ts` and
+/// `DEFAULT_ORDER` in the deleted
+/// `apps/stage-tamagotchi/src/renderer/pages/customizer.vue`, web-death
+/// C1–C3) were retired with the Vue web tree; this catalog is now the only
+/// copy. [`default_control_strip_buttons`] derives the persisted defaults
+/// from this catalog, so its order and enabled flags are the shipped
+/// behavior.
 ///
 /// Do not bump [`CONTROL_STRIP_BUTTONS_VERSION`] when editing this list: the
-/// TS keyed merge appends/prunes defaults without wiping user arrangements.
+/// keyed merge appends/prunes defaults without wiping user arrangements.
 pub static CONTROL_STRIP_BUTTON_CATALOG: &[ControlStripButtonDef] = &[
     ControlStripButtonDef::new("chat", "Chat Toggle", "i-solar:chat-line-linear", true),
     ControlStripButtonDef::new(
@@ -2838,138 +2840,6 @@ mod tests {
         assert_eq!(reloaded, strip);
     }
 
-    /// Slice a TS/Vue array literal out of `source`, from `start_marker` to the
-    /// first line whose trimmed content is `]`. Keeps drift checks scoped to
-    /// the real default block instead of a whole file.
-    fn slice_array_block<'a>(source: &'a str, start_marker: &str) -> &'a str {
-        let start = source
-            .find(start_marker)
-            .unwrap_or_else(|| panic!("missing `{start_marker}` in mirrored source"))
-            + start_marker.len();
-        let rest = &source[start..];
-        let mut offset = 0usize;
-        for line in rest.split_inclusive('\n') {
-            if line.trim().trim_end_matches(';') == "]" {
-                return &rest[..offset];
-            }
-            offset += line.len();
-        }
-        panic!("unterminated `{start_marker}` block");
-    }
-
-    /// Strip formatting-only differences: whitespace outside string literals
-    /// and quote style. Label/icon contents stay intact.
-    fn normalize_ts(source: &str) -> String {
-        let mut out = String::new();
-        let mut quote: Option<char> = None;
-        for c in source.chars() {
-            if let Some(q) = quote {
-                if c == q {
-                    quote = None;
-                    out.push('\'');
-                } else {
-                    out.push(c);
-                }
-            } else if c == '\'' || c == '"' {
-                quote = Some(c);
-                out.push('\'');
-            } else if !c.is_whitespace() {
-                out.push(c);
-            }
-        }
-        out
-    }
-
-    /// Parse normalized `DEFAULT_BUTTONS` objects into the catalog's tuple
-    /// shape: `(id, label, icon, enabled)`.
-    fn parse_ts_buttons(block: &str) -> Vec<(String, String, String, bool)> {
-        fn field<'a>(body: &'a str, key: &str) -> &'a str {
-            let marker = format!("{key}:");
-            let start = body
-                .find(&marker)
-                .map(|i| i + marker.len())
-                .unwrap_or(body.len());
-            let rest = &body[start..];
-            if let Some(stripped) = rest.strip_prefix('\'') {
-                stripped.split('\'').next().unwrap_or("")
-            } else {
-                rest.find([',', '}']).map(|i| &rest[..i]).unwrap_or(rest)
-            }
-        }
-
-        let normalized = normalize_ts(block);
-        let mut parsed = Vec::new();
-        for object in normalized.split('}') {
-            let Some(body) = object.split('{').nth(1) else {
-                continue;
-            };
-            parsed.push((
-                field(body, "id").to_string(),
-                field(body, "label").to_string(),
-                field(body, "icon").to_string(),
-                field(body, "enabled") == "true",
-            ));
-        }
-        parsed
-    }
-
-    /// airi-zjkw: the Rust catalog is canonical. `include_str!` resolves at
-    /// compile time relative to `crates/anima-core/src/`, so a moved or
-    /// renamed TS mirror breaks the build instead of leaving a stale catalog.
-    #[test]
-    fn control_strip_catalog_ids_match_ts_sources() {
-        const STORE_TS: &str =
-            include_str!("../../../packages/stage-ui/src/stores/settings/control-strip.ts");
-        // The tam `customizer.vue` `DEFAULT_ORDER` half died with the
-        // stage-tamagotchi tree (T3-5a). Its surviving stage-ui successor
-        // is `CUSTOMIZER_CATALOG` — the full customizer item catalog the
-        // store merges against. That catalog is a superset of the desktop
-        // defaults (mobile/desktop-only items included) and its labels /
-        // `defaultOnStrip` flags differ by design, so only id presence and
-        // icon parity are asserted here; exact label/enabled parity stays
-        // pinned against `DEFAULT_BUTTONS` below.
-        const CUSTOMIZER_TS: &str =
-            include_str!("../../../packages/stage-ui/src/constants/control-customizer.ts");
-
-        let store_buttons = slice_array_block(
-            STORE_TS,
-            "export const DEFAULT_BUTTONS: ControlStripButton[] = [",
-        );
-
-        // Full ordered comparison: catches flipped enabled flags, removed or
-        // reordered defaults, and TS-only additions instead of just presence.
-        let expected: Vec<(String, String, String, bool)> = CONTROL_STRIP_BUTTON_CATALOG
-            .iter()
-            .map(|d| {
-                (
-                    d.id.to_string(),
-                    d.label.to_string(),
-                    d.icon.to_string(),
-                    d.enabled,
-                )
-            })
-            .collect();
-        assert_eq!(parse_ts_buttons(store_buttons), expected);
-
-        // Every desktop-catalog id must exist in the surviving stage-ui
-        // customizer catalog, with the same icon. `normalize_ts` strips
-        // double-quoted ids too, so a quote-style change cannot hide a
-        // missing id.
-        let customizer = normalize_ts(CUSTOMIZER_TS);
-        for def in CONTROL_STRIP_BUTTON_CATALOG {
-            let id = def.id;
-            assert!(
-                customizer.contains(&format!("id:'{id}'")),
-                "catalog id `{id}` is missing from stage-ui CUSTOMIZER_CATALOG"
-            );
-            assert!(
-                customizer.contains(&format!("icon:'{}'", def.icon)),
-                "catalog id `{id}` icon `{}` missing from stage-ui CUSTOMIZER_CATALOG",
-                def.icon
-            );
-        }
-    }
-
     #[test]
     fn general_and_theme_wire_format() {
         let general = serde_json::to_value(GeneralSettings::default()).unwrap();
@@ -3375,11 +3245,9 @@ mod tests {
         assert!(!vision.witness_enabled);
         assert!(vision.respect_schedule);
         assert!(vision.prompt_shim.contains("vision-capable stand-in"));
-        assert!(
-            vision
-                .prompt_shim_forward
-                .contains("objective image analysis model")
-        );
+        assert!(vision
+            .prompt_shim_forward
+            .contains("objective image analysis model"));
         assert!(vision.witness_prompt.contains("Carefully observe"));
 
         // Wire keys stay camelCase; enum literals match the Vue store values.
@@ -3730,16 +3598,14 @@ mod tests {
         assert!(serde_json::from_value::<VisionSettings>(bad_window).is_err());
 
         // Unknown enum literals are likewise not silently normalized.
-        assert!(
-            serde_json::from_value::<HearingSettings>(
-                serde_json::json!({ "detectionMode": "auto" })
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<VisionSettings>(serde_json::json!({ "strategy": "sideways" }))
-                .is_err()
-        );
+        assert!(serde_json::from_value::<HearingSettings>(
+            serde_json::json!({ "detectionMode": "auto" })
+        )
+        .is_err());
+        assert!(serde_json::from_value::<VisionSettings>(
+            serde_json::json!({ "strategy": "sideways" })
+        )
+        .is_err());
 
         // Ephemeral/runtime keys have no field and are ignored at the typed
         // boundary; they are never written back by a section save.
@@ -3747,12 +3613,10 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "lastHeartbeat": 1234 })).unwrap();
         assert_eq!(vision.strategy, VisionSettings::default().strategy);
         assert!(vision.active_provider.is_empty());
-        assert!(
-            serde_json::to_value(&vision)
-                .unwrap()
-                .get("lastHeartbeat")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&vision)
+            .unwrap()
+            .get("lastHeartbeat")
+            .is_none());
         let hearing: HearingSettings =
             serde_json::from_value(serde_json::json!({ "micOwner": "composer" })).unwrap();
         assert_eq!(
@@ -3760,12 +3624,10 @@ mod tests {
             HearingSettings::default().detection_mode
         );
         assert!(hearing.active_provider.is_empty());
-        assert!(
-            serde_json::to_value(&hearing)
-                .unwrap()
-                .get("micOwner")
-                .is_none()
-        );
+        assert!(serde_json::to_value(&hearing)
+            .unwrap()
+            .get("micOwner")
+            .is_none());
         let saved = serde_json::to_value(&vision).unwrap();
         assert!(saved.get("lastHeartbeat").is_none());
     }

@@ -3,12 +3,12 @@
 
 //! Pure helpers for bounded chat-history compaction.
 //!
-//! Ported from the TypeScript store
-//! `packages/stage-ui/src/stores/chat/compaction.ts` (the free functions at
-//! lines 18-109). Nothing here touches the database, the provider registry, or
-//! the event bus: these functions only inspect message-shaped values and
-//! return new values. The TS code operates on `any`; this module uses the
-//! small explicit [`CompactionMessage`] shape instead.
+//! Ported from the deleted TypeScript store
+//! `packages/stage-ui/src/stores/chat/compaction.ts` (web-death C3, `f40c2d277`):
+//! the free functions at lines 18-109. Nothing here touches the database, the
+//! provider registry, or the event bus: these functions only inspect
+//! message-shaped values and return new values. The TS code operates on `any`;
+//! this module uses the small explicit [`CompactionMessage`] shape instead.
 
 /// Post-compaction target ceiling as a fraction of the context threshold.
 ///
@@ -96,9 +96,9 @@ pub fn extract_compaction_message_text(msg: Option<&CompactionMessage>) -> Strin
 
 /// Estimate the token cost of a piece of text.
 ///
-/// This is the Rust stand-in for `estimateTokens` from
-/// `@proj-anima/stage-shared`, which the TS store imports as a dependency. It
-/// reproduces the TS heuristic exactly: CJK code points cost one token each,
+/// This is the Rust stand-in for `estimateTokens` from the deleted
+/// `@proj-anima/stage-shared` (web-death C3), which the TS store imported as a
+/// dependency. It reproduces the TS heuristic exactly: CJK code points cost one token each,
 /// the remainder is costed at `ceil(utf16_units / 4)`, and even blank text
 /// costs one token. JS string length is UTF-16 code units, so astral code
 /// points (emoji, CJK Ext-B) count as two units in the total while being

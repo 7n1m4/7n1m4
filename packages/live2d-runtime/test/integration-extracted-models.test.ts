@@ -5,7 +5,7 @@ import * as path from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { captureDslGroups } from '../../stage-ui-live2d/src/runtime/dsl-capture'
+import { captureDslGroups } from '../src/dsl/capture'
 import { DSLVirtualMachine } from '../src/dsl/interpreter'
 
 const SCRATCH_TMP_DIR = process.env.AIRI_LIVE2D_SCRATCH_DIR || ''

@@ -1454,8 +1454,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 /// web settings page would for the same hex.
 typedef _HueSwatch = ({String key, String label, double hue});
 
-/// One row of the 24-colour spectrum, in the order of
-/// `packages/stage-pages/src/pages/settings/system/color-presets.json`.
+/// One row of the 24-colour spectrum, in the order of the deleted
+/// `packages/stage-pages/src/pages/settings/system/color-presets.json`
+/// (web-death C1, `c331e8ed`).
 typedef _HueGroup = ({String key, String title, List<_HueSwatch> swatches});
 
 /// All 24 grouped swatches from `color-presets.json`: four groups of six.

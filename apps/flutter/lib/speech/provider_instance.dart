@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// Pure Dart mirror of the provider-instance helper half of
+/// Pure Dart mirror of the provider-instance helper half of the deleted
 /// `packages/stage-ui/src/stores/providers/runtime/instance-store.ts`
-/// (constants, `cleanInfix`/`normalizeInstance`, `toStorageKey`, and the
-/// row selectors). Mirrors the already-shipped Rust half in
-/// `crates/anima-core/src/providers.rs`: no storage writes, no
+/// (web-death C3, `f40c2d277`; constants, `cleanInfix`/`normalizeInstance`,
+/// `toStorageKey`, and the row selectors). Mirrors the already-shipped Rust
+/// half in `crates/anima-core/src/providers.rs`: no storage writes, no
 /// `providerCredentials` proxy, no HMAC mint, no network, no UI.
 ///
 /// Rows are plain maps keyed by `<providerId>:<instanceId>` with fields

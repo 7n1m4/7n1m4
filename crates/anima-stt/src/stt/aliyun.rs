@@ -3,7 +3,7 @@
 //! Aliyun NLS realtime speech transcription over WebSocket.
 //!
 //! Ported from `packages/stage-ui/src/stores/providers/aliyun/`
-//! (`index.ts`, `stream-transcription.ts`, `utils.ts`). Protocol:
+//! (deleted web-death C3, `f40c2d277`; `index.ts`, `stream-transcription.ts`, `utils.ts`). Protocol:
 //!
 //! 1. `wss://nls-gateway-<region>.aliyuncs.com/ws/v1?token=<token>`
 //!    (internal regions: `wss://nls-gateway-<region>-internal.aliyuncs.com:80/ws/v1?token=...`)

@@ -40,9 +40,10 @@ is invented here:
   no frame for `DEAD_PEER_TTL` (75 s), so this is what keeps an idle session
   alive; it stops on disconnect/reconnect and never runs pre-auth.
 
-`ConnectionSettings` mirrors the derivation rules of the Vue reference
-`resolveWebSocketUrl` (`packages/stage-ui/src/stores/mods/api/channel-server.ts`)
-and its settings form (`packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue`):
+`ConnectionSettings` mirrors the derivation rules of the deleted Vue reference
+`resolveWebSocketUrl` (`packages/stage-ui/src/stores/mods/api/channel-server.ts`,
+web-death C3) and its deleted settings form
+(`packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue`, web-death C1):
 an unset endpoint derives from the daemon-mirrored gateway keys (default
 `ws://127.0.0.1:6121/ws`), and a non-loopback `ws://` is **fail-closed to
 `wss://`** rather than sending the bearer token in cleartext.
@@ -109,11 +110,12 @@ macOS or Windows runner is involved.
 - **Secure token storage.** Token is memory-only this session; Keychain/Keystore
   persistence and the LAN CA-trust UX are `airi-u71.6`.
 - **Remote transports / pairing / trust**: `airi-wxp.3.5`, `airi-wxp.3.4`.
-- **Packaging & signing**, **i18n/a11y parity with Vue**, **adaptive desktop
-  NavigationRail**, and **precise visual parity** with `apps/stage-web` are later
-  work (`airi-wxp.3.6`, `airi-wxp.3.7`).
-- The Vue web app is kept as the full-UI **behaviour reference** only; do not
-  fork its business logic into Dart to "catch up". Extend the daemon instead.
+- **Packaging & signing**, **i18n/a11y parity**, **adaptive desktop
+  NavigationRail**, and **precise visual parity** are later work
+  (`airi-wxp.3.6`, `airi-wxp.3.7`).
+- The Vue web app was deleted (web-death C1-C3); git history is the behaviour
+  reference only. Do not fork its business logic into Dart to "catch up".
+  Extend the daemon instead.
 
 
 ## Remote-client transport (libp2p / Cloudflare Tunnel)

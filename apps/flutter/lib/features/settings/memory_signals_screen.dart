@@ -9,9 +9,9 @@ import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';
 
 /// Console for the six `extensions.airi.dreamState` fields of the active card.
-/// Mirrors `packages/stage-pages/src/pages/settings/modules/memory-signals.vue`:
-/// every control writes straight through to `cards.update` with a whole-
-/// document spread, so sibling keys survive the patch.
+/// Mirrors the deleted `packages/stage-pages/src/pages/settings/modules/memory-signals.vue`
+/// (web-death C1, `c331e8ed`): every control writes straight through to
+/// `cards.update` with a whole-document spread, so sibling keys survive the patch.
 class MemorySignalsScreen extends StatefulWidget {
   const MemorySignalsScreen({super.key, required this.client});
 

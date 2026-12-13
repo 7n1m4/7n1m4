@@ -5,8 +5,8 @@
 //! Defaults to `https://registry.modelcontextprotocol.io/v0.1/servers`,
 //! the unauthenticated official registry endpoint. This is documented
 //! in-repo (`docs/research-open-apis-and-mcp-servers.md`) as the
-//! recommended directory listing API, and the AIRI settings UI
-//! (`packages/stage-pages/.../mcp.vue`) queries the same URL with
+//! recommended directory listing API. The former AIRI settings UI
+//! (`packages/stage-pages/.../mcp.vue`, deleted web-death C1) queried the same URL with
 //! `version=latest`. The response envelope used by the UI is
 //! `{ "servers": [ { "server": { … }, … } ] }`, i.e. each listed entry
 //! wraps the actual server record in a `server` key (bare server objects

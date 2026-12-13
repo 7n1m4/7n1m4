@@ -2,10 +2,9 @@
 
 // Vendor-neutral Universal Speech Transformations (UST) applied before TTS.
 //
-// Port of `applyUSTTransformations` in
-// `packages/stage-ui/src/stores/modules/speech.ts:147-434` (behavioral spec:
-// `packages/stage-ui/src/stores/modules/README-speech-transformer.md`).
-// Only the engine-agnostic steps are ported: math and chemical notation and
+// Port of `applyUSTTransformations` in the deleted
+// `packages/stage-ui/src/stores/modules/speech.ts:147-434` (web-death C3,
+// `f40c2d277`). Only the engine-agnostic steps are ported: math and chemical notation and
 // their locale packs stay in a separate scope. Settings are only parsed (by
 // [UstOptions.fromSpeechSettings]); nothing here ever writes settings back.
 
@@ -23,8 +22,8 @@ enum UstLegacyMode { mute, flatten, custom }
 enum UstReplacementRuleType { text, regex }
 
 /// One ordered substitution from `VoiceProfile.ust.customReplacements`.
-/// Port of `CustomReplacementRule` in
-/// `packages/stage-ui/src/stores/providers/types.ts:173-180`.
+/// Port of `CustomReplacementRule` in the deleted
+/// `packages/stage-ui/src/stores/providers/types.ts:173-180` (web-death C2/C3).
 class UstReplacementRule {
   const UstReplacementRule({
     this.type = UstReplacementRuleType.text,
@@ -72,7 +71,7 @@ class UstOptions {
 
   /// Select the active voice profile from a decoded `settings/speech` map and
   /// read its UST settings, mirroring `transformTextForSpeech`'s precedence in
-  /// `packages/stage-ui/src/stores/modules/speech.ts:659-681`:
+  /// the deleted `packages/stage-ui/src/stores/modules/speech.ts:659-681` (web-death C3):
   ///  - a virtual profile (or one whose `baseVoice`/`baseProvider` matches the
   ///    active voice and provider) wins;
   ///  - a missing/unreadable profile, section or `enabled` flag is an exact
@@ -474,8 +473,8 @@ String _expandReplacement({
 }
 
 bool _hasNestedQuantifier(String pattern) {
-  // Shared heuristic with packages/stage-ui/src/stores/modules/speech.ts
-  // (UNSAFE_REGEX_PATTERN): quantified group OR quantified char class
+  // Shared heuristic with the deleted `packages/stage-ui/src/stores/modules/speech.ts`
+  // (web-death C3; UNSAFE_REGEX_PATTERN): quantified group OR quantified char class
   // containing a quantifier. Shape:
   //   ( group with inner *+? ) followed by outer *+?{  (optional whitespace)
   //   [ class with inner *+? ] followed by outer *+?{  (optional whitespace)
