@@ -94,8 +94,6 @@ void main() {
 
     // Daemon reply shape (gateway.rs acp.create_session handler).
     final data = <String, dynamic>{
-      'protocolVersion': 1,
-      'agentName': 'opencode',
       'sessionId': 'sess-42',
     };
     fake.receive(

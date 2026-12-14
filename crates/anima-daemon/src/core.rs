@@ -2077,15 +2077,21 @@ impl CoreService {
             );
         }
         if pid == "kokoro-local" {
-            let cfg = anima_speech::TtsProviderConfig {
-                id: pid.clone(),
-                ..Default::default()
-            };
-            anima_speech::build_tts_client(cfg).map_err(|e| {
-                format!(
-                    "providers.load_model: kokoro-local failed to build: {e}; check AIRI_QT_KOKORO_MODEL / AIRI_QT_KOKORO_VOICES_DIR and retry"
-                )
-            })?;
+            // Wave61 H5 adoption: sync `with_config` no longer downloads, so
+            // `load_model` materializes the concrete synthesizer and runs
+            // the async fetch (`with_config_async` → `ensure_model`) on the
+            // in-file `block_on` runtime — same pattern as the synthesize
+            // verb. The handle itself is rebuilt per synthesize call, so
+            // only the model fetch is adopted here; build stays sync.
+            chat_runtime()
+                .block_on(anima_speech::KokoroSynthesizer::with_config_async(
+                    anima_speech::KokoroConfig::default(),
+                ))
+                .map_err(|e| {
+                    format!(
+                        "providers.load_model: kokoro-local failed to build: {e}; check AIRI_QT_KOKORO_MODEL / AIRI_QT_KOKORO_VOICES_DIR and retry"
+                    )
+                })?;
             return Ok(ProvidersLoadModelReply {
                 provider_id: pid,
                 loaded: true,

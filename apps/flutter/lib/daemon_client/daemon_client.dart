@@ -267,6 +267,20 @@ class GamingPingResult {
   final int? latencyMs;
 }
 
+/// Reply of `acp.answer_permission`: whether the daemon accepted the
+/// answer, the answered request id, and the decision echoed back.
+class AcpAnswerPermissionResult {
+  const AcpAnswerPermissionResult({
+    required this.ok,
+    required this.requestId,
+    required this.decision,
+  });
+
+  final bool ok;
+  final String requestId;
+  final String decision;
+}
+
 /// Reply of `chat.send`: the effective session id and the assistant
 /// message id for the turn (wire `ChatSendReply`, serde camelCase).
 class ChatSendResult {
@@ -2784,9 +2798,11 @@ class DaemonClient {
   }
 
   /// Start the daemon-local Discord lifecycle (`discord.start`).
+  /// (STUB: flag only, no login)
   Future<bool> discordStart() async => _okReply(await _callOk('discord.start'));
 
   /// Stop the daemon-local Discord lifecycle (`discord.stop`).
+  /// (STUB: flag only, no login)
   Future<bool> discordStop() async => _okReply(await _callOk('discord.stop'));
 
   static bool _okReply(RpcReply reply) {
@@ -2823,10 +2839,9 @@ class DaemonClient {
     return _objects(reply, 'sessions');
   }
 
-  /// Run an ACP agent end-to-end (`acp.run`): spawn [command], initialize,
-  /// open a fresh session, send [prompt], and return the daemon's result
-  /// (protocol version, agent name, session id, stop reason, final text,
-  /// updates).
+  /// Run an ACP agent end-to-end (`acp.run`): spawn [command], open a
+  /// fresh session, send [prompt], and return the daemon's result
+  /// (`sessionId`, `stopReason`, `finalText`, `updateCount`, `updates`).
   Future<Map<String, dynamic>> acpRun({
     required String command,
     required String prompt,
@@ -2852,8 +2867,8 @@ class DaemonClient {
         : const <String, dynamic>{};
   }
 
-  /// Prompt an ACP agent (`acp.prompt`): spawn [command], initialize, open a
-  /// fresh session, send [prompt], and return the daemon's result.
+  /// Prompt an ACP agent (`acp.prompt`): send [prompt] and return the
+  /// daemon's result (`sessionId`, `stopReason`, `finalText`, `updateCount`).
   Future<Map<String, dynamic>> acpPrompt({
     required String command,
     required String prompt,
@@ -2879,9 +2894,10 @@ class DaemonClient {
         : const <String, dynamic>{};
   }
 
-  /// Cancel an in-flight ACP turn (`acp.cancel`). The daemon spawns [command]
-  /// (if provided) to reach the agent, then sends `session/cancel` for
-  /// [sessionId]. Returns whether the daemon acknowledged the cancel.
+  /// Cancel an in-flight ACP turn (`acp.cancel`) for the live session
+  /// [sessionId] held by the daemon's ACP registry; an unknown handle is a
+  /// typed error. [command] is accepted for compatibility and ignored by
+  /// the daemon. Returns whether the daemon acknowledged the cancel.
   Future<bool> acpCancel({
     required String sessionId,
     String? command,
@@ -2906,10 +2922,40 @@ class DaemonClient {
     return reply.ok;
   }
 
-  /// Create an ACP session (`acp.create_session`): spawn [command], initialize,
-  /// open a fresh session, and return the daemon's result (protocol version,
-  /// agent name, session id). The daemon is ephemeral and closes the process
-  /// after; a persistent registry would be needed for a long-lived session.
+  /// Answer a pending ACP permission request (`acp.answer_permission`):
+  /// sends [decision] (`allow_once`, `allow_session`, or `reject`; the
+  /// daemon also accepts `allow`, `allow-session`, `reject_once`, `deny`)
+  /// for [requestId] and returns the daemon's `{ok, requestId, decision}`
+  /// echo. Wrapper only — no UI consumes the permission events yet.
+  Future<AcpAnswerPermissionResult> acpAnswerPermission({
+    required String requestId,
+    required String decision,
+  }) async {
+    final reply = await _callOk(
+      'acp.answer_permission',
+      payload: <String, dynamic>{
+        'requestId': requestId,
+        'decision': decision,
+      },
+    );
+    final data = reply.data;
+    if (data is Map<String, dynamic>) {
+      return AcpAnswerPermissionResult(
+        ok: data['ok'] == true,
+        requestId: (data['requestId'] ?? requestId).toString(),
+        decision: (data['decision'] ?? decision).toString(),
+      );
+    }
+    return AcpAnswerPermissionResult(
+      ok: reply.ok,
+      requestId: requestId,
+      decision: decision,
+    );
+  }
+
+  /// Create an ACP session (`acp.create_session`): spawn [command] and open
+  /// a fresh session, returning the daemon's result (`sessionId`). The
+  /// session stays live in the daemon's ACP registry for later prompts.
   Future<Map<String, dynamic>> acpCreateSession({
     required String command,
     List<String> args = const <String>[],

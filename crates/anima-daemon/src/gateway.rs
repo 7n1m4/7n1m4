@@ -305,6 +305,150 @@ fn acp_prompt_deadline(value: &serde_json::Value, deadline: &McpAcpDeadline) -> 
         .min(deadline.remaining(Duration::from_secs(10)))
 }
 
+/// Build the registry spawn spec from an ACP verb payload (wave61 F2
+/// wiring): command/args/env plus the bounded timeouts and the permission
+/// policy. `permission_policy: "prompt"` keeps the human in the loop
+/// (requests are published as gateway events and answered via
+/// `acp.answer_permission`); anything else keeps the historical
+/// `auto-all` default (with `auto-read` narrowing to read-like calls).
+fn acp_agent_spec(value: &serde_json::Value, deadline: &McpAcpDeadline) -> anima_acp::AcpAgentSpec {
+    let command = value
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args: Vec<String> = value
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let policy = match value
+        .get("permission_policy")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto-all")
+    {
+        "auto-read" => anima_acp::PermissionPolicy::AutoRead,
+        "prompt" => anima_acp::PermissionPolicy::Prompt,
+        _ => anima_acp::PermissionPolicy::AutoAll,
+    };
+    let mut spec = anima_acp::AcpAgentSpec::new(command, args);
+    spec.env = parse_env(value);
+    spec.permission_policy = policy;
+    spec.request_timeout = bounded_client_timeout(value, deadline, Duration::from_secs(10));
+    spec.prompt_timeout = acp_prompt_deadline(value, deadline);
+    spec
+}
+
+/// Run one streamed prompt turn on a registered session (wave61 F2 wiring).
+///
+/// Drains `prompt_stream` to completion: every `session/update` is
+/// published as a gateway event (`acp.update`) and collected for the reply,
+/// and the terminal `Finished` resolves the turn exactly like
+/// `AcpAgentClient::prompt` does (updates in wire order, concatenated
+/// agent text, stop reason from the prompt response). The stream has no
+/// built-in timeout, so the receive is bounded by the worker deadline:
+/// on expiry the turn is cancelled through the registry and the call
+/// errors the same way `prompt`'s timeout does.
+fn prompt_via_stream(
+    registry: &Arc<anima_acp::AcpClientRegistry>,
+    session_id: &str,
+    prompt_text: &str,
+    deadline: &McpAcpDeadline,
+    publisher: &EventPublisher,
+) -> Result<(anima_acp::PromptResult, Vec<serde_json::Value>), String> {
+    let events = registry
+        .prompt_stream(session_id, prompt_text)
+        .map_err(|e| e.to_string())?;
+    // `prompt_stream` leaves cleanup to the embedder (unlike `prompt`,
+    // which removes its subscription internally): closing the session here
+    // drops local routing so the next turn on this handle can register.
+    // `close_session` is not wrapped by the registry, so go through the
+    // owning client it hands out.
+    let client = registry.client_for(session_id).map_err(|e| e.to_string())?;
+    let prompt_timeout = anima_acp::DEFAULT_PROMPT_TIMEOUT;
+    let hard_deadline = Instant::now() + prompt_timeout;
+    let mut updates: Vec<anima_acp::SessionUpdate> = Vec::new();
+    let mut wire_updates: Vec<serde_json::Value> = Vec::new();
+    // Exit paths cancel first so a stalled agent stops producing updates
+    // for the abandoned turn, then close + drop the receiver to release
+    // the subscription (see above).
+    let response = loop {
+        if deadline.expired() {
+            let _ = registry.cancel(session_id);
+            let _ = client.close_session(session_id);
+            drop(events);
+            return Err("MCP/ACP handler exceeded server deadline".to_string());
+        }
+        let remaining = hard_deadline.checked_duration_since(Instant::now());
+        let Some(remaining) = remaining.filter(|r| !r.is_zero()) else {
+            let _ = registry.cancel(session_id);
+            let _ = client.close_session(session_id);
+            drop(events);
+            return Err(anima_acp::AcpError::Timeout {
+                method: "session/prompt".to_string(),
+                timeout: prompt_timeout,
+            }
+            .to_string());
+        };
+        match events.recv_timeout(remaining.min(Duration::from_millis(200))) {
+            Ok(anima_acp::SessionEvent::Update(update)) => {
+                publisher.acp_update(session_id, update.update_kind(), update.agent_text());
+                wire_updates.push(serde_json::json!({
+                    "kind": update.update_kind(),
+                    "text": update.agent_text(),
+                }));
+                updates.push(update);
+            }
+            Ok(anima_acp::SessionEvent::Finished(Ok(result))) => break result,
+            Ok(anima_acp::SessionEvent::Finished(Err(error))) => {
+                let _ = client.close_session(session_id);
+                drop(events);
+                return Err(error.to_string());
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = client.close_session(session_id);
+                drop(events);
+                return Err(anima_acp::AcpError::Closed.to_string());
+            }
+        }
+    };
+    // Release the subscription before replying so an immediate follow-up
+    // prompt on this handle registers cleanly. The mock/real agent may
+    // refuse `session/close` or not implement it; routing is dropped
+    // either way.
+    let _ = client.close_session(session_id);
+    drop(events);
+    // `StopReason::from_wire` is crate-private; map the five wire strings
+    // here and keep anything else verbatim as `Other`.
+    let stop_reason = match response.get("stopReason").and_then(|v| v.as_str()) {
+        Some("end_turn") => anima_acp::StopReason::EndTurn,
+        Some("max_tokens") => anima_acp::StopReason::MaxTokens,
+        Some("max_turn_requests") => anima_acp::StopReason::MaxTurnRequests,
+        Some("refusal") => anima_acp::StopReason::Refusal,
+        Some("cancelled") => anima_acp::StopReason::Cancelled,
+        Some(other) => anima_acp::StopReason::Other(other.to_string()),
+        None => anima_acp::StopReason::Other(String::new()),
+    };
+    let final_text = updates
+        .iter()
+        .filter_map(anima_acp::SessionUpdate::agent_text)
+        .collect::<String>();
+    Ok((
+        anima_acp::PromptResult {
+            session_id: session_id.to_string(),
+            stop_reason,
+            final_text,
+            updates,
+        },
+        wire_updates,
+    ))
+}
+
 /// Per-call check for mutating-verb opt-ins in `config.json`.
 ///
 /// Reads the file on every call so a live disable takes effect immediately.
@@ -420,6 +564,11 @@ pub struct Gateway {
     /// The one bus shared by every bind (including retries/rebinds) and every
     /// D-Bus handler. Created once here so captures never go stale on rebind.
     publisher: EventPublisher,
+    /// Spawn-once ACP agents keyed by session handle (wave61 F2 wiring):
+    /// `acp.create_session`/`acp.prompt`/`acp.cancel` reuse the live client
+    /// instead of respawning per verb. One registry per `Gateway`; every
+    /// `renderer_handlers` bind clones the same `Arc`, mirroring the bus.
+    acp_registry: Arc<anima_acp::AcpClientRegistry>,
 }
 
 impl Gateway {
@@ -505,6 +654,7 @@ impl Gateway {
             port_override,
             core: core.clone(),
             publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
+            acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
             inner: Mutex::new(Inner {
                 hostname: DEFAULT_HOSTNAME_PLACEHOLDER.to_string(),
                 auth_token: String::new(),
@@ -588,6 +738,7 @@ impl Gateway {
             port_override,
             core,
             publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
+            acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
             inner: Mutex::new(Inner {
                 hostname: String::new(),
                 auth_token: String::new(),
@@ -788,6 +939,14 @@ impl Gateway {
         self.publisher.clone()
     }
 
+    /// Clone of the spawn-once ACP registry handle (used by sibling test
+    /// modules that build handler maps directly; production binds pass
+    /// `&self.acp_registry`).
+    #[cfg(test)]
+    pub(crate) fn acp_registry(&self) -> Arc<anima_acp::AcpClientRegistry> {
+        Arc::clone(&self.acp_registry)
+    }
+
     fn port(&self) -> u16 {
         self.port_override
             .or_else(|| {
@@ -861,9 +1020,26 @@ impl Gateway {
     pub(crate) fn renderer_handlers(
         core: &CoreService,
         publisher: &EventPublisher,
+        acp_registry: &Arc<anima_acp::AcpClientRegistry>,
         config_path: &Path,
         hostname: &str,
     ) -> anima_channel::RendererHandlers {
+        // Wave61 F2 wiring: permission requests enqueued by `Prompt`-policy
+        // agents land on the registry fan-out receiver; drain it (one-time
+        // take — the registry creates it on first spawn) into gateway events
+        // so a client can answer via `acp.answer_permission`. The publisher
+        // captures this bind's clone; rebinds share the same bus, and the
+        // take-once receiver means later binds spawn no extra thread.
+        if let Some(events) = acp_registry.take_permission_events() {
+            let publisher = publisher.clone();
+            let _ = std::thread::Builder::new()
+                .name("airi-acp-permission-events".into())
+                .spawn(move || {
+                    for request in events {
+                        publisher.acp_permission(request);
+                    }
+                });
+        }
         // Single coercion point from a concrete `move` closure to the boxed RPC
         // handler type. Captures and handler behavior are defined entirely by
         // the closure; this only removes the repeated `as Box<dyn Fn…>` casts.
@@ -4019,7 +4195,18 @@ impl Gateway {
             );
         }
         // --- ACP bridge (daemon-RPC) ---
+        // Wave61 F2 wiring: `acp.run`/`acp.prompt`/`acp.create_session`/
+        // `acp.cancel` go through the spawn-once `AcpClientRegistry` (one
+        // per `Gateway`, threaded through `renderer_handlers`): sessions
+        // stay live after creation and later verbs reuse the owning client
+        // instead of respawning per call. `acp.run` remains the one-shot
+        // convenience (create + streamed prompt) but no longer closes the
+        // agent. Deferred (follow-up): `load`/`resume`/`delete`/`close`/
+        // `set_mode`/`set_config_option` lifecycle verbs — the registry
+        // deliberately does not wrap them yet.
         {
+            let acp_registry = Arc::clone(acp_registry);
+            let publisher = publisher.clone();
             m.insert(
                 "acp.run".to_string(),
                 gated(
@@ -4027,32 +4214,11 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        let publisher = publisher.clone();
                         with_mcp_acp_deadline(ACP_PROMPT_DEADLINE, move |deadline| {
                             let value = &value;
-                            let command =
-                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                            if command.is_empty() {
-                                return Err("missing command".to_string());
-                            }
-                            let args: Vec<String> = value
-                                .get("args")
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|v| v.as_str().map(str::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                            let env = parse_env(value);
-                            let policy_str = value
-                                .get("permission_policy")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("auto-all");
-                            let policy = match policy_str {
-                                "auto-read" => anima_acp::PermissionPolicy::AutoRead,
-                                _ => anima_acp::PermissionPolicy::AutoAll,
-                            };
+                            let spec = acp_agent_spec(value, &deadline);
                             let prompt_text = value
                                 .get("prompt")
                                 .or_else(|| value.get("text"))
@@ -4066,57 +4232,23 @@ impl Gateway {
                                 .get("cwd")
                                 .and_then(|v| v.as_str())
                                 .map(std::path::PathBuf::from);
-
-                            let client = anima_acp::AcpAgentClient::spawn(
-                                command,
-                                &args_refs,
-                                env.as_deref(),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            let mut client = client;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            client.set_prompt_timeout(acp_prompt_deadline(value, &deadline));
-                            client.set_permission_policy(policy);
-                            let init =
-                                deadline.check(client.initialize().map_err(|e| e.to_string()))?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
                             let session_id = deadline.check(
-                                client
-                                    .new_session(cwd_path.as_deref())
+                                acp_registry
+                                    .create_session(&spec, cwd_path.as_deref())
                                     .map_err(|e| e.to_string()),
                             )?;
-                            client.set_prompt_timeout(acp_prompt_deadline(value, &deadline));
-                            let result = deadline.check(
-                                client
-                                    .prompt(&session_id, prompt_text)
-                                    .map_err(|e| e.to_string()),
+                            let (result, updates) = prompt_via_stream(
+                                &acp_registry,
+                                &session_id,
+                                prompt_text,
+                                &deadline,
+                                &publisher,
                             )?;
-                            client.close();
-                            let updates: Vec<serde_json::Value> = result
-                                .updates
-                                .iter()
-                                .map(|u| {
-                                    serde_json::json!({
-                                        "kind": u.update_kind(),
-                                        "text": u.agent_text(),
-                                    })
-                                })
-                                .collect();
                             Ok(serde_json::json!({
-                                "protocolVersion": init.protocol_version,
-                                "agentName": init.agent_info.as_ref().map(|i| i.name.clone()),
-                                "sessionId": result.session_id,
+                                "sessionId": session_id,
                                 "stopReason": result.stop_reason.as_str(),
                                 "finalText": result.final_text,
-                                "updateCount": result.updates.len(),
+                                "updateCount": updates.len(),
                                 "updates": updates,
                             }))
                         })
@@ -4125,6 +4257,8 @@ impl Gateway {
             );
         }
         {
+            let acp_registry = Arc::clone(acp_registry);
+            let publisher = publisher.clone();
             m.insert(
                 "acp.prompt".to_string(),
                 gated(
@@ -4132,32 +4266,10 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        let publisher = publisher.clone();
                         with_mcp_acp_deadline(ACP_PROMPT_DEADLINE, move |deadline| {
                             let value = &value;
-                            let command =
-                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                            if command.is_empty() {
-                                return Err("missing command".to_string());
-                            }
-                            let args: Vec<String> = value
-                                .get("args")
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|v| v.as_str().map(str::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                            let env = parse_env(value);
-                            let policy = match value
-                                .get("permission_policy")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("auto-all")
-                            {
-                                "auto-read" => anima_acp::PermissionPolicy::AutoRead,
-                                _ => anima_acp::PermissionPolicy::AutoAll,
-                            };
                             let prompt_text = value
                                 .get("prompt")
                                 .or_else(|| value.get("text"))
@@ -4167,50 +4279,49 @@ impl Gateway {
                             if prompt_text.is_empty() {
                                 return Err("missing prompt/text/content".to_string());
                             }
-                            let cwd_path = value
-                                .get("cwd")
+                            // Reuse path: a `session_id`/`sessionId` handle
+                            // from `acp.create_session` routes to the owning
+                            // live client — no respawn, no `command` needed.
+                            // Without one, the legacy one-shot shape spawns
+                            // (and now registers) a fresh session.
+                            let existing = value
+                                .get("session_id")
+                                .or_else(|| value.get("sessionId"))
                                 .and_then(|v| v.as_str())
-                                .map(std::path::PathBuf::from);
-                            let client = anima_acp::AcpAgentClient::spawn(
-                                command,
-                                &args_refs,
-                                env.as_deref(),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            let mut client = client;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                            let session_id = match existing {
+                                Some(id) => deadline.check(
+                                    acp_registry
+                                        .client_for(&id)
+                                        .map(|_| id)
+                                        .map_err(|e| e.to_string()),
+                                )?,
+                                None => {
+                                    let spec = acp_agent_spec(value, &deadline);
+                                    let cwd_path = value
+                                        .get("cwd")
+                                        .and_then(|v| v.as_str())
+                                        .map(std::path::PathBuf::from);
+                                    deadline.check(
+                                        acp_registry
+                                            .create_session(&spec, cwd_path.as_deref())
+                                            .map_err(|e| e.to_string()),
+                                    )?
+                                }
+                            };
+                            let (result, updates) = prompt_via_stream(
+                                &acp_registry,
+                                &session_id,
+                                prompt_text,
                                 &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            client.set_prompt_timeout(acp_prompt_deadline(value, &deadline));
-                            client.set_permission_policy(policy);
-                            let init =
-                                deadline.check(client.initialize().map_err(|e| e.to_string()))?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            let session_id = deadline.check(
-                                client
-                                    .new_session(cwd_path.as_deref())
-                                    .map_err(|e| e.to_string()),
+                                &publisher,
                             )?;
-                            client.set_prompt_timeout(acp_prompt_deadline(value, &deadline));
-                            let result = deadline.check(
-                                client
-                                    .prompt(&session_id, prompt_text)
-                                    .map_err(|e| e.to_string()),
-                            )?;
-                            client.close();
                             Ok(serde_json::json!({
-                                "protocolVersion": init.protocol_version,
-                                "agentName": init.agent_info.as_ref().map(|i| i.name.clone()),
-                                "sessionId": result.session_id,
+                                "sessionId": session_id,
                                 "stopReason": result.stop_reason.as_str(),
                                 "finalText": result.final_text,
-                                "updateCount": result.updates.len(),
+                                "updateCount": updates.len(),
                             }))
                         })
                     },
@@ -4289,6 +4400,7 @@ impl Gateway {
             );
         }
         {
+            let acp_registry = Arc::clone(acp_registry);
             m.insert(
                 "acp.cancel".to_string(),
                 gated(
@@ -4296,6 +4408,7 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
                         with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
                             let value = &value;
                             let session_id = value
@@ -4307,43 +4420,13 @@ impl Gateway {
                             if session_id.is_empty() {
                                 return Err("missing session_id".to_string());
                             }
-                            let command =
-                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                            if command.is_empty() {
-                                return Err("missing command".to_string());
-                            }
-                            let args: Vec<String> = value
-                                .get("args")
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|v| v.as_str().map(str::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                            let env = parse_env(value);
-                            let client = anima_acp::AcpAgentClient::spawn(
-                                command,
-                                &args_refs,
-                                env.as_deref(),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            let mut client = client;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            deadline.check(client.initialize().map_err(|e| e.to_string()))?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            deadline
-                                .check(client.cancel(&session_id).map_err(|e| e.to_string()))?;
-                            client.close();
+                            // Registry handle only: cancel routes to the
+                            // owning live client, so any `command`/`args` in
+                            // the payload is ignored. An unknown handle is a
+                            // typed error, never a respawned fake success.
+                            deadline.check(
+                                acp_registry.cancel(&session_id).map_err(|e| e.to_string()),
+                            )?;
                             Ok(serde_json::json!({ "ok": true, "sessionId": session_id }))
                         })
                     },
@@ -4351,6 +4434,62 @@ impl Gateway {
             );
         }
         {
+            let acp_registry = Arc::clone(acp_registry);
+            m.insert(
+                "acp.answer_permission".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let request_id = value
+                                .get("request_id")
+                                .or_else(|| value.get("requestId"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if request_id.is_empty() {
+                                return Err("missing request_id".to_string());
+                            }
+                            let decision_str = value
+                                .get("decision")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let decision = match decision_str {
+                                "allow_once" | "allow" => anima_acp::PromptDecision::AllowOnce,
+                                "allow_session" | "allow-session" => {
+                                    anima_acp::PromptDecision::AllowSession
+                                }
+                                "reject" | "reject_once" | "deny" => {
+                                    anima_acp::PromptDecision::Reject
+                                }
+                                _ => {
+                                    return Err(
+                                        "invalid decision: expected allow_once, allow_session or reject"
+                                            .to_string(),
+                                    )
+                                }
+                            };
+                            deadline.check(
+                                acp_registry
+                                    .answer_permission(&request_id, decision)
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            Ok(serde_json::json!({
+                                "ok": true,
+                                "requestId": request_id,
+                                "decision": decision_str,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
             m.insert(
                 "acp.create_session".to_string(),
                 gated(
@@ -4358,56 +4497,24 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
                         with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
                             let value = &value;
-                            let command =
-                                value.get("command").and_then(|v| v.as_str()).unwrap_or("");
-                            if command.is_empty() {
-                                return Err("missing command".to_string());
-                            }
-                            let args: Vec<String> = value
-                                .get("args")
-                                .and_then(|v| v.as_array())
-                                .map(|a| {
-                                    a.iter()
-                                        .filter_map(|v| v.as_str().map(str::to_string))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                            let env = parse_env(value);
+                            let spec = acp_agent_spec(value, &deadline);
                             let cwd_path = value
                                 .get("cwd")
                                 .and_then(|v| v.as_str())
                                 .map(std::path::PathBuf::from);
-                            let client = anima_acp::AcpAgentClient::spawn(
-                                command,
-                                &args_refs,
-                                env.as_deref(),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            let mut client = client;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
-                            let init =
-                                deadline.check(client.initialize().map_err(|e| e.to_string()))?;
-                            client.set_timeout(bounded_client_timeout(
-                                value,
-                                &deadline,
-                                Duration::from_secs(10),
-                            ));
+                            // Spawn-once through the registry: the returned
+                            // handle stays live for `acp.prompt`/`acp.cancel`
+                            // (the previous spawn-per-verb wiring closed the
+                            // agent right after `session/new`).
                             let session_id = deadline.check(
-                                client
-                                    .new_session(cwd_path.as_deref())
+                                acp_registry
+                                    .create_session(&spec, cwd_path.as_deref())
                                     .map_err(|e| e.to_string()),
                             )?;
-                            client.close();
                             Ok(serde_json::json!({
-                                "protocolVersion": init.protocol_version,
-                                "agentName": init.agent_info.as_ref().map(|i| i.name.clone()),
                                 "sessionId": session_id,
                             }))
                         })
@@ -4565,6 +4672,20 @@ impl Gateway {
                         let rt = chat_runtime();
                         let audio_bytes = rt.block_on(async {
                             use futures_util::StreamExt;
+                            // Wave61 H5 adoption: for kokoro-local the sync
+                            // build no longer fetches the model, so ensure
+                            // it here inside the existing async block (the
+                            // trait exposes no `ensure_model`, hence the
+                            // concrete handle). Other providers: no-op.
+                            if provider_id == "kokoro-local" {
+                                anima_speech::KokoroSynthesizer::with_config(
+                                    anima_speech::KokoroConfig::default(),
+                                )
+                                .map_err(|e| e.to_string())?
+                                .ensure_model()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            }
                             let mut stream = client
                                 .synthesize(&text, &voice, &opts)
                                 .await
@@ -5264,6 +5385,7 @@ impl Gateway {
                         Self::renderer_handlers(
                             &self.core,
                             &self.publisher,
+                            &self.acp_registry,
                             &self.config_path,
                             &config.hostname,
                         ),
@@ -5285,6 +5407,7 @@ impl Gateway {
                 Self::renderer_handlers(
                     &self.core,
                     &self.publisher,
+                    &self.acp_registry,
                     &self.config_path,
                     &config.hostname,
                 ),
@@ -6257,6 +6380,7 @@ mod tests {
             port_override: Some(0),
             core: CoreService::open(None),
             publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
+            acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
             inner: Mutex::new(Inner {
                 hostname: DEFAULT_HOSTNAME_PLACEHOLDER.to_string(),
                 auth_token: String::new(),
@@ -6295,6 +6419,7 @@ mod tests {
         Gateway::renderer_handlers(
             &gateway.core,
             &gateway.publisher(),
+            &gateway.acp_registry,
             &gateway.config_path,
             &gateway.inner.lock().unwrap().hostname.clone(),
         )
@@ -6309,6 +6434,7 @@ mod tests {
         Gateway::renderer_handlers(
             &gateway.core,
             &gateway.publisher(),
+            &gateway.acp_registry,
             &gateway.config_path,
             hostname,
         )
@@ -6350,6 +6476,7 @@ mod tests {
             port_override: Some(0),
             core: CoreService::open(Some(tmp.path().to_path_buf())),
             publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
+            acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
             inner: Mutex::new(Inner {
                 hostname: DEFAULT_HOSTNAME_PLACEHOLDER.to_string(),
                 auth_token: String::new(),
@@ -8090,6 +8217,7 @@ mod tests {
         let handlers = Gateway::renderer_handlers(
             &core,
             &gateway.publisher,
+            &gateway.acp_registry,
             &gateway.config_path,
             &gateway.inner.lock().unwrap().hostname.clone(),
         );
@@ -8789,6 +8917,7 @@ mod tests {
             "acp.prompt",
             "acp.list_sessions",
             "acp.cancel",
+            "acp.answer_permission",
             "acp.create_session",
         ] {
             let h = handlers
@@ -8809,6 +8938,195 @@ mod tests {
         // missing registry reads as an empty list rather than an error.
         let reply = h("acp.list_agents", &serde_json::json!({})).expect("empty registry read");
         assert_eq!(reply, serde_json::json!({ "agents": [] }));
+    }
+
+    /// Minimal ACP agent (`python3 -c`): initialize, one session
+    /// (`sess-mock-1`), prompt echoes the prompt text back as two chunks,
+    /// and `perm_read` mode first asks permission. Mirrors the
+    /// anima-acp integration mock so the daemon wiring is exercised against
+    /// the real protocol without a live agent binary.
+    const ACP_MOCK_AGENT: &str = r#"
+import sys
+import json
+
+mode = sys.argv[1]
+SESSION_ID = "sess-mock-1"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def recv():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+
+while True:
+    msg = recv()
+    method = msg.get("method")
+    mid = msg.get("id")
+
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentCapabilities": {"loadSession": True},
+                "authMethods": [],
+                "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
+            },
+        })
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SESSION_ID}})
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        text = msg["params"]["prompt"][0]["text"]
+        if mode == "perm_read":
+            send({
+                "jsonrpc": "2.0",
+                "id": 9001,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "tc-1", "title": "Read file", "kind": "read", "status": "pending"},
+                    "options": [
+                        {"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
+                    ],
+                },
+            })
+            resp = recv()
+            outcome = (resp.get("result") or {}).get("outcome") or {}
+            chosen = outcome.get("optionId", "cancelled")
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": sid, "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": chosen},
+                }},
+            })
+        else:
+            for chunk in ["echo:", text]:
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {"sessionId": sid, "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": chunk},
+                    }},
+                })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/cancel":
+        pass
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "mock: unsupported method"}})
+"#;
+
+    fn python3_available() -> bool {
+        std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn acp_registry_reuse_create_prompt_cancel_round_trip() {
+        if !python3_available() {
+            eprintln!("skipping test: python3 is not available on this system");
+            return;
+        }
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let create = handlers.get("acp.create_session").expect("registered");
+        let created = create(
+            "acp.create_session",
+            &serde_json::json!({
+                "command": "python3",
+                "args": ["-c", ACP_MOCK_AGENT, "basic"],
+                "timeout": 5,
+            }),
+        )
+        .expect("create_session via registry");
+        assert_eq!(created["sessionId"], "sess-mock-1");
+
+        let prompt = handlers.get("acp.prompt").expect("registered");
+        let reply = prompt(
+            "acp.prompt",
+            &serde_json::json!({
+                "sessionId": "sess-mock-1",
+                "prompt": "hello registry",
+                "prompt_timeout": 10,
+            }),
+        )
+        .expect("prompt reuses the live session");
+        assert_eq!(reply["sessionId"], "sess-mock-1");
+        assert_eq!(reply["stopReason"], "end_turn");
+        assert_eq!(reply["finalText"], "echo:hello registry");
+        assert_eq!(reply["updateCount"], 2);
+
+        // Second turn on the same handle: still the same live agent.
+        let reply = prompt(
+            "acp.prompt",
+            &serde_json::json!({
+                "session_id": "sess-mock-1",
+                "prompt": "again",
+                "prompt_timeout": 10,
+            }),
+        )
+        .expect("second prompt reuses the live session");
+        assert_eq!(reply["finalText"], "echo:again");
+
+        let cancel = handlers.get("acp.cancel").expect("registered");
+        let cancelled = cancel(
+            "acp.cancel",
+            &serde_json::json!({ "sessionId": "sess-mock-1" }),
+        )
+        .expect("cancel via registry handle");
+        assert_eq!(cancelled["ok"], true);
+
+        // Unknown handles fail typed instead of respawning a fake success.
+        let err = prompt(
+            "acp.prompt",
+            &serde_json::json!({ "sessionId": "no-such-session", "prompt": "x" }),
+        )
+        .expect_err("unknown session must error");
+        assert!(err.contains("no-such-session"), "{err}");
+        let err = cancel(
+            "acp.cancel",
+            &serde_json::json!({ "sessionId": "no-such-session" }),
+        )
+        .expect_err("unknown session cancel must error");
+        assert!(err.contains("no-such-session"), "{err}");
+    }
+
+    #[test]
+    fn acp_answer_permission_gate_and_typed_errors() {
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let answer = handlers
+            .get("acp.answer_permission")
+            .expect("acp.answer_permission registered");
+        let err = answer("acp.answer_permission", &serde_json::json!({}))
+            .expect_err("missing request id must error");
+        assert!(err.contains("missing request_id"), "{err}");
+        let err = answer(
+            "acp.answer_permission",
+            &serde_json::json!({ "requestId": "r-1", "decision": "maybe" }),
+        )
+        .expect_err("invalid decision must error");
+        assert!(err.contains("invalid decision"), "{err}");
+        let err = answer(
+            "acp.answer_permission",
+            &serde_json::json!({ "requestId": "no-such-request", "decision": "allow_once" }),
+        )
+        .expect_err("unknown permission request must error");
+        assert!(err.contains("no pending permission request"), "{err}");
     }
 
     #[test]

@@ -477,6 +477,47 @@ impl EventPublisher {
         );
     }
 
+    /// Publish one ACP permission request for the gateway (wave61 F2
+    /// wiring). The channel event vocabulary is frozen in `anima-channel`
+    /// (closed [`EventTopic`] enum) and this lane is confined to
+    /// `crates/anima-daemon`, so the request rides the `presence.changed`
+    /// control topic with `subject = "acp.permission"` and `state` a JSON
+    /// object carrying `requestId`/`sessionId`/`toolCall`/`options`; clients
+    /// answer with the gated `acp.answer_permission` verb. A dedicated
+    /// `acp.*` topic needs an `anima-channel` wire change (follow-up).
+    pub fn acp_permission(&self, request: anima_acp::PermissionRequest) {
+        let state = serde_json::json!({
+            "requestId": request.request_id,
+            "sessionId": request.session_id,
+            "toolCall": request.tool_call,
+            "options": request
+                .options
+                .iter()
+                .map(|o| serde_json::json!({
+                    "optionId": o.option_id,
+                    "name": o.name,
+                    "kind": o.kind,
+                }))
+                .collect::<Vec<_>>(),
+        })
+        .to_string();
+        self.presence_changed("acp.permission", state, None);
+    }
+
+    /// Publish one ACP streamed prompt update (wave61 F2 wiring): the same
+    /// `presence.changed` carrier as [`Self::acp_permission`], with
+    /// `subject = "acp.update"` and `state` a JSON object carrying
+    /// `sessionId`/`kind`/`text`.
+    pub fn acp_update(&self, session_id: impl Into<String>, kind: &str, text: Option<&str>) {
+        let state = serde_json::json!({
+            "sessionId": session_id.into(),
+            "kind": kind,
+            "text": text,
+        })
+        .to_string();
+        self.presence_changed("acp.update", state, None);
+    }
+
     /// Publish one `stt_session.*` transcript frame (daemon→client).
     ///
     /// Interim/final frames carry provider text (already byte-capped by
@@ -526,6 +567,46 @@ mod tests {
         lane.subscribe(EventTopic::ALL);
         bus.register_lane(&lane);
         (EventPublisher::new(bus), lane)
+    }
+
+    #[test]
+    fn acp_permission_and_update_map_to_presence_events() {
+        let (publisher, lane) = subscribed_publisher();
+        publisher.acp_permission(anima_acp::PermissionRequest {
+            request_id: "9001".to_string(),
+            session_id: "sess-1".to_string(),
+            tool_call: serde_json::json!({ "toolCallId": "tc-1", "kind": "read" }),
+            options: vec![anima_acp::PermissionOption {
+                option_id: "allow-1".to_string(),
+                name: "Allow once".to_string(),
+                kind: "allow_once".to_string(),
+            }],
+        });
+        publisher.acp_update("sess-1", "agent_message_chunk", Some("hi"));
+        let drained = lane.drain();
+        assert_eq!(drained.len(), 2);
+        let EventPayload::PresenceChanged(permission) = &drained[0].data else {
+            panic!(
+                "expected PresenceChanged payload, got {:?}",
+                drained[0].data
+            );
+        };
+        assert_eq!(permission.subject, "acp.permission");
+        let state: serde_json::Value = serde_json::from_str(&permission.state).unwrap();
+        assert_eq!(state["requestId"], "9001");
+        assert_eq!(state["sessionId"], "sess-1");
+        assert_eq!(state["options"][0]["optionId"], "allow-1");
+        let EventPayload::PresenceChanged(update) = &drained[1].data else {
+            panic!(
+                "expected PresenceChanged payload, got {:?}",
+                drained[1].data
+            );
+        };
+        assert_eq!(update.subject, "acp.update");
+        let state: serde_json::Value = serde_json::from_str(&update.state).unwrap();
+        assert_eq!(state["sessionId"], "sess-1");
+        assert_eq!(state["kind"], "agent_message_chunk");
+        assert_eq!(state["text"], "hi");
     }
 
     #[test]

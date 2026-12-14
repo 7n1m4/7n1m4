@@ -93,12 +93,12 @@ void main() {
     });
     expect(frame['id'], isA<int>());
 
+    // Daemon acp.run success shape (gateway.rs acp.run handler).
     final data = <String, dynamic>{
-      'protocol_version': 1,
-      'agent_name': 'opencode',
-      'session_id': 'sess-42',
-      'stop_reason': 'end_turn',
-      'text': 'Done: 3 files changed.',
+      'sessionId': 'sess-42',
+      'stopReason': 'end_turn',
+      'finalText': 'Done: 3 files changed.',
+      'updateCount': 1,
       'updates': <Map<String, dynamic>>[
         <String, dynamic>{'kind': 'agent_message_chunk', 'text': 'Working'},
       ],

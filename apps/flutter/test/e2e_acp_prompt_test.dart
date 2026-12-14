@@ -95,8 +95,6 @@ void main() {
 
     // Daemon acp.prompt success shape (gateway.rs acp.prompt handler).
     final data = <String, dynamic>{
-      'protocolVersion': 1,
-      'agentName': 'opencode',
       'sessionId': 'sess-42',
       'stopReason': 'end_turn',
       'finalText': 'Done: 3 files changed.',

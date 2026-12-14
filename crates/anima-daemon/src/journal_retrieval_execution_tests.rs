@@ -119,7 +119,9 @@ async fn journal_retrieval_golden_replays_through_real_handlers() {
     let core = CoreService::open(Some(tmp.path().to_path_buf()));
     assert!(core.available(), "isolated core must be available");
     let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
-    let handlers = Gateway::renderer_handlers(&core, &publisher, &config_path, "127.0.0.1");
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     let status_true = handlers
         .get("retrieval.status")
@@ -133,7 +135,8 @@ async fn journal_retrieval_golden_replays_through_real_handlers() {
     fs::create_dir_all(&denied_dir).expect("denied config dir");
     let denied_path = denied_dir.join("config.json");
     fs::write(&denied_path, json!({ "allowActions": false }).to_string()).expect("denied config");
-    let denied_handlers = Gateway::renderer_handlers(&core, &publisher, &denied_path, "127.0.0.1");
+    let denied_handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &denied_path, "127.0.0.1");
     let denied = denied_handlers
         .get("journal.append")
         .expect("journal.append registered")("journal.append", append_payload)
@@ -276,8 +279,14 @@ async fn journal_retrieval_golden_replays_through_real_handlers() {
         !unavailable_core.available(),
         "a directory at airi.sqlite must make the core unavailable"
     );
-    let unavailable_handlers =
-        Gateway::renderer_handlers(&unavailable_core, &publisher, &config_path, "127.0.0.1");
+    let unavailable_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let unavailable_handlers = Gateway::renderer_handlers(
+        &unavailable_core,
+        &publisher,
+        &unavailable_registry,
+        &config_path,
+        "127.0.0.1",
+    );
     let status_false =
         unavailable_handlers
             .get("retrieval.status")

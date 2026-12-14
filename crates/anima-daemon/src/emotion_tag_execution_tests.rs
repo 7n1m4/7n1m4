@@ -70,7 +70,9 @@ async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
     let core = CoreService::open(Some(tmp.path().to_path_buf()));
     assert!(core.available(), "isolated core must be available");
     let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
-    let handlers = Gateway::renderer_handlers(&core, &publisher, &config_path, "127.0.0.1");
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     struct ActMarkerProvider {
         marker: String,
@@ -270,7 +272,9 @@ fn presence_status_golden_events_replay_through_real_publisher() {
     let core = CoreService::open(Some(tmp.path().to_path_buf()));
     assert!(core.available(), "isolated core must be available");
     let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
-    let handlers = Gateway::renderer_handlers(&core, &publisher, &config_path, "127.0.0.1");
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     // Subscribe BEFORE publishing so no real event races past the lane.
     let lane = publisher.bus().new_lane();

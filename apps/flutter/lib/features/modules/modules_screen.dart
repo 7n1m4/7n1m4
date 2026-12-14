@@ -1658,7 +1658,9 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
       if (!mounted) return;
       setState(
         () => _status = ok
-            ? (start ? 'Discord started.' : 'Discord stopped.')
+            ? (start
+                  ? 'Discord flag on (not connected).'
+                  : 'Discord flag off.')
             : 'Discord lifecycle change was not applied.',
       );
       await _refreshLifecycle();
@@ -1711,8 +1713,8 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
                     _lifecycle == null
                         ? 'Status'
                         : _lifecycle!.running
-                        ? 'Running'
-                        : 'Stopped',
+                        ? 'Flag on'
+                        : 'Flag off',
                   ),
                 ),
                 FilledButton.icon(
@@ -1721,7 +1723,7 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
                       ? null
                       : () => _setDiscordRunning(start: true),
                   icon: const Icon(Icons.play_arrow),
-                  label: const Text('Start'),
+                  label: const Text('Flag on'),
                 ),
                 FilledButton.icon(
                   key: const Key('modules-discord-stop'),
@@ -1729,7 +1731,7 @@ class _DiscordSectionEditorState extends State<DiscordSectionEditor> {
                       ? null
                       : () => _setDiscordRunning(start: false),
                   icon: const Icon(Icons.stop),
-                  label: const Text('Stop'),
+                  label: const Text('Flag off'),
                 ),
               ],
             ),

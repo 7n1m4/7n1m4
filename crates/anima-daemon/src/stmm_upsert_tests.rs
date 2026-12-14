@@ -101,6 +101,7 @@ mod tests {
         Gateway::renderer_handlers(
             &fixture.core,
             &fixture.gateway.publisher(),
+            &fixture.gateway.acp_registry(),
             &fixture.config_path,
             "127.0.0.1",
         )

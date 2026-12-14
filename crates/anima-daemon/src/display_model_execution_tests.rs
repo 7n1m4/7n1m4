@@ -122,7 +122,9 @@ fn display_model_resolve_golden_execution_replays_through_real_handler() {
     let core = CoreService::open(Some(tmp.path().to_path_buf()));
     assert!(core.available(), "isolated core must be available");
     let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
-    let handlers = Gateway::renderer_handlers(&core, &publisher, &config_path, "127.0.0.1");
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     // Seed the catalog through the real gated handler. Host-derived file/url
     // values make the later projection non-tautological.
