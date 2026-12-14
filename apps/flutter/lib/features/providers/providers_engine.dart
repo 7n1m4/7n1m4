@@ -4,28 +4,12 @@ import '../../daemon_client/daemon_client.dart';
 
 /// Typed engine wrappers for the providers spine (V-01..V-04, V-08).
 ///
-/// These live here, not in daemon_client.dart, because that file is owned
-/// elsewhere this wave. They still go through the public [DaemonClient.call]
-/// transport (the only public seam) and promote a failed reply to
-/// [DaemonClientException] exactly like the in-file wrappers do. No secret
-/// value is ever accepted or returned by these helpers: payloads carry ids
-/// only, replies are parsed as the secret-free wire shapes in wire.rs.
+/// These go through the public [DaemonClient.callOk] seam and promote a
+/// failed reply to [DaemonClientException] exactly like the in-file
+/// wrappers do. No secret value is ever accepted or returned by these
+/// helpers: payloads carry ids only, replies are parsed as the
+/// secret-free wire shapes in wire.rs.
 extension ProvidersEngineClient on DaemonClient {
-  Future<RpcReply> engineCallOk(
-    String action, {
-    Map<String, dynamic>? payload,
-  }) async {
-    final reply = await call(action, payload: payload);
-    if (!reply.ok) {
-      throw DaemonClientException(
-        kind: DaemonFailureKind.rpc,
-        message: reply.error?.message ?? '$action failed.',
-        code: reply.error?.code,
-      );
-    }
-    return reply;
-  }
-
   static Map<String, dynamic> _dataMap(RpcReply reply, String action) {
     final data = reply.data;
     if (data is! Map<String, dynamic>) {
@@ -43,7 +27,7 @@ extension ProvidersEngineClient on DaemonClient {
     String providerId, {
     String? instanceId,
   }) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.get_instance',
       payload: <String, dynamic>{
         'providerId': providerId,
@@ -62,7 +46,7 @@ extension ProvidersEngineClient on DaemonClient {
     String? instanceId,
     bool force = false,
   }) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.validate',
       payload: <String, dynamic>{
         'definitionId': definitionId,
@@ -78,7 +62,7 @@ extension ProvidersEngineClient on DaemonClient {
   Future<(String provider, List<ProviderVoice>)> providersVoices(
     String providerId,
   ) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.voices',
       payload: <String, dynamic>{'providerId': providerId},
     );
@@ -97,7 +81,7 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.capabilities` (V-03).
   Future<ProviderCapabilities> providersCapabilities(String providerId) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.capabilities',
       payload: <String, dynamic>{'providerId': providerId},
     );
@@ -108,7 +92,7 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.voice_designs.list` (V-03, ungated).
   Future<List<VoiceDesign>> providersVoiceDesignsList(String providerId) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.voice_designs.list',
       payload: <String, dynamic>{'providerId': providerId},
     );
@@ -127,7 +111,7 @@ extension ProvidersEngineClient on DaemonClient {
     String providerId,
     Map<String, dynamic> design,
   ) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.voice_designs.save',
       payload: <String, dynamic>{'providerId': providerId, 'design': design},
     );
@@ -142,7 +126,7 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.voice_designs.delete` (V-03, gated).
   Future<bool> providersVoiceDesignsDelete(String providerId, String id) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.voice_designs.delete',
       payload: <String, dynamic>{'providerId': providerId, 'id': id},
     );
@@ -152,7 +136,7 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.load_model` (V-04, gated).
   Future<ProviderLifecycle> providersLoadModel(String providerId) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.load_model',
       payload: <String, dynamic>{'providerId': providerId},
     );
@@ -161,7 +145,7 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.dispose_instance` (V-04, gated).
   Future<ProviderLifecycle> providersDisposeInstance(String providerId) async {
-    final reply = await engineCallOk(
+    final reply = await callOk(
       'providers.dispose_instance',
       payload: <String, dynamic>{'providerId': providerId},
     );
@@ -172,14 +156,14 @@ extension ProvidersEngineClient on DaemonClient {
 
   /// `providers.catalog` (V-08).
   Future<ProviderCatalog> providersCatalog() async {
-    final reply = await engineCallOk('providers.catalog');
+    final reply = await callOk('providers.catalog');
     return ProviderCatalog.fromJson(_dataMap(reply, 'providers.catalog'));
   }
 
   /// `providers.registry` (V-08). Live-read per call on the daemon; the
   /// add-instance picker fetches it on demand, never on boot.
   Future<ProviderRegistry> providersRegistry() async {
-    final reply = await engineCallOk('providers.registry');
+    final reply = await callOk('providers.registry');
     return ProviderRegistry.fromJson(_dataMap(reply, 'providers.registry'));
   }
 }

@@ -90,11 +90,15 @@ extern "C" int32_t airi_live2d_set_emotion(airi_render_backend *backend,
                                            airi_render_handle handle,
                                            const char *tag,
                                            const char *kind,
-                                           float intensity) {
+                                           float intensity,
+                                           uint64_t seq,
+                                           int64_t ts_ms) {
     (void) handle;
     (void) tag;
     (void) kind;
     (void) intensity;
+    (void) seq;
+    (void) ts_ms;
     return live2dFail(backend);
 }
 
@@ -118,11 +122,15 @@ extern "C" int32_t airi_live2d_get_emotion(airi_render_backend *backend,
                                            airi_render_handle handle,
                                            const char **out_tag,
                                            const char **out_kind,
-                                           float *out_intensity) {
+                                           float *out_intensity,
+                                           uint64_t *out_seq,
+                                           int64_t *out_ts_ms) {
     (void) handle;
     (void) out_tag;
     (void) out_kind;
     (void) out_intensity;
+    (void) out_seq;
+    (void) out_ts_ms;
     return live2dFail(backend);
 }
 

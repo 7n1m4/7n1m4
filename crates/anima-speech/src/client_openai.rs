@@ -20,16 +20,17 @@ use crate::synth::SpeechSynthesizer;
 use crate::types::{AudioStream, SynthesizeOptions};
 
 /// Client for the OpenAI-compatible speech endpoint.
-pub struct OpenAiCompatibleClient {
+pub struct OpenAiSpeechClient {
     pub(crate) id: String,
     pub(crate) base_url: String,
     pub(crate) api_key: Option<String>,
     pub(crate) model: String,
     pub(crate) voice: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
-impl OpenAiCompatibleClient {
+impl OpenAiSpeechClient {
     fn full_url(&self) -> String {
         url_join(&self.base_url, "audio/speech")
     }
@@ -83,7 +84,7 @@ impl OpenAiCompatibleClient {
 }
 
 #[async_trait::async_trait]
-impl SpeechSynthesizer for OpenAiCompatibleClient {
+impl SpeechSynthesizer for OpenAiSpeechClient {
     fn id(&self) -> &str {
         &self.id
     }
@@ -100,9 +101,7 @@ impl SpeechSynthesizer for OpenAiCompatibleClient {
             ));
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let mut request = client
             .post(self.full_url())

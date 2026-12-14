@@ -23,6 +23,12 @@ pub enum SpeechError {
     /// Audio playback (output device) failed.
     #[error("playback error: {0}")]
     Playback(String),
+    /// Local espeak-ng binary could not be spawned / exited non-zero (Kokoro G2P).
+    #[error("espeak error: {0}")]
+    Espeak(String),
+    /// Local I/O failure outside the cache (model files, voice bins).
+    #[error("io error: {0}")]
+    Io(String),
     /// Cache I/O failure (best-effort caches report this, callers may ignore it).
     #[error("cache error: {0}")]
     Cache(String),
@@ -30,6 +36,6 @@ pub enum SpeechError {
 
 impl From<std::io::Error> for SpeechError {
     fn from(err: std::io::Error) -> Self {
-        SpeechError::Cache(format!("io: {err}"))
+        SpeechError::Io(format!("io: {err}"))
     }
 }

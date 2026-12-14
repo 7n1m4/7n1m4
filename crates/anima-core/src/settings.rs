@@ -123,9 +123,16 @@ impl SettingsStore {
         Ok(())
     }
 
-    /// Delete a setting by key. Returns `true` when a row was removed.
+    /// Delete a setting by key, emitting [`CoreEvent::SettingsChanged`]
+    /// when a row was removed. Returns `true` when a row was removed.
     pub fn delete(&self, key: &str) -> Result<bool> {
-        self.repo.delete(key)
+        let removed = self.repo.delete(key)?;
+        if removed {
+            let _ = self.bus.send(CoreEvent::SettingsChanged {
+                key: key.to_string(),
+            });
+        }
+        Ok(removed)
     }
 
     /// List all setting keys, optionally filtered by prefix.
@@ -1233,14 +1240,17 @@ impl SettingsSection for UserProfileSettings {
 // Local LLM (llama.cpp)
 // ============================================================================
 
+#[cfg(feature = "local-llm")]
 fn default_local_llm_context_size() -> u32 {
     2048
 }
 
+#[cfg(feature = "local-llm")]
 fn default_local_llm_temperature() -> f64 {
     0.8
 }
 
+#[cfg(feature = "local-llm")]
 fn default_local_llm_max_tokens() -> u32 {
     512
 }
@@ -1253,6 +1263,11 @@ fn default_local_llm_max_tokens() -> u32 {
 /// an absolute path to a `.gguf` file; the `AIRI_QT_LLAMA_MODEL`
 /// environment variable, when set, overrides it. `gpu_layers` is llama.cpp's
 /// `n_gpu_layers` (0 = all CPU, negative = offload all layers).
+///
+/// Gated on the `local-llm` feature (default OFF): builds without it
+/// cannot serve `llama-cpp-local`, so the saved-settings surface is not
+/// offered there either.
+#[cfg(feature = "local-llm")]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalLlmSettings {
@@ -1273,6 +1288,7 @@ pub struct LocalLlmSettings {
     pub gpu_layers: i32,
 }
 
+#[cfg(feature = "local-llm")]
 impl Default for LocalLlmSettings {
     fn default() -> Self {
         Self {
@@ -1285,6 +1301,7 @@ impl Default for LocalLlmSettings {
     }
 }
 
+#[cfg(feature = "local-llm")]
 impl SettingsSection for LocalLlmSettings {
     const KEY: &'static str = "settings/local-llm";
 }
@@ -2704,6 +2721,35 @@ mod tests {
     }
 
     #[test]
+    fn delete_broadcasts_settings_changed() {
+        let dir = tempdir().unwrap();
+        let db = open_db(&dir);
+        let (store, mut rx) = store_and_rx(db);
+
+        store
+            .save(
+                "settings/chat",
+                &serde_json::json!({ "sendMode": "ctrl-enter" }),
+            )
+            .unwrap();
+        let _ = rx.try_recv();
+
+        assert!(store.delete("settings/chat").unwrap());
+        match rx.try_recv() {
+            Ok(CoreEvent::SettingsChanged { key }) => assert_eq!(key, "settings/chat"),
+            other => panic!("expected SettingsChanged for settings/chat, got {other:?}"),
+        }
+        assert!(store.load_opt::<serde_json::Value>("settings/chat").unwrap().is_none());
+
+        // Deleting an absent key removes nothing and emits nothing.
+        assert!(!store.delete("settings/chat").unwrap());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn partial_json_falls_back_to_defaults() {
         let dir = tempdir().unwrap();
         let db = open_db(&dir);
@@ -3023,13 +3069,16 @@ mod tests {
         assert_eq!(PositioningSettings::KEY, "settings/positioning");
         assert_eq!(AudioDeviceSettings::KEY, "settings/audio-device");
         assert_eq!(UserProfileSettings::KEY, "settings/user-profile");
-        assert_eq!(LocalLlmSettings::KEY, "settings/local-llm");
-        let local_llm = LocalLlmSettings::default();
-        assert_eq!(local_llm.context_size, 2048);
-        assert_eq!(local_llm.temperature, 0.8);
-        assert_eq!(local_llm.max_tokens, 512);
-        assert_eq!(local_llm.gpu_layers, 0);
-        assert_eq!(local_llm.model_path, "");
+        #[cfg(feature = "local-llm")]
+        {
+            assert_eq!(LocalLlmSettings::KEY, "settings/local-llm");
+            let local_llm = LocalLlmSettings::default();
+            assert_eq!(local_llm.context_size, 2048);
+            assert_eq!(local_llm.temperature, 0.8);
+            assert_eq!(local_llm.max_tokens, 512);
+            assert_eq!(local_llm.gpu_layers, 0);
+            assert_eq!(local_llm.model_path, "");
+        }
 
         let spine = SpineSettings::default();
         assert_eq!(spine.max_fps, 0);

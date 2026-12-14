@@ -93,6 +93,7 @@ pub struct PollyClient {
     pub(crate) secret_access_key: String,
     pub(crate) model: String,
     pub(crate) voice: String,
+    pub(crate) http: reqwest::Client,
 }
 
 struct SignedRequest {
@@ -204,9 +205,7 @@ impl SpeechSynthesizer for PollyClient {
         let (amz_date, date_stamp) = amz_now();
         let signed = self.sign(&body, &amz_date, &date_stamp);
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let mut request = client.post(&signed.url).body(signed.body);
         for (name, value) in &signed.headers {
@@ -250,6 +249,7 @@ mod tests {
             secret_access_key: "secret".into(),
             model: "neural".into(),
             voice: "Ivy".into(),
+            http: reqwest::Client::new(),
         };
         let a = client.sign("{}", "20260101T000000Z", "20260101");
         let b = client.sign("{}", "20260101T000000Z", "20260101");
@@ -283,6 +283,7 @@ mod tests {
             secret_access_key: "secret-a".into(),
             model: "neural".into(),
             voice: "Ivy".into(),
+            http: reqwest::Client::new(),
         };
         let a = client.sign("{}", "20260101T000000Z", "20260101");
         client.secret_access_key = "secret-b".into();

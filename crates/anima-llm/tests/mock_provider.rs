@@ -612,3 +612,107 @@ async fn gemini_text_only_request_keeps_single_text_part() {
     let _ = collect_text(&mut stream).await;
     mock.assert_async().await;
 }
+
+#[tokio::test]
+async fn openai_tool_call_deltas_surface_on_chunks() {
+    let mut server = Server::new_async().await;
+    let sse_body = concat!(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"get_time","arguments":"{\"tz\":"}}]},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"arguments":"\"UTC\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        "\n\n",
+        "data: [DONE]\n\n",
+    );
+    let _mock = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let mut calls = Vec::new();
+    let mut finish = None;
+    while let Some(item) = stream.next().await {
+        let chunk = item.unwrap();
+        calls.extend(chunk.tool_calls);
+        if chunk.finish_reason.is_some() {
+            finish = chunk.finish_reason;
+        }
+    }
+    assert_eq!(finish.as_deref(), Some("tool_calls"));
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id.as_deref(), Some("call_1"));
+    assert_eq!(calls[0].name, "get_time");
+    let joined: String = calls.iter().map(|c| c.arguments.clone()).collect();
+    assert_eq!(joined, "{\"tz\":\"UTC\"}");
+}
+
+#[tokio::test]
+async fn anthropic_tool_use_fragments_accumulate() {
+    let mut server = Server::new_async().await;
+    let sse_body = concat!(
+        r#"event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"get_time","input":{}}}"#,
+        "\n\n",
+        r#"event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"tz\":"}}"#,
+        "\n\n",
+        r#"event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"UTC\"}"}}"#,
+        "\n\n",
+        r#"event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+        "\n\n",
+    );
+    let _mock = server
+        .mock("POST", "/v1/messages")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("anthropic").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let mut calls = Vec::new();
+    while let Some(item) = stream.next().await {
+        calls.extend(item.unwrap().tool_calls);
+    }
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id.as_deref(), Some("toolu_1"));
+    assert_eq!(calls[0].name, "get_time");
+    let joined: String = calls.iter().map(|c| c.arguments.clone()).collect();
+    assert_eq!(joined, "{\"tz\":\"UTC\"}");
+}
+
+#[tokio::test]
+async fn gemini_function_call_parts_surface() {
+    let mut server = Server::new_async().await;
+    let sse_body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"get_time\",\"args\":{\"tz\":\"UTC\"}}}]},\"finishReason\":\"STOP\"}]}\n\n";
+    let _mock = server
+        .mock(
+            "POST",
+            "/v1beta/models/test-model:streamGenerateContent?alt=sse",
+        )
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("google-generative-ai").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1beta", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let mut calls = Vec::new();
+    while let Some(item) = stream.next().await {
+        calls.extend(item.unwrap().tool_calls);
+    }
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "get_time");
+    assert_eq!(calls[0].arguments, "{\"tz\":\"UTC\"}");
+}

@@ -22,6 +22,15 @@ pub fn url_join(base: &str, path: &str) -> String {
     format!("{with_slash}{path}")
 }
 
+/// Shared HTTP client for the provider clients: one stored
+/// [`reqwest::Client`] per client instance (connection pooling), built
+/// once in `config::build_tts_client` instead of per `synthesize` call.
+pub fn http_client(timeout_secs: u64) -> Result<reqwest::Client, SpeechError> {
+    Ok(reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()?)
+}
+
 /// Wrap a single in-memory buffer as a one-shot [`AudioStream`].
 pub fn one_shot(bytes: bytes::Bytes) -> AudioStream {
     Box::pin(futures_util::stream::once(async move { Ok(bytes) }))

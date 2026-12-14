@@ -902,6 +902,25 @@ pub struct ChatSendRequest {
     pub scene_hint: Option<String>,
 }
 
+/// Reply payload for `providers.dispose_instance` (V-04).
+///
+/// Success means the daemon-held handle for the instance was released:
+/// `disposed: true` when a daemon-owned handle existed (the Kokoro
+/// synthesizer per-call build), `false` when there was nothing daemon-held
+/// to release (client-side adapters dispose in the renderer; remote
+/// providers hold no handle). Mirrors [`ProvidersLoadModelReply`] minus
+/// the `loaded` field, which belongs to load semantics only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProvidersDisposeReply {
+    /// Composite `providerId:instanceId` (or bare provider id) disposed.
+    pub provider_id: String,
+    /// Whether a daemon-held handle was actually released.
+    pub disposed: bool,
+    /// Honest note: client-side adapters (`disposed: false`) stay on-device.
+    pub note: String,
+}
+
 /// Reply payload for `chat.send` (initial ack; deltas stream as events).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -1099,6 +1118,11 @@ pub struct ChatDelta {
 #[serde(rename_all = "camelCase")]
 pub struct ChatCancelRequest {
     /// Session id.
+    ///
+    /// Canonical wire spelling is `sessionId` (camelCase struct rename);
+    /// `session_id` is accepted as a one-release alias for the shipped
+    /// Flutter `cancelChat` wrapper, which sends snake_case.
+    #[serde(alias = "session_id")]
     pub session_id: String,
     /// Request/turn id (optional correlation).
     pub request_id: Option<String>,
@@ -2499,9 +2523,20 @@ pub fn type_collection() -> specta::Types {
         .register::<GatewayAuthReply>()
         .register::<ProvidersListReply>()
         .register::<ProviderInfo>()
+        .register::<ProviderInstanceInfo>()
+        .register::<ProvidersValidateReply>()
+        .register::<ProviderVoiceInfo>()
+        .register::<ProvidersCapabilitiesReply>()
+        .register::<ProvidersLoadModelReply>()
+        .register::<ProvidersDisposeReply>()
+        .register::<ProvidersCatalogReply>()
+        .register::<ProvidersRegistryReply>()
         .register::<ProviderModelInfo>()
         .register::<ProvidersModelsRequest>()
         .register::<ProvidersModelsReply>()
+        .register::<ChatSendReply>()
+        .register::<ChatCancelRequest>()
+        .register::<ChatCancelReply>()
         .register::<SettingsGetReply>()
         .register::<SettingsSetReply>()
         .register::<DiscordStatusReply>()
@@ -3128,6 +3163,19 @@ mod tests {
             "TokenDeltaData",
             "PresenceChangedData",
             "StatusChangedData",
+            // wave60 M5: previously client-used reply/request types that
+            // `client.rs` decodes but the TS export silently omitted.
+            "ProviderInstanceInfo",
+            "ProvidersValidateReply",
+            "ProviderVoiceInfo",
+            "ProvidersCapabilitiesReply",
+            "ProvidersLoadModelReply",
+            "ProvidersDisposeReply",
+            "ProvidersCatalogReply",
+            "ProvidersRegistryReply",
+            "ChatSendReply",
+            "ChatCancelRequest",
+            "ChatCancelReply",
         ] {
             assert!(
                 ts.contains(&format!("export type {name}")),

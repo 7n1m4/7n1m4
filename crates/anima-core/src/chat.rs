@@ -884,7 +884,7 @@ impl ChatService {
         scene_hint: Option<&str>,
         tools_override: Option<Vec<ToolSpec>>,
     ) -> Result<StreamOutcome> {
-        let session_id = self.ensure_session(session_id.unwrap_or(""), text)?;
+        let session_id = self.ensure_session(session_id.unwrap_or(""), text).await?;
         self.register_cancel(&session_id, &cancel);
         if !trigger_only {
             let user_message = StoredMessage {
@@ -1184,7 +1184,7 @@ impl ChatService {
             }
         }
         if !context.is_empty() {
-            blocks.push(GroundingBlock::short_term_memory(context));
+            blocks.push(GroundingBlock::ShortTermMemory { context });
         }
 
         // Eternal record (TS `createEternalRecordContext`): the active
@@ -1410,24 +1410,34 @@ impl ChatService {
         request: ChatRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<StreamOutcome> {
-        let session_id = self.ensure_session(&session, "New chat")?;
+        let session_id = self.ensure_session(&session, "New chat").await?;
         self.register_cancel(&session_id, &cancel);
         self.run_stream(session_id, None, &provider_id, config, request, cancel)
             .await
     }
 
-    /// Load the session or create it on demand.
-    fn ensure_session(&self, session_id: &str, title_hint: &str) -> Result<String> {
-        if !session_id.is_empty() {
-            if let Some(existing) = self.sessions.get(session_id)? {
-                return Ok(existing.id);
+    /// Load the session or create it on demand. The session lookup/create
+    /// is synchronous SQLite, so it runs on a blocking thread.
+    async fn ensure_session(&self, session_id: &str, title_hint: &str) -> Result<String> {
+        let sessions = self.sessions.clone();
+        let session_id = session_id.to_string();
+        let title_hint = title_hint.to_string();
+        tokio::task::spawn_blocking(move || {
+            if !session_id.is_empty() {
+                if let Some(existing) = sessions.get(&session_id)? {
+                    return Ok(existing.id);
+                }
             }
-        }
-        let title: String = title_hint.chars().take(48).collect();
-        let title = title.trim();
-        let session =
-            self.new_session_with_title(if title.is_empty() { "New chat" } else { title })?;
-        Ok(session.id)
+            let title: String = title_hint.chars().take(48).collect();
+            let title = title.trim();
+            let id = new_id();
+            let session = sessions.create(
+                &id,
+                if title.is_empty() { "New chat" } else { title },
+            )?;
+            Ok(session.id)
+        })
+        .await?
     }
 
     fn set_status(&self, session_id: &str, status: ChatStatus) {
@@ -3603,6 +3613,8 @@ mod tests {
                 id: "chip-1".to_string(),
                 character_id: "hero".to_string(),
                 chip_json: serde_json::json!({ "content": "orchard lanterns" }).to_string(),
+                universe_id: None,
+                created_at: 0,
             })
             .unwrap();
         let service = ChatService::new(db.clone());

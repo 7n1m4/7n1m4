@@ -50,16 +50,6 @@ pub fn parse_aliyun_ws_url(region: &str) -> String {
     }
 }
 
-/// Regions accepted by [`parse_aliyun_ws_url`] (public + internal).
-pub const REGIONS: [&str; 6] = [
-    "cn-shanghai",
-    "cn-beijing",
-    "cn-shenzhen",
-    "cn-shanghai-internal",
-    "cn-beijing-internal",
-    "cn-shenzhen-internal",
-];
-
 /// Aliyun NLS session configuration. `token` is pre-issued; see module docs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AliyunNlsConfig {
@@ -149,7 +139,7 @@ impl AliyunNlsClient {
     pub fn start_payload(&self, task_id: &str, message_id: &str) -> serde_json::Value {
         let mut payload = serde_json::json!({
             "format": "pcm",
-            "sample_rate": 16000,
+            "sample_rate": crate::SAMPLE_RATE_HZ,
             "enable_intermediate_result": self.config.enable_intermediate_result,
             "enable_punctuation_prediction": self.config.enable_punctuation_prediction,
             "enable_inverse_text_normalization": self.config.enable_inverse_text_normalization,
@@ -405,7 +395,7 @@ mod tests {
         assert_eq!(payload["header"]["task_id"], "task123");
         assert_eq!(payload["header"]["message_id"], "msg123");
         assert_eq!(payload["payload"]["format"], "pcm");
-        assert_eq!(payload["payload"]["sample_rate"], 16000);
+        assert_eq!(payload["payload"]["sample_rate"], crate::SAMPLE_RATE_HZ);
         assert_eq!(payload["payload"]["enable_intermediate_result"], true);
         assert_eq!(payload["payload"]["max_sentence_silence"], 800);
 

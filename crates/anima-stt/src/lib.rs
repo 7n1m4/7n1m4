@@ -53,6 +53,11 @@ pub mod mic;
 pub mod stt;
 pub mod vad;
 
+/// Mono sample rate (Hz) shared by capture, VAD and every STT provider.
+pub const SAMPLE_RATE_HZ: u32 = 16_000;
+/// Samples per 32 ms frame at [`SAMPLE_RATE_HZ`] — the Silero VAD window.
+pub const FRAME_SAMPLES: usize = 512;
+
 pub use capture::{AudioCapture, AudioLevel, CaptureConfig, CaptureError, PcmChunk};
 pub use mic::{MicConfig, MicError, MicEvent, MicMode, MicService, StreamingStt, SttConfig};
 pub use stt::{

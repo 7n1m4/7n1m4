@@ -256,6 +256,10 @@ pub enum MicError {
     AlreadyRunning,
     #[error("mic service is not running")]
     NotRunning,
+    #[error(
+        "Auto mode requires chunk_samples == {expected} (the {expected}-sample VAD window at 16 kHz), got {got}; fix CaptureConfig.chunk_samples before start"
+    )]
+    AutoChunkSizeMismatch { got: usize, expected: usize },
 }
 
 #[derive(Debug, Default)]
@@ -305,11 +309,6 @@ impl MicService {
         self.events_tx.subscribe()
     }
 
-    /// True while capture is running.
-    pub fn is_running(&self) -> bool {
-        self.capture.is_some()
-    }
-
     /// Set the duck gate (frame shedding while TTS speaks). The gate is honored
     /// whenever set; wiring it to TTS amplitude lands with the bridge.
     pub fn set_ducked(&self, ducked: bool) {
@@ -324,6 +323,17 @@ impl MicService {
     pub async fn start(&mut self) -> Result<(), MicError> {
         if self.capture.is_some() {
             return Err(MicError::AlreadyRunning);
+        }
+        // M4: fail fast at startup. Auto mode feeds every chunk straight to
+        // the VAD, which silently yields ~0 probabilities on any frame size
+        // other than the 512-sample window — a per-frame silent failure.
+        if self.config.mode == MicMode::Auto
+            && self.config.capture.chunk_samples != crate::vad::FRAME_SAMPLES
+        {
+            return Err(MicError::AutoChunkSizeMismatch {
+                got: self.config.capture.chunk_samples,
+                expected: crate::vad::FRAME_SAMPLES,
+            });
         }
 
         // In Auto mode, load the VAD first so misconfiguration fails before the mic opens.
@@ -599,7 +609,7 @@ mod tests {
     fn test_chunk(samples: Vec<i16>, seq: u64) -> PcmChunk {
         PcmChunk {
             samples,
-            sample_rate: 16_000,
+            sample_rate: crate::SAMPLE_RATE_HZ,
             seq,
             peak: 0.5,
             rms: 0.25,
@@ -612,6 +622,41 @@ mod tests {
             out.push(event);
         }
         out
+    }
+
+    #[tokio::test]
+    async fn auto_mode_rejects_non_vad_chunk_size_at_start() {
+        let mut service = MicService::new(MicConfig {
+            mode: MicMode::Auto,
+            capture: CaptureConfig {
+                chunk_samples: 256,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let err = service.start().await.expect_err("Auto + 256 must fail fast");
+        assert!(
+            matches!(err, MicError::AutoChunkSizeMismatch { got: 256, expected: 512 }),
+            "unexpected error: {err:?}"
+        );
+        // PTT mode has no VAD window constraint: the same size passes the
+        // startup gate (it may still fail later on the absent device).
+        let mut ptt = MicService::new(MicConfig {
+            mode: MicMode::PushToTalk,
+            capture: CaptureConfig {
+                chunk_samples: 256,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let ptt_err = ptt.start().await;
+        assert!(
+            !matches!(ptt_err, Err(MicError::AutoChunkSizeMismatch { .. })),
+            "PTT must not hit the Auto gate: {ptt_err:?}"
+        );
+        if ptt_err.is_ok() {
+            let _ = ptt.stop().await;
+        }
     }
 
     #[tokio::test]
@@ -642,8 +687,8 @@ mod tests {
             None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; 512], 0)).unwrap();
-        chunk_tx.send(test_chunk(vec![100; 512], 1)).unwrap();
+        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
+        chunk_tx.send(test_chunk(vec![100; crate::FRAME_SAMPLES], 1)).unwrap();
         drop(chunk_tx); // close → pump flushes and exits
         pump.await.unwrap();
 
@@ -693,7 +738,7 @@ mod tests {
             None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; 512], 0)).unwrap();
+        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
         drop(chunk_tx);
         pump.await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -716,7 +761,7 @@ mod tests {
             chunk_rx, config, state, events_tx, None, None, ducked, None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; 512], 0)).unwrap();
+        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
         drop(chunk_tx);
         pump.await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -783,7 +828,7 @@ mod auto_tests {
     fn test_chunk(samples: Vec<i16>, seq: u64) -> PcmChunk {
         PcmChunk {
             samples,
-            sample_rate: 16_000,
+            sample_rate: crate::SAMPLE_RATE_HZ,
             seq,
             peak: 0.5,
             rms: 0.25,
@@ -850,7 +895,7 @@ mod auto_tests {
         for f in 0..50usize {
             let frame: Vec<i16> = (0..crate::vad::FRAME_SAMPLES)
                 .map(|i| {
-                    let t = (f * crate::vad::FRAME_SAMPLES + i) as f32 / 16000.0;
+                    let t = (f * crate::vad::FRAME_SAMPLES + i) as f32 / crate::SAMPLE_RATE_HZ as f32;
                     let f0 = 140.0f32;
                     let mut s = 0.0f32;
                     for (harmonic, amp) in [

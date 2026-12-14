@@ -33,6 +33,8 @@ struct ModelEntry {
     std::string emotionTag;
     std::string emotionKind;
     float emotionIntensity = 0.0f;
+    uint64_t emotionSeq = 0;
+    int64_t emotionTsMs = 0;
 };
 
 struct airi_render_backend {

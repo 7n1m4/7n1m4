@@ -9,7 +9,9 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anima_render::contract::{airi_render_handle, kind, RenderBackend, TextureRegistry};
+use anima_render::contract::{
+    airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry,
+};
 
 const ATLAS: &str =
     "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\nmouth\nbounds:0,0,16,16\n";
@@ -100,7 +102,7 @@ fn contract_loads_renders_and_disposes_releasing_texture() {
         "the body draw must stay opaque: {alphas:?}"
     );
     backend
-        .set_emotion(handle, "happy", "emotion", 0.8)
+        .set_emotion(handle, "happy", "emotion", 0.8, CueStamp::default())
         .expect("emotion");
     backend.set_ambient_phase(handle, 0.25).expect("ambient");
 

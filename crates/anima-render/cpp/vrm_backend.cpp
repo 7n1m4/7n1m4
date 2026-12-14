@@ -232,11 +232,13 @@ extern "C" int32_t airi_vrm_set_emotion(airi_render_backend *backend,
                                         airi_render_handle handle,
                                         const char *tag,
                                         const char *kind,
-                                        float intensity) {
+                                        float intensity,
+                                        uint64_t seq,
+                                        int64_t ts_ms) {
     VrmModel *m = findVrm(backend, handle.id);
     if (!m) return vrmFail(backend, "airi_vrm_set_emotion: unknown handle");
-    (void) kind; // the Rust driver keys expressions by tag alone
-    return anima_vrm_set_emotion(static_cast<VrmCInstance *>(backend->vrm), handle.id, tag, clamp01(intensity));
+    // Kind and stamp are recorded by the Rust driver (keys expressions by tag).
+    return anima_vrm_set_emotion(static_cast<VrmCInstance *>(backend->vrm), handle.id, tag, kind, clamp01(intensity), seq, ts_ms);
 }
 
 extern "C" int32_t airi_vrm_set_ambient_phase(airi_render_backend *backend,
@@ -259,17 +261,13 @@ extern "C" int32_t airi_vrm_get_emotion(airi_render_backend *backend,
                                         airi_render_handle handle,
                                         const char **out_tag,
                                         const char **out_kind,
-                                        float *out_intensity) {
+                                        float *out_intensity,
+                                        uint64_t *out_seq,
+                                        int64_t *out_ts_ms) {
     VrmModel *m = findVrm(backend, handle.id);
     if (!m) return vrmFail(backend, "airi_vrm_get_emotion: unknown handle");
-    const char *tag = nullptr;
-    float intensity = 0.0f;
-    int32_t status = anima_vrm_get_emotion(static_cast<VrmCInstance *>(backend->vrm), handle.id, &tag, &intensity);
-    if (status != 0) return status;
-    if (out_tag) *out_tag = tag;
-    if (out_kind) *out_kind = "motion";
-    if (out_intensity) *out_intensity = intensity;
-    return 0;
+    // Kind and stamp come back from the Rust driver verbatim (no hardcoding).
+    return anima_vrm_get_emotion(static_cast<VrmCInstance *>(backend->vrm), handle.id, out_tag, out_kind, out_intensity, out_seq, out_ts_ms);
 }
 
 extern "C" int32_t airi_vrm_get_ambient_phase(airi_render_backend *backend,

@@ -113,7 +113,10 @@ unsafe extern "C" {
         renderer: *mut c_void,
         id: u64,
         tag: *const c_char,
+        kind: *const c_char,
         intensity: f32,
+        seq: u64,
+        ts_ms: i64,
     ) -> i32;
     fn anima_vrm_set_ambient_phase(renderer: *mut c_void, id: u64, phase: f32) -> i32;
     fn anima_vrm_dispose(renderer: *mut c_void, id: u64) -> i32;
@@ -122,7 +125,10 @@ unsafe extern "C" {
         renderer: *mut c_void,
         id: u64,
         out_tag: *mut *const c_char,
+        out_kind: *mut *const c_char,
         out_intensity: *mut f32,
+        out_seq: *mut u64,
+        out_ts_ms: *mut i64,
     ) -> i32;
     fn anima_vrm_get_ambient_phase(renderer: *mut c_void, id: u64, out_phase: *mut f32) -> i32;
     fn anima_vrm_last_error(renderer: *mut c_void) -> *const c_char;
@@ -333,7 +339,10 @@ impl Instance {
 
     fn set_emotion(&self, id: u64, tag: &str, intensity: f32) {
         let c_tag = CString::new(tag).expect("tag has no interior NUL");
-        let status = unsafe { anima_vrm_set_emotion(self.raw, id, c_tag.as_ptr(), intensity) };
+        let c_kind = CString::new("emotion").expect("kind has no interior NUL");
+        let status = unsafe {
+            anima_vrm_set_emotion(self.raw, id, c_tag.as_ptr(), c_kind.as_ptr(), intensity, 0, 0)
+        };
         assert_eq!(status, VRM_OK, "anima_vrm_set_emotion must succeed");
     }
 
@@ -351,8 +360,21 @@ impl Instance {
 
     fn get_emotion(&self, id: u64) -> (String, f32) {
         let mut tag: *const c_char = std::ptr::null();
+        let mut kind: *const c_char = std::ptr::null();
         let mut intensity = f32::NAN;
-        let status = unsafe { anima_vrm_get_emotion(self.raw, id, &mut tag, &mut intensity) };
+        let mut seq = 0u64;
+        let mut ts_ms = 0i64;
+        let status = unsafe {
+            anima_vrm_get_emotion(
+                self.raw,
+                id,
+                &mut tag,
+                &mut kind,
+                &mut intensity,
+                &mut seq,
+                &mut ts_ms,
+            )
+        };
         assert_eq!(status, VRM_OK, "anima_vrm_get_emotion must succeed");
         let tag = if tag.is_null() {
             String::new()

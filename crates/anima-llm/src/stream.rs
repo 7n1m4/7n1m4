@@ -25,7 +25,7 @@ pub(crate) fn sse_chat_stream(resp: reqwest::Response, mut map: Box<PayloadMappe
                     for item in parser.feed(&bytes) {
                         match item {
                             SseItem::Done => break 'outer,
-                            SseItem::Data(payload) => match map(&payload) {
+                            SseItem::Frame(frame) => match map(&frame.data) {
                                 Ok(Some(c)) => yield Ok(c),
                                 Ok(None) => {}
                                 Err(e) => {
@@ -44,8 +44,8 @@ pub(crate) fn sse_chat_stream(resp: reqwest::Response, mut map: Box<PayloadMappe
         }
         // Flush a trailing unterminated line, if any.
         for item in parser.finish() {
-            if let SseItem::Data(payload) = item {
-                match map(&payload) {
+            if let SseItem::Frame(frame) = item {
+                match map(&frame.data) {
                     Ok(Some(c)) => yield Ok(c),
                     Ok(None) => {}
                     Err(e) => yield Err(e),

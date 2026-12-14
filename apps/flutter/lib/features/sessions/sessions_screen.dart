@@ -52,7 +52,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   final TextEditingController _importController = TextEditingController();
   final TextEditingController _filterController = TextEditingController();
   VaultFilePorts get _files => vaultFilePorts;
-  Map<String, dynamic>? _core;
+  CoreStatus? _core;
   Map<String, dynamic>? _vault;
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
   Object? _sessionCursor;
@@ -83,25 +83,13 @@ class _SessionsScreenState extends State<SessionsScreen> {
       _error = null;
     });
     try {
-      final coreReply = await widget.client.call('core.status');
-      if (!coreReply.ok) {
-        if (mounted && generation == _loadGeneration) {
-          setState(
-            () => _error = coreReply.error?.message ?? 'core.status failed',
-          );
-        }
-        return;
-      }
-      final vaultReply = await widget.client.call('vault.status');
+      final core = await widget.client.probeCoreStatus();
+      final vault = await widget.client.vaultStatus();
       final page = await widget.client.sessionsListPage();
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
-        _core = (coreReply.data is Map<String, dynamic>)
-            ? coreReply.data as Map<String, dynamic>
-            : null;
-        _vault = (vaultReply.ok && vaultReply.data is Map<String, dynamic>)
-            ? vaultReply.data as Map<String, dynamic>
-            : null;
+        _core = core;
+        _vault = vault;
         _sessions = page.items.toList();
         _sessionsTruncated = page.truncated;
         _sessionCursor = page.nextCursor;
@@ -331,23 +319,9 @@ class _SessionsScreenState extends State<SessionsScreen> {
       _status = null;
     });
     try {
-      final reply = await widget.client.call(
-        'sessions.import',
-        payload: <String, dynamic>{'jsonl': jsonl},
-      );
-      if (!reply.ok) {
-        if (mounted) {
-          setState(
-            () => _error = reply.error?.message ?? 'sessions.import failed',
-          );
-        }
-        return;
-      }
-      final data = reply.data is Map<String, dynamic>
-          ? reply.data as Map<String, dynamic>
-          : null;
-      final status = data?['status']?.toString() ?? 'unknown';
-      final revision = data?['revision']?.toString() ?? '?';
+      final result = await widget.client.sessionsImport(jsonl);
+      final status = result.status;
+      final revision = result.revision?.toString() ?? '?';
       if (status == 'applied') {
         if (mounted)
           setState(() => _status = 'Imported snapshot (revision $revision)');
@@ -427,11 +401,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   ),
                   ListTile(
                     title: const Text('Session count (core)'),
-                    trailing: Text(_core?['sessionCount']?.toString() ?? '—'),
+                    trailing: Text(_core?.sessionCount.toString() ?? '—'),
                   ),
                   ListTile(
                     title: const Text('Message count (core)'),
-                    trailing: Text(_core?['messageCount']?.toString() ?? '—'),
+                    trailing: Text(_core?.messageCount.toString() ?? '—'),
                   ),
                   if (chats is Map<String, dynamic>) ...<Widget>[
                     ListTile(

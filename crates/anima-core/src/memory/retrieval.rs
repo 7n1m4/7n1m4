@@ -158,7 +158,12 @@ impl MemoryRetrieval {
         if top_k == 0 {
             return Ok(Vec::new());
         }
-        let candidates = self.repo.list_latest(MAX_EMBEDDINGS_SCANNED, kind)?;
+        let repo = self.repo.clone();
+        let kind = kind.map(str::to_string);
+        let candidates = tokio::task::spawn_blocking(move || {
+            repo.list_latest(MAX_EMBEDDINGS_SCANNED, kind.as_deref())
+        })
+        .await??;
         if candidates.is_empty() {
             return Ok(Vec::new());
         }

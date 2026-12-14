@@ -16,7 +16,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anima_render::contract::{airi_render_handle, TextureRegistry};
+use anima_render::contract::{airi_render_handle, CueStamp, TextureRegistry};
 use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot, VOWEL_SLOTS};
 
 #[path = "../../anima-mmd/tests/common/mod.rs"]
@@ -168,7 +168,7 @@ fn load(
     std::fs::write(&path, build_pmx(morphs)).expect("write model");
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer
+    let (handle, _frame) = renderer
         .load(path.to_str().expect("utf-8"))
         .expect("model with vowels loads");
     // Leak the harness deliberately: the renderer owns the registry ctx.
@@ -228,7 +228,7 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
     renderer
-        .set_emotion(handle, "happy", "emotion", 1.0)
+        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
         .expect("emotion");
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
@@ -238,7 +238,7 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
 
     // A second, opposite emotion cross-fades the expression slots only.
     renderer
-        .set_emotion(handle, "angry", "emotion", 1.0)
+        .set_emotion(handle, "angry", "emotion", 1.0, CueStamp::default())
         .expect("emotion 2");
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");

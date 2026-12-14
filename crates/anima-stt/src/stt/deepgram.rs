@@ -23,7 +23,10 @@ use tokio_tungstenite::tungstenite::http::header;
 use super::{spawn_ws_pump, stream_channels, PumpOutput, SttError, SttEvent, SttStream};
 
 pub const DEFAULT_BASE_URL: &str = "wss://api.deepgram.com";
-pub const DEFAULT_MODEL: &str = "nova-3";
+pub const DEEPGRAM_DEFAULT_MODEL: &str = "nova-3";
+/// Deprecated alias; use [`DEEPGRAM_DEFAULT_MODEL`].
+#[deprecated(note = "use DEEPGRAM_DEFAULT_MODEL")]
+pub const DEFAULT_MODEL: &str = DEEPGRAM_DEFAULT_MODEL;
 
 /// Streaming Deepgram transcription client.
 pub struct DeepgramStreamingClient {
@@ -52,7 +55,7 @@ impl DeepgramStreamingClient {
         Ok(Self {
             base_url: DEFAULT_BASE_URL.to_string(),
             api_key,
-            model: DEFAULT_MODEL.to_string(),
+            model: DEEPGRAM_DEFAULT_MODEL.to_string(),
             language: None,
         })
     }
@@ -82,8 +85,10 @@ impl DeepgramStreamingClient {
     #[must_use]
     pub fn listen_url(&self) -> String {
         let mut url = format!(
-            "{}/v1/listen?model={}&interim_results=true&encoding=linear16&sample_rate=16000&channels=1",
-            self.base_url, self.model
+            "{}/v1/listen?model={}&interim_results=true&encoding=linear16&sample_rate={}&channels=1",
+            self.base_url,
+            self.model,
+            crate::SAMPLE_RATE_HZ
         );
         if let Some(language) = &self.language {
             url.push_str("&language=");
@@ -196,7 +201,7 @@ mod tests {
         assert!(url.starts_with("wss://api.deepgram.com/v1/listen?model=nova-3"));
         assert!(url.contains("interim_results=true"));
         assert!(url.contains("encoding=linear16"));
-        assert!(url.contains("sample_rate=16000"));
+        assert!(url.contains(&format!("sample_rate={}", crate::SAMPLE_RATE_HZ)));
         assert!(url.contains("channels=1"));
         let with_lang = client.with_language("en-US");
         assert!(with_lang.listen_url().contains("language=en-US"));

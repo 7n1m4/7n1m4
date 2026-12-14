@@ -17,7 +17,7 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
-use crate::client_common::{error_body, one_shot, truncate};
+use crate::client_common::{error_body, one_shot};
 use crate::error::SpeechError;
 use crate::synth::SpeechSynthesizer;
 use crate::types::{AudioStream, SynthesizeOptions};
@@ -31,6 +31,7 @@ pub struct MinimaxClient {
     pub(crate) model: String,
     pub(crate) voice: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl MinimaxClient {
@@ -102,9 +103,7 @@ impl SpeechSynthesizer for MinimaxClient {
             }
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let resp = client
             .post(self.full_url())
@@ -126,53 +125,65 @@ impl SpeechSynthesizer for MinimaxClient {
 
         // Collect the SSE stream and hex-decode the audio fragments (status != 2),
         // exactly like `readSSEAudioStream(response, event => …, 'audio/mpeg')`.
+        // Frames come from the shared spec parser in anima-llm (blank-line
+        // dispatch, multi-line data join, [DONE]).
         let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
+        let mut parser = anima_llm::SseParser::new();
         let mut chunks: Vec<u8> = Vec::new();
-
-        let flush_line = |line: &str, chunks: &mut Vec<u8>| {
-            let line = line.trim();
-            let Some(data) = line.strip_prefix("data:") else {
-                return;
-            };
-            let data = data.trim();
-            if data.is_empty() || data == "[DONE]" {
-                return;
-            }
-            if let Ok(event) = serde_json::from_str::<Value>(data) {
-                let payload = event.get("data");
-                let status = payload
-                    .and_then(|d| d.get("status"))
-                    .and_then(Value::as_i64);
-                let audio = payload.and_then(|d| d.get("audio")).and_then(Value::as_str);
-                if let (Some(audio), Some(status)) = (audio, status) {
-                    if status != 2 {
-                        if let Some(bytes) = decode_hex(audio) {
-                            chunks.extend_from_slice(&bytes);
+        let mut done = false;
+        while let Some(item) = stream.next().await {
+            let bytes = item.map_err(SpeechError::from)?;
+            for frame in parser.feed(&bytes) {
+                match frame {
+                    anima_llm::SseItem::Done => done = true,
+                    anima_llm::SseItem::Frame(frame) => {
+                        if let Ok(event) = serde_json::from_str::<Value>(&frame.data) {
+                            let payload = event.get("data");
+                            let status = payload
+                                .and_then(|d| d.get("status"))
+                                .and_then(Value::as_i64);
+                            let audio =
+                                payload.and_then(|d| d.get("audio")).and_then(Value::as_str);
+                            if let (Some(audio), Some(status)) = (audio, status) {
+                                if status != 2 {
+                                    if let Some(bytes) = decode_hex(audio) {
+                                        chunks.extend_from_slice(&bytes);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        };
-
-        while let Some(item) = stream.next().await {
-            let bytes = item.map_err(SpeechError::from)?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].to_string();
-                buffer.drain(..=pos);
-                flush_line(&line, &mut chunks);
+            if done {
+                break;
             }
         }
-        if !buffer.trim().is_empty() {
-            flush_line(&buffer, &mut chunks);
+        if !done {
+            for frame in parser.finish() {
+                if let anima_llm::SseItem::Frame(frame) = frame {
+                    if let Ok(event) = serde_json::from_str::<Value>(&frame.data) {
+                        let payload = event.get("data");
+                        let status = payload
+                            .and_then(|d| d.get("status"))
+                            .and_then(Value::as_i64);
+                        let audio = payload.and_then(|d| d.get("audio")).and_then(Value::as_str);
+                        if let (Some(audio), Some(status)) = (audio, status) {
+                            if status != 2 {
+                                if let Some(bytes) = decode_hex(audio) {
+                                    chunks.extend_from_slice(&bytes);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if chunks.is_empty() {
             return Err(SpeechError::Provider(format!(
-                "{} returned no audio chunks (SSE stream was empty or malformed): {}",
+                "{} returned no audio chunks (SSE stream was empty or malformed)",
                 self.id,
-                truncate(&buffer, 300)
             )));
         }
         Ok(one_shot(bytes::Bytes::from(chunks)))

@@ -214,6 +214,13 @@ extern "C" int32_t airi_render_pages(airi_render_backend *backend,
         page.format = AIRI_RENDER_TEX_RGBA8;
         page.premultiplied_alpha = airi_spine_page_pma(it->second.session, i);
         airi_spine_page_size(it->second.session, i, &page.width, &page.height);
+        // CPU-less contract: the spine shell owns no pixel buffers (pages
+        // carry name/size/pma only), so pixels stay null with len 0. The
+        // platform must not treat a null pixel buffer as a load failure;
+        // GPU-side rendering consumes the atlas directly. Never fabricate
+        // pixels here.
+        page.pixels = nullptr;
+        page.pixels_len = 0;
         out_pages[i] = page;
     }
     return 0;
@@ -341,16 +348,18 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
                                            airi_render_handle handle,
                                            const char *tag,
                                            const char *kind,
-                                           float intensity) {
+                                           float intensity,
+                                           uint64_t seq,
+                                           int64_t ts_ms) {
     if (!backend) return 1;
     if (backend->kind == AIRI_RENDER_KIND_VRM) {
-        return airi_vrm_set_emotion(backend, handle, tag, kind, intensity);
+        return airi_vrm_set_emotion(backend, handle, tag, kind, intensity, seq, ts_ms);
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
-        return airi_mmd_set_emotion(backend, handle, tag, kind, intensity);
+        return airi_mmd_set_emotion(backend, handle, tag, kind, intensity, seq, ts_ms);
     }
     if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
-        return airi_live2d_set_emotion(backend, handle, tag, kind, intensity);
+        return airi_live2d_set_emotion(backend, handle, tag, kind, intensity, seq, ts_ms);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) {
@@ -360,6 +369,8 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
     it->second.emotionTag = tag ? tag : "";
     it->second.emotionKind = kind ? kind : "";
     it->second.emotionIntensity = clamp01(intensity);
+    it->second.emotionSeq = seq;
+    it->second.emotionTsMs = ts_ms;
     airi_spine_set_animation(it->second.session, 1, it->second.emotionTag.c_str(), 0);
     return 0;
 }
@@ -428,25 +439,27 @@ extern "C" int32_t airi_render_get_lip_sync(airi_render_backend *backend, airi_r
     return 0;
 }
 
-extern "C" int32_t airi_render_get_emotion(airi_render_backend *backend, airi_render_handle handle, const char **out_tag, const char **out_kind, float *out_intensity) {
+extern "C" int32_t airi_render_get_emotion(airi_render_backend *backend, airi_render_handle handle, const char **out_tag, const char **out_kind, float *out_intensity, uint64_t *out_seq, int64_t *out_ts_ms) {
     if (!backend) return 1;
     if (backend->kind == AIRI_RENDER_KIND_VRM) {
         return airi_vrm_get_emotion(backend, handle, out_tag, out_kind,
-                                    out_intensity);
+                                    out_intensity, out_seq, out_ts_ms);
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         return airi_mmd_get_emotion(backend, handle, out_tag, out_kind,
-                                    out_intensity);
+                                    out_intensity, out_seq, out_ts_ms);
     }
     if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
         return airi_live2d_get_emotion(backend, handle, out_tag, out_kind,
-                                       out_intensity);
+                                       out_intensity, out_seq, out_ts_ms);
     }
     auto it = backend->models.find(handle.id);
     if (it == backend->models.end()) { backend->lastError = "airi_render_get_emotion: unknown handle"; return 2; }
     if (out_tag) *out_tag = it->second.emotionTag.c_str();
     if (out_kind) *out_kind = it->second.emotionKind.c_str();
     if (out_intensity) *out_intensity = it->second.emotionIntensity;
+    if (out_seq) *out_seq = it->second.emotionSeq;
+    if (out_ts_ms) *out_ts_ms = it->second.emotionTsMs;
     return 0;
 }
 

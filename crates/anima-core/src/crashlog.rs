@@ -52,15 +52,6 @@ impl PanicLogConfig {
         }
     }
 
-    /// Default log directory: `<dirs::data_dir()>/airi-slint/logs`, falling
-    /// back to the temp dir when the platform data dir cannot be determined.
-    #[must_use]
-    pub fn default_dir() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("airi-slint")
-            .join("logs")
-    }
 }
 
 /// Install the panic hook and prune old panic logs first.

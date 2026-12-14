@@ -9,17 +9,18 @@
 //!
 //! Streaming frames are SSE `event: <type>` + `data: <json>`; only `data:`
 //! lines are consumed. `content_block_delta` (`text_delta`) yields text chunks;
+//! `content_block_start` (`tool_use`) opens a tool call whose `input` arrives
+//! as `input_json_delta` fragments; fragments are accumulated here and emitted
+//! once per delta (same id, incremental arguments — the consumer concatenates).
 //! `message_delta` carries `stop_reason`; `message_stop` terminates; `error`
-//! frames surface as [`crate::LlmError::Provider`]. `input_json_delta`
-//! (incremental tool-call arguments) is intentionally skipped — tool-call
-//! streaming lands in a later phase.
+//! frames surface as [`crate::LlmError::Provider`].
 
 use async_trait::async_trait;
 
 use crate::common;
 use crate::registry::{ProviderConfig, ProviderDef};
 use crate::stream::sse_chat_stream;
-use crate::types::{ChatChunk, ChatRequest, ModelInfo, Role};
+use crate::types::{ChatChunk, ChatRequest, ModelInfo, Role, ToolCall};
 use crate::{ChatProvider, ChatStream, LlmError};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -78,7 +79,10 @@ impl ChatProvider for AnthropicClient {
         if !resp.status().is_success() {
             return Err(common::provider_error(resp).await);
         }
-        let body: serde_json::Value = resp.json().await.map_err(LlmError::Transport)?;
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Decode(format!("models response is not JSON: {e}")))?;
         let data = body
             .get("data")
             .and_then(|d| d.as_array())
@@ -168,19 +172,63 @@ impl ChatProvider for AnthropicClient {
             return Err(common::provider_error(resp).await);
         }
 
+        // Open tool_use blocks by content-block index: (call id, name).
+        // input_json_delta fragments carry only the index, so the pending
+        // call identity must live in the mapper closure.
+        let mut tool_blocks: std::collections::HashMap<i64, (String, String)> =
+            std::collections::HashMap::new();
         Ok(sse_chat_stream(
             resp,
-            Box::new(|payload: &str| {
+            Box::new(move |payload: &str| {
                 let v: serde_json::Value =
                     serde_json::from_str(payload).map_err(|e| LlmError::Decode(e.to_string()))?;
                 match v.get("type").and_then(|t| t.as_str()) {
+                    Some("content_block_start") => {
+                        let block = v.get("content_block");
+                        if block.and_then(|b| b.get("type")).and_then(|t| t.as_str())
+                            == Some("tool_use")
+                        {
+                            let index = v.get("index").and_then(|i| i.as_i64()).unwrap_or(0);
+                            let id = block
+                                .and_then(|b| b.get("id"))
+                                .and_then(|i| i.as_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            let name = block
+                                .and_then(|b| b.get("name"))
+                                .and_then(|n| n.as_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            tool_blocks.insert(index, (id, name));
+                        }
+                        Ok(None)
+                    }
                     Some("content_block_delta") => {
                         let delta = &v["delta"];
                         match delta.get("type").and_then(|t| t.as_str()) {
                             Some("text_delta") => Ok(Some(ChatChunk::text(
                                 delta.get("text").and_then(|t| t.as_str()).unwrap_or(""),
                             ))),
-                            // input_json_delta: tool-call argument streaming — later phase.
+                            Some("input_json_delta") => {
+                                let index = v.get("index").and_then(|i| i.as_i64()).unwrap_or(0);
+                                let (id, name) =
+                                    tool_blocks.get(&index).cloned().unwrap_or_default();
+                                let fragment = delta
+                                    .get("partial_json")
+                                    .and_then(|p| p.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                Ok(Some(ChatChunk {
+                                    delta: String::new(),
+                                    finish_reason: None,
+                                    reasoning: None,
+                                    tool_calls: vec![ToolCall {
+                                        id: Some(id),
+                                        name,
+                                        arguments: fragment,
+                                    }],
+                                }))
+                            }
                             _ => Ok(None),
                         }
                     }

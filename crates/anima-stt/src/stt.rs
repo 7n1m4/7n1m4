@@ -23,8 +23,8 @@ pub mod openai;
 pub mod whisper_local;
 
 pub use aliyun::{parse_aliyun_ws_url, AliyunNlsClient, AliyunNlsConfig};
-pub use deepgram::DeepgramStreamingClient;
-pub use openai::OpenAiTranscribeClient;
+pub use deepgram::{DeepgramStreamingClient, DEEPGRAM_DEFAULT_MODEL};
+pub use openai::{OpenAiTranscribeClient, OPENAI_DEFAULT_MODEL};
 pub use whisper_local::{
     ensure_model as ensure_whisper_model, WhisperLocalClient, WhisperModelError,
 };
@@ -56,7 +56,7 @@ impl SttRequest {
     pub fn from_pcm(pcm_s16le: Vec<i16>) -> Self {
         Self {
             pcm_s16le,
-            sample_rate: 16_000,
+            sample_rate: crate::SAMPLE_RATE_HZ,
             language: None,
             model: None,
             prompt: None,
@@ -373,14 +373,17 @@ mod tests {
     #[test]
     fn wav_header_is_well_formed() {
         let samples = vec![0i16, 100, -100, 32767, -32768];
-        let wav = wav_bytes(&samples, 16_000);
+        let wav = wav_bytes(&samples, crate::SAMPLE_RATE_HZ);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[12..16], b"fmt ");
         assert_eq!(u32::from_le_bytes(wav[16..20].try_into().unwrap()), 16); // fmt size
         assert_eq!(u16::from_le_bytes(wav[20..22].try_into().unwrap()), 1); // PCM
         assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1); // mono
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
+        assert_eq!(
+            u32::from_le_bytes(wav[24..28].try_into().unwrap()),
+            crate::SAMPLE_RATE_HZ
+        );
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(
             u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
@@ -404,7 +407,7 @@ mod tests {
 
     #[test]
     fn request_duration_ms() {
-        let req = SttRequest::from_pcm(vec![0; 16000]);
+        let req = SttRequest::from_pcm(vec![0; crate::SAMPLE_RATE_HZ as usize]);
         assert_eq!(req.duration_ms(), 1000);
     }
 }

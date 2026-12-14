@@ -57,7 +57,7 @@ pub enum DiscordError {
     GatewayTransport(String),
     /// op 9 INVALID SESSION — the gateway rejected the session. `resumable`
     /// carries the `d` boolean: `true` means op 6 RESUME may succeed,
-    /// `false` means a fresh IDENTIFY (new [`crate::GatewayClient::connect`])
+    /// `false` means a fresh IDENTIFY (new [`crate::DiscordGatewayClient::connect`])
     /// is required.
     #[error("invalid session (resumable={resumable})")]
     InvalidSession {

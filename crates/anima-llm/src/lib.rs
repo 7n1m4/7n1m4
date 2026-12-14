@@ -6,7 +6,7 @@
 //! - [`ProviderRegistry`] / [`PROVIDER_DEFS`]: static data-driven registry of the
 //!   44 provider ids from `docs/port-manifest/providers.md` plus the port-native
 //!   `llama-cpp-local` row (45 total). OpenAI-compatible wiring is driven by
-//!   [`ProviderDef`], [`ProviderKind`], [`CredentialSchema`], [`CompatFlags`], and
+//!   [`ProviderDef`], [`LlmProviderKind`], [`CredentialSchema`], [`CompatFlags`], and
 //!   [`ProviderConfig`].
 //! - [`ChatProvider`]: the canonical client trait (`id` / `models` / `stream`).
 //! - [`ChatClient`]: compat trait exposing `stream_chat` (used by `airi-core`),
@@ -38,6 +38,13 @@
 //!   on-device `laya-local` / `openjev-local` engines, and `typesafe-ai` (a
 //!   System-1 decision engine, not a chat provider).
 //!
+//! Stub convention (single, crate-wide): every not-yet-wired row builds an
+//! [`UnsupportedChatClient`] through [`build_client`] and fails at call time
+//! with [`LlmError::UnsupportedProvider`]. No error is raised at build time
+//! and no wire is faked. (`anima-speech` follows the same rule at its
+//! `build_tts_client` boundary: catalog rows with no port return
+//! `SpeechError::UnsupportedProvider` instead of a client.)
+//!
 //! ## Auth / key handling
 //!
 //! API keys are sent in HTTP headers only — never in URLs. Provider error
@@ -56,6 +63,9 @@
 //! - Cloudflare Workers AI is account-scoped via its base URL
 //!   (`https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1`).
 //! - Pollinations is keyless by default.
+//! - `azure-ai-foundry`, `byteplus-coding-plan`, `volcengine-coding-plan` are
+//!   catalog aliases ([`ProviderDef::alias_of`]) of `azure-openai` / `byteplus`:
+//!   same wire and credential schema, kept as rows for stored configs.
 //! - Vision support is not represented in [`CompatFlags`] (per-model property,
 //!   not per-provider).
 //!
@@ -86,9 +96,10 @@ pub use client_gemini::GoogleGeminiClient;
 pub use client_openai::OpenAiCompatibleClient;
 pub use client_stub::UnsupportedChatClient;
 pub use registry::{
-    CompatFlags, CredentialField, CredentialSchema, ProviderConfig, ProviderDef, ProviderKind,
+    CompatFlags, CredentialField, CredentialSchema, LlmProviderKind, ProviderConfig, ProviderDef,
     ProviderRegistry, PROVIDER_DEFS,
 };
+pub use sse::{SseFrame, SseItem, SseParser};
 pub use types::{
     ChatChunk, ChatMessage, ChatRequest, ContentPart, ImagePart, ModelInfo, Role, ToolCall,
     ToolSpec,
@@ -155,11 +166,11 @@ impl<T: ChatProvider> ChatClient for T {}
 /// - `compat.chat == false` (Bedrock, on-device engines, TypeSafe) →
 ///   [`UnsupportedChatClient`] stub that reports
 ///   [`LlmError::UnsupportedProvider`] from `models()`/`stream()`.
-/// - [`ProviderKind::OpenAiCompatible`] / [`ProviderKind::LocalServer`] →
+/// - [`LlmProviderKind::OpenAiCompatible`] / [`LlmProviderKind::LocalServer`] →
 ///   [`OpenAiCompatibleClient`].
-/// - [`ProviderKind::Anthropic`] → [`AnthropicClient`].
-/// - [`ProviderKind::GoogleGemini`] → [`GoogleGeminiClient`].
-/// - [`ProviderKind::AwsBedrock`] → [`UnsupportedChatClient`] (SigV4 not wired yet).
+/// - [`LlmProviderKind::Anthropic`] → [`AnthropicClient`].
+/// - [`LlmProviderKind::GoogleGemini`] → [`GoogleGeminiClient`].
+/// - [`LlmProviderKind::AwsBedrock`] → [`UnsupportedChatClient`] (SigV4 not wired yet).
 ///
 /// Fails with [`LlmError::InvalidConfig`] when required config is missing
 /// (e.g. `api_key` for hosted providers, `base_url` for `openai-compatible`).
@@ -167,16 +178,19 @@ pub fn build_client(
     def: &ProviderDef,
     config: ProviderConfig,
 ) -> Result<Arc<dyn ChatClient>, LlmError> {
-    if !def.compat.chat {
+    // Native in-process row: intercepted by id in airi-core before this
+    // fallback (anima-local-llm::LlamaChatProvider); never build an HTTP
+    // client for it here. CompatFlags.chat is also false for this row.
+    if def.id == "llama-cpp-local" || !def.compat.chat {
         return Ok(Arc::new(UnsupportedChatClient::new(def)));
     }
     match def.kind {
-        ProviderKind::OpenAiCompatible | ProviderKind::LocalServer => {
+        LlmProviderKind::OpenAiCompatible | LlmProviderKind::LocalServer => {
             Ok(Arc::new(OpenAiCompatibleClient::new(*def, config)?))
         }
-        ProviderKind::Anthropic => Ok(Arc::new(AnthropicClient::new(*def, config)?)),
-        ProviderKind::GoogleGemini => Ok(Arc::new(GoogleGeminiClient::new(*def, config)?)),
-        ProviderKind::AwsBedrock => Ok(Arc::new(UnsupportedChatClient::new(def))),
+        LlmProviderKind::Anthropic => Ok(Arc::new(AnthropicClient::new(*def, config)?)),
+        LlmProviderKind::GoogleGemini => Ok(Arc::new(GoogleGeminiClient::new(*def, config)?)),
+        LlmProviderKind::AwsBedrock => Ok(Arc::new(UnsupportedChatClient::new(def))),
     }
 }
 

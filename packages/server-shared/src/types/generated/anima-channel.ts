@@ -297,6 +297,38 @@ export type CharacterStatsData = {
 	bytes: number,
 };
 
+/**  Reply payload for `chat.cancel`. */
+export type ChatCancelReply = {
+	/**  Whether a generation was cancelled. */
+	cancelled: boolean,
+};
+
+/**  Request payload for `chat.cancel`. */
+export type ChatCancelRequest = {
+	/**  Request/turn id (optional correlation). */
+	requestId: string | null,
+} & ({
+	/**
+	 *  Session id.
+	 *
+	 *  Canonical wire spelling is `sessionId` (camelCase struct rename);
+	 *  `session_id` is accepted as a one-release alias for the shipped
+	 *  Flutter `cancelChat` wrapper, which sends snake_case.
+	 */
+	sessionId: string,
+	session_id?: never,
+} | {
+	/**
+	 *  Session id.
+	 *
+	 *  Canonical wire spelling is `sessionId` (camelCase struct rename);
+	 *  `session_id` is accepted as a one-release alias for the shipped
+	 *  Flutter `cancelChat` wrapper, which sends snake_case.
+	 */
+	session_id: string,
+	sessionId?: never,
+});
+
 /**  A stored chat message surfaced to thin clients. */
 export type ChatMessage = {
 	/**  Message id. */
@@ -313,6 +345,16 @@ export type ChatMessage = {
 	metadata: unknown,
 	/**  Optional stream cursor (daemon-authoritative). */
 	cursor?: StreamCursor | null,
+};
+
+/**  Reply payload for `chat.send` (initial ack; deltas stream as events). */
+export type ChatSendReply = {
+	/**  Effective session id. */
+	sessionId: string,
+	/**  Assistant message id for the turn. */
+	messageId: string,
+	/**  Whether the turn was accepted. */
+	accepted: boolean,
 };
 
 /**
@@ -1077,6 +1119,33 @@ export type ProviderInfo = {
 	config?: unknown,
 };
 
+/**
+ *  `data` payload of a `providers.get_instance` reply (V-01).
+ *
+ *  Full metadata for one provider instance. `config` is the secret-redacted
+ *  stored config (`strip_secret_config_keys`): secret-shaped keys are dropped,
+ *  never masked, matching `providers.list` policy. `kind` here is the stored
+ *  row kind, not the registry definition kind.
+ */
+export type ProviderInstanceInfo = {
+	/**  Provider identifier (e.g. `openai`). */
+	id: string,
+	/**  Stored provider kind tag (`open-ai-compatible`, `anthropic`, ...). */
+	kind: string,
+	/**  Secret-redacted stored config. Secret-shaped keys are absent. */
+	config: unknown,
+	/**  Whether this instance is enabled. */
+	enabled: boolean,
+	/**  Unix milliseconds of last update. */
+	updatedAt: number,
+	/**  Instance id within the provider (empty string for the legacy row). */
+	instanceId: string,
+	/**  Human-readable label (empty string when unset). */
+	label: string,
+	/**  Whether this instance is the primary one for its provider id. */
+	isPrimary?: boolean,
+};
+
 /**  Model metadata returned by a provider's model listing. */
 export type ProviderModelInfo = {
 	/**  Model identifier (e.g. `gpt-4o`). */
@@ -1130,6 +1199,121 @@ export type ProviderValidationState = {
 	hash: ProviderValidationHash,
 };
 
+/**  One voice in a `providers.voices` reply (V-03). */
+export type ProviderVoiceInfo = {
+	/**  Voice identifier the TTS call expects. */
+	id: string,
+	/**  Human-readable voice name. */
+	name: string,
+	/**  Owning speech provider id. */
+	provider: string,
+	/**  Short description, when known. */
+	description?: string | null,
+	/**  Gender label (`female`/`male`), when known. */
+	gender?: string | null,
+	/**  Compatible model ids, when the provider scopes voices to models. */
+	compatibleModels?: string[],
+	/**  BCP-47-ish `{code,title}` language tags. */
+	languages?: ProviderVoiceLanguage[],
+};
+
+/**  Language tag on a [`ProviderVoiceInfo`]. */
+export type ProviderVoiceLanguage = {
+	/**  Language code (e.g. `en-US`). */
+	code: string,
+	/**  Human-readable language title. */
+	title: string,
+};
+
+/**
+ *  `data` payload of a `providers.capabilities` reply (V-03).
+ *
+ *  Static, live-read projection of the daemon's provider definition plus
+ *  speech catalog rows matching `providerId`. No config, no secret, no
+ *  network: a client learns what a definition can do without a probe.
+ */
+export type ProvidersCapabilitiesReply = {
+	/**  Provider definition id (`openai`, `kokoro-local`, ...). */
+	providerId: string,
+	/**  Registry label, when the daemon knows this definition. */
+	label?: string | null,
+	/**  Category: `chat`, `speech`, `transcription`, ... (first match wins). */
+	category: string,
+	/**  Capability tasks (`chat`, `text-to-speech`, ...). */
+	tasks?: string[],
+	/**  Whether the provider can serve chat via a wired daemon client. */
+	chat?: boolean,
+	/**  Whether streaming (SSE) responses are supported. */
+	streaming?: boolean,
+	/**  Whether the wire accepts a `tools` parameter. */
+	tools?: boolean,
+	/**  Whether a models list endpoint exists. */
+	modelsEndpoint?: boolean,
+	/**  Whether `speech.synthesize` admits this provider id today. */
+	speechSynthesize?: boolean,
+	/**  Whether an API key is required (LLM credential schema / speech def). */
+	requiresApiKey?: boolean,
+	/**  Default base URL from the definition, when any. */
+	baseUrl?: string | null,
+	/**  Default model id from the definition, when any. */
+	defaultModel?: string | null,
+};
+
+/**
+ *  `data` payload of a `providers.catalog` reply (V-08).
+ *
+ *  Curated free-AI catalog bundled into the daemon (`include_str!`).
+ *  R-019 merge: the daemon owns this catalog; clients keep their bundled
+ *  copy as fallback and merge by `platform`/`modelId`. `counts` and the
+ *  per-section arrays mirror the bundled JSON shape verbatim (opaque
+ *  `Value` passthrough, so a catalog refresh needs no wire change).
+ */
+export type ProvidersCatalogReply = {
+	/**  Catalog version string (e.g. `2026.11.07.3db98c`). */
+	version: string,
+	/**  Generation timestamp from the bundled catalog. */
+	generatedAt?: string | null,
+	/**  Tier label (`monthly`, ...), when present. */
+	tier?: string | null,
+	/**  Section counts object, verbatim. */
+	counts: unknown,
+	/**  Platform rows, verbatim. */
+	platforms: unknown,
+	/**  Model rows, verbatim. */
+	models: unknown,
+	/**  Quirk rows, verbatim. */
+	quirks: unknown,
+	/**  Embedding rows, verbatim (empty array when absent). */
+	embeddings: unknown,
+	/**  Transcription model rows, verbatim (empty array when absent). */
+	transcriptionModels: unknown,
+	/**  Video model rows, verbatim (empty array when absent). */
+	videoModels: unknown,
+	/**  Search engine rows, verbatim (empty array when absent). */
+	searchEngines: unknown,
+	/**  Decision model rows, verbatim (empty array when absent). */
+	decisionModels: unknown,
+};
+
+/**
+ *  Reply payload for `providers.dispose_instance` (V-04).
+ *
+ *  Success means the daemon-held handle for the instance was released:
+ *  `disposed: true` when a daemon-owned handle existed (the Kokoro
+ *  synthesizer per-call build), `false` when there was nothing daemon-held
+ *  to release (client-side adapters dispose in the renderer; remote
+ *  providers hold no handle). Mirrors [`ProvidersLoadModelReply`] minus
+ *  the `loaded` field, which belongs to load semantics only.
+ */
+export type ProvidersDisposeReply = {
+	/**  Composite `providerId:instanceId` (or bare provider id) disposed. */
+	providerId: string,
+	/**  Whether a daemon-held handle was actually released. */
+	disposed: boolean,
+	/**  Honest note: client-side adapters (`disposed: false`) stay on-device. */
+	note: string,
+};
+
 /**
  *  `data` payload of a `providers.list` reply.
  *
@@ -1139,6 +1323,16 @@ export type ProviderValidationState = {
 export type ProvidersListReply = {
 	/**  List of provider metadata (no secrets). */
 	providers: ProviderInfo[],
+};
+
+/**  `data` payload of a `providers.load_model` reply (V-04). */
+export type ProvidersLoadModelReply = {
+	/**  Composite `providerId:instanceId` (or bare provider id) that loaded. */
+	providerId: string,
+	/**  Whether the daemon owns a live local-engine handle for this instance. */
+	loaded: boolean,
+	/**  Honest note: client-side adapters (`loaded: false`) stay on-device. */
+	note: string,
 };
 
 /**  `data` payload of a `providers.models` reply. */
@@ -1164,6 +1358,49 @@ export type ProvidersModelsRequest = {
 	 *  Secrets are used for discovery only and never echoed in the reply.
 	 */
 	config?: unknown,
+};
+
+/**
+ *  `data` payload of a `providers.registry` reply (V-08).
+ *
+ *  Live projection of the daemon's static LLM [`crate::PROVIDER_DEFS`]-mirror
+ *  is intentionally NOT modelled here as typed defs; instead the reply carries
+ *  the merged metadata verbatim as `Value` so the TS registry merge (R-019:
+ *  daemon owns curated rows, client keeps local-engine entries) never needs a
+ *  wire change when a definition is added. Struct shape stays typed at the
+ *  envelope (`version`/`providers`) for forward compatibility.
+ */
+export type ProvidersRegistryReply = {
+	/**  Registry schema version (bumped on envelope changes only). */
+	version: number,
+	/**
+	 *  One entry per daemon-known LLM definition, plus speech/transcription
+	 *  catalog rows. Each entry is `{id,label,kind,baseUrl,compat,...}` JSON.
+	 */
+	providers: unknown,
+};
+
+/**
+ *  `data` payload of a `providers.validate` reply (V-02).
+ *
+ *  Secret-free by construction: the reply carries only the verdict, a
+ *  human-readable `reason`, and `hasCredentials` presence bits. No config
+ *  value, raw API key, or token ever reaches this struct. Gated like
+ *  `chat.send`: validation may issue a bounded network probe with the
+ *  daemon-held credential, so it requires the `allowActions` opt-in.
+ */
+export type ProvidersValidateReply = {
+	/**  Whether the effective config validates. */
+	valid: boolean,
+	/**
+	 *  Human-readable failure reason (empty when valid). Never contains a
+	 *  credential value; names the missing/invalid field instead.
+	 */
+	reason: string,
+	/**  Whether required credential fields are present (presence only). */
+	hasCredentials: boolean,
+	/**  Whether the verdict came from the config-hash cache (no re-probe). */
+	cached: boolean,
 };
 
 /**  The `error` object carried by `error` frames and failing `rpc` replies. */

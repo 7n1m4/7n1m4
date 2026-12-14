@@ -67,14 +67,20 @@ int32_t anima_mmd_set_lip_sync(MmdCInstance *renderer, uint64_t id, float weight
 int32_t anima_mmd_set_emotion(MmdCInstance *renderer,
                               uint64_t id,
                               const char *tag,
-                              float intensity);
+                              const char *kind,
+                              float intensity,
+                              uint64_t seq,
+                              int64_t ts_ms);
 int32_t anima_mmd_set_ambient_phase(MmdCInstance *renderer, uint64_t id, float phase);
 int32_t anima_mmd_dispose(MmdCInstance *renderer, uint64_t id);
 int32_t anima_mmd_get_lip_sync(MmdCInstance *renderer, uint64_t id, float *out_weight);
 int32_t anima_mmd_get_emotion(MmdCInstance *renderer,
                               uint64_t id,
                               const char **out_tag,
-                              float *out_intensity);
+                              const char **out_kind,
+                              float *out_intensity,
+                              uint64_t *out_seq,
+                              int64_t *out_ts_ms);
 int32_t anima_mmd_get_ambient_phase(MmdCInstance *renderer, uint64_t id, float *out_phase);
 const char *anima_mmd_last_error(MmdCInstance *renderer);
 
@@ -120,7 +126,9 @@ int32_t airi_mmd_set_emotion(airi_render_backend *backend,
                              airi_render_handle handle,
                              const char *tag,
                              const char *kind,
-                             float intensity);
+                             float intensity,
+                             uint64_t seq,
+                             int64_t ts_ms);
 
 // Continuous idle/ambient phase in [0, 1].
 int32_t airi_mmd_set_ambient_phase(airi_render_backend *backend,
@@ -135,7 +143,9 @@ int32_t airi_mmd_get_emotion(airi_render_backend *backend,
                              airi_render_handle handle,
                              const char **out_tag,
                              const char **out_kind,
-                             float *out_intensity);
+                             float *out_intensity,
+                             uint64_t *out_seq,
+                             int64_t *out_ts_ms);
 int32_t airi_mmd_get_ambient_phase(airi_render_backend *backend,
                                    airi_render_handle handle,
                                    float *out_phase);

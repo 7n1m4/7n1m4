@@ -80,9 +80,13 @@ use reqwest::header::{HeaderValue, AUTHORIZATION};
 use serde_json::Value;
 
 use crate::error::McpError;
+use anima_jsonrpc::{
+    map_method_not_found, normalize_response_id, response_to_result, JsonRpcNotification,
+    JsonRpcRequest,
+};
+
 use crate::jsonrpc::{
-    self, normalize_response_id, parse_initialize_result, parse_tool_result, parse_tools_list,
-    response_to_result, JsonRpcNotification, JsonRpcRequest,
+    initialize_params, parse_initialize_result, parse_tool_result, parse_tools_list,
 };
 use crate::sse::{SseFrame, SseParser};
 use crate::types::{
@@ -244,7 +248,7 @@ impl McpHttpClient {
     /// version is surfaced in [`McpInitializeResult::protocol_version`] but
     /// is not validated.
     pub fn initialize(&mut self) -> Result<McpInitializeResult, McpError> {
-        let params = jsonrpc::initialize_params(CLIENT_NAME, env!("CARGO_PKG_VERSION"));
+        let params = initialize_params(CLIENT_NAME, env!("CARGO_PKG_VERSION"));
         let id = self.next_request_id();
         let request = JsonRpcRequest::new(id, "initialize", params);
         let response = self
@@ -263,9 +267,12 @@ impl McpHttpClient {
             }
         }
 
-        let result = self
-            .finish_response(id, response, "initialize")
-            .map_err(|e| self.scrub_error(e))?;
+        let result = map_method_not_found(
+            self.finish_response(id, response, "initialize"),
+            "initialize",
+            |m| McpError::Unsupported { method: m },
+        )
+        .map_err(|e| self.scrub_error(e))?;
         let parsed = parse_initialize_result(&result);
         self.send_notification(
             "notifications/initialized",
@@ -344,8 +351,12 @@ impl McpHttpClient {
         let response = self
             .send_request(id, method, &request)
             .map_err(|e| self.scrub_error(e))?;
-        self.finish_response(id, response, method)
-            .map_err(|e| self.scrub_error(e))
+        map_method_not_found(
+            self.finish_response(id, response, method),
+            method,
+            |m| McpError::Unsupported { method: m },
+        )
+        .map_err(|e| self.scrub_error(e))
     }
 
     fn next_request_id(&self) -> u64 {
@@ -400,7 +411,6 @@ impl McpHttpClient {
             McpError::Transport(s) => McpError::Transport(self.scrub(&s)),
             McpError::Sse(s) => McpError::Sse(self.scrub(&s)),
             McpError::Protocol(s) => McpError::Protocol(self.scrub(&s)),
-            McpError::UnsupportedTransport(s) => McpError::UnsupportedTransport(self.scrub(&s)),
             McpError::HttpStatus { status, body } => McpError::HttpStatus {
                 status,
                 body: self.scrub(&body),

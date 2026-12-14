@@ -12,7 +12,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anima_discord::{DiscordError, GatewayClient, GatewayEvent, DEFAULT_INTENTS};
+use anima_discord::{DiscordError, DiscordGatewayClient, DiscordGatewayEvent, DEFAULT_INTENTS};
 use serde_json::{json, Value};
 use tungstenite::handshake::server::Request;
 use tungstenite::protocol::frame::CloseFrame;
@@ -188,10 +188,10 @@ fn hello_identify_ready_message_create_then_heartbeat_observed() {
         }
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
 
     match client.next_event().expect("ready event") {
-        GatewayEvent::Ready {
+        DiscordGatewayEvent::Ready {
             session_id,
             resume_gateway_url,
             user,
@@ -207,7 +207,7 @@ fn hello_identify_ready_message_create_then_heartbeat_observed() {
     assert_eq!(client.seq(), Some(1));
 
     match client.next_event().expect("message create event") {
-        GatewayEvent::MessageCreate {
+        DiscordGatewayEvent::MessageCreate {
             id,
             channel_id,
             guild_id,
@@ -249,7 +249,7 @@ fn hello_identify_ready_message_create_then_heartbeat_observed() {
         .expect("worker panicked")
         .expect("worker event")
     {
-        GatewayEvent::MessageCreate { content, id, .. } => {
+        DiscordGatewayEvent::MessageCreate { content, id, .. } => {
             assert_eq!(id, "msg-2");
             assert_eq!(content, "beat-ack");
         }
@@ -269,7 +269,7 @@ fn invalid_session_maps_to_typed_error() {
         send_frame(&mut ws, json!({ "op": 9, "d": false }));
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     match client.next_event() {
         Err(DiscordError::InvalidSession { resumable }) => assert!(!resumable),
         other => panic!("expected InvalidSession {{ resumable: false }}, got {other:?}"),
@@ -285,7 +285,7 @@ fn invalid_session_resumable_true_is_preserved() {
         send_frame(&mut ws, json!({ "op": 9, "d": true }));
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     match client.next_event() {
         Err(DiscordError::InvalidSession { resumable }) => assert!(resumable),
         other => panic!("expected InvalidSession {{ resumable: true }}, got {other:?}"),
@@ -361,14 +361,14 @@ fn resume_after_reconnect_sends_op6_and_yields_resumed() {
     });
     let url = format!("ws://{addr}");
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     assert!(matches!(
         client.next_event().expect("ready"),
-        GatewayEvent::Ready { .. }
+        DiscordGatewayEvent::Ready { .. }
     ));
     assert!(matches!(
         client.next_event().expect("message create"),
-        GatewayEvent::MessageCreate { .. }
+        DiscordGatewayEvent::MessageCreate { .. }
     ));
     assert_eq!(client.seq(), Some(2));
 
@@ -380,7 +380,7 @@ fn resume_after_reconnect_sends_op6_and_yields_resumed() {
     client.resume().expect("resume");
     assert!(matches!(
         client.next_event().expect("resumed event"),
-        GatewayEvent::Resumed
+        DiscordGatewayEvent::Resumed
     ));
 
     server.join().expect("mock server panicked");
@@ -395,10 +395,10 @@ fn heartbeat_ack_yields_event_not_panic() {
         send_frame(&mut ws, json!({ "op": 11, "d": null }));
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     assert!(matches!(
         client.next_event().expect("heartbeat ack"),
-        GatewayEvent::HeartbeatAck
+        DiscordGatewayEvent::HeartbeatAck
     ));
 }
 
@@ -415,7 +415,7 @@ fn close_4004_maps_to_unauthorized() {
         .expect("send close frame");
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     assert!(matches!(
         client.next_event(),
         Err(DiscordError::Unauthorized)
@@ -435,10 +435,10 @@ fn close_other_code_yields_closed_event() {
         .expect("send close frame");
     });
 
-    let mut client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let mut client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     assert!(matches!(
         client.next_event(),
-        Ok(GatewayEvent::Closed { code: Some(1000) })
+        Ok(DiscordGatewayEvent::Closed { code: Some(1000) })
     ));
 }
 
@@ -448,7 +448,7 @@ fn url_without_query_gets_v10_encoding_appended() {
         hello(&mut ws, 60_000);
         let _ = read_frame(&mut ws);
     });
-    let _client = GatewayClient::connect(&base, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let _client = DiscordGatewayClient::connect(&base, TOKEN, DEFAULT_INTENTS).expect("connect");
     let uri = rx
         .recv_timeout(Duration::from_secs(5))
         .expect("uri captured");
@@ -462,7 +462,7 @@ fn url_with_query_is_not_double_appended() {
         let _ = read_frame(&mut ws);
     });
     let url = format!("{base}?v=10&encoding=json");
-    let _client = GatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
+    let _client = DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS).expect("connect");
     let uri = rx
         .recv_timeout(Duration::from_secs(5))
         .expect("uri captured");

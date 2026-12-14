@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use crate::common;
 use crate::registry::{ProviderConfig, ProviderDef};
 use crate::stream::sse_chat_stream;
-use crate::types::{ChatChunk, ChatRequest, ModelInfo, Role};
+use crate::types::{ChatChunk, ChatRequest, ModelInfo, Role, ToolCall};
 use crate::{ChatProvider, ChatStream, LlmError};
 
 /// Client for the Google Gemini native API.
@@ -75,7 +75,10 @@ impl ChatProvider for GoogleGeminiClient {
         if !resp.status().is_success() {
             return Err(common::provider_error(resp).await);
         }
-        let body: serde_json::Value = resp.json().await.map_err(LlmError::Transport)?;
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Decode(format!("models response is not JSON: {e}")))?;
         let models = body
             .get("models")
             .and_then(|m| m.as_array())
@@ -185,10 +188,11 @@ impl ChatProvider for GoogleGeminiClient {
                     .get("candidates")
                     .and_then(|c| c.as_array())
                     .and_then(|a| a.first());
-                let text: String = candidate
+                let parts = candidate
                     .and_then(|c| c.get("content"))
                     .and_then(|c| c.get("parts"))
-                    .and_then(|p| p.as_array())
+                    .and_then(|p| p.as_array());
+                let text: String = parts
                     .map(|parts| {
                         parts
                             .iter()
@@ -196,18 +200,42 @@ impl ChatProvider for GoogleGeminiClient {
                             .collect()
                     })
                     .unwrap_or_default();
+                // Gemini functionCall parts arrive complete (name + args
+                // object); serialize args back to the JSON-object string
+                // ToolCall.arguments carries. Gemini ids are absent, so the
+                // consumer keys fragments by name/order.
+                let tool_calls: Vec<ToolCall> = parts
+                    .map(|parts| {
+                        parts
+                            .iter()
+                            .filter_map(|p| p.get("functionCall"))
+                            .map(|call| ToolCall {
+                                id: call.get("id").and_then(|i| i.as_str()).map(str::to_owned),
+                                name: call
+                                    .get("name")
+                                    .and_then(|n| n.as_str())
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                arguments: call
+                                    .get("args")
+                                    .map(serde_json::Value::to_string)
+                                    .unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let finish = candidate
                     .and_then(|c| c.get("finishReason"))
                     .and_then(|f| f.as_str())
                     .map(str::to_owned);
-                if text.is_empty() && finish.is_none() {
+                if text.is_empty() && finish.is_none() && tool_calls.is_empty() {
                     return Ok(None);
                 }
                 Ok(Some(ChatChunk {
                     delta: text,
                     finish_reason: finish,
                     reasoning: None,
-                    tool_calls: Vec::new(),
+                    tool_calls,
                 }))
             }),
         ))

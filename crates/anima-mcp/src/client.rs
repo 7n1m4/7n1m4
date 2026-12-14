@@ -15,9 +15,13 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::error::McpError;
+use anima_jsonrpc::{
+    encode_line, map_method_not_found, normalize_response_id, response_to_result,
+    JsonRpcNotification, JsonRpcRequest,
+};
+
 use crate::jsonrpc::{
-    self, normalize_response_id, parse_initialize_result, parse_tool_result, parse_tools_list,
-    response_to_result, JsonRpcNotification, JsonRpcRequest,
+    initialize_params, parse_initialize_result, parse_tool_result, parse_tools_list,
 };
 use crate::types::{
     McpInitializeResult, McpToolDescriptor, McpToolResult, CLIENT_NAME, DEFAULT_REQUEST_TIMEOUT,
@@ -57,8 +61,7 @@ type PendingMap = HashMap<u64, mpsc::Sender<Result<Value, McpError>>>;
 /// * **Server-initiated requests** (e.g. `roots/list`, `sampling/…`) are
 ///   answered with a `-32601` (method not found) error so the server does not
 ///   block forever; notifications from the server are ignored.
-/// * **Streamable HTTP** lives in [`crate::McpHttpClient`]; this stdio
-///   client never returns [`McpError::UnsupportedTransport`].
+/// * **Streamable HTTP** lives in [`crate::McpHttpClient`].
 pub struct McpStdioClient {
     child: Option<Child>,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -182,7 +185,7 @@ impl McpStdioClient {
     /// version> }`. The server's reported protocol version is surfaced in
     /// [`McpInitializeResult::protocol_version`] but is not validated.
     pub fn initialize(&mut self) -> Result<McpInitializeResult, McpError> {
-        let params = jsonrpc::initialize_params(CLIENT_NAME, env!("CARGO_PKG_VERSION"));
+        let params = initialize_params(CLIENT_NAME, env!("CARGO_PKG_VERSION"));
         let result = self.send_request("initialize", params)?;
         let parsed = parse_initialize_result(&result);
         self.send_notification(
@@ -235,10 +238,10 @@ impl McpStdioClient {
 
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
-        self.pending_insert(id, tx);
+        self.pending_insert(id, tx)?;
 
         let request = JsonRpcRequest::new(id, method, params);
-        let line = match jsonrpc::encode_line(&request) {
+        let line = match encode_line::<McpError>(&request) {
             Ok(line) => line,
             Err(e) => {
                 self.pending_remove(id);
@@ -252,7 +255,9 @@ impl McpStdioClient {
         }
 
         match rx.recv_timeout(self.timeout) {
-            Ok(result) => result,
+            Ok(result) => map_method_not_found(result, method, |m| McpError::Unsupported {
+                method: m,
+            }),
             Err(RecvTimeoutError::Timeout) => {
                 self.pending_remove(id);
                 Err(McpError::Timeout {
@@ -270,7 +275,7 @@ impl McpStdioClient {
             return Err(McpError::Closed);
         }
         let notification = JsonRpcNotification::new(method, params);
-        let line = jsonrpc::encode_line(&notification)?;
+        let line = encode_line::<McpError>(&notification)?;
         self.write_line(&line)
     }
 
@@ -285,10 +290,20 @@ impl McpStdioClient {
             .map_err(|e| McpError::Transport(format!("failed to write to server stdin: {e}")))
     }
 
-    fn pending_insert(&self, id: u64, tx: mpsc::Sender<Result<Value, McpError>>) {
-        if let Ok(mut pending) = self.pending.lock() {
-            pending.insert(id, tx);
-        }
+    fn pending_insert(
+        &self,
+        id: u64,
+        tx: mpsc::Sender<Result<Value, McpError>>,
+    ) -> Result<(), McpError> {
+        // Fail fast on a poisoned lock (same as anima-acp): silently
+        // dropping the pending entry would leave the caller waiting out
+        // the full timeout for a response that can never be routed.
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| McpError::Transport("pending-requests lock poisoned".into()))?;
+        pending.insert(id, tx);
+        Ok(())
     }
 
     fn pending_remove(&self, id: u64) {
@@ -380,7 +395,7 @@ fn handle_message(message: &Value, pending: &Mutex<PendingMap>, stdin: &Mutex<Ch
                     "message": "client does not support server-initiated requests"
                 }
             });
-            if let Ok(line) = jsonrpc::encode_line(&reply) {
+            if let Ok(line) = encode_line::<McpError>(&reply) {
                 if let Ok(mut stdin) = stdin.lock() {
                     let _ = stdin.write_all(line.as_bytes());
                     let _ = stdin.flush();

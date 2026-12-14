@@ -75,6 +75,7 @@ pub struct UnspeechProxyClient {
     pub(crate) model: String,
     pub(crate) voice: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl UnspeechProxyClient {
@@ -206,9 +207,7 @@ impl SpeechSynthesizer for UnspeechProxyClient {
             body.insert("extra_body".into(), Value::Object(extra_body));
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let resp = client
             .post(self.full_url())

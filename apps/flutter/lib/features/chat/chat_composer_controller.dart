@@ -754,33 +754,19 @@ class ChatComposerController extends ChangeNotifier {
       // strand _sending with no error path.
       await _refreshPersona();
       final persona = _persona;
-      final payload = <String, dynamic>{
-        'sessionId': sendSessionId ?? '',
-        'content': text,
-        'genUi': true,
-        // Legacy clients must round-trip: no card means no new wire field.
-        if (persona != null) 'persona': persona,
-        // Absent on text-only sends so the legacy payload stays unchanged.
-        if (attachmentPayload != null && attachmentPayload.isNotEmpty)
-          'attachments': attachmentPayload,
-      };
-      final reply = await _client.call('chat.send', payload: payload);
-      if (!reply.ok || reply.data is! Map<String, dynamic>) {
-        _forgetSentText(appended: appendedToRecall, text: text);
-        _fail(
-          reply.ok
-              ? 'Malformed chat.send reply.'
-              : reply.error?.message ?? 'chat.send failed',
-          draft: text,
-          draftKey: draftKey,
-        );
-        return null;
-      }
+      // Legacy clients must round-trip: no card means no new wire field,
+      // and attachments stay absent on text-only sends.
+      final ack = await _client.chatSend(
+        sessionId: sendSessionId ?? '',
+        content: text,
+        genUi: true,
+        persona: persona,
+        attachments: attachmentPayload,
+      );
       // ChatSendReply is serde camelCase on the wire (sessionId/messageId);
       // snake_case here left the session unset so Stop cancelled nothing.
-      final data = reply.data as Map<String, dynamic>;
-      final sid = data['sessionId'] as String?;
-      final mid = data['messageId'] as String?;
+      final sid = ack.sessionId;
+      final mid = ack.messageId;
       // A first delta teaches a no-session chat the ack's own id, so that
       // adoption is not a switch. A deliberately chosen different session is,
       // even when the send had no pinned session id.

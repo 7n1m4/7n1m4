@@ -15,7 +15,10 @@ use async_trait::async_trait;
 
 use super::{wav_bytes, SttClient, SttError, SttRequest};
 
-pub const DEFAULT_MODEL: &str = "whisper-1";
+pub const OPENAI_DEFAULT_MODEL: &str = "whisper-1";
+/// Deprecated alias; use [`OPENAI_DEFAULT_MODEL`].
+#[deprecated(note = "use OPENAI_DEFAULT_MODEL")]
+pub const DEFAULT_MODEL: &str = OPENAI_DEFAULT_MODEL;
 
 /// OpenAI-compatible transcription client.
 pub struct OpenAiTranscribeClient {
@@ -45,7 +48,7 @@ impl OpenAiTranscribeClient {
             http: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             api_key: api_key.filter(|k| !k.trim().is_empty()),
-            model: DEFAULT_MODEL.to_string(),
+            model: OPENAI_DEFAULT_MODEL.to_string(),
         }
     }
 
@@ -138,7 +141,7 @@ mod tests {
     #[test]
     fn wav_blob_is_uploaded_as_audio_wav() {
         let samples = vec![0i16; 1600];
-        let wav = wav_bytes(&samples, 16_000);
+        let wav = wav_bytes(&samples, crate::SAMPLE_RATE_HZ);
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(wav.len(), 44 + samples.len() * 2);
         // The s16le helper is what the streaming clients put on the wire.

@@ -18,7 +18,7 @@
 //! phase and the frame render — are all observable: the first three are read
 //! back through the C ABI getters, and the frame is the resolved geometry.
 
-use crate::contract::backend::{BackendKind, RendererBackend};
+use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
 use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry};
 use crate::contract::frame::RenderFrame;
 use crate::spine::animation::{resolve_animation, EMOTION_TRACK, IDLE_TRACK};
@@ -151,8 +151,9 @@ impl SpineNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.backend.set_emotion(handle, tag, kind, intensity)
+        self.backend.set_emotion(handle, tag, kind, intensity, stamp)
     }
 
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.
@@ -170,7 +171,10 @@ impl SpineNativeRenderer {
     }
 
     /// Read back the current emotion cue (observable emotion sink).
-    pub fn emotion(&mut self, handle: airi_render_handle) -> anyhow::Result<(String, String, f32)> {
+    pub fn emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
         self.backend.get_emotion(handle)
     }
 
@@ -220,8 +224,16 @@ impl RendererBackend for SpineNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.set_emotion(handle, tag, kind, intensity)
+        self.set_emotion(handle, tag, kind, intensity, stamp)
+    }
+
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        self.emotion(handle)
     }
 
     fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()> {

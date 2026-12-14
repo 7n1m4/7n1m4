@@ -8,7 +8,6 @@ license = "GPL-3.0-or-later"
 description = "Native capture + Silero VAD + STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) for the Anima Slint rewrite"
 
 [dependencies]
-anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = [

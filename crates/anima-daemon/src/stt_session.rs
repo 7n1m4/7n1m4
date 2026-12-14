@@ -34,8 +34,10 @@ pub const SESSION_TTL: Duration = Duration::from_secs(15 * 60);
 pub const MAX_SESSION_AGE: Duration = Duration::from_secs(4 * 60 * 60);
 /// Default Deepgram provider-row id resolved when the client sends no hint.
 pub const DEFAULT_PROVIDER_ID: &str = "deepgram-transcription";
-/// Default Deepgram model when neither the client nor the row names one.
-pub const DEFAULT_MODEL: &str = "nova-3";
+// NOTE (E-H3, wave60): the daemon-local `DEFAULT_MODEL` copy is deleted.
+// The gateway falls back to `anima_stt::stt::DEEPGRAM_DEFAULT_MODEL` — the
+// single source of truth — so the daemon path and direct library users
+// of `DeepgramStreamingClient` can never diverge.
 /// Max decoded PCM bytes per `stt_session.send` chunk (64 KiB ≈ 2 s at
 /// 16 kHz mono s16).
 pub const MAX_CHUNK_BYTES: usize = 64 * 1024;

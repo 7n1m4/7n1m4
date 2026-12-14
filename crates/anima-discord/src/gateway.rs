@@ -10,7 +10,7 @@
 //!
 //! # Handshake
 //!
-//! 1. [`GatewayClient::connect`] opens the WebSocket. If `gateway_url`
+//! 1. [`DiscordGatewayClient::connect`] opens the WebSocket. If `gateway_url`
 //!    already carries a query string it is used verbatim (a `/` is inserted
 //!    before the query if the URL has no path); otherwise
 //!    `/?v=10&encoding=json` is appended (see [`gateway_ws_url`]). Discord's
@@ -23,16 +23,16 @@
 //!    { os: "linux", browser: "airi-slint", device: "airi-slint" } }`.
 //! 4. The server eventually dispatches `READY` (op 0, `t = "READY"`), which
 //!    carries `session_id` and `resume_gateway_url`. Until then
-//!    [`GatewayClient::session_id`] is `None`.
+//!    [`DiscordGatewayClient::session_id`] is `None`.
 //!
 //! # Heartbeats
 //!
 //! The client sends **op 1 (HEARTBEAT)** `{ d: <last dispatch sequence or
 //! null> }` every `heartbeat_interval`. The interval is checked inside
-//! [`GatewayClient::next_event`]'s read loop (the socket read timeout is set
+//! [`DiscordGatewayClient::next_event`]'s read loop (the socket read timeout is set
 //! to `heartbeat_interval`, so a quiet connection wakes exactly when a
 //! heartbeat is due). **op 11 (HEARTBEAT_ACK)** is surfaced as
-//! [`GatewayEvent::HeartbeatAck`]; it is not an error.
+//! [`DiscordGatewayEvent::HeartbeatAck`]; it is not an error.
 //!
 //! # Reconnect contract (caller-driven — no threads, no backoff magic)
 //!
@@ -41,10 +41,10 @@
 //! reconnects on its own. The intended loop is:
 //!
 //! ```no_run
-//! # use anima_discord::{GatewayClient, GatewayEvent, DiscordError, DEFAULT_INTENTS};
-//! # fn caller_supplied() -> Result<GatewayClient, DiscordError> {
+//! # use anima_discord::{DiscordGatewayClient, DiscordGatewayEvent, DiscordError, DEFAULT_INTENTS};
+//! # fn caller_supplied() -> Result<DiscordGatewayClient, DiscordError> {
 //! // ... after connect() and a first event stream:
-//! #   let mut client = GatewayClient::connect("wss://gateway.discord.gg", "token", DEFAULT_INTENTS)?;
+//! #   let mut client = DiscordGatewayClient::connect("wss://gateway.discord.gg", "token", DEFAULT_INTENTS)?;
 //! loop {
 //!     match client.next_event() {
 //!         Ok(event) => { /* handle event */ }
@@ -61,14 +61,14 @@
 //! # }
 //! ```
 //!
-//! * [`GatewayClient::reconnect`] re-opens the TCP/WebSocket/HELLO handshake and
+//! * [`DiscordGatewayClient::reconnect`] re-opens the TCP/WebSocket/HELLO handshake and
 //!   **preserves** `session_id` / `resume_gateway_url` / `seq`. It does **not**
 //!   send IDENTIFY or RESUME itself.
-//! * If a `session_id` is present, the caller follows with [`GatewayClient::resume`]
-//!   (op 6). The server answers with a `RESUMED` dispatch (→ [`GatewayEvent::Resumed`])
+//! * If a `session_id` is present, the caller follows with [`DiscordGatewayClient::resume`]
+//!   (op 6). The server answers with a `RESUMED` dispatch (→ [`DiscordGatewayEvent::Resumed`])
 //!   or op 9 INVALID SESSION (→ [`DiscordError::InvalidSession`]).
 //! * If there is no `session_id` (never reached READY), discard the client and
-//!   call [`GatewayClient::connect`] again — a fresh IDENTIFY is required.
+//!   call [`DiscordGatewayClient::connect`] again — a fresh IDENTIFY is required.
 //! * Backoff, jitter, resume-vs-fresh decisions, and lifecycle (connect on Slint
 //!   start? never? opt-in only?) are entirely the caller's policy. **The Slint
 //!   app must never auto-connect**; receiving is opt-in (e.g. behind a
@@ -148,12 +148,12 @@ pub struct MessageAuthor {
     pub bot: bool,
 }
 
-/// A decoded gateway event surfaced by [`GatewayClient::next_event`].
+/// A decoded gateway event surfaced by [`DiscordGatewayClient::next_event`].
 ///
 /// Unknown op codes and unknown dispatch `t` names are **not** represented
 /// here; they are logged at `tracing::debug!` and skipped internally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GatewayEvent {
+pub enum DiscordGatewayEvent {
     /// op 0, `t = "READY"` — the session is established. Carries the
     /// `session_id` and `resume_gateway_url` needed for a later op 6 RESUME.
     Ready {
@@ -287,14 +287,14 @@ struct MessageCreateDispatch {
 
 /// Blocking Discord Gateway client.
 ///
-/// Construct with [`GatewayClient::connect`]; then drive events with
-/// [`GatewayClient::next_event`]. Heartbeats are sent automatically inside
+/// Construct with [`DiscordGatewayClient::connect`]; then drive events with
+/// [`DiscordGatewayClient::next_event`]. Heartbeats are sent automatically inside
 /// `next_event`'s loop when `heartbeat_interval` elapses — there is no
 /// background thread and no timer thread.
 ///
 /// `&mut self` is required for event reads (the socket and sequence number
 /// mutate). The token is never logged: [`fmt::Debug`] prints `token: "***"`.
-pub struct GatewayClient {
+pub struct DiscordGatewayClient {
     socket: WebSocket<MaybeTlsStream<TcpStream>>,
     gateway_url: String,
     token: String,
@@ -306,9 +306,9 @@ pub struct GatewayClient {
     last_heartbeat: Instant,
 }
 
-impl fmt::Debug for GatewayClient {
+impl fmt::Debug for DiscordGatewayClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GatewayClient")
+        f.debug_struct("DiscordGatewayClient")
             .field("gateway_url", &self.gateway_url)
             .field("token", &"***")
             .field("intents", &self.intents)
@@ -320,7 +320,7 @@ impl fmt::Debug for GatewayClient {
     }
 }
 
-impl GatewayClient {
+impl DiscordGatewayClient {
     /// Connect to the gateway and complete the HELLO → IDENTIFY handshake.
     ///
     /// `gateway_url` is the `url` from `GET /gateway/bot` (it may or may not
@@ -331,7 +331,7 @@ impl GatewayClient {
     /// the WebSocket handshake. Sends op 2 IDENTIFY with
     /// `{ os: "linux", browser: "airi-slint", device: "airi-slint" }` properties.
     /// Returns once IDENTIFY has been sent; the READY dispatch is the first
-    /// thing [`GatewayClient::next_event`] yields.
+    /// thing [`DiscordGatewayClient::next_event`] yields.
     ///
     /// # Errors
     ///
@@ -360,19 +360,19 @@ impl GatewayClient {
         Ok(client)
     }
 
-    /// Re-establish the WebSocket against the URL used at [`GatewayClient::connect`]
+    /// Re-establish the WebSocket against the URL used at [`DiscordGatewayClient::connect`]
     /// and wait for HELLO. **Preserves** `session_id` / `resume_gateway_url` /
-    /// `seq` so a subsequent [`GatewayClient::resume`] can op 6 RESUME.
+    /// `seq` so a subsequent [`DiscordGatewayClient::resume`] can op 6 RESUME.
     ///
     /// Sends neither IDENTIFY nor RESUME — those are separate calls so the
     /// reconnect policy (backoff, jitter, give-up) stays with the caller.
-    /// After `reconnect()`, either call [`GatewayClient::resume`] (if
-    /// [`GatewayClient::session_id`] is `Some`) or discard the client and
-    /// [`GatewayClient::connect`] afresh.
+    /// After `reconnect()`, either call [`DiscordGatewayClient::resume`] (if
+    /// [`DiscordGatewayClient::session_id`] is `Some`) or discard the client and
+    /// [`DiscordGatewayClient::connect`] afresh.
     ///
     /// # Errors
     ///
-    /// Same as [`GatewayClient::connect`], minus the IDENTIFY step.
+    /// Same as [`DiscordGatewayClient::connect`], minus the IDENTIFY step.
     pub fn reconnect(&mut self) -> Result<(), DiscordError> {
         let url = self.gateway_url.clone();
         let (socket, heartbeat_interval) = Self::handshake(&url)?;
@@ -383,12 +383,12 @@ impl GatewayClient {
     }
 
     /// Send op 6 RESUME (`{ token, session_id, seq }`) to resume the session
-    /// after a [`GatewayClient::reconnect`].
+    /// after a [`DiscordGatewayClient::reconnect`].
     ///
     /// If no `session_id` is stored (never reached READY), this is a no-op
-    /// and the caller should build a fresh client with [`GatewayClient::connect`].
+    /// and the caller should build a fresh client with [`DiscordGatewayClient::connect`].
     /// The server answers with a `RESUMED` dispatch (surfaced by
-    /// [`GatewayClient::next_event`] as [`GatewayEvent::Resumed`]) or op 9
+    /// [`DiscordGatewayClient::next_event`] as [`DiscordGatewayEvent::Resumed`]) or op 9
     /// INVALID SESSION (surfaced as [`DiscordError::InvalidSession`]).
     ///
     /// # Errors
@@ -418,10 +418,10 @@ impl GatewayClient {
     /// The socket read timeout is `heartbeat_interval`, so a silent connection
     /// wakes exactly when a heartbeat is due; unknown frames are logged at
     /// `debug` and skipped. op 11 HEARTBEAT_ACK is returned as
-    /// [`GatewayEvent::HeartbeatAck`]. op 9 INVALID SESSION aborts with
+    /// [`DiscordGatewayEvent::HeartbeatAck`]. op 9 INVALID SESSION aborts with
     /// [`DiscordError::InvalidSession`]. A close code of 4004 maps to
     /// [`DiscordError::Unauthorized`]; any other close frame yields
-    /// [`GatewayEvent::Closed`].
+    /// [`DiscordGatewayEvent::Closed`].
     ///
     /// # Errors
     ///
@@ -431,7 +431,7 @@ impl GatewayClient {
     /// * [`DiscordError::InvalidSession`] — op 9; `resumable` carries the
     ///   `d` boolean (`true` → op 6 RESUME may work, `false` → fresh IDENTIFY).
     /// * [`DiscordError::Unauthorized`] — close code 4004.
-    pub fn next_event(&mut self) -> Result<GatewayEvent, DiscordError> {
+    pub fn next_event(&mut self) -> Result<DiscordGatewayEvent, DiscordError> {
         loop {
             self.maybe_heartbeat()?;
 
@@ -462,7 +462,7 @@ impl GatewayClient {
                     if code == Some(CLOSE_AUTHENTICATION_FAILED) {
                         return Err(DiscordError::Unauthorized);
                     }
-                    return Ok(GatewayEvent::Closed { code });
+                    return Ok(DiscordGatewayEvent::Closed { code });
                 }
                 Message::Ping(payload) => {
                     // Discord does not normally ping, but answer anyway so the
@@ -603,7 +603,7 @@ impl GatewayClient {
 
     /// Handle one parsed frame. Returns `Some(event)` if the caller should
     /// return the event, or `None` to keep looping (unknown frames).
-    fn handle_frame(&mut self, frame: Frame) -> Result<Option<GatewayEvent>, DiscordError> {
+    fn handle_frame(&mut self, frame: Frame) -> Result<Option<DiscordGatewayEvent>, DiscordError> {
         match frame.op {
             OP_DISPATCH => {
                 if let Some(seq) = frame.s {
@@ -617,13 +617,13 @@ impl GatewayClient {
                             })?;
                         self.session_id = Some(ready.session_id.clone());
                         self.resume_gateway_url = Some(ready.resume_gateway_url.clone());
-                        Ok(Some(GatewayEvent::Ready {
+                        Ok(Some(DiscordGatewayEvent::Ready {
                             session_id: ready.session_id,
                             resume_gateway_url: ready.resume_gateway_url,
                             user: ready.user,
                         }))
                     }
-                    Some("RESUMED") => Ok(Some(GatewayEvent::Resumed)),
+                    Some("RESUMED") => Ok(Some(DiscordGatewayEvent::Resumed)),
                     Some("MESSAGE_CREATE") => {
                         let msg: MessageCreateDispatch =
                             serde_json::from_value(frame.d).map_err(|e| {
@@ -631,7 +631,7 @@ impl GatewayClient {
                                     "malformed MESSAGE_CREATE dispatch: {e}"
                                 ))
                             })?;
-                        Ok(Some(GatewayEvent::MessageCreate {
+                        Ok(Some(DiscordGatewayEvent::MessageCreate {
                             id: msg.id,
                             channel_id: msg.channel_id,
                             guild_id: msg.guild_id,
@@ -671,7 +671,7 @@ impl GatewayClient {
                 tracing::debug!("received HELLO mid-session");
                 Ok(None)
             }
-            OP_HEARTBEAT_ACK => Ok(Some(GatewayEvent::HeartbeatAck)),
+            OP_HEARTBEAT_ACK => Ok(Some(DiscordGatewayEvent::HeartbeatAck)),
             OP_RECONNECT => {
                 // op 7 — Discord asks us to reconnect. Reported via debug log;
                 // the caller decides when/how to reconnect.

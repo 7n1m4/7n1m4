@@ -134,11 +134,30 @@ class FlutterAnimaRender {
   /// Load the model at [assetPath] (a local file or bundle root) and return
   /// its render surface. Throws [NativeRenderException] on failure; never
   /// returns a handle to an unloaded model.
-  Future<NativeRenderTexture> load(String assetPath) async {
+  ///
+  /// [source] is the load-context root forwarded to the platform (defaults
+  /// to [assetPath]). [onLoadProgress], when given, receives the platform's
+  /// `begin`/`texture`/`loaded`/`failed` stages for this load.
+  Future<NativeRenderTexture> load(
+    String assetPath, {
+    String? source,
+    void Function(String stage, String detail)? onLoadProgress,
+  }) async {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'onLoadProgress' && onLoadProgress != null) {
+        final args = call.arguments as Map<dynamic, dynamic>? ?? const {};
+        onLoadProgress(
+          (args['stage'] as String?) ?? '',
+          (args['detail'] as String?) ?? '',
+        );
+      }
+    });
+    try {
     Map<dynamic, dynamic>? reply;
     try {
       reply = await channel.invokeMethod<Map<dynamic, dynamic>>('load', <String, dynamic>{
         'path': assetPath,
+        'source': source ?? assetPath,
       });
     } on MissingPluginException {
       throw const NativeRenderException(
@@ -177,6 +196,9 @@ class FlutterAnimaRender {
       texture,
       _onTextureReleased,
     );
+    } finally {
+      channel.setMethodCallHandler(null);
+    }
   }
 }
 

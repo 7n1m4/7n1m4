@@ -44,7 +44,10 @@ void main() {
     expect(texture.textureId, 7);
     expect(texture.isDisposed, isFalse);
     expect(calls.map((c) => c.method), <String>['load']);
-    expect(calls.single.arguments, <String, dynamic>{'path': '/models/synthetic.bundle'});
+    expect(calls.single.arguments, <String, dynamic>{
+      'path': '/models/synthetic.bundle',
+      'source': '/models/synthetic.bundle',
+    });
 
     await texture.dispose();
 

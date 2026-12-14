@@ -160,20 +160,12 @@ class _DataScreenState extends State<DataScreen> {
             'nothing was imported.');
         return;
       }
-      final reply = await widget.client.call(
-        'sessions.import',
-        payload: <String, dynamic>{'jsonl': utf8.decode(bytes, allowMalformed: false)},
+      final result = await widget.client.sessionsImport(
+        utf8.decode(bytes, allowMalformed: false),
       );
       if (!mounted) return;
-      if (!reply.ok) {
-        setState(() => _error = reply.error?.message ?? 'sessions.import failed.');
-        return;
-      }
-      final data = reply.data is Map<String, dynamic>
-          ? reply.data as Map<String, dynamic>
-          : null;
-      final importStatus = data?['status']?.toString() ?? 'unknown';
-      final revision = data?['revision']?.toString() ?? '?';
+      final importStatus = result.status;
+      final revision = result.revision?.toString() ?? '?';
       if (importStatus == 'applied') {
         setState(() => _status = 'Imported ${picked.name} (revision $revision).');
         await _load();

@@ -62,6 +62,19 @@ impl BackendKind {
     }
 }
 
+/// One emotion cue's sequencing stamp, carried alongside the cue.
+///
+/// `seq` is the caller's monotonic cue sequence and `ts_ms` its wall-clock
+/// timestamp; both are recorded verbatim (never generated here) so a stale
+/// or out-of-order cue stays diagnosable through the getters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CueStamp {
+    /// Caller cue sequence number.
+    pub seq: u64,
+    /// Caller cue timestamp, milliseconds.
+    pub ts_ms: i64,
+}
+
 /// A per-OS GPU backend that renders one model kind.
 ///
 /// Implementations live beneath this contract (one module per OS/Graphics API)
@@ -96,12 +109,16 @@ pub trait RendererBackend: Send {
     fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()>;
 
     /// Apply one expression/motion cue by semantic tag.
+    ///
+    /// `stamp` carries the caller's `seq`/`tsMs` verbatim; implementations
+    /// record it alongside the cue instead of dropping it.
     fn set_emotion(
         &mut self,
         handle: airi_render_handle,
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()>;
 
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.
@@ -109,4 +126,15 @@ pub trait RendererBackend: Send {
 
     /// Release all native resources for `handle` (and its texture). Idempotent.
     fn dispose(&mut self, handle: airi_render_handle) -> anyhow::Result<()>;
+
+    /// Read back the current emotion cue with its sequencing stamp.
+    ///
+    /// Default implementations that predate the stamp report the zero stamp.
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        let _ = handle;
+        anyhow::bail!("get_emotion is not implemented for this backend")
+    }
 }

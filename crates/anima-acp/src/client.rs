@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::error::{AcpError, JSONRPC_METHOD_NOT_FOUND, JSONRPC_RESOURCE_NOT_FOUND};
-use crate::jsonrpc::{
-    self, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest,
+use anima_jsonrpc::{
+    encode_line, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest,
 };
 use crate::permission::{
     decide_permission, decide_prompt_decision, parse_permission_options, permission_result,
@@ -357,7 +357,7 @@ impl AcpAgentClient {
             "id": pending.reply_id,
             "result": permission_result(&outcome),
         });
-        let line = jsonrpc::encode_line(&reply)?;
+        let line = encode_line::<AcpError>(&reply)?;
         self.write_line(&line)
     }
 
@@ -638,7 +638,7 @@ impl AcpAgentClient {
         self.ensure_open()?;
         let notification =
             JsonRpcNotification::new("session/cancel", json!({ "sessionId": session_id }));
-        let line = jsonrpc::encode_line(&notification)?;
+        let line = encode_line::<AcpError>(&notification)?;
         self.write_line(&line)
     }
 
@@ -934,7 +934,7 @@ impl AcpAgentClient {
 
     fn write_request_with_id(&self, id: u64, method: &str, params: Value) -> Result<(), AcpError> {
         let request = JsonRpcRequest::new(id, method, params);
-        let line = jsonrpc::encode_line(&request)?;
+        let line = encode_line::<AcpError>(&request)?;
         self.write_line(&line)
     }
 
@@ -1020,17 +1020,9 @@ fn make_finish_callback(event_tx: mpsc::Sender<SessionEvent>) -> PendingCallback
 }
 
 /// Maps a JSON-RPC `-32601` (method not found) error onto
-/// [`AcpError::Unsupported`]. Everything else passes through unchanged.
+/// [`AcpError::Unsupported`] via the shared `anima-jsonrpc` helper.
 fn map_method_not_found(result: Result<Value, AcpError>, method: &str) -> Result<Value, AcpError> {
-    match result {
-        Err(AcpError::JsonRpc {
-            code: JSONRPC_METHOD_NOT_FOUND,
-            ..
-        }) => Err(AcpError::Unsupported {
-            method: method.to_string(),
-        }),
-        other => other,
-    }
+    anima_jsonrpc::map_method_not_found(result, method, |m| AcpError::Unsupported { method: m })
 }
 
 /// Maps a JSON-RPC `-32002` (resource not found) error onto
@@ -1551,7 +1543,7 @@ fn plan_permission(
 }
 
 fn write_json_line(stdin: &Mutex<ChildStdin>, reply: &Value) {
-    if let Ok(line) = jsonrpc::encode_line(reply) {
+    if let Ok(line) = encode_line::<AcpError>(reply) {
         if let Ok(mut stdin) = stdin.lock() {
             let _ = stdin.write_all(line.as_bytes());
             let _ = stdin.flush();

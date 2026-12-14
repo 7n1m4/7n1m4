@@ -16,6 +16,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::contract::ffi::{airi_render_handle, kind, TextureRegistry};
+use anima_render::contract::CueStamp;
 use anima_render::spine_native::{SpineNativeError, SpineNativeRenderer};
 
 const ATLAS: &str =
@@ -118,9 +119,9 @@ fn spine_native_drives_all_four_sinks_through_recording_double() {
 
     // --- sink 2: emotion round-trips (tag, kind, intensity).
     renderer
-        .set_emotion(handle, "happy", "emotion", 0.8)
+        .set_emotion(handle, "happy", "emotion", 0.8, CueStamp::default())
         .expect("emotion");
-    let (tag, ekind, intensity) = renderer.emotion(handle).expect("read emotion");
+    let (tag, ekind, intensity, _stamp) = renderer.emotion(handle).expect("read emotion");
     assert_eq!(tag, "happy");
     assert_eq!(ekind, "emotion");
     assert!((intensity - 0.8).abs() < 1e-6);

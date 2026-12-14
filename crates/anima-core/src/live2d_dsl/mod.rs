@@ -6,5 +6,7 @@ pub mod template;
 pub mod capture;
 pub mod ports;
 pub mod interpreter;
+#[cfg(test)]
 pub mod test_support;
+#[cfg(test)]
 pub mod tests_harness;

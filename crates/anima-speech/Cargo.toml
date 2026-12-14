@@ -8,6 +8,7 @@ license = "GPL-3.0-or-later"
 description = "Anima text-to-speech providers and playback pipeline (P5 lane)"
 
 [dependencies]
+anima-llm = { path = "../anima-llm" }
 async-trait = { workspace = true }
 base64 = "0.22"
 bytes = { workspace = true }

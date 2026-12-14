@@ -6,7 +6,9 @@
 //! nothing. These tests drive the generic contract (`RenderBackend`, the same
 //! entry point the Flutter plugin binds) with `AIRI_RENDER_KIND_VRM` and
 //! require the counters to match the frame the backend actually serialises.
-use anima_render::contract::{airi_render_handle, kind, RenderBackend, TextureRegistry};
+use anima_render::contract::{
+    airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry,
+};
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -112,7 +114,7 @@ fn vrm_frame_counts_match_the_rendered_frame_through_the_generic_contract() {
     // Sinks keep working on the same generic path.
     backend.set_lip_sync(handle, 0.5).expect("lip sync");
     backend
-        .set_emotion(handle, "happy", "emotion", 0.8)
+        .set_emotion(handle, "happy", "emotion", 0.8, CueStamp::default())
         .expect("emotion");
     backend.set_ambient_phase(handle, 0.25).expect("ambient");
     assert!((backend.get_lip_sync(handle).expect("get lip sync") - 0.5).abs() < 1e-6);

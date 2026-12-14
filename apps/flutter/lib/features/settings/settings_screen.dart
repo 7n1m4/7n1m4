@@ -106,7 +106,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         for (final section in _SettingsSection.values)
           section: _SectionDraft.unavailable(),
       };
-  Map<String, dynamic>? _runtimeStatus;
+  RuntimeStatusResult? _runtimeStatus;
   List<Map<String, dynamic>> _providers = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _cards = const <Map<String, dynamic>>[];
   String _searchQuery = '';
@@ -250,22 +250,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       try {
         final values = await widget.client.settingsGet(section.key);
         if (!mounted) return;
-        String? translatedTitle;
-        if (section == _SettingsSection.general) {
-          final language = values['language'];
-          final locale = language is String && language.isNotEmpty
-              ? language
-              : 'en';
-          try {
-            translatedTitle = await widget.client.i18nTranslate(
-              locale: locale,
-              key: 'settings.title',
-            );
-          } catch (_) {
-            translatedTitle = null;
-          }
-          if (!mounted) return;
-        }
+        // `i18n.translate` retired daemon-side: the local title is the
+        // fallback the old try/catch produced on every failure.
+        final translatedTitle =
+            section == _SettingsSection.general ? 'Settings' : null;
         setState(() {
           final draft = _SectionDraft(values);
           _drafts[section] = draft;
@@ -359,21 +347,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadRuntimeState() async {
     try {
-      final runtime = await widget.client.call('runtime.status');
-      final providers = await widget.client.call('providers.list');
+      final runtime = await widget.client.runtimeStatus();
+      final providers = await widget.client.providersList();
       if (!mounted) return;
-      final providerList = providers.data is Map<String, dynamic>
-          ? (providers.data as Map<String, dynamic>)['providers']
-          : null;
       setState(() {
-        _runtimeStatus = runtime.data is Map<String, dynamic>
-            ? runtime.data as Map<String, dynamic>
-            : null;
-        _providers = providerList is List
-            ? providerList.whereType<Map<String, dynamic>>().toList(
-                growable: false,
-              )
-            : const <Map<String, dynamic>>[];
+        _runtimeStatus = runtime;
+        _providers = providers;
       });
     } catch (_) {
       if (mounted) {
@@ -651,7 +630,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       const SizedBox(height: 8),
       if (_runtimeStatus != null)
-        Text('Runtime: ${_runtimeStatus!['app']} ${_runtimeStatus!['version']}')
+        Text('Runtime: ${_runtimeStatus!.app} ${_runtimeStatus!.version}')
       else
         const Text('Runtime: unavailable'),
       if (_providers.isNotEmpty)

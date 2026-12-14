@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use anima_render::contract::frame::TextureFormat;
 use anima_render::contract::kind;
 use anima_render::contract::TextureRegistry;
-use anima_render::contract::{airi_render_handle, RenderBackend};
+use anima_render::contract::{airi_render_handle, CueStamp, RenderBackend};
 use anima_render::vrm_native::{VrmNativeError, VrmNativeRenderer};
 
 const FIXTURE: &str = concat!(
@@ -303,7 +303,7 @@ fn vrm_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // Emotion switch: blink and lip-sync are unmanaged and must survive.
     renderer
-        .set_emotion(handle, "happy", "emotion", 1.0)
+        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
         .expect("emotion");
     for _ in 0..8 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
@@ -330,7 +330,7 @@ fn vrm_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // The emotion cue is recorded and the geometry keeps rendering (the
     // additive channel is proven by blink + lip-sync surviving above).
-    let (tag, _kind, intensity) = renderer.emotion(handle).expect("emotion sink");
+    let (tag, _kind, intensity, _stamp) = renderer.emotion(handle).expect("emotion sink");
     assert_eq!(tag, "happy");
     assert!((intensity - 1.0).abs() < 1e-6);
 
@@ -438,21 +438,21 @@ fn vrm_native_sinks_round_trip_through_the_frozen_contract_getters() {
     // Defaults before any cue: silence, no emotion, phase 0.
     assert_eq!(backend.get_lip_sync(handle).expect("get_lip_sync"), 0.0);
     assert_eq!(backend.get_ambient_phase(handle).expect("get_ambient"), 0.0);
-    let (tag, _kind, intensity) = backend.get_emotion(handle).expect("get_emotion");
+    let (tag, _kind, intensity, _stamp) = backend.get_emotion(handle).expect("get_emotion");
     assert!(tag.is_empty() && intensity == 0.0);
 
     backend.set_lip_sync(handle, 0.75).expect("set_lip_sync");
     backend
-        .set_emotion(handle, "happy", "emotion", 0.5)
+        .set_emotion(handle, "happy", "emotion", 0.5, CueStamp::default())
         .expect("set_emotion");
     backend
         .set_ambient_phase(handle, 0.25)
         .expect("set_ambient");
 
     assert_eq!(backend.get_lip_sync(handle).expect("get_lip_sync"), 0.75);
-    let (tag, kind, intensity) = backend.get_emotion(handle).expect("get_emotion");
+    let (tag, kind, intensity, _stamp) = backend.get_emotion(handle).expect("get_emotion");
     assert_eq!(tag, "happy");
-    assert_eq!(kind, "motion");
+    assert_eq!(kind, "emotion");
     assert_eq!(intensity, 0.5);
     assert_eq!(
         backend.get_ambient_phase(handle).expect("get_ambient"),

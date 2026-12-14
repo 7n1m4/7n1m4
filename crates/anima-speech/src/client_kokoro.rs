@@ -97,6 +97,8 @@ pub struct KokoroConfig {
     pub auto_download: bool,
     /// Path of the espeak-ng binary; `None` means "degraded rule-based fallback".
     pub espeak_path: Option<PathBuf>,
+    /// Timeout for model/voice downloads (seconds). `0` disables.
+    pub download_timeout_secs: u64,
 }
 
 impl Default for KokoroConfig {
@@ -116,6 +118,7 @@ impl Default for KokoroConfig {
             auto_download: !model_overridden
                 && std::env::var_os("AIRI_QT_KOKORO_SKIP_DOWNLOAD").is_none(),
             espeak_path: resolve_espeak(),
+            download_timeout_secs: 600,
         }
     }
 }
@@ -265,13 +268,13 @@ fn espeak_g2p(espeak: &Path, text: &str) -> Result<String, SpeechError> {
         .args(["-v", "en-us", "--ipa=3", "-q", text])
         .output()
         .map_err(|e| {
-            SpeechError::Provider(format!(
+            SpeechError::Espeak(format!(
                 "failed to spawn espeak-ng at {}: {e}",
                 espeak.display()
             ))
         })?;
     if !output.status.success() {
-        return Err(SpeechError::Provider(format!(
+        return Err(SpeechError::Espeak(format!(
             "espeak-ng exited with status {}",
             output.status
         )));
@@ -320,19 +323,16 @@ impl KokoroSynthesizer {
     /// model file is present but fails sha256 verification.
     pub fn with_config(config: KokoroConfig) -> Result<Self, SpeechError> {
         if let Some(dir) = config.voices_dir.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| SpeechError::Provider(e.to_string()))?;
+            std::fs::create_dir_all(dir).map_err(|e| SpeechError::Io(e.to_string()))?;
         }
         if let Some(parent) = config.model_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| SpeechError::Provider(e.to_string()))?;
+            std::fs::create_dir_all(parent).map_err(|e| SpeechError::Io(e.to_string()))?;
         }
-        if !config.model_path.exists() {
-            if !config.auto_download {
-                return Err(SpeechError::Provider(format!(
-                    "kokoro model not found at {} and auto-download disabled",
-                    config.model_path.display()
-                )));
-            }
-            Self::download_model(&config)?;
+        if !config.model_path.exists() && !config.auto_download {
+            return Err(SpeechError::Provider(format!(
+                "kokoro model not found at {} and auto-download disabled",
+                config.model_path.display()
+            )));
         }
 
         Ok(Self {
@@ -341,12 +341,66 @@ impl KokoroSynthesizer {
         })
     }
 
+    /// Async constructor: ensures the model is present, downloading on a
+    /// blocking thread with a timeout. Dropping the returned future cancels
+    /// the wait (the blocking download itself may finish in the background
+    /// and is verified by size+sha256 before it can land).
+    ///
+    /// # Errors
+    /// Same missing-file errors as [`Self::with_config`], plus a timeout
+    /// error when the download exceeds `config.download_timeout_secs`.
+    pub async fn with_config_async(config: KokoroConfig) -> Result<Self, SpeechError> {
+        let synth = Self::with_config(config)?;
+        synth.ensure_model().await?;
+        Ok(synth)
+    }
+
+    /// Ensure the model file exists, downloading if needed (async).
+    pub async fn ensure_model(&self) -> Result<(), SpeechError> {
+        if self.config.model_path.exists() {
+            return Ok(());
+        }
+        if !self.config.auto_download {
+            return Err(SpeechError::Provider(format!(
+                "kokoro model not found at {} and auto-download disabled",
+                self.config.model_path.display()
+            )));
+        }
+        let config = self.config.clone();
+        let download = tokio::task::spawn_blocking(move || Self::download_model(&config));
+        let timeout = self.config.download_timeout_secs;
+        if timeout == 0 {
+            return download.await.map_err(|e| {
+                SpeechError::Provider(format!("kokoro download task panicked: {e}"))
+            })?;
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(timeout), download).await {
+            Ok(result) => result.map_err(|e| {
+                SpeechError::Provider(format!("kokoro download task panicked: {e}"))
+            })?,
+            Err(_) => Err(SpeechError::Provider(format!(
+                "kokoro model download timed out after {timeout}s"
+            ))),
+        }
+    }
+
+    /// G2P status surfaced to callers: `"espeak"` when a binary is bound,
+    /// `"degraded"` when the rule-based fallback will be used.
+    #[must_use]
+    pub fn g2p_status(&self) -> &'static str {
+        if self.config.espeak_path.is_some() {
+            "espeak"
+        } else {
+            "degraded"
+        }
+    }
+
     fn download_model(config: &KokoroConfig) -> Result<(), SpeechError> {
         let url = format!("https://huggingface.co/{REPO}/resolve/main/onnx/model.onnx");
         let tmp = config.model_path.with_extension("onnx.download");
         {
             let mut file =
-                std::fs::File::create(&tmp).map_err(|e| SpeechError::Provider(e.to_string()))?;
+                std::fs::File::create(&tmp).map_err(|e| SpeechError::Io(e.to_string()))?;
             let mut resp = blocking::get(&url).map_err(SpeechError::Transport)?;
             if !resp.status().is_success() {
                 return Err(SpeechError::Provider(format!(
@@ -368,8 +422,7 @@ impl KokoroSynthesizer {
             )));
         }
         // sha256 verification before rename (integrity, not just size).
-        let mut file =
-            std::fs::File::open(&tmp).map_err(|e| SpeechError::Provider(e.to_string()))?;
+        let mut file = std::fs::File::open(&tmp).map_err(|e| SpeechError::Io(e.to_string()))?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 64 * 1024];
         loop {
@@ -387,8 +440,7 @@ impl KokoroSynthesizer {
                 "kokoro model sha256 mismatch ({hash})"
             )));
         }
-        std::fs::rename(&tmp, &config.model_path)
-            .map_err(|e| SpeechError::Provider(e.to_string()))?;
+        std::fs::rename(&tmp, &config.model_path).map_err(|e| SpeechError::Io(e.to_string()))?;
         Ok(())
     }
 
@@ -409,7 +461,7 @@ impl KokoroSynthesizer {
         let tmp = dest.with_extension("bin.download");
         {
             let mut file =
-                std::fs::File::create(&tmp).map_err(|e| SpeechError::Provider(e.to_string()))?;
+                std::fs::File::create(&tmp).map_err(|e| SpeechError::Io(e.to_string()))?;
             let mut resp = blocking::get(&url).map_err(SpeechError::Transport)?;
             if !resp.status().is_success() {
                 return Err(SpeechError::Provider(format!(
@@ -429,7 +481,7 @@ impl KokoroSynthesizer {
                 "voice {voice}: got {size} bytes, expected {VOICE_BIN_BYTES}"
             )));
         }
-        std::fs::rename(&tmp, &dest).map_err(|e| SpeechError::Provider(e.to_string()))?;
+        std::fs::rename(&tmp, &dest).map_err(|e| SpeechError::Io(e.to_string()))?;
         Ok(dest)
     }
 
@@ -462,7 +514,7 @@ impl KokoroSynthesizer {
 
     /// Read a voice bin; row `n_tokens - 1` (capped at 509) is the style vector.
     fn style_vector(voices_path: &Path, n_tokens: usize) -> Result<Vec<f32>, SpeechError> {
-        let bytes = std::fs::read(voices_path).map_err(|e| SpeechError::Provider(e.to_string()))?;
+        let bytes = std::fs::read(voices_path).map_err(|e| SpeechError::Io(e.to_string()))?;
         if bytes.len() != VOICE_BIN_BYTES as usize {
             return Err(SpeechError::Provider(format!(
                 "voice bin {} is {} bytes, expected {VOICE_BIN_BYTES}",
@@ -547,6 +599,14 @@ impl SpeechSynthesizer for KokoroSynthesizer {
         "kokoro-local"
     }
 
+    fn degraded_reason(&self) -> Option<&'static str> {
+        if self.is_degraded() {
+            Some("espeak-ng not found; degraded rule-based G2P in use")
+        } else {
+            None
+        }
+    }
+
     async fn synthesize(
         &self,
         text: &str,
@@ -562,6 +622,11 @@ impl SpeechSynthesizer for KokoroSynthesizer {
         let speed = options.speed.unwrap_or(1.0).clamp(0.5, 2.0);
         let text = text.to_owned();
 
+        if self.is_degraded() {
+            tracing::warn!(
+                "kokoro-local: espeak-ng not found; degraded rule-based G2P in use (install espeak-ng or set AIRI_QT_ESPEAK for full quality)"
+            );
+        }
         let synth = Arc::new(self.clone_handle());
         let samples: Vec<f32> = tokio::task::spawn_blocking(move || {
             let mut all: Vec<f32> = Vec::new();

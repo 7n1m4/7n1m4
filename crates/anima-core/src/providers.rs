@@ -170,9 +170,6 @@ pub fn merge_config_rotating_secrets(
     serde_json::Value::Object(merged)
 }
 
-/// LocalStorage key holding provider credentials as a v2 instance snapshot,
-/// or (before migration) as a legacy `providerId → options` map.
-pub const PROVIDER_INSTANCES_STORAGE_KEY: &str = "settings/credentials/providers";
 
 /// Infix of the single primary instance every provider has (`providerId:*`).
 /// Legacy single-slot callers keep addressing state through this row.

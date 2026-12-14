@@ -148,14 +148,6 @@ pub enum GroundingBlock {
     },
 }
 
-impl GroundingBlock {
-    /// Build a short-term-memory block from preformatted continuity text.
-    pub fn short_term_memory(context: impl Into<String>) -> Self {
-        Self::ShortTermMemory {
-            context: context.into(),
-        }
-    }
-}
 
 /// Format an attached-image analysis block.
 pub fn format_vlm_block(analysis: &str) -> String {

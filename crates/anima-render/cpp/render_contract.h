@@ -157,7 +157,9 @@ int32_t airi_render_set_emotion(struct airi_render_backend *backend,
                                 airi_render_handle handle,
                                 const char *tag,
                                 const char *kind,
-                                float intensity);
+                                float intensity,
+                                uint64_t seq,
+                                int64_t ts_ms);
 
 // Set a continuous idle/ambient motion phase in [0, 1].
 int32_t airi_render_set_ambient_phase(struct airi_render_backend *backend,
@@ -172,7 +174,7 @@ int32_t airi_render_dispose(struct airi_render_backend *backend,
 // Returns 0 on success; `out_*` may be NULL. `out_tag`/`out_kind` are
 // NUL-terminated and owned by the backend until the next mutating call.
 int32_t airi_render_get_lip_sync(struct airi_render_backend *backend, airi_render_handle handle, float *out_weight);
-int32_t airi_render_get_emotion(struct airi_render_backend *backend, airi_render_handle handle, const char **out_tag, const char **out_kind, float *out_intensity);
+int32_t airi_render_get_emotion(struct airi_render_backend *backend, airi_render_handle handle, const char **out_tag, const char **out_kind, float *out_intensity, uint64_t *out_seq, int64_t *out_ts_ms);
 int32_t airi_render_get_ambient_phase(struct airi_render_backend *backend, airi_render_handle handle, float *out_phase);
 
 #ifdef __cplusplus

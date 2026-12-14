@@ -1175,8 +1175,9 @@ mod tests {
         assert_eq!(edited["filesystem"]["token"], "********");
         assert_eq!(edited["filesystem"]["headers"]["Authorization"], "********");
 
-        // settings.get is ungated, so the MCP section must not leak plaintext
-        // secrets through that generic path either.
+        // settings.get for the MCP section is action-gated since wave60 H4;
+        // in this fixture actions are enabled, so the read proceeds and the
+        // section must not leak plaintext secrets through the generic path.
         let generic = call(
             &fixture,
             "settings.get",
@@ -1222,7 +1223,9 @@ mod tests {
 
         let fixture = isolated_gateway();
 
-        // settings.set is gated; settings.get is not, even with no token set.
+        // settings.set is gated. settings.get for the secret-bearing
+        // `discord` section is gated since wave60 H4, even with no token
+        // set; public sections stay ungated reads.
         let err = dispatch(
             &fixture,
             "settings.set",
@@ -1234,6 +1237,16 @@ mod tests {
         .expect_err("settings.set('discord') must be denied without allowActions");
         assert_eq!(err.code(), "rpc_actions_disabled", "{err:?}");
 
+        // The gated read itself is denied without the opt-in.
+        let denied = dispatch(
+            &fixture,
+            "settings.get",
+            &serde_json::json!({ "section": "discord" }),
+        )
+        .expect_err("settings.get('discord') must be denied without allowActions");
+        assert_eq!(denied.code(), "rpc_actions_disabled", "{denied:?}");
+
+        enable_actions(&fixture);
         let before = call(
             &fixture,
             "settings.get",
@@ -1245,7 +1258,6 @@ mod tests {
         assert!(before_settings.get("token").is_none());
         assert_eq!(before_settings["hasToken"], false);
 
-        enable_actions(&fixture);
         call(
             &fixture,
             "settings.set",
@@ -1261,7 +1273,7 @@ mod tests {
             }),
         );
 
-        // The ungated read must never expose the stored credential. The mask is
+        // The gated read must never expose the stored credential. The mask is
         // by projection (the `token` key is absent), not by redacting a blob.
         let get = call(
             &fixture,
@@ -1392,8 +1404,11 @@ mod tests {
         assert_eq!(status["running"], false);
 
         // start/stop flip daemon-local lifecycle state; no network login.
+        // F1: replies must say so honestly (additive `connected`/`stub`).
         let started = call(&fixture, "discord.start", serde_json::json!({}));
         assert_eq!(started["ok"], true);
+        assert_eq!(started["connected"], false);
+        assert_eq!(started["stub"], true);
         assert_no_token(&started);
         let status = call(&fixture, "discord.status", serde_json::json!({}));
         assert_eq!(status["running"], true);
@@ -1401,6 +1416,8 @@ mod tests {
 
         let stopped = call(&fixture, "discord.stop", serde_json::json!({}));
         assert_eq!(stopped["ok"], true);
+        assert_eq!(stopped["connected"], false);
+        assert_eq!(stopped["stub"], true);
         assert_no_token(&stopped);
         let status = call(&fixture, "discord.status", serde_json::json!({}));
         assert_eq!(status["running"], false);
@@ -1455,6 +1472,8 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{verb} failed after remote opt-in: {e}"));
             assert_eq!(reply["ok"], true);
+            assert_eq!(reply["connected"], false, "{verb}: must not imply a login");
+            assert_eq!(reply["stub"], true, "{verb}: must be flagged as a stub");
         }
     }
 
@@ -2235,8 +2254,10 @@ mod tests {
         );
     }
 
-    // v29: providers.models real-execution proof — the real, UNGATED gateway
-    // handler plus the UNCHANGED golden reply, with zero normalization.
+    // v29: providers.models real-execution proof — the real gateway
+    // handler (gated unconditionally since wave60 H1: every path may
+    // issue an outbound discovery call) plus the UNCHANGED golden reply,
+    // with zero normalization.
     #[test]
     fn providers_models_golden_execution_replays_through_real_handler() {
         use async_trait::async_trait;
@@ -2299,7 +2320,8 @@ mod tests {
         .expect("providers.models golden is JSON");
 
         let fixture = isolated_gateway();
-        // providers.save is action-gated; providers.models itself is not.
+        // providers.save is action-gated; providers.models is gated
+        // unconditionally since wave60 H1.
         enable_actions(&fixture);
 
         const CANARY: &str = "V29-PROVIDERS-MODELS-SECRET";

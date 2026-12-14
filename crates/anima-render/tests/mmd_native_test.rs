@@ -17,7 +17,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anima_render::contract::frame::TextureFormat;
-use anima_render::contract::{airi_render_handle, TextureRegistry};
+use anima_render::contract::{airi_render_handle, CueStamp, TextureRegistry};
 use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot, OUTPUT_SIZE};
 
 #[path = "../../anima-mmd/tests/common/mod.rs"]
@@ -221,7 +221,7 @@ fn mmd_native_loads_synthetic_pmx_with_pages_and_geometry() {
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer
+    let (handle, _frame) = renderer
         .load(&path)
         .expect("synthetic PMX should load through the MMD native driver");
 
@@ -285,7 +285,7 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer.load(&path).expect("load");
+    let (handle, _frame) = renderer.load(&path).expect("load");
 
     // Lip-sync moves the `あ` slot and only the `あ` slot.
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
@@ -295,7 +295,7 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // A blink cue is a separate channel: it does not disturb the mouth.
     renderer
-        .set_emotion(handle, "happy", "emotion", 1.0)
+        .set_emotion(handle, "happy", "emotion", 1.0, CueStamp::default())
         .expect("emotion");
     for _ in 0..10 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
@@ -307,7 +307,7 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // Switching emotion cross-fades the expression slots additively.
     renderer
-        .set_emotion(handle, "sad", "emotion", 1.0)
+        .set_emotion(handle, "sad", "emotion", 1.0, CueStamp::default())
         .expect("emotion 2");
     for _ in 0..30 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
@@ -319,7 +319,7 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // An unknown tag is a loud failure, not a silent no-op.
     let err = renderer
-        .set_emotion(handle, "not-an-emotion", "emotion", 1.0)
+        .set_emotion(handle, "not-an-emotion", "emotion", 1.0, CueStamp::default())
         .expect_err("unknown emotion must fail");
     assert!(err.to_string().contains("unknown emotion tag"), "{err}");
 
@@ -372,7 +372,7 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer.load(&path).expect("group model loads");
+    let (handle, _frame) = renderer.load(&path).expect("group model loads");
     assert_eq!(renderer.resolved_vowels(handle), vec![MorphSlot::VowelA]);
 
     // The group is a plain morph (not a logical slot), so only a VMD track
@@ -457,7 +457,7 @@ fn mmd_native_unknown_handle_and_dispose_are_safe() {
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer.load(&path).expect("load");
+    let (handle, _frame) = renderer.load(&path).expect("load");
 
     let bogus = airi_render_handle {
         id: 9999,
@@ -471,4 +471,32 @@ fn mmd_native_unknown_handle_and_dispose_are_safe() {
     renderer.dispose(handle).expect("dispose idempotent");
     assert_eq!(renderer.model_count(), 0);
     assert_eq!(harness.state().released.load(Ordering::SeqCst), 2);
+}
+
+/// F2 regression: every draw range must address the flat vertex buffer
+/// (offset + count within it). The pre-fix frame accumulated the vertex
+/// offset, so a second draw would point past the buffer end.
+#[test]
+fn mmd_frame_draw_ranges_stay_within_vertex_buffer() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_body_png(dir.path());
+    let path = write_model(dir.path(), "model.pmx", &build_pmx(&[("あ", "a")]));
+
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer.load(&path).expect("load");
+    let frame = renderer.render(handle, 0.0).expect("render");
+    assert!(!frame.geometry.draws.is_empty(), "expected at least one draw");
+    for draw in &frame.geometry.draws {
+        let end = draw
+            .vertex_offset
+            .checked_add(draw.vertex_count)
+            .expect("draw range overflow");
+        assert!(
+            (end as usize) <= frame.geometry.vertices.len(),
+            "draw range {end} exceeds vertex buffer {}",
+            frame.geometry.vertices.len()
+        );
+    }
+    renderer.dispose(handle).expect("dispose");
 }

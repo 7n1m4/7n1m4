@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use dirs::data_dir;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Re-exported for callers that write rows inside a shared transaction.
@@ -34,10 +33,6 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v13: echo_chips gain nullable `universe_id` scoping column (artifact
 /// retagging on universe switch, T3-5b :56).
 const SCHEMA_VERSION: i32 = 13;
-/// Application data directory name.
-const APP_DIR_NAME: &str = "airi-slint";
-/// Database file name.
-const DB_FILE_NAME: &str = "airi.sqlite";
 
 /// Thread-safe SQLite database handle.
 #[derive(Clone)]
@@ -46,16 +41,6 @@ pub struct Database {
 }
 
 impl Database {
-    /// Open or create the database at the default platform data directory:
-    /// `<data>/airi-slint/airi.sqlite`.
-    pub fn open_default() -> Result<Self> {
-        let base = data_dir().context("failed to resolve platform data directory")?;
-        let dir = base.join(APP_DIR_NAME);
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("failed to create data directory {}", dir.display()))?;
-        Self::open(&dir.join(DB_FILE_NAME))
-    }
-
     /// Open or create the database at a specific file path.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
@@ -947,12 +932,6 @@ impl DatingSimStateRepo {
     }
 }
 
-/// Alias for [`DatingSimStateRepo`].
-pub type DatingSimRepo = DatingSimStateRepo;
-/// Alias for [`DatingSimStateRepo`].
-pub type DatingStateRepo = DatingSimStateRepo;
-/// Alias for [`DatingSimStateRepo`].
-pub type DatingRepo = DatingSimStateRepo;
 
 // ============================================================================
 // Echo chips
@@ -1052,10 +1031,6 @@ impl EchoChipRepo {
         self.list_by_character(character_id)
     }
 
-    /// Alias for [`Self::list_by_character`].
-    pub fn list_for_character(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
-        self.list_by_character(character_id)
-    }
 
     /// Delete an echo chip.
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -1064,13 +1039,6 @@ impl EchoChipRepo {
         Ok(n > 0)
     }
 }
-
-/// Alias for [`EchoChipRepo`].
-pub type EchoChipsRepo = EchoChipRepo;
-/// Alias for [`EchoChipRepo`].
-pub type EchoChipsRepository = EchoChipRepo;
-/// Store-side echo chip type alias.
-pub type EchoChip = StoredEchoChip;
 
 // ============================================================================
 // Sessions

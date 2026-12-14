@@ -64,7 +64,7 @@ class _DatingScreenState extends State<DatingScreen> {
     double? intimacy;
     final transcript = <String>[];
     try {
-      final raw = await widget.client.datingSimGet();
+      final raw = await widget.client.datingSimGet(_characterId ?? '');
       if (raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map<String, dynamic>) {
@@ -111,6 +111,7 @@ class _DatingScreenState extends State<DatingScreen> {
   Future<void> _persist() async {
     try {
       await widget.client.datingSimSet(
+        _characterId ?? '',
         jsonEncode(<String, dynamic>{
           if (_characterId != null) 'characterId': _characterId,
           if (_universeId != null) 'universeId': _universeId,

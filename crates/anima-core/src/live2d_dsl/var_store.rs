@@ -22,17 +22,6 @@ use std::sync::Arc;
 use super::command_parser::parse_float_prefix;
 use super::types::VarFloat;
 
-/// Type 1 guard operators (var-store.ts:14). `lower` is an exact alias
-/// of `less`; there is no `less_equal` — inclusive-less is `lower_equal`.
-pub const CONDITION_OPS: [&str; 7] = [
-    "equal",
-    "not_equal",
-    "greater",
-    "greater_equal",
-    "less",
-    "lower",
-    "lower_equal",
-];
 
 /// Type 2 mutation operators (var-store.ts:17-18).
 pub const MUTATION_OPS: [&str; 4] = ["assign", "add", "subtract", "init"];

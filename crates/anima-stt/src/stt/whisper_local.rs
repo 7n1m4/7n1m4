@@ -255,7 +255,7 @@ pub fn check_request(req: &SttRequest) -> Result<(), SttError> {
             "cannot transcribe an empty PCM blob".into(),
         ));
     }
-    if req.sample_rate != 16_000 {
+    if req.sample_rate != crate::SAMPLE_RATE_HZ {
         return Err(SttError::Config(format!(
             "whisper-local requires 16 kHz mono PCM, got {} Hz",
             req.sample_rate
@@ -309,24 +309,11 @@ impl WhisperLocalClient {
         }
     }
 
-    /// Construct from the `AIRI_QT_WHISPER_MODEL` env override alone.
-    #[must_use]
-    pub fn from_env() -> Self {
-        Self::new(None)
-    }
-
     /// Pin a BCP-47 short language code (e.g. `"en"`, `"zh"`). `None` (default)
     /// auto-detects; the default `base.en` model is English-only anyway.
     #[must_use]
     pub fn with_language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
-        self
-    }
-
-    /// Translate to English instead of transcribing (multilingual models only).
-    #[must_use]
-    pub fn with_translate(mut self, translate: bool) -> Self {
-        self.translate = translate;
         self
     }
 
@@ -452,7 +439,7 @@ mod tests {
 
     #[test]
     fn valid_request_passes_precondition() {
-        let req = SttRequest::from_pcm(vec![0; 16000]);
+        let req = SttRequest::from_pcm(vec![0; crate::SAMPLE_RATE_HZ as usize]);
         assert!(check_request(&req).is_ok());
     }
 
@@ -613,7 +600,10 @@ mod tests {
         if let Ok(audio) = std::env::var("WHISPER_TEST_AUDIO") {
             let bytes = std::fs::read(&audio).expect("read WHISPER_TEST_AUDIO");
             let (samples, rate) = parse_wav_s16le(&bytes);
-            assert_eq!(rate, 16_000, "WHISPER_TEST_AUDIO must be 16 kHz");
+            assert_eq!(
+                rate, crate::SAMPLE_RATE_HZ,
+                "WHISPER_TEST_AUDIO must be 16 kHz"
+            );
             let req = SttRequest {
                 pcm_s16le: samples,
                 sample_rate: rate,
@@ -635,12 +625,13 @@ mod tests {
         // 1 s of 440 Hz tone is not speech; we only assert the pipeline runs
         // end-to-end and yields a (possibly empty) string without error.
         let req = SttRequest {
-            pcm_s16le: (0..16_000)
+            pcm_s16le: (0..crate::SAMPLE_RATE_HZ as i32)
                 .map(|i| {
-                    ((i as f32 * 440.0 * std::f32::consts::TAU / 16_000.0).sin() * 8000.0) as i16
+                    ((i as f32 * 440.0 * std::f32::consts::TAU / crate::SAMPLE_RATE_HZ as f32).sin()
+                        * 8000.0) as i16
                 })
                 .collect(),
-            sample_rate: 16_000,
+            sample_rate: crate::SAMPLE_RATE_HZ,
             language: Some("en".into()),
             model: None,
             prompt: None,

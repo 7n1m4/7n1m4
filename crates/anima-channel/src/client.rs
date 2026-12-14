@@ -343,7 +343,7 @@ impl GatewayClient {
     pub fn providers_dispose_instance(
         &mut self,
         provider_id: &str,
-    ) -> Result<crate::wire::ProvidersLoadModelReply, GatewayClientError> {
+    ) -> Result<crate::wire::ProvidersDisposeReply, GatewayClientError> {
         let payload = serde_json::json!({ "providerId": provider_id });
         let value = self.rpc("providers.dispose_instance", Some(payload))?;
         serde_json::from_value(value).map_err(|err| {

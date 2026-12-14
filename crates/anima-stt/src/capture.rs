@@ -54,9 +54,9 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 /// Default sample rate: 16 kHz mono (what Silero VAD and most STT APIs want).
-pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
+pub const DEFAULT_SAMPLE_RATE: u32 = crate::SAMPLE_RATE_HZ;
 /// Default chunk size in samples: 512 (32 ms at 16 kHz — the VAD window).
-pub const DEFAULT_CHUNK_SAMPLES: usize = 512;
+pub const DEFAULT_CHUNK_SAMPLES: usize = crate::FRAME_SAMPLES;
 
 /// One chunk of captured audio with pre-computed levels.
 #[derive(Debug, Clone)]
@@ -132,7 +132,6 @@ pub struct AudioCapture {
     config: CaptureConfig,
     device_name: String,
     level: Arc<Mutex<AudioLevel>>,
-    seq: Arc<std::sync::atomic::AtomicU64>,
     stream: Option<cpal::Stream>,
 }
 
@@ -294,7 +293,6 @@ impl AudioCapture {
             config: config.clone(),
             device_name,
             level,
-            seq,
             stream: Some(stream),
         })
     }
@@ -317,11 +315,6 @@ impl AudioCapture {
     /// Shared handle to the level meter (clone for a UI poller).
     pub fn level_handle(&self) -> Arc<Mutex<AudioLevel>> {
         Arc::clone(&self.level)
-    }
-
-    /// Total chunks emitted so far.
-    pub fn chunks_emitted(&self) -> u64 {
-        self.seq.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Stop capture. The broadcast channel closes after the last in-flight chunk.

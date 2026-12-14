@@ -30,13 +30,31 @@
 /// Patterns in longest-first order where one is a prefix of another
 /// (`sk-ant-` before `sk-`). The left-boundary rule already handles overlap,
 /// but longest-first keeps the intent obvious to a reader.
+/// Quoted JSON shapes are matched with their opening quote and colon/space
+/// included so the value run is actually redacted — the quote itself is not
+/// a token byte, so a bare `"authToken":` pattern would leave `abc` visible.
+/// Only a single space after the colon is recognized; tabs/newlines are
+/// not (compact JSON is the assumed shape). Matching is case-insensitive,
+/// so `"AUTHTOKEN":"…"` and friends are covered by the same patterns.
+/// Keep in sync with `crates/anima-daemon/src/redact.rs`; the
+/// `patterns_match_daemon_list` test below pins the two lists equal.
 const PATTERNS: &[&str] = &[
     "sk-ant-",
     "github_pat_",
     "Bearer ",
     "Basic ",
+    "\"authToken\":\"",
+    "\"authToken\": \"",
+    "\"token\":\"",
+    "\"token\": \"",
+    "\"api_key\":\"",
+    "\"api_key\": \"",
+    "\"apiKey\":\"",
+    "\"apiKey\": \"",
+    "authtoken",
     "token=",
     "api_key",
+    "apiKey",
     "sk-",
     "ghp_",
     "gho_",
@@ -110,7 +128,72 @@ pub fn redact(input: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::redact;
+    use super::{redact, PATTERNS};
+
+    /// The 10 patterns copied from `crates/anima-daemon/src/redact.rs` (H2)
+    /// must stay in sync with the daemon list. This inline copy IS the
+    /// daemon list as of the wave60 copy; if this test fails, diff against
+    /// that file and re-copy. A11y must not depend on the daemon crate, so
+    /// parity is pinned by value, not by import.
+    #[test]
+    fn patterns_match_daemon_list() {
+        const DAEMON_PATTERNS: &[&str] = &[
+            "sk-ant-",
+            "github_pat_",
+            "Bearer ",
+            "Basic ",
+            "\"authToken\":\"",
+            "\"authToken\": \"",
+            "\"token\":\"",
+            "\"token\": \"",
+            "\"api_key\":\"",
+            "\"api_key\": \"",
+            "\"apiKey\":\"",
+            "\"apiKey\": \"",
+            "authtoken",
+            "token=",
+            "api_key",
+            "apiKey",
+            "sk-",
+            "ghp_",
+            "gho_",
+            "xoxb-",
+            "xoxp-",
+            "AIza",
+            "ya29.",
+            "gsk_",
+        ];
+        assert_eq!(PATTERNS, DAEMON_PATTERNS);
+    }
+
+    #[test]
+    fn quoted_credentials_leave_no_value_bytes() {
+        let cases = [
+            "{\"authToken\":\"secret-value-1\"}",
+            "{\"authToken\": \"secret-value-1\"}",
+            "{\"token\":\"secret-value-2\"}",
+            "{\"token\": \"secret-value-2\"}",
+            "{\"api_key\":\"secret-value-3\"}",
+            "{\"api_key\": \"secret-value-3\"}",
+            "{\"apiKey\":\"secret-value-4\"}",
+            "{\"apiKey\": \"secret-value-4\"}",
+        ];
+        for input in cases {
+            let out = redact(input);
+            assert!(
+                !out.contains("secret"),
+                "credential leaked: {input} -> {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn token_equals_respects_alphanumeric_boundary() {
+        assert_eq!(redact("\"token=abc123\""), "\"***\"");
+        assert_eq!(redact("my_authtoken=abc123"), "my_***");
+        assert_eq!(redact("xauthtoken=abc123"), "xauthtoken=abc123");
+        assert_eq!(redact("authtoken=abc123"), "***");
+    }
 
     #[test]
     fn each_pattern_is_redacted_to_end_of_token() {
@@ -130,6 +213,20 @@ mod tests {
             ("AIzaSyAAAA rest", "*** rest"),
             ("ya29.a0AfH6AAA rest", "*** rest"),
             ("gsk_AAAAAAAAAAAA rest", "*** rest"),
+            ("{\"authToken\":\"abc123\"}", "{***\"}"),
+            ("{\"authToken\": \"abc123\"}", "{***\"}"),
+            ("{\"AUTHTOKEN\":\"abc123\"}", "{***\"}"),
+            ("{\"token\":\"abc123\"}", "{***\"}"),
+            ("{\"Token\": \"abc123\"}", "{***\"}"),
+            ("{\"api_key\":\"abc123\"}", "{***\"}"),
+            ("{\"API_KEY\": \"abc123\"}", "{***\"}"),
+            ("apiKey=abc123 rest", "*** rest"),
+            ("apiKey rest", "*** rest"),
+            ("{\"apiKey\":\"abc123\"}", "{***\"}"),
+            ("{\"apiKey\": \"abc123\"}", "{***\"}"),
+            ("{\"APIKEY\":\"abc123\"}", "{***\"}"),
+            ("authtoken=abc123 end", "*** end"),
+            ("authToken=abc123 end", "*** end"),
         ];
         for (input, want) in cases {
             assert_eq!(redact(input), want, "input: {input}");

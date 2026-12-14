@@ -897,8 +897,9 @@ impl Gateway {
             })
         }
 
-        // Shared decode + dispatch for `providers.models` (saved read and
-        // gated unsaved probe produce identical replies).
+        // Shared decode + dispatch for `providers.models`. Every path
+        // (saved row and unsaved-config probe alike) may issue an outbound
+        // discovery call, so the verb is gated unconditionally (H1).
         fn providers_models_dispatch(
             core: &crate::core::CoreService,
             value: &serde_json::Value,
@@ -1183,6 +1184,12 @@ impl Gateway {
         }
         {
             let core = core.clone();
+            // H4: secret-bearing sections are gated on `allowActions` even
+            // though the reply is the masked/token-free projection (the
+            // data layer owns the projection table; this gate only adds the
+            // opt-in). Public sections stay ungated reads.
+            let gate_path = config_path.to_path_buf();
+            let gate_host = hostname.to_string();
             m.insert(
                 "settings.get".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
@@ -1190,6 +1197,9 @@ impl Gateway {
                         .get("section")
                         .and_then(|v| v.as_str())
                         .ok_or_else(|| "missing section".to_string())?;
+                    if crate::core::settings_section_requires_actions(section) {
+                        require_actions(&gate_path, &gate_host)?;
+                    }
                     // MCP config holds env/headers/token secrets. settings.get
                     // is deliberately ungated, so route that section through
                     // the masked projection instead of echoing raw secrets.
@@ -1261,23 +1271,19 @@ impl Gateway {
             );
         }
         {
-            // Read-only and ungated: embedded locale data is public constant
-            // data, so any client can resolve a key without an `allowActions`
-            // opt-in. Unknown locales/keys fall back to English, then the key
-            // itself (see `anima_i18n::tr_locale`), so the reply always
-            // carries a `value`.
+            // wave60 (i18n retire): the `anima-i18n` crate is retired —
+            // its locale data was deleted, so `tr_locale` echoed keys.
+            // The verb stays REGISTERED (not unknown-verb) so clients get
+            // one clean, explicit error. Workspace membership + daemon dep
+            // removal are sequenced on the coordinator's git-rm of the
+            // three crate files; this handler no longer references the
+            // crate, so the build stays green either way.
             m.insert(
                 "i18n.translate".to_string(),
-                handler(move |_method: &str, value: &serde_json::Value| {
-                    let locale = value
-                        .get("locale")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "missing locale".to_string())?;
-                    let key = value
-                        .get("key")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "missing key".to_string())?;
-                    Ok(serde_json::json!({ "value": anima_i18n::tr_locale(locale, key) }))
+                handler(move |_method: &str, _value: &serde_json::Value| {
+                    Err("i18n.translate: not implemented (anima-i18n retired; \
+                         locale resolution is not available in the daemon)"
+                        .to_string())
                 }),
             );
         }
@@ -1921,17 +1927,15 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let session_id = match serde_json::from_value::<
-                            anima_channel::wire::ChatCancelRequest,
-                        >(value.clone())
-                        {
-                            Ok(req) => req.session_id,
-                            Err(_) => value
-                                .get("session_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                        };
+                        // H2: typed decode only. `ChatCancelRequest` carries
+                        // `#[serde(alias = "session_id")]`, so both the
+                        // canonical `sessionId` and the legacy Flutter
+                        // snake_case spelling decode here; a malformed
+                        // payload is an error, never a silent empty cancel.
+                        let req: anima_channel::wire::ChatCancelRequest =
+                            serde_json::from_value(value.clone())
+                                .map_err(|_| "invalid request".to_string())?;
+                        let session_id = req.session_id;
                         let cancelled = core.chat_cancel(&session_id);
                         if cancelled {
                             publisher.token_delta(
@@ -2974,14 +2978,34 @@ impl Gateway {
                         if character_id.is_empty() {
                             return Err("missing character_id".to_string());
                         }
+                        // B-H3 (wave60): route through the store repo so
+                        // `universe_id`/`created_at` survive the round trip.
+                        // The anima-core `EchoChip` facade still hardcodes
+                        // `universe_id: None, created_at: 0` (core lane owns
+                        // that type change); using `StoredEchoChip` here
+                        // keeps the daemon correct under either core shape.
+                        let universe_id = value
+                            .get("universe_id")
+                            .or_else(|| value.get("universeId"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let created_at = value
+                            .get("created_at")
+                            .or_else(|| value.get("createdAt"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0);
                         let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
-                        let svc = anima_core::memory::EchoService::new(db);
-                        svc.upsert(&anima_core::memory::EchoChip {
-                            id,
-                            character_id,
-                            chip_json,
-                        })
-                        .map_err(|e| e.to_string())?;
+                        anima_store::EchoChipRepo::new(db)
+                            .insert_chip(&anima_store::StoredEchoChip {
+                                id,
+                                character_id,
+                                universe_id,
+                                chip_json,
+                                created_at,
+                            })
+                            .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "ok": true }))
                     },
                 ),
@@ -2997,9 +3021,19 @@ impl Gateway {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .trim();
+                    let universe_id = value
+                        .get("universe_id")
+                        .or_else(|| value.get("universeId"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
-                    let svc = anima_core::memory::EchoService::new(db);
-                    let chips = svc.list(character_id).map_err(|e| e.to_string())?;
+                    // B-H3: scoped store read preserves universe/created_at
+                    // fields the core facade type currently drops.
+                    let chips = anima_store::EchoChipRepo::new(db)
+                        .list_by_character_scoped(character_id, universe_id.as_deref())
+                        .map_err(|e| e.to_string())?;
                     let chips =
                         serde_json::to_value(chips).unwrap_or_else(|_| serde_json::json!([]));
                     Ok(serde_json::json!({ "chips": chips }))
@@ -3023,8 +3057,9 @@ impl Gateway {
                             return Err("missing id".to_string());
                         }
                         let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
-                        let svc = anima_core::memory::EchoService::new(db);
-                        let ok = svc.delete(id).map_err(|e| e.to_string())?;
+                        let ok = anima_store::EchoChipRepo::new(db)
+                            .delete(id)
+                            .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({ "ok": ok }))
                     },
                 ),
@@ -3307,18 +3342,14 @@ impl Gateway {
         }
         {
             let core = core.clone();
-            // Unsaved-config probes (`config` present) are outbound calls
-            // with a caller key: gated like `chat.send`. Saved rows stay a
-            // plain read. The gate decision mirrors `gated()` exactly:
-            // `require_actions` on the captured config path + hostname.
-            let gate_path = config_path.to_path_buf();
-            let gate_host = hostname.to_string();
+            // H1: gated unconditionally. Both the unsaved-config probe and
+            // the saved-row path resolve a daemon-held credential and issue
+            // a live outbound model-discovery call (`core.providers_models`),
+            // so the whole verb requires the `allowActions` opt-in like
+            // `providers.validate`. There is no plain-read path.
             m.insert(
                 "providers.models".to_string(),
-                handler(move |_method: &str, value: &serde_json::Value| {
-                    if value.get("config").is_some() {
-                        require_actions(&gate_path, &gate_host)?;
-                    }
+                gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
                     providers_models_dispatch(&core, value)
                 }),
             );
@@ -3916,7 +3947,12 @@ impl Gateway {
                     hostname,
                     move |_method: &str, _value: &serde_json::Value| {
                         core.discord_set_running(true).map_err(|e| e.to_string())?;
-                        Ok(serde_json::json!({ "ok": true }))
+                        // F1 (wave60-d): honest additive reply — this verb
+                        // flips a persisted flag only; no Discord login is
+                        // attempted and no token is read.
+                        Ok(serde_json::json!({
+                            "ok": true, "connected": false, "stub": true
+                        }))
                     },
                 ),
             );
@@ -3930,7 +3966,11 @@ impl Gateway {
                     hostname,
                     move |_method: &str, _value: &serde_json::Value| {
                         core.discord_set_running(false).map_err(|e| e.to_string())?;
-                        Ok(serde_json::json!({ "ok": true }))
+                        // F1 (wave60-d): see discord.start — flag only,
+                        // no live session exists to disconnect.
+                        Ok(serde_json::json!({
+                            "ok": true, "connected": false, "stub": true
+                        }))
                     },
                 ),
             );
@@ -4785,7 +4825,7 @@ impl Gateway {
                             .map(str::to_string)
                             .or(row_model)
                             .unwrap_or_else(|| {
-                                crate::stt_session::DEFAULT_MODEL.to_string()
+                                anima_stt::stt::DEEPGRAM_DEFAULT_MODEL.to_string()
                             });
                         let language = req
                             .language
@@ -6923,10 +6963,10 @@ mod tests {
 
     #[test]
     fn chat_cancel_accepts_camel_case_request_ids() {
-        // ROOT CAUSE: the handler reads only `session_id`, while `ChatCancelRequest`
-        // serializes `sessionId`/`requestId`, so a valid canonical request cancels
-        // an empty session. Here we prove the canonical session id reaches the
-        // handler while the legacy snake_case fallback preserves the prior no-turn behavior.
+        // H2: `ChatCancelRequest` serializes `sessionId`/`requestId`; the
+        // typed decode (with the `session_id` serde alias for the shipped
+        // Flutter wrapper) is the only path — no hand-rolled fallback.
+        // Here we prove the canonical session id reaches the handler.
         let (gateway, _tmp) = isolated_gateway();
         enable_actions(&gateway);
 
@@ -9623,46 +9663,24 @@ mod tests {
     }
 
     #[test]
-    fn i18n_translate_resolves_locale_keys_without_actions() {
+    fn i18n_translate_reports_retired_unimplemented() {
+        // wave60 (i18n retire): the verb stays registered but always
+        // errors explicitly — clients must not get unknown-verb, and must
+        // not silently receive the key echoed back as a "translation".
         let (gateway, _tmp) = isolated_gateway();
-        // No `enable_actions`: the verb is read-only and must stay ungated.
         let handlers = handlers(&gateway);
         let translate = handlers
             .get("i18n.translate")
             .expect("i18n.translate registered");
 
-        let reply = translate(
+        let err = translate(
             "i18n.translate",
             &serde_json::json!({ "locale": "en", "key": "settings.title" }),
         )
-        .expect("i18n.translate Ok");
-        assert_eq!(reply["value"], "Settings");
-
-        // A key only present in a non-English locale resolves in that locale
-        // and falls back to English when the locale lacks it.
-        let es = translate(
-            "i18n.translate",
-            &serde_json::json!({ "locale": "es", "key": "settings.title" }),
-        )
-        .unwrap();
-        assert_ne!(es["value"], "Settings");
-        let fallback = translate(
-            "i18n.translate",
-            &serde_json::json!({ "locale": "es", "key": "settings.modules.libp2p.title" }),
-        )
-        .unwrap();
-        assert_eq!(fallback["value"], "Local Mesh (libp2p)");
-
-        // Unknown keys echo the key; a missing param is an error.
-        let missing = translate(
-            "i18n.translate",
-            &serde_json::json!({ "locale": "en", "key": "settings.does.not.exist" }),
-        )
-        .unwrap();
-        assert_eq!(missing["value"], "settings.does.not.exist");
+        .expect_err("retired i18n.translate must error explicitly");
         assert!(
-            translate("i18n.translate", &serde_json::json!({ "locale": "en" })).is_err(),
-            "a translate without a key must fail"
+            err.contains("not implemented"),
+            "error must name the retirement, got: {err}"
         );
     }
 

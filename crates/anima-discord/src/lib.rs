@@ -10,22 +10,27 @@
 //! from "disabled scaffold" to "can talk to Discord on demand":
 //!
 //! * [`DiscordRestClient::get_gateway_url`] — `GET /gateway/bot` (the gateway
-//!   WebSocket URL [`GatewayClient::connect`] dials, and how many session
+//!   WebSocket URL [`DiscordGatewayClient::connect`] dials, and how many session
 //!   starts remain).
 //! * [`DiscordRestClient::get_current_bot_user`] — `GET /users/@me`.
 //! * [`DiscordRestClient::send_message`] — `POST /channels/{channel_id}/messages`.
 //! * [`DiscordRestClient::get_channel`] — `GET /channels/{channel_id}`.
 //!
-//! The gateway half ([`GatewayClient`], added wave ⑧) is a blocking
+//! The gateway half ([`DiscordGatewayClient`], added wave ⑧) is a blocking
 //! `tungstenite` WebSocket client implementing the HELLO → IDENTIFY →
 //! heartbeat handshake, dispatch decoding (`READY`, `RESUMED`,
 //! `MESSAGE_CREATE`), caller-driven resume (op 6) and reconnect. It never
 //! spawns threads; automatic reconnect/backoff is the caller's loop. See
 //! `docs/phase-notes/p9-lane-discord-gateway-ws.md`.
 //!
-//! **The the Slint app must never auto-connect to the gateway** — receiving is
+//! **The app must never auto-connect to the gateway** — receiving is
 //! opt-in (e.g. behind a `--gateway` flag), and every outbound action stays
 //! human-in-the-loop.
+//!
+//! **Daemon verbs are a STUB (F1):** `discord.start`/`discord.stop` in
+//! `anima-daemon` only flip a persisted flag; they never read the token or
+//! construct this client. `running=true` must never be presented as a live
+//! Discord login.
 //!
 //! # Self-hosted proxies and tests
 //!
@@ -45,7 +50,7 @@
 //!   bodies only (Discord error bodies do not contain the token).
 //! * There is deliberately no way to extract the token back out of the client
 //!   (no accessor); moving it out means moving the whole client.
-//! * The gateway client ([`GatewayClient`]) likewise stores the token as a
+//! * The gateway client ([`DiscordGatewayClient`]) likewise stores the token as a
 //!   plain [`String`]; it travels only inside IDENTIFY/RESUME JSON payloads,
 //!   never in the URL or headers, is covered by the same redacted [`Debug`]
 //!   pattern, and is never echoed into any error value.
@@ -78,5 +83,5 @@ mod types;
 
 pub use client::{DiscordRestClient, RateLimit, DEFAULT_BASE_URL, DEFAULT_TIMEOUT};
 pub use error::DiscordError;
-pub use gateway::{GatewayClient, GatewayEvent, MessageAuthor, ReadyUser, DEFAULT_INTENTS};
+pub use gateway::{DiscordGatewayClient, DiscordGatewayEvent, MessageAuthor, ReadyUser, DEFAULT_INTENTS};
 pub use types::{BotUser, Channel, GatewayBot, Message, SessionStartLimit};

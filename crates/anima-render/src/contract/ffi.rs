@@ -120,6 +120,8 @@ extern "C" {
         tag: *const c_char,
         kind: *const c_char,
         intensity: f32,
+        seq: u64,
+        ts_ms: i64,
     ) -> i32;
     fn airi_render_set_ambient_phase(
         backend: *mut airi_render_backend,
@@ -138,6 +140,8 @@ extern "C" {
         out_tag: *mut *const c_char,
         out_kind: *mut *const c_char,
         out_intensity: *mut f32,
+        out_seq: *mut u64,
+        out_ts_ms: *mut i64,
     ) -> i32;
     fn airi_render_get_ambient_phase(
         backend: *mut airi_render_backend,
@@ -223,6 +227,9 @@ impl Drop for TextureRollback {
 pub struct RenderBackend {
     handle: NonNull<airi_render_backend>,
     _registry: TextureRegistry,
+    /// The wire kind this backend was created with (`kind::*`); the trait's
+    /// [`RendererBackend::kind`] reports it instead of guessing.
+    wire_kind: i32,
 }
 
 // The backend is confined to one render thread; moving it is fine as long as
@@ -238,6 +245,7 @@ impl RenderBackend {
         RenderBackend {
             handle: NonNull::new(handle).expect("airi_render_create returned null"),
             _registry: registry,
+            wire_kind: kind,
         }
     }
 
@@ -404,12 +412,16 @@ impl RenderBackend {
     }
 
     /// Apply one expression/motion cue by semantic tag.
+    ///
+    /// `stamp` carries the caller's `seq`/`tsMs` through to the backend;
+    /// the default zero stamp is what callers without sequencing pass.
     pub fn set_emotion(
         &mut self,
         handle: airi_render_handle,
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: super::backend::CueStamp,
     ) -> anyhow::Result<()> {
         let ctag = cstring(tag);
         let ckind = cstring(kind);
@@ -420,6 +432,8 @@ impl RenderBackend {
                 ctag.as_ptr(),
                 ckind.as_ptr(),
                 intensity,
+                stamp.seq,
+                stamp.ts_ms,
             )
         };
         self.check(rc, "airi_render_set_emotion")
@@ -449,14 +463,15 @@ impl RenderBackend {
         Ok(out)
     }
 
-    /// Read back the current emotion (tag, kind, intensity).
+    /// Read back the current emotion (tag, kind, intensity, stamp).
     pub fn get_emotion(
         &mut self,
         handle: airi_render_handle,
-    ) -> anyhow::Result<(String, String, f32)> {
+    ) -> anyhow::Result<(String, String, f32, super::backend::CueStamp)> {
         let mut tag: *const c_char = std::ptr::null();
         let mut kind: *const c_char = std::ptr::null();
         let mut intensity = 0f32;
+        let (mut seq, mut ts_ms) = (0u64, 0i64);
         let rc = unsafe {
             airi_render_get_emotion(
                 self.handle.as_ptr(),
@@ -464,10 +479,17 @@ impl RenderBackend {
                 &mut tag,
                 &mut kind,
                 &mut intensity,
+                &mut seq,
+                &mut ts_ms,
             )
         };
         self.check(rc, "airi_render_get_emotion")?;
-        Ok((cstr_to_string(tag), cstr_to_string(kind), intensity))
+        Ok((
+            cstr_to_string(tag),
+            cstr_to_string(kind),
+            intensity,
+            super::backend::CueStamp { seq, ts_ms },
+        ))
     }
 
     /// Read back the current ambient phase.
@@ -492,11 +514,11 @@ impl Drop for RenderBackend {
     }
 }
 
-use super::backend::{BackendKind, RendererBackend};
+use super::backend::{BackendKind, CueStamp, RendererBackend};
 
 impl RendererBackend for RenderBackend {
     fn kind(&self) -> BackendKind {
-        BackendKind::Spine
+        BackendKind::from_wire(self.wire_kind).unwrap_or(BackendKind::Spine)
     }
 
     fn load(&mut self, path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
@@ -504,6 +526,8 @@ impl RendererBackend for RenderBackend {
         let frame = self.render(handle, 0.0)?;
         Ok((handle, frame))
     }
+    // Inherent `load` above (handle only) is the raw C-ABI step; the trait
+    // `load` (handle + first frame) is the aligned per-driver shape.
 
     fn render(
         &mut self,
@@ -523,8 +547,16 @@ impl RendererBackend for RenderBackend {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.set_emotion(handle, tag, kind, intensity)
+        self.set_emotion(handle, tag, kind, intensity, stamp)
+    }
+
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        self.get_emotion(handle)
     }
 
     fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()> {

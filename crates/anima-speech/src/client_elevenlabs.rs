@@ -23,6 +23,7 @@ pub struct ElevenLabsClient {
     pub(crate) voice: String,
     /// Provider-level defaults (`voice_settings` as a nested object, if present).
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl ElevenLabsClient {
@@ -157,9 +158,7 @@ impl SpeechSynthesizer for ElevenLabsClient {
             "voice_settings": self.voice_settings(options),
         });
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let resp = client
             .post(self.full_url(resolved_voice))

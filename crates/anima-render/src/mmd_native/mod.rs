@@ -43,7 +43,7 @@ use anima_mmd::{
     MmdError, MmdModel, MmdMorph, MmdMorphOffset, RestPoseEngine, VmdMotion, VERTEX_STRIDE,
 };
 
-use crate::contract::backend::{BackendKind, RendererBackend};
+use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
 use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry, TextureRollback};
 use crate::contract::frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
@@ -340,9 +340,68 @@ impl Pose {
     }
 }
 
-/// Sample one bone's key run at `frame` (linear between keys, clamped outside
-/// the keyed range; MMD's per-channel bezier handles are stored but not
-/// evaluated).
+/// One VMD interpolation curve: control abscissae `(x1, y1, x2, y2)` in
+/// `0..=127` as stored, mapping segment time `t` to the eased factor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Bezier {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+}
+
+impl Bezier {
+    /// The curve stored at channel `channel` (0 = pos-x, 1 = pos-y,
+    /// 2 = pos-z, 3 = rotation) of a key's 64-byte interpolation blob.
+    ///
+    /// On-wire layout (VMD spec; mmd_tools' importer): each channel is a
+    /// 4-byte cubic `(x0, y0, x1, y1)` at offset `channel * 4`; the rest of
+    /// the 64-byte blob is padding. (mmd_tools strides the blob by 16 when
+    /// reordering channels into Blender space, which is the same 4-byte
+    /// curve read through a permuted axis order — not a different layout.)
+    fn for_channel(interpolation: &[u8; 64], channel: usize) -> Self {
+        let at = |offset: usize| interpolation[offset] as f32;
+        Bezier {
+            x1: at(channel * 4),
+            y1: at(channel * 4 + 1),
+            x2: at(channel * 4 + 2),
+            y2: at(channel * 4 + 3),
+        }
+    }
+
+    /// Evaluate the curve: solve `x(u) = t` for `u` by bisection (the
+    /// control abscissae are monotonic in well-formed files), then return
+    /// `y(u)`. Curves are the cubic with endpoints `(0,0)` and `(127,127)`
+    /// scaled back to `0..=1`.
+    fn evaluate(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        if t == 0.0 || t == 1.0 {
+            return t;
+        }
+        let cubic = |u: f32, p1: f32, p2: f32, p3: f32| -> f32 {
+            let v = 1.0 - u;
+            3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u * p3
+        };
+        let (mut lo, mut hi) = (0.0f32, 1.0f32);
+        for _ in 0..32 {
+            let mid = 0.5 * (lo + hi);
+            if cubic(mid, self.x1 / 127.0, self.x2 / 127.0, 1.0) < t {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let u = 0.5 * (lo + hi);
+        cubic(u, self.y1 / 127.0, self.y2 / 127.0, 1.0).clamp(0.0, 1.0)
+    }
+}
+
+/// Sample one bone's key run at `frame`, clamped outside the keyed range.
+///
+/// Position channels ease through their per-channel bezier curves and the
+/// rotation slerps through the rotation curve (channel 3), matching MMD.
+/// The easing curve of a segment is the one stored on the segment's
+/// *starting* key (the destination key's blob governs the next segment).
 fn sample_bone_run(run: &[anima_mmd::VmdBoneKey], frame: f32) -> Option<BonePose> {
     let first = run.first()?;
     let mut at = first;
@@ -363,11 +422,13 @@ fn sample_bone_run(run: &[anima_mmd::VmdBoneKey], frame: f32) -> Option<BonePose
     let t = ((frame - at.frame as f32) / span).clamp(0.0, 1.0);
     let mut position = at.position;
     for c in 0..3 {
-        position[c] += (next.position[c] - position[c]) * t;
+        let eased = Bezier::for_channel(&at.interpolation, c).evaluate(t);
+        position[c] += (next.position[c] - position[c]) * eased;
     }
+    let eased = Bezier::for_channel(&at.interpolation, 3).evaluate(t);
     Some(BonePose {
         position,
-        rotation: slerp(at.rotation, next.rotation, t),
+        rotation: slerp(at.rotation, next.rotation, eased),
     })
 }
 
@@ -538,6 +599,8 @@ pub(crate) struct Model {
     lip_sync_sink: f32,
     /// Last applied emotion cue.
     emotion: (String, String, f32),
+    /// Sequencing stamp of the last emotion cue (`seq`/`tsMs`).
+    emotion_stamp: CueStamp,
     /// Slot weights the current emotion cross-fade started from.
     emotion_from: [f32; 14],
     /// Slot weights the current emotion cross-fades to.
@@ -550,6 +613,18 @@ pub(crate) struct Model {
     positions: Vec<[f32; 3]>,
     /// The interleaved rest buffer's uv0, indexed by vertex.
     uv0: Vec<[f32; 2]>,
+    /// Rest uv0 (never morphed); `uv0` is rebuilt from it every tick.
+    uv0_rest: Vec<[f32; 2]>,
+    /// Per-vertex additional-UV offsets accumulated from UV/additional-UV
+    /// morphs (channel-0 rows feed `uv0`; other channels are resolved but
+    /// unused by the CPU rasteriser, which samples uv0 only).
+    uv_offsets: Vec<[f32; 4]>,
+    /// Morph-resolved material colours: per material, the diffuse factor
+    /// after MATERIAL morphs. `None` until a material morph applies.
+    material_diffuse: Vec<[f32; 4]>,
+    /// Live bone offsets accumulated from BONE morphs, applied on top of
+    /// the VMD pose in `apply_bone_transforms`.
+    bone_morph_offsets: HashMap<usize, BonePose>,
     /// Scratch for the skinned result (reused every frame).
     skinned: Vec<[f32; 3]>,
 }
@@ -625,14 +700,26 @@ impl Model {
         self.positions
             .extend(self.document.vertices.iter().map(|vertex| vertex.position));
         self.positions.resize(vertex_count, [0.0, 0.0, 0.0]);
-        self.apply_bone_transforms();
+        // UV channels restart from rest every tick; morph accumulation
+        // below adds the live offsets on top.
+        self.uv0 = self.uv0_rest.clone();
+        self.uv_offsets.clear();
+        self.uv_offsets.resize(vertex_count, [0.0, 0.0, 0.0, 0.0]);
+        self.material_diffuse = self
+            .rest
+            .materials()
+            .iter()
+            .map(|m| m.base_color)
+            .collect();
+        self.bone_morph_offsets.clear();
         self.apply_morphs(0);
+        self.apply_bone_transforms();
     }
 
     /// Apply the VMD bone transforms to every vertex whose skin references an
     /// animated bone (linear blend skinning over the rest pose).
     fn apply_bone_transforms(&mut self) {
-        if self.pose.bones.is_empty() {
+        if self.pose.bones.is_empty() && self.bone_morph_offsets.is_empty() {
             return;
         }
         let bones = &self.document.bones;
@@ -650,7 +737,20 @@ impl Model {
                 }
                 let joint = joints[slot] as usize;
                 let posed = match (bones.get(joint), self.pose.bones.get(&joint)) {
-                    (Some(bone), Some(pose)) => transform_point(rest, bone.position, pose),
+                    (Some(bone), Some(pose)) => {
+                        let mut p = transform_point(rest, bone.position, pose);
+                        // BONE morphs compose on top of the VMD pose: the
+                        // morph's rotation splines the posed point about the
+                        // same rest pivot, then its translation offsets.
+                        if let Some(mo) = self.bone_morph_offsets.get(&joint) {
+                            p = transform_point(p, bone.position, mo);
+                        }
+                        p
+                    }
+                    (Some(bone), None) => match self.bone_morph_offsets.get(&joint) {
+                        Some(mo) => transform_point(rest, bone.position, mo),
+                        None => rest,
+                    },
                     _ => rest,
                 };
                 position[0] += posed[0] * weight;
@@ -714,8 +814,118 @@ impl Model {
                         self.apply_group_member(&target, member_weight * weight, depth + 1);
                     }
                 }
+                anima_mmd::morph_types::BONE
+                | anima_mmd::morph_types::UV
+                | anima_mmd::morph_types::ADDITIONAL_UV_1
+                | anima_mmd::morph_types::ADDITIONAL_UV_2
+                | anima_mmd::morph_types::ADDITIONAL_UV_3
+                | anima_mmd::morph_types::ADDITIONAL_UV_4
+                | anima_mmd::morph_types::MATERIAL => {
+                    self.apply_typed_member(morph, weight);
+                }
+                // Flip/display-frame morphs never reach here: `load` rejects
+                // them (the parser returns UnsupportedMorphType for them).
                 _ => {}
             }
+        }
+    }
+
+    /// Apply one non-vertex, non-group morph (`BONE`, `UV`,
+    /// additional-UV, `MATERIAL`) at `weight`.
+    ///
+    /// Bone offsets accumulate into `bone_morph_offsets` (composed in
+    /// `apply_bone_transforms`); UV offsets add into the channel-0 `uv0`
+    /// the rasteriser samples (additional-UV rows are accumulated into
+    /// `uv_offsets` too, but only their xy feeds uv0 — the rasteriser has
+    /// no additional-UV sampler); material offsets fold the diffuse factor
+    /// (add: `base + diffuse*w`, multiply: `base * diffuse` scaled by `w`
+    /// toward the multiplied value). Nothing is silently dropped: every
+    /// supported type lands in a live channel.
+    fn apply_typed_member(&mut self, morph: &MmdMorph, weight: f32) {
+        match morph.morph_type {
+            anima_mmd::morph_types::BONE => {
+                for offset in &morph.offsets {
+                    let MmdMorphOffset::Bone {
+                        bone_index,
+                        position,
+                        rotation,
+                    } = offset
+                    else {
+                        continue;
+                    };
+                    if *bone_index < 0 {
+                        continue;
+                    }
+                    let entry = self
+                        .bone_morph_offsets
+                        .entry(*bone_index as usize)
+                        .or_insert(BonePose {
+                            position: [0.0; 3],
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                        });
+                    for c in 0..3 {
+                        entry.position[c] += position[c] * weight;
+                    }
+                    entry.rotation = slerp(entry.rotation, *rotation, weight);
+                }
+            }
+            anima_mmd::morph_types::UV | anima_mmd::morph_types::ADDITIONAL_UV_1..=anima_mmd::morph_types::ADDITIONAL_UV_4 => {
+                for offset in &morph.offsets {
+                    let (vertex_index, delta) = match offset {
+                        MmdMorphOffset::Uv {
+                            vertex_index,
+                            offset,
+                        } => (*vertex_index, *offset),
+                        MmdMorphOffset::AdditionalUv { vertex_index, offset, .. } => {
+                            (*vertex_index, *offset)
+                        }
+                        _ => continue,
+                    };
+                    let v = vertex_index as usize;
+                    if v >= self.uv_offsets.len() {
+                        continue;
+                    }
+                    for c in 0..4 {
+                        self.uv_offsets[v][c] += delta[c] * weight;
+                    }
+                    if let Some(uv) = self.uv0.get_mut(v) {
+                        uv[0] += delta[0] * weight;
+                        uv[1] += delta[1] * weight;
+                    }
+                }
+            }
+            anima_mmd::morph_types::MATERIAL => {
+                for offset in &morph.offsets {
+                    let MmdMorphOffset::Material {
+                        material_index,
+                        mode,
+                        diffuse,
+                        ..
+                    } = offset
+                    else {
+                        continue;
+                    };
+                    let targets: Vec<usize> = if *material_index < 0 {
+                        (0..self.material_diffuse.len()).collect()
+                    } else {
+                        vec![*material_index as usize]
+                    };
+                    for t in targets {
+                        let Some(current) = self.material_diffuse.get_mut(t) else {
+                            continue;
+                        };
+                        for c in 0..4 {
+                            let modelled = if *mode == 1 {
+                                current[c] * diffuse[c]
+                            } else {
+                                current[c] + diffuse[c]
+                            };
+                            current[c] += (modelled - current[c]) * weight;
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -766,6 +976,15 @@ impl Model {
                     self.apply_group_member(&target, member_weight * weight, depth + 1);
                 }
             }
+            anima_mmd::morph_types::BONE
+            | anima_mmd::morph_types::UV
+            | anima_mmd::morph_types::ADDITIONAL_UV_1
+            | anima_mmd::morph_types::ADDITIONAL_UV_2
+            | anima_mmd::morph_types::ADDITIONAL_UV_3
+            | anima_mmd::morph_types::ADDITIONAL_UV_4
+            | anima_mmd::morph_types::MATERIAL => {
+                self.apply_typed_member(morph, weight);
+            }
             _ => {}
         }
     }
@@ -803,7 +1022,6 @@ impl Model {
         // The shaded output page is the last page; every primitive draws into
         // it, splitting the shared vertex buffer by its own index range.
         let page = self.pages.len() as u32;
-        let count = self.positions.len() as u32;
         for (position, uv) in self.positions.iter().zip(self.uv0.iter()) {
             vertices.push(Vertex {
                 x: position[0],
@@ -813,7 +1031,10 @@ impl Model {
                 v: uv[1],
             });
         }
-        let mut vertex_offset = 0u32;
+        // Every primitive indexes the one shared vertex buffer, so every
+        // draw starts at offset 0. (Previously the offset advanced by the
+        // full vertex count per primitive, walking past the end of the
+        // buffer for every primitive after the first.)
         for index in 0..self.rest.primitive_count() {
             let Some(index_bytes) = self.rest.index_bytes(index) else {
                 continue;
@@ -827,13 +1048,12 @@ impl Model {
                     page,
                     blend: BlendMode::Normal,
                     alpha: 1.0,
-                    vertex_offset,
-                    vertex_count: count,
+                    vertex_offset: 0,
+                    vertex_count: vertices.len() as u32,
                     index_offset,
                     index_count: indices.len() as u32 - index_offset,
                 });
             }
-            vertex_offset += count;
         }
         RenderFrame {
             pages: Vec::new(),
@@ -978,9 +1198,16 @@ impl MmdNativeRenderer {
     /// [`MmdNativeError::UnsupportedDocument`] when it has no renderable
     /// geometry or no material data — never an empty render and never a
     /// fabricated texture.
-    pub fn load(&mut self, asset_path: &str) -> Result<airi_render_handle, MmdNativeError> {
-        let rest = RestPoseEngine::from_path(asset_path)?;
+    pub fn load(
+        &mut self,
+        asset_path: &str,
+    ) -> Result<(airi_render_handle, RenderFrame), MmdNativeError> {
+        // Parse the PMX once: the rest engine assembles from the parsed
+        // document and resolves textures relative to the model (the same
+        // resolution `RestPoseEngine::from_path` performs).
         let document = anima_mmd::MmdModel::from_path(asset_path)?;
+        let mut rest = RestPoseEngine::build(&document);
+        rest.resolve_textures(Path::new(asset_path).parent());
         if document.vertices.is_empty() || document.faces.is_empty() {
             return Err(MmdNativeError::UnsupportedDocument(format!(
                 "{asset_path} has no renderable geometry"
@@ -990,6 +1217,28 @@ impl MmdNativeRenderer {
             return Err(MmdNativeError::UnsupportedDocument(format!(
                 "{asset_path} has no material data"
             )));
+        }
+        // Every morph type this driver cannot resolve fails the load
+        // loudly; supported types (vertex/group/bone/UV/additional-UV/
+        // material) are all applied in `apply_typed_member`.
+        for morph in &document.morphs {
+            match morph.morph_type {
+                anima_mmd::morph_types::GROUP
+                | anima_mmd::morph_types::VERTEX
+                | anima_mmd::morph_types::BONE
+                | anima_mmd::morph_types::UV
+                | anima_mmd::morph_types::ADDITIONAL_UV_1
+                | anima_mmd::morph_types::ADDITIONAL_UV_2
+                | anima_mmd::morph_types::ADDITIONAL_UV_3
+                | anima_mmd::morph_types::ADDITIONAL_UV_4
+                | anima_mmd::morph_types::MATERIAL => {}
+                other => {
+                    return Err(MmdNativeError::UnsupportedDocument(format!(
+                        "{asset_path} morph {:?} has unsupported morph type {other}",
+                        morph.name
+                    )));
+                }
+            }
         }
         let mixer = MorphMixer::resolve(&document);
         if mixer.resolved_vowels().is_empty() {
@@ -1047,19 +1296,27 @@ impl MmdNativeRenderer {
             })?;
         rollback.track(output_texture_id);
 
-        let bone_by_name = document
-            .bones
-            .iter()
-            .enumerate()
-            .map(|(index, bone)| (bone.name.clone(), index))
-            .collect();
-        let morph_by_name = document
-            .morphs
-            .iter()
-            .enumerate()
-            .map(|(index, morph)| (morph.name.clone(), index))
-            .collect();
-        let uv0 = document.vertices.iter().map(|vertex| vertex.uv).collect();
+        // VMD tracks name bones and morphs in the authoring language, but a
+        // motion authored against the global spellings must still bind:
+        // register both names (local first, global as fallback).
+        let mut bone_by_name: HashMap<String, usize> = HashMap::new();
+        for (index, bone) in document.bones.iter().enumerate() {
+            bone_by_name.entry(bone.name.clone()).or_insert(index);
+            if !bone.name_global.is_empty() {
+                bone_by_name.entry(bone.name_global.clone()).or_insert(index);
+            }
+        }
+        let mut morph_by_name: HashMap<String, usize> = HashMap::new();
+        for (index, morph) in document.morphs.iter().enumerate() {
+            morph_by_name.entry(morph.name.clone()).or_insert(index);
+            if !morph.name_global.is_empty() {
+                morph_by_name.entry(morph.name_global.clone()).or_insert(index);
+            }
+        }
+        let uv0: Vec<[f32; 2]> = document.vertices.iter().map(|vertex| vertex.uv).collect();
+        let vertex_count = document.vertices.len();
+        let material_diffuse_rest: Vec<[f32; 4]> =
+            rest.materials().iter().map(|m| m.base_color).collect();
 
         let mut model = Model {
             rest,
@@ -1078,21 +1335,27 @@ impl MmdNativeRenderer {
             weights: [0.0; 14],
             lip_sync_sink: 0.0,
             emotion: (String::new(), String::new(), 0.0),
+            emotion_stamp: CueStamp::default(),
             emotion_from: [0.0; 14],
             emotion_to: [0.0; 14],
             emotion_progress: 1.0,
             ambient_phase: 0.0,
             positions: Vec::new(),
+            uv0_rest: uv0.clone(),
             uv0,
+            uv_offsets: vec![[0.0, 0.0, 0.0, 0.0]; vertex_count],
+            material_diffuse: material_diffuse_rest,
+            bone_morph_offsets: HashMap::new(),
             skinned: Vec::new(),
         };
         model.tick(0.0);
+        let frame = model.frame();
         let handle = airi_render_handle {
             id: self.models.len() as u64 + 1,
             texture_id: output_texture_id,
         };
         self.models.push(Some(model));
-        Ok(handle)
+        Ok((handle, frame))
     }
 
     /// Texture pages for a loaded model: the decoded base colours, then the
@@ -1168,6 +1431,7 @@ impl MmdNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         let preset = emotion_preset(tag).ok_or_else(|| {
@@ -1187,6 +1451,7 @@ impl MmdNativeRenderer {
         }
         model.emotion_progress = 0.0;
         model.emotion = (tag.to_string(), kind.to_string(), normalized);
+        model.emotion_stamp = stamp;
         Ok(())
     }
 
@@ -1239,8 +1504,17 @@ impl MmdNativeRenderer {
     }
 
     /// Read back the current emotion cue (observable emotion sink).
-    pub fn emotion(&mut self, handle: airi_render_handle) -> anyhow::Result<(String, String, f32)> {
-        Ok(self.model(handle)?.emotion.clone())
+    pub fn emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        let model = self.model(handle)?;
+        Ok((
+            model.emotion.0.clone(),
+            model.emotion.1.clone(),
+            model.emotion.2,
+            model.emotion_stamp,
+        ))
     }
 
     /// Read back the current ambient phase (observable ambient sink).
@@ -1318,8 +1592,7 @@ impl RendererBackend for MmdNativeRenderer {
     }
 
     fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
-        let handle = self.load(asset_path)?;
-        let frame = self.render(handle, 0.0)?;
+        let (handle, frame) = self.load(asset_path)?;
         Ok((handle, frame))
     }
 
@@ -1345,8 +1618,16 @@ impl RendererBackend for MmdNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.set_emotion(handle, tag, kind, intensity)
+        self.set_emotion(handle, tag, kind, intensity, stamp)
+    }
+
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        self.emotion(handle)
     }
 
     fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()> {
@@ -1377,6 +1658,8 @@ pub struct MmdCInstance {
     error: Vec<u8>,
     /// Storage for the emotion tag handed back through the C ABI.
     emotion_tag: CString,
+    /// Storage for the emotion kind handed back through the C ABI.
+    emotion_kind: CString,
 }
 
 /// The frozen error codes the C ABI reports.
@@ -1404,6 +1687,7 @@ pub unsafe extern "C" fn anima_mmd_create(
         renderer: MmdNativeRenderer::create(registry),
         error: b"\0".to_vec(),
         emotion_tag: CString::new("").expect("empty"),
+        emotion_kind: CString::new("").expect("empty"),
     });
     *out_renderer = Box::into_raw(instance);
     MMD_OK
@@ -1430,7 +1714,7 @@ pub unsafe extern "C" fn anima_mmd_load(
     }
     let path = CStr::from_ptr(asset_path).to_string_lossy();
     match (*renderer).renderer.load(&path) {
-        Ok(handle) => {
+        Ok((handle, _frame)) => {
             *out_id = handle.id;
             if !out_texture_id.is_null() {
                 *out_texture_id = handle.texture_id;
@@ -1619,17 +1903,28 @@ pub unsafe extern "C" fn anima_mmd_set_emotion(
     renderer: *mut MmdCInstance,
     id: u64,
     tag: *const c_char,
+    kind: *const c_char,
     intensity: f32,
+    seq: u64,
+    ts_ms: i64,
 ) -> i32 {
     if renderer.is_null() || tag.is_null() {
         return MMD_ERR;
     }
     let tag = CStr::from_ptr(tag).to_string_lossy();
+    let kind = if kind.is_null() {
+        std::borrow::Cow::Borrowed("motion")
+    } else {
+        CStr::from_ptr(kind).to_string_lossy()
+    };
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer)
-        .renderer
-        .set_emotion(handle, &tag, "motion", intensity)
-    {
+    match (*renderer).renderer.set_emotion(
+        handle,
+        &tag,
+        &kind,
+        intensity,
+        CueStamp { seq, ts_ms },
+    ) {
         Ok(()) => MMD_OK,
         Err(err) => {
             store_error(renderer, &err.to_string());
@@ -1697,28 +1992,40 @@ pub unsafe extern "C" fn anima_mmd_get_lip_sync(
     }
 }
 
-/// Read back the current emotion cue (tag, kind, intensity).
+/// Read back the current emotion cue (tag, kind, intensity, seq, tsMs).
 ///
-/// `out_kind` is always `"motion"`: the frozen ABI carries the cue kind, while
-/// the renderer keys the additive channel by semantic tag.
+/// The kind and stamp are the ones the caller applied (recorded verbatim
+/// by `set_emotion`); nothing is synthesised here.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_get_emotion(
     renderer: *mut MmdCInstance,
     id: u64,
     out_tag: *mut *const c_char,
+    out_kind: *mut *const c_char,
     out_intensity: *mut f32,
+    out_seq: *mut u64,
+    out_ts_ms: *mut i64,
 ) -> i32 {
     if renderer.is_null() || out_tag.is_null() {
         return MMD_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
     match (*renderer).renderer.emotion(handle) {
-        Ok((tag, _kind, intensity)) => {
-            let tag = CString::new(tag).unwrap_or_default();
-            (*renderer).emotion_tag = tag;
+        Ok((tag, kind, intensity, stamp)) => {
+            (*renderer).emotion_tag = CString::new(tag).unwrap_or_default();
+            (*renderer).emotion_kind = CString::new(kind).unwrap_or_default();
             *out_tag = (*renderer).emotion_tag.as_ptr();
+            if !out_kind.is_null() {
+                *out_kind = (*renderer).emotion_kind.as_ptr();
+            }
             if !out_intensity.is_null() {
                 *out_intensity = intensity;
+            }
+            if !out_seq.is_null() {
+                *out_seq = stamp.seq;
+            }
+            if !out_ts_ms.is_null() {
+                *out_ts_ms = stamp.ts_ms;
             }
             MMD_OK
         }

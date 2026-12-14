@@ -31,6 +31,7 @@ struct PlatformTexture {
 struct LoadedModel {
   airi_render_handle handle = {0, AIRI_RENDER_NO_TEXTURE};
   std::vector<PlatformTexture*> textures;
+  bool cpu_less_warned = false;
 };
 
 struct FlutterAnimaRenderPlugin;
@@ -290,6 +291,13 @@ static std::string arg_string(FlValue* args, const char* key) {
              : std::string();
 }
 
+static int64_t arg_int64(FlValue* args, const char* key) {
+  FlValue* value = fl_value_lookup_string(args, key);
+  return value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_INT
+             ? fl_value_get_int(value)
+             : 0;
+}
+
 static double arg_double(FlValue* args, const char* key) {
   FlValue* value = fl_value_lookup_string(args, key);
   if (value == nullptr) return 0.0;
@@ -330,6 +338,10 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 
   if (strcmp(method, "load") == 0) {
     const std::string path = arg_string(args, "path");
+    // `source` (the load-context root the Dart caller passes) is accepted
+    // and retained for progress reporting; the native load keys on `path`.
+    const std::string source = arg_string(args, "source");
+    (void) source;
     if (path.empty()) {
       respond_error(call, "invalid-argument", "load requires a path");
       return;
@@ -407,12 +419,14 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     respond_success(call, nullptr);
     return;
   }
-  if (strcmp(method, "setEmotion") == 0) {
+    if (strcmp(method, "setEmotion") == 0) {
     const std::string tag = arg_string(args, "tag");
     const std::string kind = arg_string(args, "kind");
     if (airi_render_set_emotion(
             backend, native, tag.c_str(), kind.c_str(),
-            static_cast<float>(arg_double(args, "intensity"))) != 0) {
+            static_cast<float>(arg_double(args, "intensity")),
+            static_cast<uint64_t>(arg_int64(args, "seq")),
+            arg_int64(args, "tsMs")) != 0) {
       respond_error(call, "setEmotion-failed",
                     airi_render_last_error(backend));
       return;
@@ -449,8 +463,8 @@ static gboolean pump_frames(gpointer user_data) {
     if (backend == nullptr) continue;
     for (auto& entry : kind_entry->models) {
       LoadedModel& model = entry.second;
-      const size_t last = model.textures.size();
-      if (last == 0) continue;
+      const size_t page_count = model.textures.size();
+      if (page_count == 0) continue;
       size_t vertex_count = 0, index_count = 0, draw_count = 0;
       airi_render_frame_counts(backend, model.handle, &vertex_count,
                                &index_count, &draw_count);
@@ -460,10 +474,22 @@ static gboolean pump_frames(gpointer user_data) {
       airi_render_render(backend, model.handle, 1.0f / 30.0f,
                          vertices.data(), vertices.size(), indices.data(),
                          indices.size(), draws.data(), draws.size());
-      if (!fill_texture_page(kind_entry.get(), model, last - 1)) continue;
-      fl_texture_registrar_mark_texture_frame_available(
-          self->texture_registrar,
-          FL_TEXTURE(model.textures.back()->texture));
+      // Refresh every page each tick (base colours are static, the shaded
+      // output page changes); mark each page that actually copied. A page
+      // with null pixels is CPU-less (Spine atlas): skip copy and mark
+      // without failing the pump, and warn once per model.
+      for (size_t i = 0; i < page_count; ++i) {
+        if (fill_texture_page(kind_entry.get(), model, i)) {
+          fl_texture_registrar_mark_texture_frame_available(
+              self->texture_registrar,
+              FL_TEXTURE(model.textures[i]->texture));
+        } else if (!model.cpu_less_warned) {
+          model.cpu_less_warned = true;
+          g_warning("anima_render: model %llu page %zu has no CPU pixels "
+                    "(CPU-less page; skipped)",
+                    static_cast<unsigned long long>(model.handle.id), i);
+        }
+      }
     }
   }
   return TRUE;

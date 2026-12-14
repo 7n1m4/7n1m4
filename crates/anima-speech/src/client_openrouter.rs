@@ -21,7 +21,7 @@
 use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
-use crate::client_common::{error_body, one_shot, truncate, url_join};
+use crate::client_common::{error_body, one_shot, url_join};
 use crate::error::SpeechError;
 use crate::synth::SpeechSynthesizer;
 use crate::types::{AudioStream, SynthesizeOptions};
@@ -35,6 +35,7 @@ pub struct OpenRouterAudioClient {
     pub(crate) model: String,
     pub(crate) voice: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl OpenRouterAudioClient {
@@ -97,9 +98,7 @@ impl SpeechSynthesizer for OpenRouterAudioClient {
             }
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(180))
-            .build()?;
+        let client = &self.http;
 
         let resp = client
             .post(self.full_url())
@@ -120,51 +119,59 @@ impl SpeechSynthesizer for OpenRouterAudioClient {
         }
 
         let mut stream = resp.bytes_stream();
-        let mut buffer = String::new();
+        let mut parser = anima_llm::SseParser::new();
         let mut base64_audio = String::new();
-
-        let flush_line = |line: &str, sink: &mut String| {
-            let line = line.trim();
-            let Some(data) = line.strip_prefix("data:") else {
-                return;
-            };
-            let data = data.trim();
-            if data.is_empty() || data == "[DONE]" {
-                return;
-            }
-            if let Ok(chunk) = serde_json::from_str::<Value>(data) {
-                if let Some(audio) = chunk
-                    .get("choices")
-                    .and_then(Value::as_array)
-                    .and_then(|c| c.first())
-                    .and_then(|c| c.get("delta"))
-                    .and_then(|d| d.get("audio"))
-                    .and_then(|a| a.get("data"))
-                    .and_then(Value::as_str)
-                {
-                    sink.push_str(audio);
-                }
-            }
-        };
-
+        let mut done = false;
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(SpeechError::from)?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
-            while let Some(pos) = buffer.find('\n') {
-                let line = buffer[..pos].to_string();
-                buffer.drain(..=pos);
-                flush_line(&line, &mut base64_audio);
+            for frame in parser.feed(&bytes) {
+                match frame {
+                    anima_llm::SseItem::Done => done = true,
+                    anima_llm::SseItem::Frame(frame) => {
+                        if let Ok(chunk) = serde_json::from_str::<Value>(&frame.data) {
+                            if let Some(audio) = chunk
+                                .get("choices")
+                                .and_then(Value::as_array)
+                                .and_then(|c| c.first())
+                                .and_then(|c| c.get("delta"))
+                                .and_then(|d| d.get("audio"))
+                                .and_then(|a| a.get("data"))
+                                .and_then(Value::as_str)
+                            {
+                                base64_audio.push_str(audio);
+                            }
+                        }
+                    }
+                }
+            }
+            if done {
+                break;
             }
         }
-        if !buffer.trim().is_empty() {
-            flush_line(&buffer, &mut base64_audio);
+        if !done {
+            for frame in parser.finish() {
+                if let anima_llm::SseItem::Frame(frame) = frame {
+                    if let Ok(chunk) = serde_json::from_str::<Value>(&frame.data) {
+                        if let Some(audio) = chunk
+                            .get("choices")
+                            .and_then(Value::as_array)
+                            .and_then(|c| c.first())
+                            .and_then(|c| c.get("delta"))
+                            .and_then(|d| d.get("audio"))
+                            .and_then(|a| a.get("data"))
+                            .and_then(Value::as_str)
+                        {
+                            base64_audio.push_str(audio);
+                        }
+                    }
+                }
+            }
         }
 
         if base64_audio.is_empty() {
             return Err(SpeechError::Provider(format!(
-                "{} returned no audio deltas; tail of stream: {}",
+                "{} returned no audio deltas (SSE stream was empty or malformed)",
                 self.id,
-                truncate(&buffer, 300)
             )));
         }
         let pcm = decode_base64(&base64_audio).ok_or_else(|| {

@@ -75,18 +75,52 @@ pub enum McpError {
     #[error("MCP protocol violation: {0}")]
     Protocol(String),
 
-    /// A transport this crate does not implement was requested. Kept for
-    /// backwards compatibility: the streamable-HTTP transport has since been
-    /// implemented as [`crate::McpHttpClient`], so the HTTP client never
-    /// returns this variant anymore. It remains so existing callers that
-    /// match on it keep compiling.
-    #[error("unsupported MCP transport: {0}")]
-    UnsupportedTransport(String),
+    /// The server answered with a JSON-RPC error for a method it does not
+    /// implement (`-32601` method not found). Distinct from
+    /// [`McpError::JsonRpc`] so callers can feature-detect server support
+    /// without string matching. Mirrors `AcpError::Unsupported` in
+    /// `anima-acp`; both mappings go through the shared
+    /// `anima_jsonrpc::map_method_not_found` helper.
+    #[error("MCP server does not support `{method}` (method not found, JSON-RPC -32601)")]
+    Unsupported {
+        /// The method the server did not implement.
+        method: String,
+    },
 }
+
+/// JSON-RPC 2.0 error code for "method not found".
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = anima_jsonrpc::METHOD_NOT_FOUND;
 
 impl McpError {
     /// Returns `true` for a JSON-RPC `-32601` (method not found) error.
+    /// Recognises both the raw [`McpError::JsonRpc`] form and the mapped
+    /// [`McpError::Unsupported`] form (same semantics as
+    /// `AcpError::is_method_not_found`).
     pub fn is_method_not_found(&self) -> bool {
-        matches!(self, McpError::JsonRpc { code: -32601, .. })
+        matches!(
+            self,
+            McpError::JsonRpc {
+                code: JSONRPC_METHOD_NOT_FOUND,
+                ..
+            } | McpError::Unsupported { .. }
+        )
+    }
+}
+
+impl anima_jsonrpc::JsonRpcError for McpError {
+    fn json_rpc_error(code: i64, message: String, data: Option<serde_json::Value>) -> Self {
+        Self::JsonRpc {
+            code,
+            message,
+            data,
+        }
+    }
+
+    fn protocol_error(message: String) -> Self {
+        Self::Protocol(message)
+    }
+
+    fn is_method_not_found(&self) -> bool {
+        McpError::is_method_not_found(self)
     }
 }

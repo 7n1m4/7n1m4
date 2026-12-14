@@ -240,7 +240,9 @@ extern "C" int32_t airi_mmd_set_emotion(airi_render_backend *backend,
                                         airi_render_handle handle,
                                         const char *tag,
                                         const char *kind,
-                                        float intensity) {
+                                        float intensity,
+                                        uint64_t seq,
+                                        int64_t ts_ms) {
     if (!backend) return mmdFail(backend, "airi_mmd_set_emotion: null backend");
     MmdModel *m = findMmd(backend, handle.id);
     if (!m) return mmdFail(backend, "airi_mmd_set_emotion: unknown handle");
@@ -248,9 +250,14 @@ extern "C" int32_t airi_mmd_set_emotion(airi_render_backend *backend,
     entry.emotionTag = tag ? tag : "";
     entry.emotionKind = kind ? kind : "";
     entry.emotionIntensity = clamp01(intensity);
+    entry.emotionSeq = seq;
+    entry.emotionTsMs = ts_ms;
     int32_t status = anima_mmd_set_emotion(static_cast<MmdCInstance *>(backend->mmd), handle.id,
                                            entry.emotionTag.c_str(),
-                                           entry.emotionIntensity);
+                                           entry.emotionKind.c_str(),
+                                           entry.emotionIntensity,
+                                           seq,
+                                           ts_ms);
     if (status != 0) {
         backend->lastError = std::string("airi_mmd_set_emotion: ")
                            + anima_mmd_last_error(static_cast<MmdCInstance *>(backend->mmd));
@@ -285,13 +292,13 @@ extern "C" int32_t airi_mmd_get_emotion(airi_render_backend *backend,
                                         airi_render_handle handle,
                                         const char **out_tag,
                                         const char **out_kind,
-                                        float *out_intensity) {
+                                        float *out_intensity,
+                                        uint64_t *out_seq,
+                                        int64_t *out_ts_ms) {
     MmdModel *m = findMmd(backend, handle.id);
     if (!m) return mmdFail(backend, "airi_mmd_get_emotion: unknown handle");
-    // The frozen ABI also carries the cue kind; the MMD channel keys on the
-    // semantic tag alone, so report the fixed "motion" kind.
-    if (out_kind) *out_kind = "motion";
-    return anima_mmd_get_emotion(static_cast<MmdCInstance *>(backend->mmd), handle.id, out_tag, out_intensity);
+    // Kind and stamp come back from the Rust driver verbatim (no hardcoding).
+    return anima_mmd_get_emotion(static_cast<MmdCInstance *>(backend->mmd), handle.id, out_tag, out_kind, out_intensity, out_seq, out_ts_ms);
 }
 
 extern "C" int32_t airi_mmd_get_ambient_phase(airi_render_backend *backend,

@@ -11,8 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anima_acp::{
-    AcpAgentClient, AcpError, CloseSessionResult, DeleteSessionResult, PermissionPolicy,
-    PromptDecision, SessionConfigValue, SessionUpdate, StopReason,
+    AcpAgentClient, AcpAgentSpec, AcpClientRegistry, AcpError, CloseSessionResult,
+    DeleteSessionResult, PermissionPolicy, PromptDecision, SessionConfigValue, SessionUpdate,
+    StopReason,
 };
 
 /// Modes the mock agent understands (passed as argv[1]):
@@ -389,6 +390,51 @@ fn prompt_policy_allow_session_auto_allows_subsequent_requests() {
         second.final_text, "allow-1",
         "an allow-for-session answer must auto-allow the next request from that session"
     );
+}
+
+#[test]
+fn registry_reuses_spawned_client_and_answers_permissions() {
+    require_python3!();
+    let registry = AcpClientRegistry::new();
+    let mut spec = AcpAgentSpec::new("python3", vec!["-c".into(), MOCK_AGENT.into(), "perm_read".into()]);
+    spec.request_timeout = Duration::from_secs(5);
+    spec.prompt_timeout = Duration::from_secs(5);
+    let session = registry
+        .create_session(&spec, None)
+        .expect("registry create_session failed");
+    assert_eq!(session, "sess-mock-1");
+
+    // Unknown session handles fail typed, without touching an agent.
+    assert!(matches!(
+        registry.prompt("no-such-session", "hi"),
+        Err(anima_acp::RegistryErrorOrAcp::UnknownSession(id)) if id == "no-such-session"
+    ));
+
+    // Permission request arrives on the registry fan-out receiver; answering
+    // through the registry delivers the decision to the same live agent.
+    let events = registry
+        .take_permission_events()
+        .expect("registry permission receiver");
+    let registry = Arc::new(registry);
+    let answering = {
+        let registry = Arc::clone(&registry);
+        std::thread::spawn(move || {
+            let request = events
+                .recv_timeout(Duration::from_secs(5))
+                .expect("timed out waiting for registry permission event");
+            registry
+                .answer_permission(&request.request_id, PromptDecision::AllowOnce)
+                .expect("registry answer_permission failed");
+            request
+        })
+    };
+    let result = registry
+        .prompt(&session, "please read")
+        .expect("registry prompt failed");
+    let request = answering.join().expect("answering thread panicked");
+    assert_eq!(request.session_id, session);
+    assert_eq!(result.final_text, "allow-1");
+    registry.clear();
 }
 
 #[test]

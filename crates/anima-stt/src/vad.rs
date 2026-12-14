@@ -52,7 +52,7 @@ pub const SILERO_MODEL_URL: &str =
 /// Path relative to the platform data dir where the model is cached.
 pub const SILERO_MODEL_REL_PATH: &str = "airi-slint/models/silero_vad.onnx";
 /// Samples per frame at 16 kHz (512 / 16000 = 32 ms).
-pub const FRAME_SAMPLES: usize = 512;
+pub const FRAME_SAMPLES: usize = crate::FRAME_SAMPLES;
 /// Frame duration in milliseconds at 16 kHz.
 pub const FRAME_MS: u64 = 32;
 
@@ -397,7 +397,7 @@ impl SileroVad {
             .map_err(|e| VadError::Ort(e.to_string()))?;
         let state = ort::value::Tensor::from_array(([2usize, 1, 128], self.state.clone()))
             .map_err(|e| VadError::Ort(e.to_string()))?;
-        let sr = ort::value::Tensor::from_array((Vec::<i64>::new(), vec![16000i64]))
+        let sr = ort::value::Tensor::from_array((Vec::<i64>::new(), vec![i64::from(crate::SAMPLE_RATE_HZ)]))
             .map_err(|e| VadError::Ort(e.to_string()))?;
 
         let outputs = self
@@ -639,7 +639,7 @@ mod tests {
         let voiced_frame = |global_index: usize| -> Vec<i16> {
             (0..FRAME_SAMPLES)
                 .map(|i| {
-                    let t = (global_index + i) as f32 / 16000.0;
+                    let t = (global_index + i) as f32 / crate::SAMPLE_RATE_HZ as f32;
                     let f0 = 140.0f32;
                     let mut s = 0.0f32;
                     for (harmonic, amp) in [

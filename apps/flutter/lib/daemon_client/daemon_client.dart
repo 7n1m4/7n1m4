@@ -267,6 +267,41 @@ class GamingPingResult {
   final int? latencyMs;
 }
 
+/// Reply of `chat.send`: the effective session id and the assistant
+/// message id for the turn (wire `ChatSendReply`, serde camelCase).
+class ChatSendResult {
+  const ChatSendResult({required this.sessionId, required this.messageId});
+
+  final String sessionId;
+  final String messageId;
+}
+
+/// Reply of `sessions.import`: lowercase status (`applied`/`duplicate`/
+/// `older`/`conflict`) plus the stored revision.
+class SessionImportResult {
+  const SessionImportResult({required this.status, required this.revision});
+
+  final String status;
+  final int? revision;
+}
+
+/// Reply of `runtime.status` (wire `RuntimeStatusReply`, camelCase).
+class RuntimeStatusResult {
+  const RuntimeStatusResult({
+    required this.app,
+    required this.version,
+    required this.pid,
+    required this.uptimeSeconds,
+    required this.protocol,
+  });
+
+  final String app;
+  final String version;
+  final int pid;
+  final int uptimeSeconds;
+  final String protocol;
+}
+
 /// Reply of `sessions.create`: the new session row (id, title, timestamps,
 /// stored metadata object).
 class SessionCreateResult {
@@ -880,6 +915,71 @@ class DaemonClient {
   // A failed rpc reply is promoted to a DaemonClientException so callers do not
   // have to repeat error handling.
 
+  /// Public [`_callOk`] seam for sibling extensions (e.g. the providers
+  /// engine wrappers), replacing their duplicated ok-promotion helpers.
+  Future<RpcReply> callOk(
+    String action, {
+    Map<String, dynamic>? payload,
+  }) => _callOk(action, payload: payload);
+
+  /// `runtime.status`: sanitized runtime metadata (wire `RuntimeStatusReply`).
+  Future<RuntimeStatusResult> runtimeStatus() async {
+    final reply = await _callOk('runtime.status');
+    final pid = _field(reply, 'pid');
+    final uptime = _field(reply, 'uptimeSeconds');
+    return RuntimeStatusResult(
+      app: _requiredString(reply, 'app'),
+      version: _requiredString(reply, 'version'),
+      pid: pid is num ? pid.toInt() : 0,
+      uptimeSeconds: uptime is num ? uptime.toInt() : 0,
+      protocol: _field(reply, 'protocol')?.toString() ?? '',
+    );
+  }
+
+  /// Send one chat turn (`chat.send`, wire `ChatSendRequest` camelCase).
+  ///
+  /// Keys stay byte-identical to the historical raw payload
+  /// (`sessionId`/`content`/`genUi`/`persona`/`attachments`); null
+  /// optionals are omitted so legacy sends are unchanged. A failed reply
+  /// is promoted to [DaemonClientException] by [_callOk]; a reply without
+  /// string `sessionId`/`messageId` is a protocol error, matching the
+  /// composer's old malformed-reply rejection.
+  Future<ChatSendResult> chatSend({
+    required String sessionId,
+    required String content,
+    bool genUi = true,
+    Map<String, dynamic>? persona,
+    List<Map<String, dynamic>>? attachments,
+  }) async {
+    final reply = await _callOk(
+      'chat.send',
+      payload: <String, dynamic>{
+        'sessionId': sessionId,
+        'content': content,
+        'genUi': genUi,
+        if (persona != null) 'persona': persona,
+        if (attachments != null && attachments.isNotEmpty)
+          'attachments': attachments,
+      },
+    );
+    final data = reply.data;
+    if (data is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Malformed chat.send reply.',
+      );
+    }
+    final sid = data['sessionId'];
+    final mid = data['messageId'];
+    if (sid is! String || mid is! String) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Malformed chat.send reply.',
+      );
+    }
+    return ChatSendResult(sessionId: sid, messageId: mid);
+  }
+
   Future<RpcReply> _callOk(
     String action, {
     Map<String, dynamic>? payload,
@@ -1333,16 +1433,22 @@ class DaemonClient {
 
 
   /// Read dating-sim state (`dating_sim.get`).
-  Future<String> datingSimGet() async {
-    final reply = await _callOk('dating_sim.get');
+  Future<String> datingSimGet(String characterId) async {
+    final reply = await _callOk(
+      'dating_sim.get',
+      payload: <String, dynamic>{'character_id': characterId},
+    );
     return _requiredString(reply, 'state_json');
   }
 
   /// Write dating-sim state (`dating_sim.set`).
-  Future<bool> datingSimSet(String stateJson) async {
+  Future<bool> datingSimSet(String characterId, String stateJson) async {
     final reply = await _callOk(
       'dating_sim.set',
-      payload: <String, dynamic>{'state_json': stateJson},
+      payload: <String, dynamic>{
+        'character_id': characterId,
+        'state_json': stateJson,
+      },
     );
     final data = reply.data;
     if (data is! Map<String, dynamic> || data['ok'] is! bool) {
@@ -1931,28 +2037,6 @@ class DaemonClient {
     );
   }
 
-  /// Resolve a localized string for [key] in [locale] (`i18n.translate`).
-  /// Unknown keys echo the key; a missing key is an error.
-  Future<String> i18nTranslate({
-    required String locale,
-    required String key,
-  }) async {
-    final reply = await _callOk(
-      'i18n.translate',
-      payload: <String, dynamic>{'locale': locale, 'key': key},
-    );
-    final data = reply.data;
-    if (data is Map<String, dynamic> && data['value'] is String) {
-      return data['value'] as String;
-    }
-    final value = _field(reply, 'value');
-    if (value is String) return value;
-    throw const DaemonClientException(
-      kind: DaemonFailureKind.protocol,
-      message: 'Invalid i18n.translate reply.',
-    );
-  }
-
   /// Synthesize speech through the daemon's `speech.synthesize` verb
   /// (OpenAI-compatible family). Returns the daemon reply map, which contains
   /// at least `audio` (base64-encoded bytes) and `bytes`.
@@ -2480,6 +2564,22 @@ class DaemonClient {
       },
     );
     return _requiredString(reply, 'character_id');
+  }
+
+  /// Import one JSONL snapshot (`sessions.import`). [SessionImportResult]
+  /// carries the lowercase wire status verbatim; only `applied` counts as
+  /// success for callers, but every status is returned, never thrown.
+  Future<SessionImportResult> sessionsImport(String jsonl) async {
+    final reply = await _callOk(
+      'sessions.import',
+      payload: <String, dynamic>{'jsonl': jsonl},
+    );
+    final status = _field(reply, 'status')?.toString() ?? 'unknown';
+    final revision = _field(reply, 'revision');
+    return SessionImportResult(
+      status: status,
+      revision: revision is num ? revision.toInt() : null,
+    );
   }
 
   /// Create a chat session (`sessions.create`).

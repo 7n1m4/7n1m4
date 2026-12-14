@@ -67,7 +67,9 @@ int32_t airi_live2d_set_emotion(airi_render_backend *backend,
                                 airi_render_handle handle,
                                 const char *tag,
                                 const char *kind,
-                                float intensity);
+                                float intensity,
+                                uint64_t seq,
+                                int64_t ts_ms);
 
 // Continuous idle/ambient motion phase in [0, 1].
 int32_t airi_live2d_set_ambient_phase(airi_render_backend *backend,
@@ -82,7 +84,9 @@ int32_t airi_live2d_get_emotion(airi_render_backend *backend,
                                 airi_render_handle handle,
                                 const char **out_tag,
                                 const char **out_kind,
-                                float *out_intensity);
+                                float *out_intensity,
+                                uint64_t *out_seq,
+                                int64_t *out_ts_ms);
 int32_t airi_live2d_get_ambient_phase(airi_render_backend *backend,
                                      airi_render_handle handle,
                                      float *out_phase);

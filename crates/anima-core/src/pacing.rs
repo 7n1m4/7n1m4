@@ -755,10 +755,6 @@ impl TurnPacing {
         self.classifier.consume(chunk)
     }
 
-    /// Reset the category-evidence window between opportunities.
-    pub fn reset_evidence(&mut self) {
-        self.classifier.reset();
-    }
 
     fn max_fillers(&self) -> u32 {
         finite_or(self.policy.max_fillers_per_turn, 3.0)
@@ -958,12 +954,6 @@ impl TurnPacing {
         }
     }
 
-    /// Settle the turn without a separate cancellation outcome.
-    pub fn settle(&mut self, now_ms: u64) {
-        self.close();
-        self.phase = PacingPhase::Settled;
-        self.last_transition_ms = now_ms;
-    }
 }
 
 #[cfg(test)]

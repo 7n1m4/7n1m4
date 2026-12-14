@@ -28,6 +28,7 @@ pub struct Player2Client {
     pub(crate) voice: String,
     pub(crate) game_key: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl Player2Client {
@@ -94,9 +95,7 @@ impl SpeechSynthesizer for Player2Client {
             body.entry(key.clone()).or_insert(value.clone());
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let resp = client
             .post(self.full_url())

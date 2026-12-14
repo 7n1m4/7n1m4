@@ -28,7 +28,7 @@ pub mod raster;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 
-use crate::contract::backend::{BackendKind, RendererBackend};
+use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
 use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry, TextureRollback};
 use crate::contract::frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
@@ -119,6 +119,8 @@ struct Model {
     /// Last applied sinks, read back by the getters.
     lip_sync_sink: f32,
     emotion: (String, String, f32),
+    /// Sequencing stamp of the last emotion cue (`seq`/`tsMs`).
+    emotion_stamp: CueStamp,
     ambient_phase: f32,
 }
 
@@ -266,6 +268,7 @@ impl VrmNativeRenderer {
             camera: Camera::default(),
             lip_sync_sink: 0.0,
             emotion: (String::new(), String::new(), 0.0),
+            emotion_stamp: CueStamp::default(),
             ambient_phase: 0.0,
         };
         model.tick(0.0);
@@ -342,10 +345,12 @@ impl VrmNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         model.engine.set_expression_weight(tag, intensity);
         model.emotion = (tag.to_string(), kind.to_string(), intensity.clamp(0.0, 1.0));
+        model.emotion_stamp = stamp;
         Ok(())
     }
 
@@ -365,8 +370,17 @@ impl VrmNativeRenderer {
     }
 
     /// Read back the current emotion cue (observable emotion sink).
-    pub fn emotion(&mut self, handle: airi_render_handle) -> anyhow::Result<(String, String, f32)> {
-        Ok(self.model(handle)?.emotion.clone())
+    pub fn emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        let model = self.model(handle)?;
+        Ok((
+            model.emotion.0.clone(),
+            model.emotion.1.clone(),
+            model.emotion.2,
+            model.emotion_stamp,
+        ))
     }
 
     /// Read back the current ambient phase (observable ambient sink).
@@ -474,8 +488,16 @@ impl RendererBackend for VrmNativeRenderer {
         tag: &str,
         kind: &str,
         intensity: f32,
+        stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.set_emotion(handle, tag, kind, intensity)
+        self.set_emotion(handle, tag, kind, intensity, stamp)
+    }
+
+    fn get_emotion(
+        &mut self,
+        handle: airi_render_handle,
+    ) -> anyhow::Result<(String, String, f32, CueStamp)> {
+        self.emotion(handle)
     }
 
     fn set_ambient_phase(&mut self, handle: airi_render_handle, phase: f32) -> anyhow::Result<()> {
@@ -608,6 +630,8 @@ pub struct VrmCInstance {
     error: Vec<u8>,
     /// Storage for the emotion tag handed back through the C ABI.
     emotion_tag: CString,
+    /// Storage for the emotion kind handed back through the C ABI.
+    emotion_kind: CString,
 }
 
 /// The frozen error codes the C ABI reports.
@@ -635,6 +659,7 @@ pub unsafe extern "C" fn anima_vrm_create(
         renderer: VrmNativeRenderer::create(registry),
         error: b"\0".to_vec(),
         emotion_tag: CString::new("").expect("empty"),
+        emotion_kind: CString::new("").expect("empty"),
     });
     *out_renderer = Box::into_raw(instance);
     VRM_OK
@@ -854,17 +879,28 @@ pub unsafe extern "C" fn anima_vrm_set_emotion(
     renderer: *mut VrmCInstance,
     id: u64,
     tag: *const c_char,
+    kind: *const c_char,
     intensity: f32,
+    seq: u64,
+    ts_ms: i64,
 ) -> i32 {
     if renderer.is_null() || tag.is_null() {
         return VRM_ERR;
     }
     let tag = CStr::from_ptr(tag).to_string_lossy();
+    let kind = if kind.is_null() {
+        std::borrow::Cow::Borrowed("motion")
+    } else {
+        CStr::from_ptr(kind).to_string_lossy()
+    };
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer)
-        .renderer
-        .set_emotion(handle, &tag, "motion", intensity)
-    {
+    match (*renderer).renderer.set_emotion(
+        handle,
+        &tag,
+        &kind,
+        intensity,
+        CueStamp { seq, ts_ms },
+    ) {
         Ok(()) => VRM_OK,
         Err(err) => {
             store_error(renderer, &err.to_string());
@@ -932,28 +968,40 @@ pub unsafe extern "C" fn anima_vrm_get_lip_sync(
     }
 }
 
-/// Read back the current emotion cue (tag, kind, intensity).
+/// Read back the current emotion cue (tag, kind, intensity, seq, tsMs).
 ///
-/// `out_kind` is always `"motion"`: the frozen ABI carries the cue kind, while
-/// the renderer keys the additive channel by semantic tag.
+/// The kind and stamp are the ones the caller applied (recorded verbatim
+/// by `set_emotion`); nothing is synthesised here.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_get_emotion(
     renderer: *mut VrmCInstance,
     id: u64,
     out_tag: *mut *const c_char,
+    out_kind: *mut *const c_char,
     out_intensity: *mut f32,
+    out_seq: *mut u64,
+    out_ts_ms: *mut i64,
 ) -> i32 {
     if renderer.is_null() || out_tag.is_null() {
         return VRM_ERR;
     }
     let handle = airi_render_handle { id, texture_id: 0 };
     match (*renderer).renderer.emotion(handle) {
-        Ok((tag, _kind, intensity)) => {
-            let tag = CString::new(tag).unwrap_or_default();
-            (*renderer).emotion_tag = tag;
+        Ok((tag, kind, intensity, stamp)) => {
+            (*renderer).emotion_tag = CString::new(tag).unwrap_or_default();
+            (*renderer).emotion_kind = CString::new(kind).unwrap_or_default();
             *out_tag = (*renderer).emotion_tag.as_ptr();
+            if !out_kind.is_null() {
+                *out_kind = (*renderer).emotion_kind.as_ptr();
+            }
             if !out_intensity.is_null() {
                 *out_intensity = intensity;
+            }
+            if !out_seq.is_null() {
+                *out_seq = stamp.seq;
+            }
+            if !out_ts_ms.is_null() {
+                *out_ts_ms = stamp.ts_ms;
             }
             VRM_OK
         }

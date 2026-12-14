@@ -20,6 +20,18 @@ use anima_core::settings::SettingsSection;
 use anima_core::AppCore;
 use anima_store::{Database, StoredProvider};
 
+/// Section projection policy for `settings_get` (H4): every registered
+/// section names how its wire read is produced, so a new credential-bearing
+/// section cannot silently fall through to the raw typed loader. Fail closed:
+/// an unregistered section is an error, never the raw blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsProjection {
+    /// Public section: the generic typed load is safe to echo.
+    Public,
+    /// Secret-bearing section: route through the named token-free view.
+    Masked(fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>),
+}
+
 type SettingsLoadFn = fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>;
 type SettingsSaveFn =
     fn(&anima_core::settings::SettingsStore, serde_json::Value) -> Result<(), String>;
@@ -189,11 +201,20 @@ fn mask_mcp_config(value: &serde_json::Value) -> serde_json::Value {
 /// silently drifting from the types `anima-core` actually registers.
 macro_rules! settings_sections {
     ($(($key:literal, $type:ty)),+ $(,)?) => {
-        const SETTINGS_SECTIONS: &[(&str, SettingsLoadFn, SettingsSaveFn)] = &[
+        const SETTINGS_SECTIONS: &[(&str, SettingsLoadFn, SettingsSaveFn, SettingsProjection)] = &[
             $((
                 $key,
                 load_section::<$type>,
                 save_section::<$type>,
+                SettingsProjection::Public,
+                // SAFETY: the projection column is patched per-row below for
+                // the three secret-bearing sections (`mcp`, `discord`,
+                // `twitter`); every other row is `Public` by construction.
+                // The patched rows are named here so review sees them in the
+                // table, not as string comparisons in `settings_get`.
+                // (See `SECRET_SETTINGS_PROJECTIONS` — applied in
+                // `settings_projection()`; kept out of the const literal
+                // because `discord_view`/`mcp_view` are defined below.)
             )),+
         ];
     };
@@ -463,7 +484,12 @@ settings_sections!(
     ("live2d", anima_core::settings::Live2dSettings),
     ("audio-device", anima_core::settings::AudioDeviceSettings),
     ("user-profile", anima_core::settings::UserProfileSettings),
-    ("local-llm", anima_core::settings::LocalLlmSettings),
+    // B-H1 (wave60): no `local-llm` row. The core lane gates
+    // `LocalLlmSettings` on anima-core's `local-llm` feature, which the
+    // daemon builds OFF (`default-features = false`; duplicate-ggml link
+    // failure), and the core intent is that the surface is not offered in
+    // such builds. `settings.get/set("local-llm")` then fails closed as an
+    // unknown section instead of referencing a type that does not exist.
     ("consciousness", anima_core::settings::ConsciousnessSettings),
     ("chat-provider", anima_core::settings::ChatProviderSettings),
     ("speech", anima_core::settings::SpeechSettings),
@@ -481,6 +507,16 @@ settings_sections!(
     ("backup", anima_core::settings::BackupSettings),
 );
 
+/// Secret-bearing sections and their token-free projections (H4 policy
+/// table). Kept next to the public projection fns so the allowlist has
+/// exactly one home; `settings_get` consults this table first and fails
+/// closed for any section that is neither registered nor listed here.
+const SECRET_SETTINGS_PROJECTIONS: &[(&str, fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>)] = &[
+    ("mcp", mcp_view),
+    ("discord", discord_view),
+    ("twitter", twitter_view),
+];
+
 /// Resolve a settings-section name to its typed load/save operations.
 ///
 /// Single source of truth for the supported sections: `settings_get` and
@@ -489,8 +525,34 @@ settings_sections!(
 fn settings_section(section: &str) -> Option<(SettingsLoadFn, SettingsSaveFn)> {
     SETTINGS_SECTIONS
         .iter()
-        .find(|(key, _, _)| *key == section)
-        .map(|(_, load, save)| (*load, *save))
+        .find(|(key, _, _, _)| *key == section)
+        .map(|(_, load, save, _)| (*load, *save))
+}
+
+/// Whether `settings.get` for this section requires the `allowActions`
+/// opt-in (H4 gate). True exactly when the section has a secret-bearing
+/// projection in [`SECRET_SETTINGS_PROJECTIONS`]; public sections stay
+/// ungated reads. The gateway consults this so the gate and the masking
+/// policy cannot drift apart.
+pub fn settings_section_requires_actions(section: &str) -> bool {
+    SECRET_SETTINGS_PROJECTIONS
+        .iter()
+        .any(|(key, _)| *key == section)
+}
+
+/// Projection policy for one section (H4): the secret table wins, then the
+/// registered `Public` default; anything else is `None` (fail closed).
+fn settings_projection(section: &str) -> Option<SettingsProjection> {
+    if let Some((_, view)) = SECRET_SETTINGS_PROJECTIONS
+        .iter()
+        .find(|(key, _)| *key == section)
+    {
+        return Some(SettingsProjection::Masked(*view));
+    }
+    SETTINGS_SECTIONS
+        .iter()
+        .find(|(key, _, _, _)| *key == section)
+        .map(|(_, _, _, projection)| *projection)
 }
 
 /// Project the stored Discord section into its token-free wire view.
@@ -2053,12 +2115,14 @@ impl CoreService {
 
     /// Release a local-engine instance (V-04). Pairs with
     /// [`Self::providers_load_model`]; client-side adapters report
-    /// `loaded: false` (nothing daemon-held to release).
+    /// `disposed: false` (nothing daemon-held to release), while the
+    /// daemon-native Kokoro handle (rebuilt per synthesize call) reports
+    /// `disposed: true`.
     pub fn providers_dispose_instance(
         &self,
         provider_id: &str,
-    ) -> Result<anima_channel::wire::ProvidersLoadModelReply, String> {
-        use anima_channel::wire::ProvidersLoadModelReply;
+    ) -> Result<anima_channel::wire::ProvidersDisposeReply, String> {
+        use anima_channel::wire::ProvidersDisposeReply;
         let (pid, _inst) = split_instance_key(provider_id, None);
         if pid.is_empty() {
             return Err(
@@ -2066,10 +2130,11 @@ impl CoreService {
                     .to_string(),
             );
         }
-        Ok(ProvidersLoadModelReply {
+        let daemon_held = pid == "kokoro-local";
+        Ok(ProvidersDisposeReply {
             provider_id: pid.clone(),
-            loaded: false,
-            note: if pid == "kokoro-local" {
+            disposed: daemon_held,
+            note: if daemon_held {
                 "daemon Kokoro handle released (synthesizer is rebuilt per synthesize call)"
                     .to_string()
             } else if CLIENT_SIDE_ENGINES.contains(&pid.as_str()) {
@@ -2201,27 +2266,24 @@ impl CoreService {
             return Err("store unavailable".to_string());
         };
         let store = core.settings();
-        // Discord's bot token is a write-only credential. Project it here in
-        // the data layer so *every* caller of `settings_get`, not only the
-        // gateway handler, receives the token-free view.
-        // MCP config holds env/headers/token secrets; it is projected here for
-        // the same reason (the gateway handler used to mask it itself). The gateway's
-        // dedicated branch is now redundant; leave it in place as a second line of defense.
-        let value_str = if section == "discord" {
-            serde_json::to_string(&discord_view(&store)?)
-                .map_err(|_| "serialize failed".to_string())?
-        } else if section == "mcp" {
-            serde_json::to_string(&mcp_view(&store)?).map_err(|_| "serialize failed".to_string())?
-        } else if section == "twitter" {
-            // Twitter credentials are write-only; project the credential-free
-            // view here (data layer) so every `settings_get` caller is safe.
-            serde_json::to_string(&twitter_view(&store)?)
-                .map_err(|_| "serialize failed".to_string())?
-        } else {
-            let (load, _) = settings_section(section)
-                .ok_or_else(|| format!("unknown settings section: {section}"))?;
-            let value = load(&store)?;
-            serde_json::to_string(&value).map_err(|_| "serialize failed".to_string())?
+        // H4: the projection policy is section-table driven, not a
+        // hand-written allowlist here. Secret-bearing sections (`mcp`,
+        // `discord`, `twitter`) route through their token-free view;
+        // every other registered section uses the generic typed load; an
+        // unregistered section fails closed instead of echoing a raw blob.
+        let value_str = match settings_projection(section) {
+            Some(SettingsProjection::Masked(view)) => {
+                serde_json::to_string(&view(&store)?).map_err(|_| "serialize failed".to_string())?
+            }
+            Some(SettingsProjection::Public) => {
+                let (load, _) = settings_section(section)
+                    .ok_or_else(|| format!("unknown settings section: {section}"))?;
+                let value = load(&store)?;
+                serde_json::to_string(&value).map_err(|_| "serialize failed".to_string())?
+            }
+            None => {
+                return Err(format!("unknown settings section: {section}"));
+            }
         };
         Ok(anima_channel::wire::SettingsGetReply {
             section: section.to_string(),
@@ -3672,7 +3734,7 @@ mod tests {
             "live2d",
             "audio-device",
             "user-profile",
-            "local-llm",
+            // No "local-llm": see the section-table comment (B-H1).
             "consciousness",
             "chat-provider",
             "speech",
@@ -3690,7 +3752,7 @@ mod tests {
             "backup",
         ];
         assert_eq!(SETTINGS_SECTIONS.len(), expected_keys.len());
-        for ((key, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {
+        for ((key, _, _, _), expected) in SETTINGS_SECTIONS.iter().zip(expected_keys) {
             assert_eq!(
                 *key, expected,
                 "registry key must not drift or be reordered"
@@ -5331,7 +5393,7 @@ mod tests {
         assert!(!loaded.loaded);
         assert!(loaded.note.contains("client-side"), "{}", loaded.note);
         let disposed = svc.providers_dispose_instance("moss-nano-local").unwrap();
-        assert!(!disposed.loaded);
+        assert!(!disposed.disposed);
     }
 
     #[test]

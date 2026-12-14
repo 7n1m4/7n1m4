@@ -275,7 +275,7 @@ fn load(
 
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer
+    let (handle, _frame) = renderer
         .load(pmx.to_str().expect("utf-8"))
         .expect("synthetic PMX loads");
     let motion = anima_mmd::VmdMotion::from_path(&vmd).expect("synthetic VMD parses");
@@ -340,7 +340,7 @@ fn cp932_japanese_morph_name_resolves_vowel_slot() {
     std::fs::write(&pmx, build_cp932_pmx()).expect("write pmx");
     let mut harness = Harness::new();
     let mut renderer = MmdNativeRenderer::create(harness.take());
-    let handle = renderer
+    let (handle, _frame) = renderer
         .load(pmx.to_str().expect("utf-8"))
         .expect("CP932-model loads");
     assert_eq!(renderer.resolved_vowels(handle), vec![MorphSlot::VowelA]);

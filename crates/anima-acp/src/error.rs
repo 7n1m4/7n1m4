@@ -7,7 +7,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 /// JSON-RPC 2.0 error code for "method not found".
-pub const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+pub const JSONRPC_METHOD_NOT_FOUND: i64 = anima_jsonrpc::METHOD_NOT_FOUND;
 
 /// ACP-specific error code for "resource not found" (see `ErrorCode` in the
 /// SDK schema). ACP has no session-specific not-found code; session-scoped
@@ -103,5 +103,23 @@ impl AcpError {
                 ..
             } | AcpError::Unsupported { .. }
         )
+    }
+}
+
+impl anima_jsonrpc::JsonRpcError for AcpError {
+    fn json_rpc_error(code: i64, message: String, data: Option<serde_json::Value>) -> Self {
+        Self::JsonRpc {
+            code,
+            message,
+            data,
+        }
+    }
+
+    fn protocol_error(message: String) -> Self {
+        Self::Protocol(message)
+    }
+
+    fn is_method_not_found(&self) -> bool {
+        AcpError::is_method_not_found(self)
     }
 }

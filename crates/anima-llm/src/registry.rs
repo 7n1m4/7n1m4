@@ -7,8 +7,8 @@
 //! `f40c2d277`). Provider ids match
 //! `docs/port-manifest/providers.md` (44 ids) plus the port-native `llama-cpp-local`
 //! registry row (45 total). OpenAI-compatible providers are
-//! config rows, not new code: [`ProviderKind::OpenAiCompatible`] and
-//! [`ProviderKind::LocalServer`] share one client implementation.
+//! config rows, not new code: [`LlmProviderKind::OpenAiCompatible`] and
+//! [`LlmProviderKind::LocalServer`] share one client implementation.
 //!
 //! Implemented-vs-stubbed status per row lives in the crate-level docs
 //! (see [`crate`]) and in each row's [`CompatFlags::note`].
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 /// Provider kind — selects the client implementation in `build_client`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ProviderKind {
+pub enum LlmProviderKind {
     /// OpenAI-compatible `POST {base}/chat/completions` (+ `GET {base}/models`).
     OpenAiCompatible,
     /// Anthropic Messages API (`POST {base}/messages`, `anthropic-version` header).
@@ -264,11 +264,11 @@ const fn no_chat(note: &'static str) -> CompatFlags {
 /// builds `airi-local-llm::LlamaChatProvider` instead. `tools` and
 /// `models_endpoint` are false — the native bridge does neither today.
 const LOCAL_CPP_LOCAL: CompatFlags = CompatFlags {
-    chat: true,
+    chat: false,
     streaming: true,
     tools: false,
     models_endpoint: false,
-    note: Some("native in-process GGUF inference via llama-cpp-2; no HTTP server; model path from AIRI_QT_LLAMA_MODEL or settings/local-llm"),
+    note: Some("native in-process GGUF inference via llama-cpp-2; no HTTP server; model path from AIRI_QT_LLAMA_MODEL or settings/local-llm; served by anima-local-llm::LlamaChatProvider, intercepted by id in airi-core resolve_provider (build_client returns the stub for this row)"),
 };
 
 /// Provider descriptor (static registry row).
@@ -279,19 +279,23 @@ pub struct ProviderDef {
     /// Human-readable label.
     pub label: &'static str,
     /// Client implementation selection.
-    pub kind: ProviderKind,
+    pub kind: LlmProviderKind,
     /// Default base URL, if any.
     pub base_url: Option<&'static str>,
     /// Credential schema for the UI/config boundary.
     pub credential: CredentialSchema,
     /// Capability/intent flags.
     pub compat: CompatFlags,
+    /// Canonical row this id duplicates (same wire + defaults), if any.
+    /// Alias rows stay in the catalog for stored configs; they carry no
+    /// behavior of their own.
+    pub alias_of: Option<&'static str>,
 }
 
 const fn def(
     id: &'static str,
     label: &'static str,
-    kind: ProviderKind,
+    kind: LlmProviderKind,
     base_url: Option<&'static str>,
     credential: CredentialSchema,
     compat: CompatFlags,
@@ -303,6 +307,27 @@ const fn def(
         base_url,
         credential,
         compat,
+        alias_of: None,
+    }
+}
+
+const fn alias(
+    id: &'static str,
+    label: &'static str,
+    kind: LlmProviderKind,
+    base_url: Option<&'static str>,
+    credential: CredentialSchema,
+    compat: CompatFlags,
+    alias_of: &'static str,
+) -> ProviderDef {
+    ProviderDef {
+        id,
+        label,
+        kind,
+        base_url,
+        credential,
+        compat,
+        alias_of: Some(alias_of),
     }
 }
 
@@ -313,51 +338,51 @@ const ARK_NOTE: Option<&'static str> = Some(
 /// Static registry of the 44 provider ids from `docs/port-manifest/providers.md` plus
 /// the port-native `llama-cpp-local` row (45 total).
 pub static PROVIDER_DEFS: &[ProviderDef] = &[
-    def("302-ai", "302.AI", ProviderKind::OpenAiCompatible, Some("https://api.302.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("aihubmix", "AIHubMix", ProviderKind::OpenAiCompatible, Some("https://aihubmix.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("alibaba-cloud", "Alibaba Cloud", ProviderKind::OpenAiCompatible, None, CredentialSchema::openai_standard(), wire(Some("workspace-scoped compatible-mode endpoint; set base_url to your DashScope/Bailian workspace URL"))),
-    def("amazon-bedrock", "Amazon Bedrock", ProviderKind::AwsBedrock, None, CredentialSchema::bedrock(), no_chat("SigV4-signed Converse/InvokeModel APIs; arrives in a later phase — do not fake with OpenAI wire")),
-    def("anthropic", "Anthropic", ProviderKind::Anthropic, Some("https://api.anthropic.com/v1"), CredentialSchema::anthropic(), CompatFlags { note: None, ..OPENAI_WIRE }),
-    def("atlascloud", "Atlas Cloud", ProviderKind::OpenAiCompatible, Some("https://api.atlascloud.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("azure-ai-foundry", "Azure AI Foundry", ProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed"))),
-    def("azure-openai", "Azure OpenAI", ProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed"))),
-    def("byteplus", "BytePlus", ProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE)),
-    def("byteplus-coding-plan", "BytePlus Coding Plan", ProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE)),
-    def("cerebras-ai", "Cerebras", ProviderKind::OpenAiCompatible, Some("https://api.cerebras.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("cloudflare-workers-ai", "Cloudflare Workers AI", ProviderKind::OpenAiCompatible, None, CredentialSchema::cloudflare(), wire(Some("OpenAI-compatible endpoint lives at /client/v4/accounts/{account_id}/ai/v1; set base_url accordingly"))),
-    def("comet-api", "CometAPI", ProviderKind::OpenAiCompatible, Some("https://api.cometapi.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("deepseek", "DeepSeek", ProviderKind::OpenAiCompatible, Some("https://api.deepseek.com"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("featherless-ai", "Featherless.ai", ProviderKind::OpenAiCompatible, Some("https://api.featherless.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("fireworks-ai", "Fireworks.ai", ProviderKind::OpenAiCompatible, Some("https://api.fireworks.ai/inference/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("google-generative-ai", "Google Gemini", ProviderKind::GoogleGemini, Some("https://generativelanguage.googleapis.com/v1beta"), CredentialSchema::gemini(), CompatFlags { note: None, ..OPENAI_WIRE }),
-    def("groq", "Groq", ProviderKind::OpenAiCompatible, Some("https://api.groq.com/openai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("kilo", "Kilo", ProviderKind::OpenAiCompatible, Some("https://api.kilo.ai/api/gateway/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("laya-local", "Local Laya (On-Device)", ProviderKind::LocalServer, None, CredentialSchema::local_engine(), no_chat("on-device ONNX engine; lands in a later phase")),
-    def("llama-cpp-local", "Llama.cpp (Local GGUF)", ProviderKind::LocalServer, None, CredentialSchema::local_engine(), LOCAL_CPP_LOCAL),
-    def("lm-studio", "LM Studio", ProviderKind::LocalServer, Some("http://localhost:1234/v1"), CredentialSchema::ollama_local(), wire(Some("local; no API key required"))),
-    def("mimo", "MiMo", ProviderKind::OpenAiCompatible, Some("https://api.xiaomimimo.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("minimax", "MiniMax", ProviderKind::OpenAiCompatible, Some("https://api.minimax.io/v1"), CredentialSchema::openai_standard(), wire(Some("international endpoint; for the CN endpoint set base_url to https://api.minimaxi.com/v1"))),
-    def("mistral-ai", "Mistral", ProviderKind::OpenAiCompatible, Some("https://api.mistral.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("modelscope", "ModelScope", ProviderKind::OpenAiCompatible, Some("https://api-inference.modelscope.cn/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("moonshot-ai", "Moonshot AI", ProviderKind::OpenAiCompatible, Some("https://api.moonshot.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("n1n", "n1n", ProviderKind::OpenAiCompatible, Some("https://api.n1n.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("novita-ai", "Novita", ProviderKind::OpenAiCompatible, Some("https://api.novita.ai/openai"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("nvidia", "NVIDIA NIM", ProviderKind::OpenAiCompatible, Some("https://integrate.api.nvidia.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("ollama", "Ollama", ProviderKind::LocalServer, Some("http://localhost:11434/v1"), CredentialSchema::ollama_local(), wire(Some("local; no API key required"))),
-    def("openai", "OpenAI", ProviderKind::OpenAiCompatible, Some("https://api.openai.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("openai-compatible", "OpenAI Compatible", ProviderKind::OpenAiCompatible, None, CredentialSchema::openai_compatible(), OPENAI_WIRE),
-    def("opencode-go", "OpenCode Go", ProviderKind::OpenAiCompatible, Some("https://opencode.ai/zen/go/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("openjev-local", "OpenJev (On-Device)", ProviderKind::LocalServer, None, CredentialSchema::local_engine(), no_chat("on-device ModernBERT decision engine; lands in a later phase")),
-    def("openpaths", "OpenPaths", ProviderKind::OpenAiCompatible, Some("https://openpaths.io/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("openrouter-ai", "OpenRouter", ProviderKind::OpenAiCompatible, Some("https://openrouter.ai/api/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("opper", "Opper", ProviderKind::OpenAiCompatible, Some("https://api.opper.ai/v3/compat"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("perplexity-ai", "Perplexity", ProviderKind::OpenAiCompatible, Some("https://api.perplexity.ai"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("pollinations", "Pollinations AI", ProviderKind::OpenAiCompatible, Some("https://text.pollinations.ai/openai"), CredentialSchema::pollinations(), wire(Some("keyless by default; api_key optional for the paid tier"))),
-    def("together-ai", "Together.ai", ProviderKind::OpenAiCompatible, Some("https://api.together.xyz/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("typesafe-ai", "TypeSafe AI (Jev)", ProviderKind::OpenAiCompatible, Some("https://api.typesafe.ai/v1/systemone"), CredentialSchema::typesafe(), no_chat("System-1 cognitive decision engine, not a chat provider")),
-    def("volcengine-coding-plan", "Volcengine Coding Plan", ProviderKind::OpenAiCompatible, Some("https://ark.cn-beijing.volces.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE)),
-    def("xai", "xAI", ProviderKind::OpenAiCompatible, Some("https://api.x.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("zai", "Z.ai", ProviderKind::OpenAiCompatible, Some("https://api.z.ai/api/paas/v4"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("302-ai", "302.AI", LlmProviderKind::OpenAiCompatible, Some("https://api.302.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("aihubmix", "AIHubMix", LlmProviderKind::OpenAiCompatible, Some("https://aihubmix.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("alibaba-cloud", "Alibaba Cloud", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::openai_standard(), wire(Some("workspace-scoped compatible-mode endpoint; set base_url to your DashScope/Bailian workspace URL"))),
+    def("amazon-bedrock", "Amazon Bedrock", LlmProviderKind::AwsBedrock, None, CredentialSchema::bedrock(), no_chat("SigV4-signed Converse/InvokeModel APIs; arrives in a later phase — do not fake with OpenAI wire")),
+    def("anthropic", "Anthropic", LlmProviderKind::Anthropic, Some("https://api.anthropic.com/v1"), CredentialSchema::anthropic(), CompatFlags { note: None, ..OPENAI_WIRE }),
+    def("atlascloud", "Atlas Cloud", LlmProviderKind::OpenAiCompatible, Some("https://api.atlascloud.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    alias("azure-ai-foundry", "Azure AI Foundry", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed")), "azure-openai"),
+    def("azure-openai", "Azure OpenAI", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::azure(), wire(Some("deployment-scoped base_url; ?api-version= passthrough not supported yet — front with openai-compatible proxy if needed"))),
+    def("byteplus", "BytePlus", LlmProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE)),
+    alias("byteplus-coding-plan", "BytePlus Coding Plan", LlmProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE), "byteplus"),
+    def("cerebras-ai", "Cerebras", LlmProviderKind::OpenAiCompatible, Some("https://api.cerebras.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("cloudflare-workers-ai", "Cloudflare Workers AI", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::cloudflare(), wire(Some("OpenAI-compatible endpoint lives at /client/v4/accounts/{account_id}/ai/v1; set base_url accordingly"))),
+    def("comet-api", "CometAPI", LlmProviderKind::OpenAiCompatible, Some("https://api.cometapi.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("deepseek", "DeepSeek", LlmProviderKind::OpenAiCompatible, Some("https://api.deepseek.com"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("featherless-ai", "Featherless.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.featherless.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("fireworks-ai", "Fireworks.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.fireworks.ai/inference/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("google-generative-ai", "Google Gemini", LlmProviderKind::GoogleGemini, Some("https://generativelanguage.googleapis.com/v1beta"), CredentialSchema::gemini(), CompatFlags { note: None, ..OPENAI_WIRE }),
+    def("groq", "Groq", LlmProviderKind::OpenAiCompatible, Some("https://api.groq.com/openai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("kilo", "Kilo", LlmProviderKind::OpenAiCompatible, Some("https://api.kilo.ai/api/gateway/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("laya-local", "Local Laya (On-Device)", LlmProviderKind::LocalServer, None, CredentialSchema::local_engine(), no_chat("on-device ONNX engine; lands in a later phase")),
+    def("llama-cpp-local", "Llama.cpp (Local GGUF)", LlmProviderKind::LocalServer, None, CredentialSchema::local_engine(), LOCAL_CPP_LOCAL),
+    def("lm-studio", "LM Studio", LlmProviderKind::LocalServer, Some("http://localhost:1234/v1"), CredentialSchema::ollama_local(), wire(Some("local; no API key required"))),
+    def("mimo", "MiMo", LlmProviderKind::OpenAiCompatible, Some("https://api.xiaomimimo.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("minimax", "MiniMax", LlmProviderKind::OpenAiCompatible, Some("https://api.minimax.io/v1"), CredentialSchema::openai_standard(), wire(Some("international endpoint; for the CN endpoint set base_url to https://api.minimaxi.com/v1"))),
+    def("mistral-ai", "Mistral", LlmProviderKind::OpenAiCompatible, Some("https://api.mistral.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("modelscope", "ModelScope", LlmProviderKind::OpenAiCompatible, Some("https://api-inference.modelscope.cn/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("moonshot-ai", "Moonshot AI", LlmProviderKind::OpenAiCompatible, Some("https://api.moonshot.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("n1n", "n1n", LlmProviderKind::OpenAiCompatible, Some("https://api.n1n.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("novita-ai", "Novita", LlmProviderKind::OpenAiCompatible, Some("https://api.novita.ai/openai"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("nvidia", "NVIDIA NIM", LlmProviderKind::OpenAiCompatible, Some("https://integrate.api.nvidia.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("ollama", "Ollama", LlmProviderKind::LocalServer, Some("http://localhost:11434/v1"), CredentialSchema::ollama_local(), wire(Some("local; no API key required"))),
+    def("openai", "OpenAI", LlmProviderKind::OpenAiCompatible, Some("https://api.openai.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("openai-compatible", "OpenAI Compatible", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::openai_compatible(), OPENAI_WIRE),
+    def("opencode-go", "OpenCode Go", LlmProviderKind::OpenAiCompatible, Some("https://opencode.ai/zen/go/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("openjev-local", "OpenJev (On-Device)", LlmProviderKind::LocalServer, None, CredentialSchema::local_engine(), no_chat("on-device ModernBERT decision engine; lands in a later phase")),
+    def("openpaths", "OpenPaths", LlmProviderKind::OpenAiCompatible, Some("https://openpaths.io/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("openrouter-ai", "OpenRouter", LlmProviderKind::OpenAiCompatible, Some("https://openrouter.ai/api/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("opper", "Opper", LlmProviderKind::OpenAiCompatible, Some("https://api.opper.ai/v3/compat"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("perplexity-ai", "Perplexity", LlmProviderKind::OpenAiCompatible, Some("https://api.perplexity.ai"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("pollinations", "Pollinations AI", LlmProviderKind::OpenAiCompatible, Some("https://text.pollinations.ai/openai"), CredentialSchema::pollinations(), wire(Some("keyless by default; api_key optional for the paid tier"))),
+    def("together-ai", "Together.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.together.xyz/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("typesafe-ai", "TypeSafe AI (Jev)", LlmProviderKind::OpenAiCompatible, Some("https://api.typesafe.ai/v1/systemone"), CredentialSchema::typesafe(), no_chat("System-1 cognitive decision engine, not a chat provider")),
+    alias("volcengine-coding-plan", "Volcengine Coding Plan", LlmProviderKind::OpenAiCompatible, Some("https://ark.cn-beijing.volces.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE), "byteplus"),
+    def("xai", "xAI", LlmProviderKind::OpenAiCompatible, Some("https://api.x.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
+    def("zai", "Z.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.z.ai/api/paas/v4"), CredentialSchema::openai_standard(), OPENAI_WIRE),
 ];
 
 /// Provider stored config (typed; secrets are opaque strings).

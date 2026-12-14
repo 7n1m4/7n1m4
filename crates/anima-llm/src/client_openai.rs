@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use crate::common;
 use crate::registry::{ProviderConfig, ProviderDef};
 use crate::stream::sse_chat_stream;
-use crate::types::{ChatChunk, ChatRequest, ModelInfo};
+use crate::types::{ChatChunk, ChatRequest, ModelInfo, ToolCall};
 use crate::{ChatProvider, ChatStream, LlmError};
 
 /// Client for OpenAI-compatible HTTP APIs.
@@ -64,7 +64,10 @@ impl ChatProvider for OpenAiCompatibleClient {
         if !resp.status().is_success() {
             return Err(common::provider_error(resp).await);
         }
-        let body: serde_json::Value = resp.json().await.map_err(LlmError::Transport)?;
+        let body: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| LlmError::Decode(format!("models response is not JSON: {e}")))?;
         let data = body
             .get("data")
             .and_then(|d| d.as_array())
@@ -150,14 +153,46 @@ impl ChatProvider for OpenAiCompatibleClient {
                     .and_then(|d| d.get("reasoning_content"))
                     .and_then(|c| c.as_str())
                     .map(str::to_owned);
-                if content.is_empty() && reasoning.is_none() && finish.is_none() {
+                // OpenAI tool-call fragments: index-stable call id/name with
+                // incremental `function.arguments` text. Kept verbatim on the
+                // chunk; the consumer concatenates fragments per id.
+                let tool_calls: Vec<ToolCall> = delta
+                    .and_then(|d| d.get("tool_calls"))
+                    .and_then(|t| t.as_array())
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .map(|c| {
+                                let function = c.get("function");
+                                ToolCall {
+                                    id: c.get("id").and_then(|i| i.as_str()).map(str::to_owned),
+                                    name: function
+                                        .and_then(|f| f.get("name"))
+                                        .and_then(|n| n.as_str())
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                    arguments: function
+                                        .and_then(|f| f.get("arguments"))
+                                        .and_then(|a| a.as_str())
+                                        .unwrap_or_default()
+                                        .to_owned(),
+                                }
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if content.is_empty()
+                    && reasoning.is_none()
+                    && finish.is_none()
+                    && tool_calls.is_empty()
+                {
                     return Ok(None);
                 }
                 Ok(Some(ChatChunk {
                     delta: content.to_owned(),
                     finish_reason: finish,
                     reasoning,
-                    tool_calls: Vec::new(),
+                    tool_calls,
                 }))
             }),
         ))

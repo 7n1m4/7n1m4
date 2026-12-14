@@ -26,6 +26,7 @@ pub struct VoicevoxClient {
     pub(crate) base_url: String,
     pub(crate) voice: String,
     pub(crate) extra: Map<String, Value>,
+    pub(crate) http: reqwest::Client,
 }
 
 impl VoicevoxClient {
@@ -122,9 +123,7 @@ impl SpeechSynthesizer for VoicevoxClient {
             )));
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
+        let client = &self.http;
 
         let query_url = self.endpoint("audio_query", &[("speaker", style_id), ("text", text)]);
         let query_resp = client

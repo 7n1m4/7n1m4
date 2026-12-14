@@ -26,9 +26,12 @@ class _DatingClient extends FakeChatClient {
   );
   final List<Map<String, dynamic>> narrativePayloads = <Map<String, dynamic>>[];
   final List<String> setPayloads = <String>[];
+  final List<String> getCharacterIds = <String>[];
+  final List<String> setCharacterIds = <String>[];
 
   @override
-  Future<String> datingSimGet() async {
+  Future<String> datingSimGet(String characterId) async {
+    getCharacterIds.add(characterId);
     final e = getError;
     if (e != null) throw e;
     return stateJson;
@@ -55,7 +58,8 @@ class _DatingClient extends FakeChatClient {
   }
 
   @override
-  Future<bool> datingSimSet(String stateJson) async {
+  Future<bool> datingSimSet(String characterId, String stateJson) async {
+    setCharacterIds.add(characterId);
     setPayloads.add(stateJson);
     return true;
   }
@@ -122,6 +126,7 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Stay'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Leave'), findsOneWidget);
 
+    expect(client.setCharacterIds, <String>['char-1']);
     expect(client.setPayloads, hasLength(1));
     final persisted =
         jsonDecode(client.setPayloads.single) as Map<String, dynamic>;

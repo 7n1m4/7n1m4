@@ -16,6 +16,12 @@ pub struct EchoChip {
     pub character_id: String,
     /// Serialized chip payload.
     pub chip_json: String,
+    /// Owning universe id; `None` = global/legacy row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub universe_id: Option<String>,
+    /// Created timestamp (ms); `0` asks the store to stamp it on write.
+    #[serde(default)]
+    pub created_at: i64,
 }
 
 /// Echo chip service over the `echo_chips` table.
@@ -42,6 +48,8 @@ impl EchoService {
                 id: c.id,
                 character_id: c.character_id,
                 chip_json: c.chip_json,
+                universe_id: c.universe_id,
+                created_at: c.created_at,
             })
             .collect())
     }
@@ -51,9 +59,9 @@ impl EchoService {
         self.repo.insert_chip(&StoredEchoChip {
             id: chip.id.clone(),
             character_id: chip.character_id.clone(),
-            universe_id: None,
+            universe_id: chip.universe_id.clone(),
             chip_json: chip.chip_json.clone(),
-            created_at: 0,
+            created_at: chip.created_at,
         })
     }
 
@@ -89,10 +97,14 @@ mod tests {
             id: "c1".into(),
             character_id: "char1".into(),
             chip_json: "{}".into(),
+            universe_id: Some("uni-1".into()),
+            created_at: 42,
         })
         .unwrap();
         let list = svc.list("char1").unwrap();
         assert_eq!(list.len(), 1);
+        assert_eq!(list[0].universe_id.as_deref(), Some("uni-1"));
+        assert_eq!(list[0].created_at, 42);
         assert!(svc.delete("c1").unwrap());
         assert!(svc.list("char1").unwrap().is_empty());
     }

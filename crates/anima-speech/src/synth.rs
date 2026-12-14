@@ -17,6 +17,12 @@ pub trait SpeechSynthesizer: Send + Sync {
     /// The registry id this instance was built for (e.g. `elevenlabs`).
     fn id(&self) -> &str;
 
+    /// Provider health note for callers (e.g. Kokoro degraded G2P).
+    /// `None` means fully operational.
+    fn degraded_reason(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Synthesize `text` with `voice`.
     ///
     /// - `voice == ""` means "use the provider default voice".

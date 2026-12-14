@@ -28,9 +28,8 @@ zeroize = { workspace = true }
 anima-a11y = { path = "../anima-a11y" }
 anima-acp = { path = "../anima-acp" }
 anima-channel = { path = "../anima-channel" }
-anima-core = { path = "../anima-core", default-features = false }
-anima-i18n = { path = "../anima-i18n" }
-anima-llm = { path = "../anima-llm" }
+ anima-core = { path = "../anima-core", default-features = false }
+ anima-llm = { path = "../anima-llm" }
 anima-mcp = { path = "../anima-mcp" }
 anima-speech = { path = "../anima-speech" }
 anima-stt = { path = "../anima-stt" }

@@ -1996,10 +1996,6 @@ impl AiriCard {
 // PNG card import
 // ============================================================================
 
-/// tEXt/iTXt/zTXt keyword embedding a CC v3 card (base64 JSON).
-pub const CCV3_KEYWORD: &str = "ccv3";
-/// tEXt/iTXt/zTXt keyword embedding a legacy CC v2 card (base64 JSON).
-pub const CHARA_KEYWORD: &str = "chara";
 
 /// Extract a character card embedded in a `.png` file.
 ///

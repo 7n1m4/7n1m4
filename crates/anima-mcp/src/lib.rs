@@ -61,7 +61,7 @@ mod sse;
 mod types;
 
 pub use client::McpStdioClient;
-pub use error::McpError;
+pub use error::{McpError, JSONRPC_METHOD_NOT_FOUND};
 pub use http::{McpHttpClient, ACCEPT_HEADER_VALUE, SESSION_ID_HEADER};
 pub use registry::{list_registry_servers, RegistryEntry, DEFAULT_REGISTRY_BASE_URL};
 pub use types::{

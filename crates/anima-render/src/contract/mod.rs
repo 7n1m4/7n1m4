@@ -27,8 +27,9 @@ pub mod backend;
 pub mod contract;
 pub mod ffi;
 pub mod frame;
+pub mod raster;
 
-pub use backend::{BackendKind, RendererBackend};
+pub use backend::{BackendKind, CueStamp, RendererBackend};
 pub use contract::{render_contract_json, CONTRACT_VERSION};
 pub use ffi::{airi_render_handle, kind, RenderBackend, TextureRegistry};
 pub use frame::{

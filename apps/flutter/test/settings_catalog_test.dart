@@ -10,9 +10,9 @@ import 'package:anima_control/features/settings/settings_screen.dart';
 import 'support/fakes.dart';
 
 class _HydrationClient extends FakeChatClient {
-  _HydrationClient({required this.runtimeStatus, required this.failProviders, this.throwOnCall = false});
+  _HydrationClient({required this.runtimeData, required this.failProviders, this.throwOnCall = false});
 
-  final Map<String, dynamic> runtimeStatus;
+  final Map<String, dynamic> runtimeData;
   final bool failProviders;
   final bool throwOnCall;
 
@@ -45,7 +45,7 @@ class _HydrationClient extends FakeChatClient {
       );
     }
     if (action == 'runtime.status') {
-      return RpcReply(action: action, ok: true, data: runtimeStatus);
+      return RpcReply(action: action, ok: true, data: runtimeData);
     }
     return super.call(action, payload: payload);
   }
@@ -106,7 +106,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final connected = _HydrationClient(
-      runtimeStatus: <String, dynamic>{
+      runtimeData: <String, dynamic>{
         'app': 'anima-daemon',
         'version': 'test-version',
         'pid': 42,
@@ -128,7 +128,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
 
     final disconnected = _HydrationClient(
-      runtimeStatus: const <String, dynamic>{},
+      runtimeData: const <String, dynamic>{},
       throwOnCall: true,
       failProviders: true,
     );

@@ -1880,19 +1880,109 @@ void main() {
       expect(await pending, true);
     }
     {
-      final pending = client.datingSimGet();
+      final pending = client.datingSimGet('char-1');
       final request = lastRequest(fake);
       expect(request['action'], 'dating_sim.get');
+      expect(request['payload'], <String, dynamic>{'character_id': 'char-1'});
       reply(fake, request, <String, dynamic>{'state_json': '{\"x\":1}'});
       expect(await pending, '{\"x\":1}');
     }
     {
-      final pending = client.datingSimSet('{\"x\":1}');
+      final pending = client.datingSimSet('char-1', '{\"x\":1}');
       final request = lastRequest(fake);
       expect(request['action'], 'dating_sim.set');
-      expect(request['payload'], <String, dynamic>{'state_json': '{\"x\":1}'});
+      expect(request['payload'], <String, dynamic>{
+        'character_id': 'char-1',
+        'state_json': '{\"x\":1}',
+      });
       reply(fake, request, <String, dynamic>{'ok': true});
       expect(await pending, true);
     }
+  });
+
+  test('chatSend keeps camelCase wire keys and decodes the ack', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    final persona = <String, dynamic>{'systemPrompt': 'be kind'};
+    final attachments = <Map<String, dynamic>>[
+      <String, dynamic>{'mimeType': 'image/png', 'data': 'AA==', 'url': 'u'},
+    ];
+    final pending = client.chatSend(
+      sessionId: 's1',
+      content: 'hi',
+      persona: persona,
+      attachments: attachments,
+    );
+    final request = lastRequest(fake);
+    expect(request['action'], 'chat.send');
+    expect(request['payload'], <String, dynamic>{
+      'sessionId': 's1',
+      'content': 'hi',
+      'genUi': true,
+      'persona': persona,
+      'attachments': attachments,
+    });
+    reply(fake, request, <String, dynamic>{
+      'sessionId': 's1',
+      'messageId': 'm-1',
+      'accepted': true,
+    });
+    final ack = await pending;
+    expect(ack.sessionId, 's1');
+    expect(ack.messageId, 'm-1');
+
+    final bad = client.chatSend(sessionId: '', content: 'hi');
+    final badRequest = lastRequest(fake);
+    expect(badRequest['payload'], <String, dynamic>{
+      'sessionId': '',
+      'content': 'hi',
+      'genUi': true,
+    });
+    reply(fake, badRequest, 'not-an-object');
+    await expectLater(
+      bad,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.message,
+          'message',
+          'Malformed chat.send reply.',
+        ),
+      ),
+    );
+  });
+
+  test('sessionsImport and runtimeStatus decode typed replies', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+
+    final importing = client.sessionsImport('{"x":1}\n');
+    final importRequest = lastRequest(fake);
+    expect(importRequest['action'], 'sessions.import');
+    expect(importRequest['payload'], <String, dynamic>{'jsonl': '{"x":1}\n'});
+    reply(fake, importRequest, <String, dynamic>{
+      'status': 'conflict',
+      'revision': 1700000000123,
+    });
+    final imported = await importing;
+    expect(imported.status, 'conflict');
+    expect(imported.revision, 1700000000123);
+
+    final probing = client.runtimeStatus();
+    final statusRequest = lastRequest(fake);
+    expect(statusRequest['action'], 'runtime.status');
+    reply(fake, statusRequest, <String, dynamic>{
+      'app': 'anima-daemon',
+      'version': '0.1.0',
+      'pid': 42,
+      'uptimeSeconds': 9,
+      'protocol': 'airi-channel/1',
+    });
+    final runtime = await probing;
+    expect(runtime.app, 'anima-daemon');
+    expect(runtime.version, '0.1.0');
+    expect(runtime.pid, 42);
+    expect(runtime.uptimeSeconds, 9);
+    expect(runtime.protocol, 'airi-channel/1');
   });
 }
