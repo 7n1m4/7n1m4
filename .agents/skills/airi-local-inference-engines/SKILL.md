@@ -93,9 +93,9 @@ In desktop or multi-tab web, each BrowserWindow or tab possesses an isolated V8 
 
 ## 5. Verification Workflows
 
-- **Inference Suite Tests**: `pnpm -F @proj-anima/stage-ui test run src/libs/inference/`
-- **Search Worker Tests** (mocked worker, dim-agnostic): `pnpm -F @proj-anima/stage-ui test run src/libs/search/`
-- **Typecheck**: `pnpm -F @proj-anima/stage-ui typecheck`
+- **Inference Suite Tests**: `cargo test --workspace --locked` (the TS suite was deleted with web-death)
+- **Search Worker Tests** (mocked worker, dim-agnostic): `cargo test --workspace --locked` (the TS suite was deleted with web-death)
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
 - **Hardware Check**: Test WebGPU availability in DevTools console via `navigator.gpu.requestAdapter()`.
 
 ### Authoritative Design & Architecture Documents

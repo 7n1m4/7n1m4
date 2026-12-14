@@ -144,11 +144,8 @@ Expressions can be activated via three distinct pathways:
 ## 7. Verification Workflows
 
 - **Typecheck**:
-  - `pnpm -F @proj-anima/stage-ui typecheck`
-  - `pnpm -F @proj-anima/stage-ui-three typecheck`
-  - `pnpm -F @proj-anima/stage-ui-live2d typecheck`
-  - `pnpm -F @proj-anima/stage-tamagotchi typecheck`
-
+  - `cargo test --workspace --locked` for touched Rust crates and `flutter analyze`/`flutter test` in `apps/flutter` for Dart changes (the stage-ui workspace was deleted 2026-12-13)
+      
 ## Related Skills & References
 
 - **Key Documents**: [[design-model-customizer]], [[design-act-token-expression-system]], [[design-vrm-animation-ecosystem]], [[rosetta-stone]], [[research-vrm-cloth-interaction]]

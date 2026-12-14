@@ -251,7 +251,7 @@ To ensure that prefix alignment remains intact across regressions and updates, t
 
 ### Running Cache Alignment Audits
 ```bash
-node scripts/validate-prefix-cache.js [payloadA.json] [payloadB.json]
+(deleted node harness) [payloadA.json] [payloadB.json]
 ```
 
 ### Layer-by-Layer Verification Output

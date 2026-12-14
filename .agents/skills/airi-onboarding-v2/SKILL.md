@@ -142,7 +142,7 @@ The orchestrator's NOTICE comment is load-bearing: V2 previewing must never muta
 
 ## Verification
 
-- Typecheck: `pnpm -F @proj-anima/stage-ui typecheck` (covers orchestrator, gate, draft-store, steps).
+- Typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (covers orchestrator, gate, draft-store, steps).
 - Manual: launch onboarding on each platform mount (desktop window vs web dialog); confirm Next disabled until `canProceed` true, skip appears only where `skipLabel` is set, refresh resumes from `onboarding/v2-state`+draft, `onboarding/completed`/`onboarding/skipped` are untouched until Step 7 finish or global skip, and no IndexedDB character-card writes happen on cancel.
 
 ## Related Skills & References

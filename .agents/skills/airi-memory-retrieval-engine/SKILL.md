@@ -49,7 +49,7 @@ Use this skill when you need to design, debug, or benchmark memory retrieval:
 
 ## Verification
 
-1. Run `pnpm -F stage-ui typecheck` to ensure the search libs and related stores compile after any change.
+1. Run `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) to ensure the search libs and related stores compile after any change.
 2. Inspect the `airi-search-index` IndexedDB (DevTools → Application → IndexedDB) to confirm documents were indexed under the expected layer/kind.
 3. Execute a manual query through the search API (or a quick probe per `search-probe-harness-plan.md`) and confirm: (a) answers surface near top, (b) the experience is iterative, (c) the total loop stays <30s, and (d) per-run artifacts include plan names, per-plan ranks, matched fields, and final fusion scores.
 

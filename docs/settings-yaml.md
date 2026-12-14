@@ -1,6 +1,6 @@
 # Settings Localization Management
 
-Use this guide before locating or editing a translation key. It is the interface guide for `scripts/yaml-manager.js`; do not brute-force-search locale YAML files or read the manager source unless this guide and the command help cannot answer the task.
+Use this guide before locating or editing a translation key. The YAML locale tree under `packages/i18n/src/locales/` and its `scripts/yaml-manager.js` tool were deleted with the JS toolchain (wave55, 2026-12-14); live strings now live in `crates/anima-i18n` and the Flutter ARB files under `apps/flutter/lib/l10n/`. This guide is retained as the historical key-to-file map for the deleted tree.
 
 ## Map a translation key to its file
 
@@ -24,23 +24,19 @@ For example, `settings.pages.providers.provider.blip-local.title` belongs at `pa
 5. Run `audit` after a structural edit. Use `sync` to find keys missing from another locale.
 6. Review the YAML diff before finishing.
 
-All commands use this form:
-
-```bash
-npx tsx scripts/yaml-manager.js <command> <file> [args]
-```
+The manager commands below are historical (the script no longer exists). The key-to-file mapping and workflow order still describe the deleted tree; do not run them.
 
 ## Discovery and safe editing commands
 
 | Command | Use it for | Example |
 | :--- | :--- | :--- |
-| `analyze <file>` | Listing the dotted key hierarchy with line numbers | `npx tsx scripts/yaml-manager.js analyze packages/i18n/src/locales/en/settings.yaml` |
-| `find-key <file> <key>` | Finding a YAML key segment such as `blip-local` | `npx tsx scripts/yaml-manager.js find-key packages/i18n/src/locales/en/settings.yaml blip-local` |
-| `search <file> <text>` | Finding known display text when the key is unknown | `npx tsx scripts/yaml-manager.js search packages/i18n/src/locales/en/settings.yaml "Refresh Status"` |
-| `view-lines <file> <start> <end>` | Inspecting a small, numbered range after discovery | `npx tsx scripts/yaml-manager.js view-lines packages/i18n/src/locales/en/settings.yaml 120 150` |
-| `update <file> <path> <value>` | Inserting or replacing a scalar value at a dotted path | `npx tsx scripts/yaml-manager.js update packages/i18n/src/locales/en/settings.yaml pages.modules.mcp-server.actions.refresh "Refresh Status"` |
-| `audit <file>` | Detecting duplicate keys that YAML parsers can silently overwrite | `npx tsx scripts/yaml-manager.js audit packages/i18n/src/locales/en/settings.yaml` |
-| `sync <source> <destination>` | Listing source keys missing from a target locale | `npx tsx scripts/yaml-manager.js sync packages/i18n/src/locales/en/settings.yaml packages/i18n/src/locales/ko/settings.yaml` |
+| `analyze <file>` | Listing the dotted key hierarchy with line numbers | `<historical: yaml-manager analyze packages/i18n/src/locales/en/settings.yaml` |
+| `find-key <file> <key>` | Finding a YAML key segment such as `blip-local` | `<historical: yaml-manager find-key packages/i18n/src/locales/en/settings.yaml blip-local` |
+| `search <file> <text>` | Finding known display text when the key is unknown | `<historical: yaml-manager search packages/i18n/src/locales/en/settings.yaml "Refresh Status"` |
+| `view-lines <file> <start> <end>` | Inspecting a small, numbered range after discovery | `<historical: yaml-manager view-lines packages/i18n/src/locales/en/settings.yaml 120 150` |
+| `update <file> <path> <value>` | Inserting or replacing a scalar value at a dotted path | `<historical: yaml-manager update packages/i18n/src/locales/en/settings.yaml pages.modules.mcp-server.actions.refresh "Refresh Status"` |
+| `audit <file>` | Detecting duplicate keys that YAML parsers can silently overwrite | `<historical: yaml-manager audit packages/i18n/src/locales/en/settings.yaml` |
+| `sync <source> <destination>` | Listing source keys missing from a target locale | `<historical: yaml-manager sync packages/i18n/src/locales/en/settings.yaml packages/i18n/src/locales/ko/settings.yaml` |
 
 ## Recovery-only commands
 

@@ -17,7 +17,7 @@ description: >-
 ## When to Use
 
 - Adding/changing MCP server config handling, the `mcp.json` schema, or restart/apply lifecycle.
-- Installing or wiring 0-key plugins like `open-websearch@latest` (multi-engine web search + markdown extraction via `npx -y`) or `@modelcontextprotocol/server-filesystem`.
+- Installing or wiring 0-key plugins like `open-websearch@latest` (multi-engine web search + markdown extraction; the daemon spawns it over stdio) or `@modelcontextprotocol/server-filesystem`.
 - Managing local workspace folder access boundaries using native directory dialogs (`electronSelectDirectories`).
 - Debugging tool discovery (`mcp_list_tools` returns empty / errors) or invocation (`mcp_call_tool`).
 - Working on IPC between the desktop main MCP manager and renderer windows.
@@ -26,7 +26,7 @@ description: >-
 ## Common Pitfalls
 
 - **Main vs renderer separation.** stdio servers run ONLY in the desktop main process (`services/airi/mcp-servers/`); the renderer never touches child processes. All renderer access goes through the eventa IPC contracts → bridge. Do not import main-process code into renderer bundles.
-- **0-Install via `npx -y`.** MCP plugins like `open-websearch@latest` and `@modelcontextprotocol/server-filesystem` run directly via `npx -y` — no manual global installation or Python venvs required.
+- **0-Install stdio spawn.** MCP plugins like `open-websearch@latest` and `@modelcontextprotocol/server-filesystem` are spawned by the daemon over stdio with no manual global installation or Python venvs required.
 - **Card-level ACLs & context protection.** Tools are **strictly opt-in by default**. If a card does not have `web_search`, `filesystem`, or `mcp` in `allowedTools`, `llmStore.filterToolsByAllowedTools` strips all MCP schemas, protecting small local models from context window bloat. When enabled, `filterToolsForCard` in `builtin/mcp.ts` ensures only permitted server tools are listed and callable.
 - **Bridge availability.** In multi-renderer desktop windows the bridge must be mirrored on `window.__AIRI_MCP_BRIDGE__`; use `tryGetMcpToolBridge()` in tools so `mcp_list_tools`/`mcp_call_tool` degrade gracefully (log/return error) instead of throwing when no bridge exists. `getMcpToolBridge()` throws `'MCP tool bridge is not available in this runtime.'`.
 - **Qualified names.** Tool invocation requires `server::tool` format parsed by `parseQualifiedToolName` (separator `::`, must not be leading/trailing). `mcp_call_tool` has a forgiveness path that redirects `mcp_list_tools` to discovery — keep it.
@@ -40,7 +40,7 @@ description: >-
 
 ## Verification
 
-- Typecheck: `pnpm -F @proj-anima/stage-ui typecheck` and build `pnpm -F stage-tamagotchi build` (its build includes typechecking) after touching `shared/eventa.ts` or the service manager.
+- Typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) and build `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (its build includes typechecking) after touching `shared/eventa.ts` or the service manager.
 - Manual: add a stdio server to `mcp.json`, apply-and-restart, confirm `getRuntimeStatus()` reports it `running`, `mcp_list_tools` enumerates `server::tool` entries, and `mcp_call_tool` round-trips; verify a second window sees the same bridge via `window.__AIRI_MCP_BRIDGE__`.
 
 ## Related Skills & References

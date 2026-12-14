@@ -1,5 +1,7 @@
 # Web Stage & Docs GitHub Pages Deployment Surface
 
+> **Retired 2026-12-13 (web-death C1/C4):** `apps/stage-web` and `.github/workflows/deploy-frontends.yml` were deleted. The commands below are retained as the historical deployment record only; do not run them. The sole live renderer is the Flutter app (`apps/flutter`).
+
 ## 1. Overview & Topology
 
 AIRI hosts both its public documentation and a live client of **Web Stage** on GitHub Pages from a unified static bundle.
@@ -56,31 +58,14 @@ on:
   workflow_dispatch:
 ```
 
-Key build steps in the workflow:
-- Uses `pnpm/action-setup@v4` (reading version directly from `package.json`'s `packageManager`).
-- Uses `pnpm install --no-frozen-lockfile` for CI build stability.
-- Runs `pnpm run build:packages`.
-- Builds Stage-Web: `BASE_URL=/airi/web-stage/ pnpm -F @proj-anima/stage-web run build`.
-- Deploys to GitHub Pages via `actions/deploy-pages@v4`.
+Key build steps in the workflow (historical, deleted):
+- Installed the JS workspace, built packages, built Stage-Web with `BASE_URL=/airi/web-stage/`, and deployed to GitHub Pages via `actions/deploy-pages@v4`.
 
 ---
 
 ## 4. Local Build & Verification Shortcuts
 
-Convenience scripts are provided in root `package.json` and `apps/stage-web/package.json`:
-
-### Full Pages Bundle Build
-```bash
-pnpm run build:pages
-```
-Runs `build:packages`, builds web-stage with `BASE_URL=/airi/web-stage/`.
-
-### Web Stage Only (Pages subpath)
-```bash
-pnpm run build:web:pages
-# or inside apps/stage-web:
-pnpm -F @proj-anima/stage-web run build:pages
-```
+Historically, `build:pages` / `build:web:pages` built the packages and web-stage for the Pages subpath. Those scripts were deleted with the JS toolchain (wave55, 2026-12-14); there is no replacement, and no Web Stage Pages deployment exists.
 
 ### Triggering Manual CI Deployment
 ```bash

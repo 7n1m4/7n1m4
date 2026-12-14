@@ -71,7 +71,7 @@ AIRI uses a centralized parsing pipeline to handle special markers (like `<|ACT.
 **Problem**: Users on Linux (Saha) report that settings and onboarding state are wiped on app restart.
 **Root Cause**:
 1.  AIRI stores state (Onboarding/Settings) in `localStorage` which is keyed to the **Renderer Origin** (e.g., `http://localhost:5173`).
-2.  In `pnpm dev` environments, if 5173 is occupied, the port may jump to 5174.
+2.  In `cargo test --workspace --locked` environments, if 5173 is occupied, the port may jump to 5174.
 3.  This change in port changes the Origin, making `localStorage` completely inaccessible (appearing empty).
 **Mitigation**:
 - **Strict Port**: Ensure `strictPort: true` is enforced in both `stage-web` and `stage-tamagotchi` to prevent silent port-jumping.

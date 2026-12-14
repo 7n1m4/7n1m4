@@ -8,7 +8,7 @@
 ---
 
 ## 🟢 Integrated (Phase 1: Baby Steps)
-The following safe, non-breaking improvements have been successfully ported and verified via `pnpm typecheck`.
+The following safe, non-breaking improvements have been successfully ported and verified via `cargo test --workspace --locked`.
 
 | File | Status | Change Summary |
 | :--- | :--- | :--- |

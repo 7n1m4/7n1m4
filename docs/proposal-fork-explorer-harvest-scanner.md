@@ -85,7 +85,7 @@ To isolate **usable modern Telegram integrations**:
 
 ```mermaid
 flowchart TD
-    A[CLI Execution: node scripts/fork-explorer.js] --> B[GitHub API Network Scanner]
+    A[CLI Execution: (deleted node harness) --> B[GitHub API Network Scanner]
 
     subgraph Iterative Windowing [Recency & Cache Manager]
         B --> C{Check .fork-explorer-cache.json}
@@ -136,16 +136,16 @@ The script maintains a local state file to allow incremental expansion without h
 
 ```bash
 # 1. Short-Run / Validation Mode: Test signatures against upstream baseline & sample 5 forks
-node scripts/fork-explorer.js --profile vrm-touch-ik --limit 5 --dry-run
+(deleted node harness) --profile vrm-touch-ik --limit 5 --dry-run
 
 # 2. Scan for modern Telegram implementations in forks active in the last 14 days
-node scripts/fork-explorer.js --profile telegram-modern --days 14
+(deleted node harness) --profile telegram-modern --days 14
 
 # 3. Run a full multi-profile scan for in-browser ML, Live2D DSL, and VRM Touch across the last 30 days
-node scripts/fork-explorer.js --profile browser-ml,live2d-dsl,vrm-touch-ik --days 30
+(deleted node harness) --profile browser-ml,live2d-dsl,vrm-touch-ik --days 30
 
 # 4. Generate a comprehensive Markdown harvest catalog report
-node scripts/fork-explorer.js --all --output docs/research-fork-harvest-report.md
+(deleted node harness) --all --output docs/research-fork-harvest-report.md
 ```
 
 ### 5.1 Short-Run & Dry-Run Protection (`--limit`, `--dry-run`)

@@ -23,14 +23,14 @@ Edit the credentials in `.env.local`.
 Migrate the database
 
 ```shell
-pnpm -F @proj-anima/telegram-bot db:generate
-pnpm -F @proj-anima/telegram-bot db:push
+(deleted TS workspace command)
+(deleted TS workspace command)
 ```
 
 Run the bot
 
 ```shell
-pnpm -F @proj-anima/telegram-bot start
+(deleted TS workspace command)
 ```
 
 ::: tip

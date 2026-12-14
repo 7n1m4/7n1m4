@@ -121,10 +121,10 @@ Edit the `mode === 'mobile'` branches in §3's table — not a new component. To
 
 ## 6. Verification
 
-- Shared strip/store changes: `pnpm -F @proj-anima/stage-ui typecheck`
-- Desktop window/page changes: `pnpm -F @proj-anima/stage-tamagotchi typecheck` (`typecheck:node` then `typecheck:web`)
-- stage-pages editor changes: `pnpm -F @proj-anima/stage-pages typecheck`
-- stage-web mount or layout changes: build/run the app (`pnpm -F @proj-anima/stage-web dev`); there is no behavior test suite for the strip.
+- Shared strip/store changes: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- Desktop window/page changes: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (`typecheck:node` then `typecheck:web`)
+- stage-pages editor changes: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- stage-web mount or layout changes: build/run the app (`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)); there is no behavior test suite for the strip.
 - Manual: desktop — drag, dock to each edge, collapse/notch hover, verify OS clicks pass through the notch; mobile — portrait vs landscape, left vs right edge, opposite-edge chatbox placement, `/settings/stage` slot cap.
 
 ## 7. Authoritative Design & Architecture Documents

@@ -66,10 +66,10 @@ Stable prefix first, volatile tail last. The whole point is layout geometry: kee
 
 ## Verification
 
-- Run `node scripts/validate-prefix-cache.js [payloadA.json] [payloadB.json]` to inspect exact character/token overlap and diagnose cache boundaries across turns.
+- Run `(deleted `(deleted node harness) harness; validate with cargo/flutter instead)` to inspect exact character/token overlap and diagnose cache boundaries across turns.
 - Confirm the static/system prefix occupies the head of the composed message list and every volatile segment is appended at the tail.
 - Validate cache-hit behavior empirically against the target provider (compare latency/token-cost before vs. after an alignment change).
-- Logic changes to `session-store.ts`, `chat.ts`, or related `.ts`: run `pnpm -F <workspace> typecheck` per `AGENTS.md`, then run `git status` and report open/unstaged files.
+- Logic changes to `session-store.ts`, `chat.ts`, or related `.ts`: run affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` per `AGENTS.md`, then run `git status` and report open/unstaged files.
 
 ## Related Skills & References
 

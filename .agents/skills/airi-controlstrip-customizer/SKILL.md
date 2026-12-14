@@ -125,7 +125,7 @@ The raw `set-customizer-group` dispatch was removed. Group selection is now rend
 3. **IPC Eventa Discipline**:
    Use `electronCustomizerToggleVisibility` and `electronGetCustomizerWindowState` for window management. Do not bypass eventa with raw IPC strings.
 4. **Verification**:
-   Run `pnpm -F @proj-anima/stage-ui typecheck` after modifying `control-customizer.ts` or `customizer.vue`.
+   Run `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) after modifying `control-customizer.ts` or `customizer.vue`.
 
 ## Related Skills & References
 

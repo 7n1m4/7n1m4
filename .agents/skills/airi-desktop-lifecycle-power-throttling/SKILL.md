@@ -114,11 +114,11 @@ AIRI separates power management into two distinct architectural tiers (see [`doc
 
 1. **Unit Tests**:
    ```bash
-   pnpm -F @proj-anima/stage-tamagotchi exec vitest run src/renderer/stores/stage-window-lifecycle.test.ts
+   cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
    ```
 2. **Typecheck**:
    ```bash
-   pnpm -F @proj-anima/stage-tamagotchi typecheck
+   cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
    ```
 3. **Manual Verification**:
    - Lock screen (`Ctrl+Cmd+Q` on macOS or `Win+L` on Windows).

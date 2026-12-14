@@ -364,7 +364,7 @@ AIRI includes documented real-world plugin designs demonstrating how to apply th
 
 3. Run the bridge:
    ```bash
-   AIRI_AUTH_TOKEN="08752879-4087-47ff-8692-b3cfd44c5d1c" npx tsx bridge.ts
+   AIRI_AUTH_TOKEN="08752879-4087-47ff-8692-b3cfd44c5d1c" <bridge command>   # (historical: the tsx-run example was deleted with the JS toolchain)
    ```
 
 ---

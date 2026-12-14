@@ -112,9 +112,9 @@ Hardware switches are configured via `build.{mac,win,linux}.chromiumFlags` in `e
 
 ## 5. Verification Workflows
 
-- **Typecheck**: `pnpm -F @proj-anima/stage-tamagotchi typecheck` (verifies both Node and Web targets).
-- **Build / Packaging**: `pnpm -F @proj-anima/stage-tamagotchi build` (runs `hutch run build`: Hutch/Electrobun).
-- **Local Dev**: Run `pnpm run dev` and confirm that all primary windows mount without IPC timeout or `Object has been destroyed` errors.
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (verifies both Node and Web targets).
+- **Build / Packaging**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (runs `hutch run build`: Hutch/Electrobun).
+- **Local Dev**: Run `cargo test --workspace --locked` and confirm that all primary windows mount without IPC timeout or `Object has been destroyed` errors.
 
 ### Authoritative Design & Architecture Documents
 

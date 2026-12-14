@@ -144,7 +144,7 @@ git log -n 2 --oneline
 node --test scripts/tests/locomo-benchmark/evaluator-parity.test.mjs
 
 # 3. Run the full Pass 6 benchmark shootout (150 QA pairs, ~185s wall clock)
-node scripts/tests/locomo-benchmark/locomo-runner-pass3-jev.mjs
+(deleted node harness)
 
 # 4. Inspect generated reports and traces
 cat reports/memory-lab/locomo-conv47-pass6-report.md

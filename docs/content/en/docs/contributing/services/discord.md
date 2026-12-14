@@ -20,7 +20,7 @@ Edit the credentials in `.env.local`.
 Run the bot
 
 ```shell
-pnpm -F @proj-anima/discord-bot start
+(deleted TS workspace command)
 ```
 
 ::: tip

@@ -200,7 +200,7 @@ A key point of confusion in desktop automation is the distinction between displa
   - Required for synthesizing CGEvents (mouse moves, clicks, drag operations, keystrokes) and inspecting accessibility trees (`AXUIElementCopyAttributeValue`).
   - *Requirement*: AIRI must invoke `app.probePermissions` or `AXIsProcessTrustedWithOptions` to prompt the user to enable Accessibility in macOS *System Settings > Privacy & Security > Accessibility*.
 * **Host Process Context**:
-  - Because AIRI is already a signed macOS Electron bundle with user-granted permissions, managing AUV as an internal daemon spawned by Electron main ensures the subprocess operates under AIRI's established TCC security envelope, rather than triggering fragmented permissions for unbundled Node/npx scripts.
+  - Because AIRI is already a signed macOS Electron bundle with user-granted permissions, managing AUV as an internal daemon spawned by Electron main ensures the subprocess operates under AIRI's established TCC security envelope, rather than triggering fragmented permissions for unbundled external scripts.
 
 ##### Hardened Plan of Attack for `dasilva333/airi`
 1. **Service Registration**: Wrap the AUV daemon runtime in an `injeca` service (`apps/stage-tamagotchi/src/main/services/airi/computer-use.ts`).

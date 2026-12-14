@@ -183,4 +183,4 @@ Keep these real source findings in mind when writing or reviewing UI:
 2. **`Input.vue` Variants**: `variant="primary"` and `variant="secondary"` currently share identical style arrays.
 3. **Focus Outline Disparity**: `Button` and `GhostButton` have built-in focus outlines, but `IconButton` and `OverlayButton` do not define default focus rings. When adding keyboard-navigable icon buttons, explicitly specify focus ring classes.
 4. **Vue Transition Class Hashing**: Do not use scoped `<style>` for `<Transition>` enter/leave classes when building under Vite + UnoCSS. Scoped CSS hashes can desync from runtime element classes, leaving elements at `opacity: 0`. Use UnoCSS classes directly on the container.
-5. **Histoire Component Previews**: Run `pnpm dev:ui` to preview and test components in Histoire stories (`packages/stage-ui/src/components/**/*.story.vue`).
+5. **Histoire Component Previews**: Run `cargo test --workspace --locked` to preview and test components in Histoire stories (`packages/stage-ui/src/components/**/*.story.vue`).

@@ -2,7 +2,7 @@
 
 One trigger — **Use** when a port/parity wave must run with only a shell, git, the repo's package scripts, and any ordinary subagent mechanism.
 
-Required: shell, git, `pnpm`, `flutter`, `cargo`, and a way to dispatch read-only helpers.
+Required: shell, git, `flutter`, `cargo`, and a way to dispatch read-only helpers.
 This runbook is the shell execution checklist. [hillclimb-cycle.md](./hillclimb-cycle.md) remains the wave contract: its Step 3 (Wave-0 schema freeze) and Step 9 (Architecture checkup) are mandatory coordinator steps, and §5 below is the shell subset of Step 3 — not a separate gate. Follow the steps here.
 
 Scope holds port/parity slices only. Gateway trust gates and `airi-3cp` stay closed. Work stays on the current branch; pushes, rebases, and upstream writes belong to the user.
@@ -85,28 +85,23 @@ Curated gate commands across four toolchains. Run from the repo root; a Flutter 
 
 ```sh
 # Tier 1: Strict Scoped Gates — every applicable line must exit 0 before review
-pnpm exec eslint --no-warn-ignored scripts/tests/<touched>.mjs          # skip if no .mjs touched
 cargo fmt -p anima-core -p anima-daemon -p anima-channel --check
+cargo clippy -p <touched_crate> --locked -- -D warnings
 (cd apps/flutter && flutter analyze lib/<touched>.dart)                 # skip if no lib/**.dart touched
 (cd apps/flutter && flutter test test/<touched>_test.dart)              # skip if no .dart touched
 cargo test -p <touched_crate> --locked                                  # workspace-wide tests belong in §7
-node --test scripts/tests/<touched>.test.mjs                            # skip if no .mjs test touched
-pnpm check:wire-types
+cargo run -p anima-channel --example export-wire-types --locked -- --check
 cargo run -p anima-channel --example export-golden-fixtures -- --check
-node scripts/tests/audit-doc-citations.mjs <touched>.md                 # NO --all-docs here
-node scripts/tests/flutter_boundary_graph.mjs
-node scripts/sm.mjs audit
-node scripts/tests/audit-packet.mjs
 
 # Tier 2: Repo-Wide Health Audits — compare to prior-wave count; record this wave's count; block only on increase
+cargo test --workspace --locked
 (cd apps/flutter && flutter analyze lib)
-node scripts/tests/audit-doc-citations.mjs --all-docs
 ```
 
 ## State ledger
 
 Beads (`bd --sandbox`, no `bd sync`) is the canonical mission ledger per `AGENTS.md` §10. Use `state/events.ndjson`, `state/SUMMARY.md`, and `.waves/<wave>/*.receipt.json` **only when `bd` is unavailable** in the environment, and never split the same wave's evidence across both ledgers.
 
-In the fallback ledger, append evidence to those files. Treat hash-chained events as append-only; regenerate them with `node scripts/bootstrap-state.mjs` (`--dry-run` previews) rather than editing them by hand. When those files are unavailable, a plain text log under `/tmp` carries the same evidence and is acceptable.
+In the fallback ledger, append evidence to those files. Treat hash-chained events as append-only; append to them rather than editing them by hand. When those files are unavailable, a plain text log under `/tmp` carries the same evidence and is acceptable.
 
 Done when — each step's evidence is in exactly one ledger, and hash-chained events were appended or regenerated rather than hand-edited.

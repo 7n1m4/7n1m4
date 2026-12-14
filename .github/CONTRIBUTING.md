@@ -5,9 +5,8 @@ Hello! Thank you for your interest in contributing to this project. This guide w
 ## Prerequisites
 
 - [Git](https://git-scm.com/downloads)
-- [Node.js 23+](https://nodejs.org/en/download/)
-- [corepack](https://github.com/nodejs/corepack)
-- [pnpm](https://pnpm.io/installation)
+- [Rust](https://rustup.rs/) (`cargo`) for the daemon workspace
+- [Flutter SDK](https://docs.flutter.dev/get-started/install) for `apps/flutter`
 
 <details>
 <summary>Windows setup</summary>
@@ -24,13 +23,12 @@ Hello! Thank you for your interest in contributing to this project. This guide w
    Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
    ```
 
-3. Install `git`, Node.js, `rustup`, `msvc` through `scoop`
+3. Install `git`, `rustup`, `msvc` through `scoop`
 
    ```powershell
-   scoop install git nodejs rustup
+   scoop install git rustup
 
    # For Rust dependencies
-   # Not required if you are not going to develop on the Qt apps
    scoop install main/rust-msvc
    # Rust & Windows specific
    rustup toolchain install stable-x86_64-pc-windows-msvc
@@ -39,30 +37,17 @@ Hello! Thank you for your interest in contributing to this project. This guide w
 
    > https://stackoverflow.com/a/64121601
 
-4. Install `pnpm` through `corepack`
-
-   ```powershell
-   corepack enable
-   corepack prepare pnpm@latest --activate
-   ```
-
 </details>
 
 <details>
 <summary>macOS setup</summary>
 
 0. Open Terminal (or iTerm2, Ghostty, Kitty, etc.)
-1. Install `git`, `node` through `brew`
+1. Install `git` and the Rust toolchain through `brew`/`rustup`
 
    ```shell
-   brew install git node
-   ```
-
-2. Install `pnpm` through `corepack`
-
-   ```shell
-   corepack enable
-   corepack prepare pnpm@latest --activate
+   brew install git
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
    ```
 
 </details>
@@ -71,16 +56,10 @@ Hello! Thank you for your interest in contributing to this project. This guide w
 <summary>Linux setup</summary>
 
 0. Open terminal
-1. Follow [nodesource/distributions: NodeSource Node.js Binary Distributions](https://github.com/nodesource/distributions?tab=readme-ov-file#table-of-contents) to install `node`
-2. Follow [Git](https://git-scm.com/downloads/linux) to install `git`
-3. Install `pnpm` through `corepack`
+1. Follow [Git](https://git-scm.com/downloads/linux) to install `git`
+2. Install the Rust toolchain with `rustup` and the Flutter SDK from the [Flutter install page](https://docs.flutter.dev/get-started/install/linux)
 
-   ```shell
-   corepack enable
-   corepack prepare pnpm@latest --activate
-   ```
-
-4. If you would love to help to develop the desktop version, you will need those dependencies:
+3. If you would love to help to develop the desktop version, you will need those dependencies:
 
    ```shell
    sudo apt install \
@@ -134,102 +113,50 @@ git checkout -b <your-branch-name>
 ## Install dependencies
 
 ```shell
-corepack enable
-pnpm install
-
-# For Rust dependencies (the crate workspace at the repo root, e.g. the Qt app)
+# Rust dependencies (the crate workspace at the repo root)
 cargo fetch
-```
 
-> [!NOTE]
->
-> We would recommend to install [@antfu/ni](https://github.com/antfu-collective/ni) to make your script simpler.
->
-> ```shell
-> corepack enable
-> npm i -g @antfu/ni
-> ```
->
-> Once installed, you can
->
-> - use `ni` for `pnpm install`, `npm install` and `yarn install`.
-> - use `nr` for `pnpm run`, `npm run` and `yarn run`.
->
-> You don't need to care about the package manager, `ni` will help you choose the right one.
+# Flutter dependencies (apps/flutter)
+cd apps/flutter && flutter pub get
+```
 
 ## Choose the application you want to develop on
 
-### Stage Tamagotchi (Desktop version)
+### Flutter app (desktop and mobile)
+
+The Flutter app (`apps/flutter`) is the sole active renderer. Run it with the Flutter SDK:
 
 ```shell
-pnpm dev:tamagotchi
+cd apps/flutter
+flutter run -d linux
 ```
 
-> [!NOTE]
->
-> For [@antfu/ni](https://github.com/antfu-collective/ni) users, you can
->
-> ```shell
-> nr dev:tamagotchi
-> ```
-
-### Stage Web (Browser version for [airi.moeru.ai](https://airi.moeru.ai))
+Run the daemon separately:
 
 ```shell
-pnpm dev
+cargo run -q -p anima-daemon -- --foreground
 ```
-
-> [!NOTE]
->
-> For [@antfu/ni](https://github.com/antfu-collective/ni) users, you can
->
-> ```shell
-> nr dev
-> ```
-
-### UI Storyboard
-
-Browse the live UI component storyboard at [airi.moeru.ai/ui](https://airi.moeru.ai/ui/).
 
 ### Documentation site
 
-Documentation is Markdown under `docs/content/en/docs`, listed in `docs/shared-sidebar.ts`, and read by the in-app viewer (`pnpm dev:tamagotchi` → Settings → Docs). There is no docs site build or `dev:docs` script.
+Documentation is Markdown under `docs/content/en/docs` and read by the in-app manual viewer in the Flutter app. There is no docs site build.
 
 ### Discord bot integration
 
-The standalone chat-bot services (`services/telegram-bot`, `services/discord-bot`,
-`services/satori-bot`, `services/twitter-services`, `services/minecraft`) were removed in this
-fork. Discord ships in-process instead:
-
-1. Run the desktop app (`pnpm dev:tamagotchi`).
-2. Open Settings > Modules > Discord (route `/settings/modules/messaging-discord`, component `packages/stage-ui/src/components/modules/MessagingDiscord.vue`) and paste your bot token, stored as `settings/discord/token`.
-3. Enable the service; the renderer calls `discordServiceStart` and the desktop main process gateway in `apps/stage-tamagotchi/src/main/services/airi/discord/index.ts` connects (state in `packages/stage-ui/src/stores/modules/discord.ts`).
-
-No database, Docker, or `@proj-anima/discord-bot` package is involved anymore.
+Discord ships in the daemon crate (`crates/anima-discord`), in-process. Run the daemon (above) and configure the bot token through the Flutter settings UI (`settings/discord/token`); the daemon connects it. No standalone bot service, database, or Docker is involved.
 
 ## Commit
 
 ### Before commit
 
-Please make sure lint (static checkers) and TypeScript compilers are satisfied:
+Please make sure the checks for the surface you touched pass:
 
 ```shell
-pnpm lint && pnpm typecheck
+cargo test --workspace --locked
+cargo fmt --all --check
 ```
 
-If you are committing images, consider using AVIF format instead of PNG, JPG etc. You can convert existing images to AVIF by running:
-
-```shell
-pnpm to-avif <PATH_TO_IMAGE_OR_DIRECTORY1> <PATH_2> <PATH_3> ...
-```
-
-> [!NOTE]
->
-> If you have [@antfu/ni](https://github.com/antfu-collective/ni) installed, you can use `nr` to run the commands:
->
-> ```shell
-> nr lint && nr typecheck
-> ```
+For Dart changes inside `apps/flutter`: `flutter analyze lib/<changed.dart>` and `flutter test test/<changed>_test.dart`. For typed wire changes, also run `cargo run -p anima-channel --example export-wire-types --locked -- --check`.
 
 ### Commit
 

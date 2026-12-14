@@ -99,8 +99,8 @@ Both exist. Choose the correct import path for the surface you are editing; do n
 ## Verification
 
 ```bash
-pnpm -F @proj-anima/stage-ui typecheck
-pnpm -F @proj-anima/stage-pages typecheck
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
 ```
 
 ## Related Skills & References

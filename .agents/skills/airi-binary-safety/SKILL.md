@@ -38,7 +38,7 @@ Binary payloads die silently. Vue 3 reactive proxies plus `JSON.stringify()` wil
 - Confirm `toRaw` is applied to both the model and `model.file` ahead of `localforage.setItem`.
 - Confirm catalog entries use `file: undefined` and full binaries come only from `getDisplayModel(id)`.
 - Confirm no new eager deep watcher was added in a UI wrapper — persistence flows through explicit store methods.
-- Logic changes to `.ts`/Pinia stores: run `pnpm -F <workspace> typecheck` for the affected workspace (per `AGENTS.md`), then run `git status` and report open/unstaged files.
+- Logic changes to `.ts`/Pinia stores: run affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` for the affected workspace (per `AGENTS.md`), then run `git status` and report open/unstaged files.
 
 ## Related Skills & References
 

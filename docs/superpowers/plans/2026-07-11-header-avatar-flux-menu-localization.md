@@ -1,4 +1,6 @@
 # Header Avatar Flux Menu Localization Implementation Plan
+> **RETIRED (wave55 sweep, 2026-12-14):** this is a dated implementation plan for the deleted Vue/TS web tree (`apps/stage-web`, `packages/stage-ui`, the pnpm workspace) and its JS test runner. The tree was deleted 2026-12-13 (web-death) and the JS toolchain was removed in wave55; the commands and code snippets below no longer run. Retained as history only — the live renderer is the Flutter app (`apps/flutter`); validate with `cargo test --workspace --locked` (Rust) and `flutter analyze`/`flutter test` (Dart).
+
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

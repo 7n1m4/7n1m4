@@ -44,7 +44,7 @@ The DSL VM executes scripting instructions attached to Live2D character models:
 
 ## 5. Verification Workflows
 
-- **Typecheck**: `pnpm -F @proj-anima/stage-ui-live2d typecheck`
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
 - **Specification Check**: Verify instruction opcodes match `packages/live2d-runtime/src/dsl/README.md` §3.
 
 ### Authoritative Design & Architecture Documents

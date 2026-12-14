@@ -87,9 +87,9 @@ description: >-
 
 ## Verification
 
-- Renderer tool / built-in store changes (`builtin/widgets.ts`, `builtin/image-journal.ts`, renderer composables): `pnpm -F @proj-anima/stage-tamagotchi typecheck` (runs `tsc --noEmit -p tsconfig.node.json` then `vue-tsc --noEmit -p tsconfig.web.json`).
-- Main-process widget-services changes (`main/services/airi/widgets/**`): same `pnpm -F @proj-anima/stage-tamagotchi typecheck`. A full desktop build (`pnpm -F @proj-anima/stage-tamagotchi build`) typechecks and rebuilds the Electrobun bundle when the change touches main-process service wiring.
-- Stage-UI store changes (`packages/stage-ui/src/stores/modules/artistry.ts`, `artistry-autonomous.ts`): `pnpm -F @proj-anima/stage-ui typecheck`.
+- Renderer tool / built-in store changes (`builtin/widgets.ts`, `builtin/image-journal.ts`, renderer composables): `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (runs `tsc --noEmit -p tsconfig.node.json` then `vue-tsc --noEmit -p tsconfig.web.json`).
+- Main-process widget-services changes (`main/services/airi/widgets/**`): same `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`). A full desktop build (`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)) typechecks and rebuilds the Electrobun bundle when the change touches main-process service wiring.
+- Stage-UI store changes (`packages/stage-ui/src/stores/modules/artistry.ts`, `artistry-autonomous.ts`): `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
 - UI-only class/copy tweaks normally need no script; run the above whenever you changed TS logic, a store, an import, an eventa contract, or a `zod` tool schema.
 
 ## Related Skills & References

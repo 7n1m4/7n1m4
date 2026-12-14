@@ -344,28 +344,23 @@ For complete contribution and environment guidance, read [CONTRIBUTING.md](./.gi
 
 ### Requirements
 
-- Node.js 20.14 or newer
-- pnpm 10 or newer
+- Rust toolchain (`cargo`) for the daemon workspace
+- Flutter SDK for `apps/flutter`
 
-### Desktop — Stage Tamagotchi
+### Desktop and mobile — Flutter
 
-The desktop application is the furthest-along surface.
+The Flutter app (`apps/flutter`) is the sole active renderer, on desktop and mobile. Build and run it from source with the Flutter SDK:
 
 ~~~shell
-pnpm i
-pnpm dev:tamagotchi
+cd apps/flutter
+flutter run -d linux
 ~~~
 
-One-click helper scripts are also included:
+The daemon runs separately:
 
-| Script | Platform | Purpose |
-|---|---|---|
-| <code>start_airi.bat</code> | Windows | Build packages and launch Anima; prompts for the development port |
-| <code>start_airi.sh</code> | macOS/Linux | Unix equivalent with output written to <code>airi.log</code> |
-| <code>start_airi_hiperf.bat</code> | Windows | Use the high-performance GPU and an 8 GB Node heap |
-| <code>start_airi_skipdl.bat</code> | Windows | Launch without downloading assets that are already cached |
-| <code>start_airi_customport.bat</code> | Windows | Launch on a chosen port to recover data associated with that origin |
-| <code>install.bat</code> | Windows | Install pnpm and dependencies, build packages, and launch |
+~~~shell
+cargo run -q -p anima-daemon -- --foreground
+~~~
 
 A Nix package is available:
 
@@ -373,32 +368,9 @@ A Nix package is available:
 nix run github:anlmalabs/airi
 ~~~
 
-On NixOS, use the included FHS shell for the desktop app's native dependencies:
-
-~~~shell
-nix develop .#fhs
-pnpm dev:tamagotchi
-~~~
-
-### Web — Stage Web
-
-Run the backend and frontend in separate terminals:
-
-~~~shell
-pnpm dev:server
-~~~
-
-~~~shell
-pnpm dev:web
-~~~
-
 ### Documentation
 
-There is no dedicated docs-site command. Documentation is authored as Markdown sources under `docs/content/` (shared sidebar in `docs/shared-sidebar.ts`) and read in-app via the in-app viewer:
-
-~~~shell
-pnpm dev:tamagotchi
-~~~
+There is no dedicated docs-site command. Documentation is authored as Markdown sources under `docs/content/` and read in the in-app manual viewer in the Flutter app (run it as above, then open the manual in-app).
 
 ---
 

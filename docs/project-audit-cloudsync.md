@@ -44,7 +44,7 @@ The tool runs in headless Electron mode, setting the app's `userData` directory 
 
 ## 📊 Findings & Discovered Gaps from Recent Audit Run
 
-When executing `npx electron scripts/audit_backup_sync.mjs /Volumes/AIRI-Backup-Share`, the auditor completed scanning **4,654 keyval items** and **1,955 localforage items** in ~15 seconds.
+When executing the (now-deleted) `scripts/audit_backup_sync.mjs` auditor, it completed scanning **4,654 keyval items** and **1,955 localforage items** in ~15 seconds.
 
 ### Key Successes
 - **Outbox Sync Queue (`airi-sync-queue`):** `0` pending uncommitted mutations (Queue is 100% clean).
@@ -107,7 +107,7 @@ To ensure high-performance local rendering while maintaining long-term cloud sto
 To execute the auditor against your Samba share or local backup folder:
 
 ```bash
-npx electron scripts/audit_backup_sync.mjs /Volumes/AIRI-Backup-Share
+(deleted auditor) scripts/audit_backup_sync.mjs /Volumes/AIRI-Backup-Share
 ```
 
 Progress is reported live in stdout:

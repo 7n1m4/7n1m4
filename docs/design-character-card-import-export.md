@@ -374,7 +374,7 @@ The correct order is:
 2. Keep compatibility PNG focused on strict `chara_card_v2` interoperability.
 3. Wire `exportCardZip(cardId, options)` in `use-card-export.ts`: `exportToJSON()` for `card.json` (sanitized v1 / full v2), per-flavor manifest, model via `getDisplayModel()` (`toRaw`, MMD skipped), background blob, filtered voice profiles, `composeCardExportPng()` cover, full-record `memories/chat_sessions.json` + per-character `memories/memory.json` (STMM/LTMM/lifetime-per-universe/echo), README — all through `jszip`, all sharing new per-character vault helpers, with a pre-generate 1 GB size estimate that aborts cleanly.
 4. Fix the metas-only bug by routing JSON `includeMemories` through the same full-record helper.
-5. Validate: `pnpm -F stage-pages typecheck`, manual v1→upstream-shaped import check, v2 round-trip incl. a large-history character against the 1 GB guard; then spec the v2 memories importer.
+5. Validate: `cargo test --workspace --locked`, manual v1→upstream-shaped import check, v2 round-trip incl. a large-history character against the 1 GB guard; then spec the v2 memories importer.
 6. Later, improve the PNG render/composition quality without changing the compatibility contract.
 
 ## Relevant Skills

@@ -14,7 +14,7 @@ belongs to the Flutter app (`docs/decision-mobile-distribution-and-code-signing.
 ## 1. Build
 
 ```bash
-pnpm -F @proj-anima/stage-tamagotchi run build
+(deleted TS workspace command)
 ```
 
 `build` is `hutch run build`: it prepares Electrobun, builds the Vite renderer, and runs the
@@ -56,10 +56,10 @@ releases as an open action item, not an existing capability.
 
 - **Node engine mismatch**: root `package.json` requires Node `>=20.14.0 <28.0.0`; a mismatch
   surfaces as engine warnings or lockfile churn during pnpm operations.
-- **TS6133 unused symbols**: run `pnpm -F @proj-anima/stage-tamagotchi run typecheck` before a
+- **TS6133 unused symbols**: run `(deleted TS workspace command)` before a
   release build.
 - **Vue template errors**: `[unplugin-vue-named-template-pre] Element is missing end tag` —
-  `pnpm -F @proj-anima/stage-tamagotchi run typecheck` localizes the file.
+  `(deleted TS workspace command)` localizes the file.
 - **Renderer OOM**: the renderer Vite build needs the heap bump restated in `hutch.config.ts`
   (`NODE_OPTIONS=--max-old-space-size=12288`).
 

@@ -71,7 +71,7 @@ Minimum required modes:
 Preferred CLI shape:
 
 ```powershell
-npx tsx src/personal/replay_runner.ts lupin --mode=raw+stmm+ltmm
+(deleted TS replay runner: src/personal/replay_runner.ts) lupin --mode=raw+stmm+ltmm
 ```
 
 Alternative naming is acceptable if the behavior is clear.

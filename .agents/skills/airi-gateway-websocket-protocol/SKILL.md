@@ -8,7 +8,7 @@ description: >-
 
 ## Key Files/Locations
 
-- `crates/anima-channel/src/wire.rs` — **Rust-canonical wire types** (D2): the frame vocabulary both sides speak (`GatewayClientFrame` / `GatewayServerFrame`, heartbeat, RPC replies). The checked-in TypeScript bindings at `packages/server-shared/src/types/generated/anima-channel.ts` are re-exported from `@proj-anima/server-shared/types`; regenerate with `pnpm run check:wire-types` (write mode: `cargo run -p anima-channel --example export-wire-types`). CI fails the `Wire Types Drift Check` job when they disagree — never edit the generated file.
+- `crates/anima-channel/src/wire.rs` — **Rust-canonical wire types** (D2): the frame vocabulary both sides speak (`GatewayClientFrame` / `GatewayServerFrame`, heartbeat, RPC replies). The checked-in TypeScript bindings at `packages/server-shared/src/types/generated/anima-channel.ts` are re-exported from `@proj-anima/server-shared/types`; regenerate with `cargo run -p anima-channel --example export-wire-types --locked -- --check` (write mode: `cargo run -p anima-channel --example export-wire-types`). CI fails the `Wire Types Drift Check` job when they disagree — never edit the generated file.
 - `apps/stage-tamagotchi/src/main/services/airi/channel-server/index.ts` — desktop **main-process** service: manages the channel server runtime on port `6121` (overridable via `env.SERVER_CHANNEL_PORT`), cryptographic `authToken` handshake, auto-healing config store `server-channel/config.json`, mkcert local CA/TLS cert generation (`certHasAllDomains`), and LAN IP discovery (`getLocalIPs()`).
 - `apps/stage-tamagotchi/src/shared/eventa.ts` — Typed eventa IPC contracts: `electronGetServerChannelConfig`, `electronApplyServerChannelConfig`; payload schemas for `hostname`, `authToken`, and `tlsConfig`.
 - `packages/server-runtime/src/server/index.ts` — Core WebSocket server implementation and protocol dispatch.
@@ -52,8 +52,8 @@ description: >-
 
 ## Verification
 
-- Run typecheck: `pnpm -F stage-tamagotchi typecheck`.
-- Build verification: `pnpm -F stage-tamagotchi build`.
+- Run typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
+- Build verification: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
 - Manual test: Open Settings &rarr; Connection, change hostname to `0.0.0.0`, save, and verify that `config.json` updates and the server restarts without error.
 
 ## Related Skills & References

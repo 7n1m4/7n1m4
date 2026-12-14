@@ -49,7 +49,7 @@ Key→file map (from `docs/settings-yaml.md`):
 
 Command form (all commands):
 ```bash
-npx tsx scripts/yaml-manager.js <command> <file> [args]
+`<historical: scripts/yaml-manager.js (deleted)>` <command> <file> [args]
 ```
 Typical sequence: `analyze` → `find-key`/`search` → `update <file> <dotted-path> <value>` → `audit` → `sync` → review diff.
 

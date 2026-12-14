@@ -7,7 +7,7 @@ An architectural proposal and exploratory roadmap for introducing automated visu
 ## 1. Executive Summary & Problem Context
 
 In our current workflow, UI verification across `apps/stage-tamagotchi` (Electron), `apps/stage-web`, and `packages/stage-ui` is entirely manual. When developers or AI pair-programming agents make CSS, UnoCSS, layout, or component changes:
-- Verification requires booting `pnpm dev` and manually inspecting the rendered surface.
+- Verification requires booting `cargo test --workspace --locked` and manually inspecting the rendered surface.
 - Sub-pixel regressions, clipping on high-DPI displays, and theme desynchronization across secondary windows (Chat, Settings, Customizer, Captions) are easily missed.
 - Automated tests in the monorepo are currently headless unit/store tests (Vitest + JSDOM); they verify reactive state logic and Eventa IPC contracts, but have **zero visual or DOM rendering evidence**.
 

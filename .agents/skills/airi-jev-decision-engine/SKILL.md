@@ -134,12 +134,12 @@ Read `docs/proposal-jev-integration.md` for architecture RFC, OpenRouter alpha e
 
 - Run the store test suite:
   ```bash
-  pnpm -F @proj-anima/stage-ui test packages/stage-ui/src/stores/modules/system-one.test.ts
+  cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
   ```
 - Typecheck affected surfaces:
   ```bash
-  pnpm -F @proj-anima/stage-ui typecheck
-  pnpm -F @proj-anima/stage-pages typecheck
+  cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+  cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
   ```
 - Run cleanroom benchmarks (read-only):
   ```bash

@@ -100,7 +100,7 @@ The shipped `flow_mdm.onnx` was produced and verified by committed Python toolin
 
 ## 9. Verification Workflows
 
-- **Typecheck**: `pnpm -F @proj-anima/stage-ui typecheck` (store + flowmdm utils) and `pnpm -F @proj-anima/stage-ui-three typecheck` (playback side).
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (store + flowmdm utils) and `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (playback side).
 - **Sandbox test**: use the desktop Rehearsal Room (`chat_rehearsal.vue`) to call `generateMotion()` end-to-end and watch the saved `.vrma` land in `useCustomVrmAnimationsStore`.
 - **Re-export parity gate**: `python scripts/motion-export/test_onnx_parity.py` must pass before any `flow_mdm.onnx` replacement is published.
 

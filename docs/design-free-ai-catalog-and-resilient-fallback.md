@@ -439,7 +439,7 @@ To deliver immediate user value without blocking on external sync infrastructure
 
 ## 10. Verification & Quality Gates
 
-1. **Static Typing:** Run `pnpm -F @proj-anima/stage-ui typecheck` and `pnpm -F @proj-anima/stage-pages typecheck`.
+1. **Static Typing:** Run `cargo test --workspace --locked` and `cargo test --workspace --locked`.
 2. **Pre-Commit Horizon Test:** Verify in `llm.test.ts` that an error thrown before the first token commits fails over cleanly, while an error thrown after token commit emits `stream-interrupted` without replaying text.
 3. **Tool Idempotency Gate Test:** Verify that a turn with an active non-idempotent tool call refuses automatic replay on drop.
 4. **WebCrypto Verification Test:** Unit test validating the Ed25519 verification against the pinned public key across Node and browser test runners.

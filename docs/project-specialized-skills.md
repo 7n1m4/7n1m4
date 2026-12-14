@@ -320,7 +320,7 @@ The catalog contains 71 discoverable skills. Desktop chatbox and interaction pip
 #### 4.3 `airi-codebase-verification`
 - **Target Domain**: Validation Commands & Verification Workflows.
 - **Key Paths**: `AGENTS.md`, workspace `package.json` scripts.
-- **Content**: Selecting minimal verification targets (`pnpm -F <workspace> typecheck`, workspace builds), handling desktop vs web typechecks, git status reporting rules, and fork release safety constraints.
+- **Content**: Selecting minimal verification targets (`cargo test --workspace --locked`, workspace builds), handling desktop vs web typechecks, git status reporting rules, and fork release safety constraints.
 
 #### 4.4 `airi-prefix-cache-alignment`
 - **Target Domain**: LLM Prefix Cache Alignment & Prompt Compilation Optimization.

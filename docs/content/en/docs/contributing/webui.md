@@ -6,7 +6,7 @@ description: Contribute to Project Anima
 ### Stage Web (Browser version for [airi.moeru.ai](https://airi.moeru.ai))
 
 ```shell
-pnpm dev
+(deleted dev command)
 ```
 
 ::: tip
@@ -14,7 +14,7 @@ pnpm dev
 For [@antfu/ni](https://github.com/antfu-collective/ni) users, you can
 
 ```shell
-nr dev
+(deleted dev command)
 ```
 
 :::

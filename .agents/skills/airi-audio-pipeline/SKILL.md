@@ -58,7 +58,7 @@ For silence, distinguish suspended AudioContext, empty transformed text, synthes
 
 ## Verification
 
-Run relevant existing tests such as `pnpm exec vitest run packages/stage-ui/src/stores/modules/speech.test.ts` for transformation changes. Typecheck the affected workspace with `pnpm -F <workspace> typecheck`.
+Run relevant existing tests such as `cargo test --workspace --locked` for the touched Rust crates; there is no TS test runner anymore for transformation changes. Typecheck the affected workspace with affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter`.
 
 Check direct and virtual voices, actor overrides, transformed-empty input, provider/decode errors, and supported audio formats. For hearing changes, test permission denial, microphone switching, silence, one recording, and streaming transcription. Playback claims require listening on the affected app/output route.
 

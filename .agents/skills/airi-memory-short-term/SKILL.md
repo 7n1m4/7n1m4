@@ -37,7 +37,7 @@ Daily continuity blocks distilled from chat history — one block per character 
 
 ## Verification
 
-`pnpm -F @proj-anima/stage-ui typecheck`; runtime: trigger a rebuild in Settings → Memory (Short-Term lane, `airi-memory-ui-pages`) and confirm per-day block writes in `local:memory/short-term/{userId}`.
+`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`); runtime: trigger a rebuild in Settings → Memory (Short-Term lane, `airi-memory-ui-pages`) and confirm per-day block writes in `local:memory/short-term/{userId}`.
 
 ## Sources
 

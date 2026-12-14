@@ -201,7 +201,7 @@ adapter lands, not before.
 - `session.defaultSession.webRequest` CORS bypass → a Bun-side proxy (wave 4).
 - Desktop tray left-click → show main window: no Linux equivalent; the menu must carry that action.
 - Dead code found during the survey, to be dropped rather than ported: `windows/dashboard/*`, `windows/inlay/*` (never imported), `createSystemPreferencesService` (never called), `sticker.html` (referenced, never built), `exposeWithCustomAPI` (zero callers), `renderer/utils/windows.ts` Tauri no-ops, `renderer/composables/runtime.ts` hardcoded `'electron'` stub.
-- `electron-builder`-only packaging scripts: `build:win`, `build:mac`, `build:deb`, `build:rpm` all collapsed to `pnpm run build` (one `hutch electrobun build --env=stable` produces the platform artifact); `scripts/copy-deps.ts`, `scripts/package-win-zip.ts` and `scripts/utils.ts` (electron-builder `Configuration` reader) were dead and **were deleted with wave 5** (`airi-nz6.4`).
+- `electron-builder`-only packaging scripts: `build:win`, `build:mac`, `build:deb`, `build:rpm` all collapsed to the Hutch build (one `hutch electrobun build --env=stable` produces the platform artifact); `scripts/copy-deps.ts`, `scripts/package-win-zip.ts` and `scripts/utils.ts` (electron-builder `Configuration` reader) were dead and **were deleted with wave 5** (`airi-nz6.4`).
 
 ### 3.2 Verified so far (2026-11-13)
 
@@ -274,8 +274,4 @@ as `airi-nz6.3` under the `airi-nz6` epic.
 
 ## 4. Verification
 
-- `pnpm -F @proj-anima/stage-tamagotchi typecheck` — Bun main + shared contract.
-- `pnpm -F @proj-anima/stage-tamagotchi build` — CEF bundle produced under `artifacts/`.
-- `hutch run dev` — manual: each window opens, drag, dock, collapse/notch hover, click-through at the notch edge.
-- `pnpm -F @proj-anima/electrobun-eventa test` — adapter contract (bidirectional events, invoke, error propagation, dispose, view scoping).
-- Root `pnpm typecheck` must stay green: the renderer is shared, not copied, so package types keep flowing from the existing packages.
+> **Retired 2026-12-13 (web-death):** the Electrobun app (`apps/stage-tamagotchi`) and the `electrobun-eventa` adapter were deleted; this section's pnpm suites no longer exist. Live validation is `cargo test --workspace --locked` for the daemon/gateway surface and `flutter analyze`/`flutter test` in `apps/flutter` for the renderer. The historical verification record above is retained as the port evidence from the deleted tree.

@@ -44,7 +44,7 @@ Use this skill when:
 
 ## Verification
 
-1. `pnpm -F stage-ui typecheck` (or the relevant workspace typecheck) after editing stores, types, or docs consumers.
+1. `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (or the relevant workspace typecheck) after editing stores, types, or docs consumers.
 2. Confirm the invariants hold in the running app:
    - Manual journal entries (LTMM) stay unchanged after a consolidation pass.
    - STMM recap blocks are reinjected in the last-configured window after a chat reset.

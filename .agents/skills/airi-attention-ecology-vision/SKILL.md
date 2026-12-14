@@ -106,8 +106,8 @@ This runs `scripts/tests/attention-ecology-harness/live-desktop-dashboard.ts`, c
 
 ## 5. Verification Workflows
 
-- **Typecheck**: `pnpm -F @proj-anima/stage-ui typecheck`
-- **Unit Tests**: `pnpm -F @proj-anima/stage-ui test packages/stage-ui/src/stores/modules/vision/orchestrator.test.ts`
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- **Unit Tests**: `cargo test --workspace --locked` (the TS suite was deleted with web-death)
 - **DevTools Inspection**: Open `/devtools/vision` in app settings to inspect live screen capture frames, perceptual hashes, and salience scores.
 
 ---

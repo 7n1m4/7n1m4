@@ -181,9 +181,7 @@ It belongs in M9, not in a mechanical bridge port.
 4. **Secret-leak assertions.** For every new DTO: no token, api key, bearer token, prompt, or absolute
    path (extend the `core.status` test pattern). MCP `REDACTED` sentinel must never persist.
 5. **Commands.** `cargo test --workspace --locked` (after removing the Slint dev-dep);
-   `pnpm check:wire-types` for the generated schema; `pnpm -F @proj-anima/stage-ui typecheck`. Note
-   `stage-tamagotchi typecheck:node` is environment-red for pre-existing reasons — check whether
-   changed files appear in its errors rather than treating it as a regression gate.
+   `cargo run -p anima-channel --example export-wire-types --locked -- --check` for the generated schema.
 6. **Deletion exit checks.** `find crates/anima-slint` empty; no workspace member or manifest reference
    to it; 1,728 `.slint` lines gone; archive files untouched (§9); no doc describes Slint as shipping.
 

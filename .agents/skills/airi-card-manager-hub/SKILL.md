@@ -83,7 +83,7 @@ flowchart TD
 ## 5. Verification Commands
 
 ```bash
-pnpm -F @proj-anima/stage-pages typecheck
-pnpm -F @proj-anima/stage-tamagotchi typecheck
-pnpm -F @proj-anima/stage-ui typecheck
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
 ```

@@ -11,7 +11,7 @@
 ## Context
 
 - Rust is the canonical schema owner: `wire.rs` types are serialized directly by the session (`crates/anima-channel/src/session.rs:173,363`), exported to TypeScript by `crates/anima-channel/examples/export-wire-types.rs:18-39`, and checked in at `packages/server-shared/src/types/generated/anima-channel.ts:1-6`.
-- The drift check is one command, owned by the Rust workspace: `package.json:20` (`pnpm check:wire-types`) wraps `cargo run -p anima-channel --example export-wire-types --locked -- --check` (`export-wire-types.rs:32-55`), and CI runs that exact command in the `wire-types` job (`.github/workflows/ci.yml:29-48`). Nothing else guards a generated artifact today.
+- The drift check is one command, owned by the Rust workspace: `cargo run -p anima-channel --example export-wire-types --locked -- --check` (`export-wire-types.rs:32-55`); CI runs that exact command in the `wire-types` job (`.github/workflows/ci.yml`). Nothing else guards a generated artifact today.
 - **Only TypeScript is emitted.** `crates/anima-channel/Cargo.toml:10-26` pulls `specta`, `specta-typescript`, `specta-serde` (dev) and nothing else; the whole lockfile contains only `specta`, `specta-macros`, `specta-serde`, `specta-typescript` (`Cargo.lock:7218-7256`). `Cargo.toml:50-57` pins `specta = "=2.0.0-rc.28"` + `specta-typescript 0.0.15` + `specta-serde 0.0.15` in lockstep. There is no Dart exporter and no checked-in Dart generator.
 - **Flutter is the daemon-driven renderer client; bindings/conformance coverage is what this ADR secures.** At the original review it was a scaffold without bindings or tests: `apps/flutter/pubspec.yaml:1-20` (only `web_socket_channel`, `flutter_test`) is a transport/render skeleton. The Dart side already hand-writes a total frame parser (`apps/flutter/lib/daemon_client/protocol.dart:34-132`) and hand-writes the auth/RPC shapes from `wire.rs` (`apps/flutter/lib/daemon_client/rpc.dart:1-7`); event payloads are deliberately left as `Map<String,dynamic>` pending "generated Dart bindings" (`protocol.dart:45-69`). There are no `*_test.dart` files and no Dart CI job at review time (`.github/workflows/ci.yml:15-165`).
 - **The written plan assumed generation (pre-ratification).** At review time, pivot Wave 3/4 scope said "generated Dart bindings" and "generated GDScript/C# bindings" (`design-flutter-godot-pivot.md:313,322`), and Wave 0 asked for "a generator plan ... with checked-in generated files and a drift check" (`:275-278`). D5 had to **confirm or explicitly redirect** those in-tree TODOs; the pivot wording was redirected on 2026-11-21 (Wave 4 is retired as of 2026-11-25), while the in-tree Dart source TODOs remain for their owning implementation wave.
@@ -22,7 +22,7 @@
 
 ## Decision (ratified 2026-11-21)
 
-**Adopt Option 3, hardened with Rust-generated conformance fixtures.** Keep the Rust `#[derive(Type)]` structs in `crates/anima-channel/src/wire.rs` as the single source of truth and keep the generated TS file plus `check:wire-types` exactly as-is. Do **not** add a Dart exporter dependency, and do **not** introduce a second schema-of-record.
+**Adopt Option 3, hardened with Rust-generated conformance fixtures.** Keep the Rust `#[derive(Type)]` structs in `crates/anima-channel/src/wire.rs` as the single source of truth and keep the generated TS file plus the cargo `--check` drift guard exactly as-is. Do **not** add a Dart exporter dependency, and do **not** introduce a second schema-of-record.
 
 1. Flutter (Dart) writes a thin, hand-maintained codec that mirrors the checked-in TS file (the C#/Godot half is retired): type-tagged frame dispatch, the four RPC verbs, the `event` frame, the five `EventTopic` payloads, and the subscribe RPC. `payload`/`id` stay raw JSON (`Object?`/`dynamic`), matching `Unknown` today.
 2. Add a Rust-side **golden fixture artifact** generated from the same type collection (`wire.rs:604-630`) — one canonical JSON example per client frame, RPC reply and event topic — checked in and guarded by a `--check` flag in the same style as `export-wire-types.rs:32-55`. Prefer deriving fixtures from the existing wire-shape tests (`wire.rs:641-702,875-908`) over duplicating literals.
@@ -70,7 +70,7 @@ This is additive to Wave 0: the event frame and topics land in `anima-channel` f
 
 ## Consequences
 
-- **Positive:** `check:wire-types` stays the single canonical guard; no new crate is added to the workspace lockset; Wave-0 event frames are consumed by Flutter and the Vue reference; protocol string `airi-channel/1`, D-Bus `org.moeru.airi.Daemon1` and `airi:*` keys remain untouched.
+- **Positive:** the cargo `--check` guard (`cargo run -p anima-channel --example export-wire-types --locked -- --check`) stays the single canonical guard; no new crate is added to the workspace lockset; Wave-0 event frames are consumed by Flutter; protocol string `airi-channel/1`, D-Bus `org.moeru.airi.Daemon1` and `airi:*` keys remain untouched.
 - **Negative:** two codec implementations exist (TS generated, Dart hand-written); a new topic requires two coordinated PRs; a missed Dart update is caught in CI, not at compile time against Rust. The pivot's Wave 0/3 wording was corrected to the fixtures approach on 2026-11-21; the in-tree Dart "generated bindings" TODOs cited in Option 3's cons remain for their owning wave — this ADR does not edit source.
 - **Neutral:** the fixture generator is a second Rust example alongside `export-wire-types.rs`; it shares `type_collection()` and the `--check` pattern, so it adds code, not a new concept.
 - **Moot after 2026-11-25:** the C#/Godot codec row, Option 4 and open question 5 died with the Godot renderer; nothing else in this ADR changes.
@@ -84,7 +84,7 @@ This is additive to Wave 0: the event frame and topics land in `anima-channel` f
 | Dart codec | hand-written scaffold, no typed payloads/tests (`protocol.dart:34-132`, `rpc.dart:1-7`); `flutter_test` already declared (`apps/flutter/pubspec.yaml:16-18`) | add typed payloads + `flutter test` consuming the fixtures; new CI job | Flutter / control-surface owner, Wave 3 (`airi-wxp.3`) |
 | ~~C# codec~~ | **Retired 2026-11-25** — Godot purged; no C# codec is maintained. | none | — |
 
-- A wire change is merged only with `cargo test --workspace --locked`, `pnpm check:wire-types`, the fixture `--check`, and the Dart conformance job green.
+- A wire change is merged only with `cargo test --workspace --locked`, `cargo run -p anima-channel --example export-wire-types --locked -- --check`, the fixture `--check`, and the Dart conformance job green.
 - Fixtures must be generated, never hand-edited; `--check` fails loudly like `export-wire-types.rs:49-52`.
 - Fixture content is transport-agnostic JSON, so the mobile build of the same Flutter app (remote thin client, pivot decision B) reuses the same conformance suite; only the TLS/peer-trust story changes there.
 - **CI ownership rule:** the Rust side owns *producing* fixtures; each client owner owns *consuming* them. The Rust owner cannot land a wire change that breaks a client without that client's job going red — that is the cross-language drift guard.

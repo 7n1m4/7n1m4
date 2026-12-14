@@ -52,7 +52,7 @@ Character outfits represent distinct visual costume variants (e.g. casual wear, 
 
 ## 5. Verification Workflows
 
-- **Typecheck**: `pnpm -F @proj-anima/stage-ui typecheck`
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
 
 ### Authoritative Design & Architecture Documents
 

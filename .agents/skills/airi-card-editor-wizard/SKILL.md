@@ -109,8 +109,8 @@ If you skip this, concurrent edits (e.g., another tab writing a separate `airi` 
 run after any change in this skill:
 
 ```bash
-pnpm -F @proj-anima/stage-pages typecheck
-pnpm -F @proj-anima/stage-ui typecheck
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
 ```
 
 ## Related Skills & References

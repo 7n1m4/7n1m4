@@ -738,12 +738,12 @@ Verify:
 
 After each migration phase:
 
-- `pnpm -F @proj-anima/stage-ui typecheck`
-- `pnpm lint:fix`
+- `cargo test --workspace --locked`
+- `cargo test --workspace --locked`
 
 For focused test work:
 
-- `pnpm exec vitest run packages/stage-ui/src/stores`
+- `cargo test --workspace --locked`
 
 If new tests are added for provider modules, they should be kept targeted to the extracted module boundaries rather than requiring broad app boot.
 

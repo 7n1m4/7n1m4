@@ -20,7 +20,7 @@ Edit various keys and configuration information in `.env.local`.
 Start the bot:
 
 ```shell
-pnpm -F @proj-anima/satori-bot dev
+(deleted TS workspace command)
 ```
 
 ::: tip

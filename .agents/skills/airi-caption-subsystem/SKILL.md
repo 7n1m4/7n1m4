@@ -136,7 +136,7 @@ Wiring: `use-control-strip-action.ts` handles `head-tethered-caption`, `caption-
 3. **Add a new caption surface** by subscribing dumbly to `airi-caption-overlay`; never reach into chat/session stores. Filter on `isActive` for the spoken line, persist speaker/labels from `caption-speaker`.
 4. **In-scene (tether) captions must stay renderer-package-local** — the adapter lives in the model runtime's package (`stage-ui-live2d`), not in `stage-ui`, so Spine/VRM/MMD each own their adapter when built; shared math goes in `@proj-anima/stage-shared/utils/caption-perspective`.
 5. **WebPreferences**: the caption window is frameless + transparent (`backgroundColor: '#00000000'`); keep contrast with backdrop-blur + theme-aware capsule styling in `CaptionPanel`.
-6. Typecheck: `pnpm -F @proj-anima/stage-ui typecheck` for panel/plank/settings; `pnpm -F @proj-anima/stage-tamagotchi typecheck` for window manager/eventa/page changes; `pnpm -F @proj-anima/stage-ui-live2d typecheck` for the adapter.
+6. Typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for panel/plank/settings; `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for window manager/eventa/page changes; `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for the adapter.
 
 ---
 

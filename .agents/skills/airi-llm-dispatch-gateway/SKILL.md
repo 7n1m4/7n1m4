@@ -115,7 +115,7 @@ Combines multiple system messages into one for Gemini (`googleapis.com`), web-ll
 
 ## 8. Verification
 
-- Type changes: `pnpm -F @proj-anima/stage-ui typecheck`.
+- Type changes: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
 - Behavior changes: exercise one streaming chat turn, one `generateObject` path (e.g. echo-chips summarize), and one tools-bearing turn, because all three settle through different promise paths.
 
 ## 9. Authoritative Sources

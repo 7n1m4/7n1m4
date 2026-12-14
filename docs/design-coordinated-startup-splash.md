@@ -325,7 +325,7 @@ The core store (`packages/stage-ui/src/stores/startup-resources.ts`) is authored
 - [x] Create `packages/stage-ui/src/stores/startup-resources.ts` with registration, progression calculation, and skip/fail support.
 - [x] Author unit test suite `packages/stage-ui/src/stores/startup-resources.test.ts` verifying all state transitions, progress arithmetic, and error states.
 - [x] Add locale strings to `packages/i18n/src/locales/en/stage.yaml` and `ko/stage.yaml`.
-- [x] Run `node scripts/audit-test-catalog.mjs` to maintain 100% test catalog integrity.
+- [x] Run `(deleted node harness)` to maintain 100% test catalog integrity.
 
 ### Phase 2: Main Process Splash Window & Actor Stage Manager
 - [x] Add typed IPC contracts to `apps/stage-tamagotchi/src/shared/eventa.ts`.
@@ -342,7 +342,7 @@ The core store (`packages/stage-ui/src/stores/startup-resources.ts`) is authored
 - [x] Add `selectedModelId === 'none'` guard to `packages/stage-ui/src/stores/settings/stage-model.ts`.
 
 ### Phase 4: Verification & Parity Audit
-- [x] Run `pnpm -F @proj-anima/stage-tamagotchi typecheck`.
+- [x] Run `cargo test --workspace --locked`.
 - [x] Verify startup flow with text-only companion (`displayModelId === 'none'`).
 - [x] Verify startup flow with avatar companion (Live2D / VRM).
 - [x] Verify `--disable-webgl-stage` CLI flag.

@@ -87,7 +87,7 @@ Non-desktop surfaces (stage-web) can't reach main-process providers: `artistry-a
 - `airi-artistry-comfyui-widgets` — the widget/headless/autonomous layer that routes INTO this provider; `airi-card-schema` — card-level `artistry` overrides.
 - `docs/design-comfyui-image-generation-widget.md` + `arch-comfyui-native-api-engine.md` — design + engine architecture docs.
 - `docs/data-catalog.md` §4.8 — the `artistry-comfyui-*` localStorage keys.
-- Typecheck: `pnpm -F @proj-anima/stage-tamagotchi typecheck` (provider + main handlers), `pnpm -F @proj-anima/stage-pages typecheck` (comfyui.vue), `pnpm -F @proj-anima/stage-ui typecheck` (store).
+- Typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (provider + main handlers), `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (comfyui.vue), `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (store).
 
 ## Related Skills & References
 

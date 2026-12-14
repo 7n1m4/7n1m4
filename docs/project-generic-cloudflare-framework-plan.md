@@ -136,7 +136,7 @@ Location: [`apps/stage-edge/scripts/inspect-kv.ts`](apps/stage-edge/scripts/insp
 
 Command:
 ```bash
-npx tsx apps/stage-edge/scripts/inspect-kv.ts
+(deleted TS script: apps/stage-edge/scripts/inspect-kv.ts)
 ```
 
 - Discovers all active `airi-*` KV namespaces (`airi-kv-*`, `airi-edge-vault`).

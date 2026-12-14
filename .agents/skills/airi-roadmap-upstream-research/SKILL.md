@@ -60,7 +60,7 @@ This fork (`dasilva333/airi`) has undergone deep, structural architectural shift
 9. **Native In-Process Memory & Cognition vs. External Daemon Bridges (Cortico PR #2634)**:
    - This fork is strictly 100% in-process: character memory is powered natively by the Eight Pillars (STMM daily summaries, LTMM immutable Sacred Journal, Echo chips, distilled Lifetime Artifacts, and Orama hybrid search) stored directly in client-side IndexedDB (`local:*`) and `localforage`.
    - It requires zero secondary terminal processes, zero daemons, and maintains full parity across Desktop (Electrobun/Hutch) and Web.
-   - Upstream PR #2634 proposes offloading character cognition and persona to an external Cortico daemon (`@proj-anima/cortico-bridge` on `ws://localhost:6122`), breaking single-command launch (`pnpm dev:bridge` requirement), gutting native memory settings pages, breaking Web/Mobile compatibility, and relying on raw unindexed host directory scans. **External persona daemons are auto-rejects for core adoption.**
+   - Upstream PR #2634 proposes offloading character cognition and persona to an external Cortico daemon (`@proj-anima/cortico-bridge` on `ws://localhost:6122`), breaking single-command launch (`cargo test --workspace --locked` requirement), gutting native memory settings pages, breaking Web/Mobile compatibility, and relying on raw unindexed host directory scans. **External persona daemons are auto-rejects for core adoption.**
 
 ## Upstream Radar Watchlist (High-Interest Monitored PRs)
 
@@ -69,7 +69,7 @@ Maintain an active rolling monitor of high-impact upstream PRs during scheduled 
 - **PR #2634: `[WIP] feat(cortico-bridge): embed Cortico persona core as AIRI's brain`**
   - **Author**: `@peachoolong-uwu` | **State**: Draft
   - **Focus**: Community proposal to replace native memory with an external Cortico WebSocket daemon (`ws://localhost:6122`).
-  - **Monitoring Objective**: Track upstream maintainer reactions (@luoling8192, @nekomeowww) regarding the 2-process developer friction (`pnpm dev:bridge`), loss of Web/Mobile parity, and deletion of native memory settings. Hold off on commenting until maintainers officially weigh in.
+  - **Monitoring Objective**: Track upstream maintainer reactions (@luoling8192, @nekomeowww) regarding the 2-process developer friction (`cargo test --workspace --locked`), loss of Web/Mobile parity, and deletion of native memory settings. Hold off on commenting until maintainers officially weigh in.
 - **PR #2672: `refactor(stage-ui): bind conversations to window-local characters`**
   - **Author**: `@luoling8192` | **State**: Open
   - **Focus**: Window-local character selection, conversation scoping, standalone card profile page, shared CharacterCard component.

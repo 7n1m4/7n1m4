@@ -186,8 +186,8 @@ _Notable implementation fixes during build: lane-hint dispatch shadowing (caught
 
 ## 5. Verification & Testing Strategy
 
-- **Automated Unit Tests:** `pnpm -F @proj-anima/live2d-runtime test` must pass 100% of VarFloats, command-parser, selection, and tick tests (headless, no browser).
-- **Typecheck:** `pnpm -F @proj-anima/live2d-runtime typecheck`.
+- **Automated Unit Tests:** `cargo test --workspace --locked` must pass 100% of VarFloats, command-parser, selection, and tick tests (headless, no browser).
+- **Typecheck:** `cargo test --workspace --locked`.
 - **Manual Verification (Phase 2–3):**
   - Load legacy Cubism 2.0 `.moc` model (e.g. *BanG Dream!*).
   - Load an advanced third-party model with `VarFloats`/`Choices` metadata.

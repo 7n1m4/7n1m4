@@ -41,8 +41,8 @@ Live API connection testing is powered by `useProviderValidation`.
 
 ## 5. Verification Workflows
 
-- **Typecheck**: `pnpm -F stage-pages typecheck`
-- **Component Typecheck**: `pnpm -F @proj-anima/stage-ui typecheck`
+- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- **Component Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
 
 ### Authoritative Design & Architecture Documents
 

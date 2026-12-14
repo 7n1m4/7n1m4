@@ -6,7 +6,7 @@ description: Contribute to Project Anima
 ### Stage Tamagotchi (Desktop version)
 
 ```shell
-pnpm dev:tamagotchi
+(deleted dev command)
 ```
 
 ::: tip
@@ -14,7 +14,7 @@ pnpm dev:tamagotchi
 For [@antfu/ni](https://github.com/antfu-collective/ni) users, you can
 
 ```shell
-nr dev:tamagotchi
+(deleted dev command)
 ```
 
 :::

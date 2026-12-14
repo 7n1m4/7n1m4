@@ -302,7 +302,7 @@ In `packages/stage-pages/src/pages/settings/index.vue`:
      - `'dev'` vs any $\rightarrow$ `false`
    - Verify 24-hour cache expiry and snooze clearing when a newer version arrives.
 2. **Typecheck & Lint**:
-   - `pnpm -F @proj-anima/stage-pages typecheck`
-   - `pnpm -F @proj-anima/stage-tamagotchi typecheck`
+   - `cargo test --workspace --locked`
+   - `cargo test --workspace --locked`
 3. **Git Status & Working Tree Safety**:
    - Run `git status` to verify clean staging and zero unrelated file mutations.

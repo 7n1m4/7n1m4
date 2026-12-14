@@ -294,7 +294,7 @@ Instead of generating generic mood categories, the 60s polling classifier runs a
 
 ---
 
-## 14. Real-Time Terminal ASCII Observer Dashboard (`pnpm test:attention:dashboard`)
+## 14. Real-Time Terminal ASCII Observer Dashboard (`cargo test --workspace --locked`)
 
 For developer inspection and real-time monitoring outside the Electron app, AIRI includes a standalone terminal dashboard script: `scripts/tests/attention-ecology-harness/live-desktop-dashboard.ts`.
 

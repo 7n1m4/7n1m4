@@ -437,7 +437,7 @@ There is not yet a true lifetime artifact command.
 The closest current full-history replay command is:
 
 ```powershell
-npx tsx src/personal/replay_runner.ts bunny-mint --turns=351 --mode=raw+stmm+ltmm
+(deleted TS replay runner: src/personal/replay_runner.ts) bunny-mint --turns=351 --mode=raw+stmm+ltmm
 ```
 
 This is **not** the final lifetime artifact generator.

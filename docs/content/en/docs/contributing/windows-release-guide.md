@@ -39,7 +39,7 @@ Only tag and push when the user or release policy authorizes it.
 ### Step 4: Build
 
 ```bash
-pnpm -F @proj-anima/stage-tamagotchi run build
+(deleted TS workspace command)
 ```
 
 `build` is `hutch run build`: it prepares Electrobun, builds the Vite renderer, and runs the
@@ -79,7 +79,7 @@ $env:GITHUB_TOKEN=$null; $env:GH_SSL_NO_VERIFY="true"; gh release upload [tag] [
 - Triggers: GitHub `release: prereleased`, manual `workflow_dispatch` (`build_only` /
   `artifacts_only` / `tag`), and a nightly `schedule` (cron `0 0 * * *`).
 - Matrix: `ubuntu-latest` (linux-x64) and `ubuntu-24.04-arm` (linux-arm64).
-- Build: `pnpm -F @proj-anima/stage-tamagotchi run build`.
+- Build: `(deleted TS workspace command)`.
 - Artifacts: `apps/stage-tamagotchi/artifacts/*` — nightly/manual runs use
   `actions/upload-artifact`, release publication uses `softprops/action-gh-release`.
 
@@ -129,7 +129,7 @@ in it so a single failed asset does not abort the build.
 - **Alias Conflicts**: if an alias does not apply, resolution may be happening through a
   relative path inside `node_modules`; use a regex alias or the `force-node-crypto-shim`
   `resolveId` hook to catch all variants.
-- **Typecheck Failures**: `pnpm -F @proj-anima/stage-tamagotchi run typecheck` localizes TS6133
+- **Typecheck Failures**: `(deleted TS workspace command)` localizes TS6133
   unused-symbol failures and Vue template errors before a build.
 - **Renderer OOM**: the renderer Vite build needs a large heap; `hutch.config.ts` restates
   `NODE_OPTIONS=--max-old-space-size=12288` for `build:renderer`.

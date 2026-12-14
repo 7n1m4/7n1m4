@@ -1,5 +1,7 @@
 # Round 17 coordinator boot
 
+> RETIRED (2026-12-14, wave57): this doc describes the deleted `scripts/sm.mjs` boot chain — wave55 removed all JS/TS tooling; kept as historical record.
+
 The wave record is **PAUSED**. `state/` is the source of truth; the four pinned guards are read-only inputs that are never owned by a lane.
 
 Boot and verify (every command must exit `0`):

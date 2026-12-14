@@ -36,7 +36,7 @@ This document serves as the canonical architectural hub for **AIRI Audio Server*
 - **The Critical Importance of Reference Text**: In zero-shot neural voice cloning (OmniVoice, Fish Audio, Higgs), the model uses acoustic cross-attention between the reference waveform and the reference transcript. If the transcript is missing, incorrect, or mismatched, synthesis quality severely degrades or collapses into acoustic noise.
 - **Curated Transcripts vs. Automatic ASR**: While `airi-audio-server` embeds local ASR (Citrinet/Parakeet), users must be able to input, verify, and correct the exact reference text (e.g. for difficult sentences, foreign accents, or environments where local ASR is unconfigured).
 - **Format Flexibility**: Server ingestion accepts `.wav`, `.mp3`, `.ogg`, `.m4a`, and `.flac`, normalizing them through FFmpeg to 24kHz mono PCM WAV.
-- **Sidecar Lifecycle Management**: For same-machine desktop deployments, AIRI Electron supports an optional "Spawn local sidecar binary" toggle (`npx airi-audio-server` or custom executable path), supervising child process startup and shutdown without burdening the desktop app with complex C++/CUDA compilation or GGUF downloading.
+- **Sidecar Lifecycle Management**: For same-machine desktop deployments, AIRI Electron supports an optional "Spawn local sidecar binary" toggle (a checked-in binary or custom executable path; the former `npx` launcher was deleted with the JS toolchain), supervising child process startup and shutdown without burdening the desktop app with complex C++/CUDA compilation or GGUF downloading.
 
 ---
 
@@ -185,7 +185,7 @@ OpenAI-compatible transcription endpoint using Parakeet TDT / Citrinet ASR.
 ### 3. Electron Sidecar Process Lifecycle
 - **Decoupled Architecture**: `airi-audio-server` remains an independent microservice capable of running on the local machine or a remote GPU rig across the local network (e.g. Windows PC with RTX 4090).
 - **Local Convenience Toggle**: For users running AIRI and the server on the same host, the desktop app provides an optional toggle: *"Auto-start local audio server on launch"*.
-  - Execution command: `npx airi-audio-server` or custom binary path (e.g. `run_server.bat`).
+  - Execution command: the sidecar binary or custom binary path (e.g. `run_server.bat`).
   - Electron manages child process PID tracking and graceful shutdown on app exit, without trying to manage complex CUDA/C++ builds or multi-gigabyte GGUF model files.
 
 ---

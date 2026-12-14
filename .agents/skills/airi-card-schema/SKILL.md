@@ -57,7 +57,7 @@ AIRI maintains an advanced fork of the upstream (`moeru-ai/airi:main`).
 - **Concept Stack Rendering Desync:** When changing physical models (`displayModelId`), the `syncCardState` in `airi-card.ts` has guards around `isModelSyncPrevented`. Do not blindly `force` model swaps during TTS speech execution.
 
 ## Verification Steps
-1. Typecheck the repository (`pnpm -F stage-ui typecheck`) after modifying `card.schema.ts` or `airi-card.ts`.
+1. Typecheck the repository (`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)) after modifying `card.schema.ts` or `airi-card.ts`.
 2. Generate a valid card payload using `safeParse(AiriCardSchema, myPayload)` to ensure your Valibot changes align with your TypeScript interfaces.
 3. Validate PNG generation using an online CRC32 validator if making modifications to the PNG chunking logic.
 

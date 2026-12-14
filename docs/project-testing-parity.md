@@ -1,5 +1,7 @@
 # Canonical Test Suite Catalog, Assertion Matrix & Regression Parity Blueprint
 
+> RETIRED (2026-12-14, wave57): this catalog describes the deleted JS/Vitest suite — wave55 removed all JS/TS tooling; kept as historical record.
+
 **Document ID:** `docs/project-testing-parity.md`
 **Status:** Living Canonical Catalog & Strategy · Active
 **Last Verified Baseline:** 2026-11-08 (Coverage Pass: root wiring of nan0-runtime / speech-transformer-chem / speech-transformer-math + full catalog reconciliation; verified with `pnpm vitest run`, `--coverage`, and `node scripts/audit-test-catalog.mjs`)

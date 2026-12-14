@@ -54,7 +54,7 @@ Multi-window AIRI (desktop chat + stage + caption + widgets, or web split panes)
 
 ## 4. Verification
 
-- `pnpm -F <affected-workspace> typecheck` on channel additions.
+- affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` on channel additions.
 - For a new channel: grep `rg "name: 'your-channel'"` across `packages/ apps/` to confirm every subscriber handles unknown-message-version gracefully.
 
 ### Cross-Citations

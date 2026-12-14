@@ -133,7 +133,7 @@ Two styles coexist in AIRI. Dating-sim uses the raw `new BroadcastChannel('datin
 ## Verification
 
 ```bash
-pnpm -F @proj-anima/stage-ui typecheck
+cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
 ```
 
 ## Related Skills & References

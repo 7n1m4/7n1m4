@@ -51,7 +51,7 @@ To avoid past design conflations, AIRI plugins are categorized into three explic
 
 | Tier | Runtime Model | Communication | Security Boundary | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| **Tier 1: MCP Tool Plugins** | Standalone stdio processes (`npx -y`, Python venv, binary) | JSON-RPC over `stdio` via Electron Main | Isolated process; Card-level tool ACLs (`allowedTools`) | Web search, file editing, API queries, database lookups |
+| **Tier 1: MCP Tool Plugins** | Standalone stdio processes (daemon-spawned package, Python venv, binary) | JSON-RPC over `stdio` via Electron Main | Isolated process; Card-level tool ACLs (`allowedTools`) | Web search, file editing, API queries, database lookups |
 | **Tier 2: Gateway Companions** | Standalone background daemons, CLI hooks, or browser extensions | WebSocket (`ws://localhost:6121/ws`) with `authToken` | Network-gated token handshake; event namespace routing | Live stream chat, smart home automation, IDE integration, game telemetry |
 | **Tier 3: Client Lifecycle Hooks** | Composable hooks executed within the UI / Pinia stores | Typed IPC (`@moeru/eventa`) & reactive stores | Declarative capability permissions granted by user | UI custom controls, speech synthesis filters, avatar emote reactions |
 
@@ -208,7 +208,7 @@ The source of truth is a version-controlled JSON catalog located in the project 
       ],
       "install": {
         "method": "npx",
-        "command": "npx -y @airi-community/pomodoro"
+        "command": "@airi-community/pomodoro"
       }
     }
   ]

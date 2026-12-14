@@ -82,7 +82,7 @@ This produces:
 ### Step 3: Run Cleanroom Verification
 Run browser WebGPU verification before publishing:
 ```bash
-node scripts/tests/rwkv-harness/tools/verify-prefab.mjs /tmp/dist/rwkv-model-nf4.prefab
+(deleted node harness) /tmp/dist/rwkv-model-nf4.prefab
 ```
 
 ### Step 4: Publish to Hugging Face
@@ -99,10 +99,10 @@ Update `WEB_RWKV_MODELS` in `packages/stage-ui/src/libs/inference/constants.ts` 
 
 ## 5. Verification Workflows
 
-- **Typecheck UI**: `pnpm -F @proj-anima/stage-ui typecheck`
-- **Typecheck Pages**: `pnpm -F @proj-anima/stage-pages typecheck`
-- **Run Inference Suite**: `pnpm -F @proj-anima/stage-ui test run src/libs/inference/`
-- **Audit Test Catalog**: `node scripts/audit-test-catalog.mjs`
+- **Typecheck UI**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- **Typecheck Pages**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
+- **Run Inference Suite**: `cargo test --workspace --locked` (the TS suite was deleted with web-death)
+- **Audit Test Catalog**: `(deleted `(deleted node harness) harness; validate with cargo/flutter instead)`
 
 ### Authoritative Architecture Documents
 - [`docs/design-web-rwkv-quantization-architecture.md`](../../../docs/design-web-rwkv-quantization-architecture.md) — Comprehensive empirical cleanroom matrix, WGSL kernel analysis, and prefab distribution design.
