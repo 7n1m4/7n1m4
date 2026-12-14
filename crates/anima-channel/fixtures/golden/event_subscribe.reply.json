@@ -5,6 +5,9 @@
     "token.delta",
     "presence.changed",
     "status.changed",
-    "settings.changed"
+    "settings.changed",
+    "live_session.frame",
+    "stt_session.frame",
+    "acp.event"
   ]
 }

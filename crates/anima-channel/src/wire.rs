@@ -1795,6 +1795,12 @@ pub enum EventTopic {
     /// Daemon→client only; see [`SttSessionFrameData`].
     #[serde(rename = "stt_session.frame")]
     SttSessionFrame,
+    /// One ACP (Agent Client Protocol) event for a running agent session:
+    /// a streamed `session/update` or a pending permission request.
+    /// Daemon→client only; see [`AcpEventData`]. Replaces the wave61
+    /// stopgap that rode `presence.changed` with `acp.*` subjects.
+    #[serde(rename = "acp.event")]
+    AcpEvent,
 }
 
 impl EventTopic {
@@ -1808,6 +1814,7 @@ impl EventTopic {
         EventTopic::SettingsChanged,
         EventTopic::LiveSessionFrame,
         EventTopic::SttSessionFrame,
+        EventTopic::AcpEvent,
     ];
 
     /// Stable dotted wire name.
@@ -1821,6 +1828,7 @@ impl EventTopic {
             EventTopic::SettingsChanged => "settings.changed",
             EventTopic::LiveSessionFrame => "live_session.frame",
             EventTopic::SttSessionFrame => "stt_session.frame",
+            EventTopic::AcpEvent => "acp.event",
         }
     }
 
@@ -1861,6 +1869,7 @@ impl std::str::FromStr for EventTopic {
             "settings.changed" => Ok(EventTopic::SettingsChanged),
             "live_session.frame" => Ok(EventTopic::LiveSessionFrame),
             "stt_session.frame" => Ok(EventTopic::SttSessionFrame),
+            "acp.event" => Ok(EventTopic::AcpEvent),
             _ => Err(()),
         }
     }
@@ -2252,6 +2261,72 @@ pub struct SttSessionFrameData {
     pub ts_ms: u64,
 }
 
+/// Kind of one `acp.event` frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum AcpEventKind {
+    /// A permission request awaiting an `acp.answer_permission` reply.
+    Permission,
+    /// One streamed `session/update` from a running agent turn.
+    Update,
+}
+
+/// One permission option offered on an `acp.event` permission request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct AcpPermissionOption {
+    /// Stable option id echoed back when answering the request.
+    #[serde(rename = "optionId")]
+    pub option_id: String,
+    /// Human-readable option label.
+    pub name: String,
+    /// Machine kind (`allow_once`, `allow_always`, `reject_once`, …).
+    pub kind: String,
+}
+
+/// Payload of an `acp.event` event: one ACP session event.
+///
+/// `kind` discriminates the two shapes on the single topic: `permission`
+/// carries `requestId`/`options`; `update` carries `updateKind`/`text`.
+/// Absent fields are omitted, so each shape stays flat. Replaces the
+/// wave61 stopgap carrier (`presence.changed`, subject `acp.permission` /
+/// `acp.update`, `state` a JSON string).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+pub struct AcpEventData {
+    /// Which ACP event this frame carries.
+    pub kind: AcpEventKind,
+    /// ACP session the event belongs to.
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    /// Pending permission request id (`permission` frames only).
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// Tool-call payload for the permission request (`permission` frames
+    /// only), forwarded verbatim from the agent.
+    #[serde(rename = "toolCall", default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = specta_typescript::Unknown)]
+    pub tool_call: Option<Value>,
+    /// Answer options offered with the request (`permission` frames only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<AcpPermissionOption>>,
+    /// Streamed update kind (`update` frames only), e.g.
+    /// `agent_message_chunk`.
+    #[serde(
+        rename = "updateKind",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub update_kind: Option<String>,
+    /// Agent text chunk for the update (`update` frames only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Monotonic publication sequence (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub seq: u64,
+    /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
+    #[specta(type = specta_typescript::Number)]
+    pub ts_ms: u64,
+}
+
 /// Typed payload of a `event` frame. Variants are `serde(untagged)` so the
 /// payload serializes as a flat JSON object; each payload struct has at least
 /// one unique required field, making deserialization unambiguous by shape.
@@ -2274,6 +2349,8 @@ pub enum EventPayload {
     LiveSessionFrame(LiveSessionFrameData),
     /// One transcript frame for a `stt_session.*` stream.
     SttSessionFrame(SttSessionFrameData),
+    /// One ACP session event (update or permission request).
+    AcpEvent(AcpEventData),
 }
 
 impl EventPayload {
@@ -2288,6 +2365,7 @@ impl EventPayload {
             EventPayload::SettingsChanged(_) => EventTopic::SettingsChanged,
             EventPayload::LiveSessionFrame(_) => EventTopic::LiveSessionFrame,
             EventPayload::SttSessionFrame(_) => EventTopic::SttSessionFrame,
+            EventPayload::AcpEvent(_) => EventTopic::AcpEvent,
         }
     }
 
@@ -2302,6 +2380,7 @@ impl EventPayload {
             EventPayload::SettingsChanged(d) => d.seq = seq,
             EventPayload::LiveSessionFrame(d) => d.seq = seq,
             EventPayload::SttSessionFrame(d) => d.seq = seq,
+            EventPayload::AcpEvent(d) => d.seq = seq,
         }
     }
 
@@ -2316,6 +2395,7 @@ impl EventPayload {
             EventPayload::SettingsChanged(d) => d.ts_ms = ts_ms,
             EventPayload::LiveSessionFrame(d) => d.ts_ms = ts_ms,
             EventPayload::SttSessionFrame(d) => d.ts_ms = ts_ms,
+            EventPayload::AcpEvent(d) => d.ts_ms = ts_ms,
         }
     }
 }
@@ -2522,6 +2602,9 @@ pub fn type_collection() -> specta::Types {
         .register::<SttSessionCloseReply>()
         .register::<SttSessionFrameData>()
         .register::<SttSessionFrameKind>()
+        .register::<AcpEventData>()
+        .register::<AcpEventKind>()
+        .register::<AcpPermissionOption>()
         .register::<RuntimePingReply>()
         .register::<RuntimeStatusReply>()
         .register::<CoreStatusReply>()

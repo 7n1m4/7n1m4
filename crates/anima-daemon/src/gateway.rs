@@ -360,13 +360,78 @@ fn prompt_via_stream(
     deadline: &McpAcpDeadline,
     publisher: &EventPublisher,
 ) -> Result<(anima_acp::PromptResult, Vec<serde_json::Value>), String> {
+    prompt_via_stream_impl(registry, session_id, prompt_text, deadline, publisher)
+}
+
+/// Wire shape for a `session/update` collected during load/resume setup:
+/// the same `{kind, text}` pair `prompt_via_stream` publishes.
+fn acp_wire_update(update: &anima_acp::SessionUpdate) -> serde_json::Value {
+    serde_json::json!({
+        "kind": update.update_kind(),
+        "text": update.agent_text(),
+    })
+}
+
+/// Wire shape for a [`anima_acp::SessionSetupResult`] (load/resume reply):
+/// session handle, replayed updates (also published as `acp.update`
+/// events), initial mode state, and config options verbatim.
+fn acp_setup_reply(result: &anima_acp::SessionSetupResult) -> serde_json::Value {
+    let modes = result.modes.as_ref().map(|state| {
+        serde_json::json!({
+            "currentModeId": state.current_mode_id,
+            "availableModes": state
+                .available_modes
+                .iter()
+                .map(|m| serde_json::json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "description": m.description,
+                }))
+                .collect::<Vec<_>>(),
+        })
+    });
+    serde_json::json!({
+        "sessionId": result.session_id,
+        "updateCount": result.updates.len(),
+        "updates": result.updates.iter().map(acp_wire_update).collect::<Vec<_>>(),
+        "modes": modes,
+        "configOptions": result.config_options,
+    })
+}
+
+/// Session handle from an ACP verb payload (`session_id`/`sessionId`),
+/// the same dual-key convention as `acp.cancel`/`acp.prompt`.
+fn acp_session_id(value: &serde_json::Value) -> String {
+    value
+        .get("session_id")
+        .or_else(|| value.get("sessionId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Working directory from a load/resume payload (`cwd`, optional).
+fn acp_cwd(value: &serde_json::Value) -> Option<std::path::PathBuf> {
+    value
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(std::path::PathBuf::from)
+}
+
+fn prompt_via_stream_impl(
+    registry: &Arc<anima_acp::AcpClientRegistry>,
+    session_id: &str,
+    prompt_text: &str,
+    deadline: &McpAcpDeadline,
+    publisher: &EventPublisher,
+) -> Result<(anima_acp::PromptResult, Vec<serde_json::Value>), String> {
     let events = registry
         .prompt_stream(session_id, prompt_text)
         .map_err(|e| e.to_string())?;
     // `prompt_stream` leaves cleanup to the embedder (unlike `prompt`,
     // which removes its subscription internally): closing the session here
     // drops local routing so the next turn on this handle can register.
-    // `close_session` is not wrapped by the registry, so go through the
+    // `close_session` has its own handle semantics on the client, so go through the
     // owning client it hands out.
     let client = registry.client_for(session_id).map_err(|e| e.to_string())?;
     let prompt_timeout = anima_acp::DEFAULT_PROMPT_TIMEOUT;
@@ -4201,9 +4266,10 @@ impl Gateway {
         // stay live after creation and later verbs reuse the owning client
         // instead of respawning per call. `acp.run` remains the one-shot
         // convenience (create + streamed prompt) but no longer closes the
-        // agent. Deferred (follow-up): `load`/`resume`/`delete`/`close`/
-        // `set_mode`/`set_config_option` lifecycle verbs — the registry
-        // deliberately does not wrap them yet.
+        // agent. Lifecycle verbs (`acp.load_session`/`resume_session`/
+        // `close_session`/`delete_session`/`set_mode`/`set_config_option`)
+        // delegate by session handle to the owning live client; load/
+        // resume replayed updates ride the same `acp.update` event path.
         {
             let acp_registry = Arc::clone(acp_registry);
             let publisher = publisher.clone();
@@ -4516,6 +4582,265 @@ impl Gateway {
                             )?;
                             Ok(serde_json::json!({
                                 "sessionId": session_id,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            let publisher = publisher.clone();
+            m.insert(
+                "acp.load_session".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        let publisher = publisher.clone();
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let cwd_path = acp_cwd(value);
+                            let result = deadline.check(
+                                acp_registry
+                                    .load_session(&session_id, cwd_path.as_deref())
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            // Replayed history rides the EXISTING update
+                            // path (no new topic): publish each update
+                            // exactly like a prompt turn does.
+                            for update in &result.updates {
+                                publisher.acp_update(
+                                    &session_id,
+                                    update.update_kind(),
+                                    update.agent_text(),
+                                );
+                            }
+                            Ok(acp_setup_reply(&result))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            let publisher = publisher.clone();
+            m.insert(
+                "acp.resume_session".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        let publisher = publisher.clone();
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let cwd_path = acp_cwd(value);
+                            let result = deadline.check(
+                                acp_registry
+                                    .resume_session(&session_id, cwd_path.as_deref())
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            for update in &result.updates {
+                                publisher.acp_update(
+                                    &session_id,
+                                    update.update_kind(),
+                                    update.agent_text(),
+                                );
+                            }
+                            Ok(acp_setup_reply(&result))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            m.insert(
+                "acp.close_session".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            // Handle only: unknown handle is a typed
+                            // error; `command` is ignored (never respawn).
+                            // The registry drops the handle once the
+                            // client reports an outcome.
+                            let outcome = deadline.check(
+                                acp_registry
+                                    .close_session(&session_id)
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            let (acknowledged, refusal) = match &outcome {
+                                anima_acp::CloseSessionResult::AgentAcknowledged => (true, None),
+                                anima_acp::CloseSessionResult::AgentRefused(reason) => {
+                                    (false, Some(reason.clone()))
+                                }
+                            };
+                            Ok(serde_json::json!({
+                                "ok": true,
+                                "sessionId": session_id,
+                                "acknowledged": acknowledged,
+                                "refusal": refusal,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            m.insert(
+                "acp.delete_session".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let outcome = deadline.check(
+                                acp_registry
+                                    .delete_session(&session_id)
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            let (acknowledged, refusal) = match &outcome {
+                                anima_acp::DeleteSessionResult::AgentAcknowledged => (true, None),
+                                anima_acp::DeleteSessionResult::AgentRefused(reason) => {
+                                    (false, Some(reason.clone()))
+                                }
+                            };
+                            Ok(serde_json::json!({
+                                "ok": true,
+                                "sessionId": session_id,
+                                "acknowledged": acknowledged,
+                                "refusal": refusal,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            m.insert(
+                "acp.set_mode".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let mode_id = value
+                                .get("mode_id")
+                                .or_else(|| value.get("modeId"))
+                                .or_else(|| value.get("mode"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if mode_id.is_empty() {
+                                return Err("missing mode_id".to_string());
+                            }
+                            deadline.check(
+                                acp_registry
+                                    .set_mode(&session_id, &mode_id)
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            Ok(serde_json::json!({
+                                "ok": true,
+                                "sessionId": session_id,
+                                "modeId": mode_id,
+                            }))
+                        })
+                    },
+                ),
+            );
+        }
+        {
+            let acp_registry = Arc::clone(acp_registry);
+            m.insert(
+                "acp.set_config_option".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let value = value.clone();
+                        let acp_registry = Arc::clone(&acp_registry);
+                        with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                            let value = &value;
+                            let session_id = acp_session_id(value);
+                            if session_id.is_empty() {
+                                return Err("missing session_id".to_string());
+                            }
+                            let config_id = value
+                                .get("config_id")
+                                .or_else(|| value.get("configId"))
+                                .or_else(|| value.get("config"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if config_id.is_empty() {
+                                return Err("missing config_id".to_string());
+                            }
+                            // `value` is the config value: string id by
+                            // default, booleans as toggles; an explicit
+                            // `{"type":"boolean","value":bool}` object is
+                            // also accepted verbatim. Absent value errors
+                            // instead of silently sending "".
+                            let config_value = match value.get("value") {
+                                Some(v) if v.is_string() => anima_acp::SessionConfigValue::ValueId(
+                                    v.as_str().unwrap_or("").to_string(),
+                                ),
+                                Some(v) if v.is_boolean() => {
+                                    anima_acp::SessionConfigValue::Boolean(
+                                        v.as_bool().unwrap_or(false),
+                                    )
+                                }
+                                Some(v) if v.is_object() => anima_acp::SessionConfigValue::ValueId(
+                                    serde_json::to_string(v).unwrap_or_default(),
+                                ),
+                                _ => return Err("missing value".to_string()),
+                            };
+                            let result = deadline.check(
+                                acp_registry
+                                    .set_config_option(&session_id, &config_id, &config_value)
+                                    .map_err(|e| e.to_string()),
+                            )?;
+                            Ok(serde_json::json!({
+                                "ok": true,
+                                "sessionId": session_id,
+                                "configId": config_id,
+                                "configOptions": result.config_options,
                             }))
                         })
                     },
@@ -5648,6 +5973,16 @@ const CHAT_MAX_CONCURRENT_TURNS: usize = 4;
 static CHAT_TURNS: std::sync::LazyLock<tokio::sync::Semaphore> =
     std::sync::LazyLock::new(|| tokio::sync::Semaphore::const_new(CHAT_MAX_CONCURRENT_TURNS));
 
+#[cfg(test)]
+pub(super) static CHAT_TURN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(super) fn lock_chat_turns() -> std::sync::MutexGuard<'static, ()> {
+    CHAT_TURN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn stmm_clamp_i64(value: Option<&serde_json::Value>) -> i64 {
     match value {
         Some(v) => {
@@ -6524,6 +6859,7 @@ mod tests {
 
     #[test]
     fn chat_send_bounds_concurrent_generations() {
+        let _turn_guard = lock_chat_turns();
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
@@ -6625,6 +6961,7 @@ mod tests {
 
     #[test]
     fn chat_send_nth_turn_waits_for_a_slot() {
+        let _turn_guard = lock_chat_turns();
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
@@ -6726,6 +7063,7 @@ mod tests {
 
     #[test]
     fn chat_send_pumps_only_forward_their_own_session() {
+        let _turn_guard = lock_chat_turns();
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         use std::time::Duration;
@@ -6838,11 +7176,13 @@ mod tests {
     /// and the handler's separate terminal marker are projected onto the
     /// fixture sentinels; every semantic field is asserted on live frames.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn chat_send_golden_trace_executes_real_handler() {
-        // This turn takes a permit from the process-global CHAT_TURNS semaphore.
-        static TURN_GUARD: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-            std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-        let _guard = TURN_GUARD.lock().await;
+        // Serialize with every other chat-turn test: this turn takes a permit
+        // from the process-global CHAT_TURNS semaphore. The std lock is held
+        // across awaits here on purpose: every other holder is a blocking
+        // test that never awaits, so no lock-order cycle exists.
+        let _turn_guard = lock_chat_turns();
 
         use anima_channel::wire::{
             ChatSendReply, ChatSendRequest, EventPayload, EventTopic, GatewayClientFrame,
@@ -7078,6 +7418,7 @@ mod tests {
 
     #[test]
     fn chat_cancel_accepts_camel_case_request_ids() {
+        let _turn_guard = lock_chat_turns();
         // H2: `ChatCancelRequest` serializes `sessionId`/`requestId`; the
         // typed decode (with the `session_id` serde alias for the shipped
         // Flutter wrapper) is the only path — no hand-rolled fallback.
@@ -7143,6 +7484,7 @@ mod tests {
 
     #[test]
     fn chat_send_gen_ui_capability_routes_to_a2ui_only_when_requested() {
+        let _turn_guard = lock_chat_turns();
         use std::sync::{mpsc, Arc};
 
         struct RecordingMock {
@@ -7235,6 +7577,7 @@ mod tests {
     /// daemon-owned A2UI suffix follows them and grounding comes last.
     #[test]
     fn chat_send_persona_sections_precede_a2ui_and_grounding() {
+        let _turn_guard = lock_chat_turns();
         use std::sync::mpsc;
 
         struct RecordingMock {
@@ -7379,6 +7722,7 @@ mod tests {
     /// persisted user turn. The wire boundary is the fail-closed seam.
     #[test]
     fn chat_send_seeded_bypass_is_fail_closed() {
+        let _turn_guard = lock_chat_turns();
         use std::sync::mpsc;
 
         struct Recorder(mpsc::Sender<()>);
@@ -7452,6 +7796,7 @@ mod tests {
 
     #[test]
     fn chat_send_without_provider_persists_user_turn() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
@@ -7480,6 +7825,7 @@ mod tests {
 
     #[test]
     fn chat_send_without_provider_persists_attachments() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
         // Subscribe before send: the no-provider fallback must emit on the
         // gateway CoreService's SHARED bus, not a throwaway AppCore's private
@@ -7571,6 +7917,7 @@ mod tests {
 
     #[test]
     fn chat_send_over_ws_returns_deltas() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = fresh_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
@@ -7599,6 +7946,7 @@ mod tests {
 
     #[test]
     fn chat_send_trigger_only_accepts_empty_content() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
@@ -7726,6 +8074,7 @@ mod tests {
 
     #[test]
     fn chat_send_validates_attachments_before_acking() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = fresh_gateway();
         enable_actions(&gateway);
         let handlers = handlers(&gateway);
@@ -7781,6 +8130,7 @@ mod tests {
 
     #[test]
     fn chat_cancel_stops_stream() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
@@ -8408,6 +8758,7 @@ mod tests {
 
     #[test]
     fn chat_send_uses_stored_provider_and_model() {
+        let _turn_guard = lock_chat_turns();
         use std::sync::{mpsc, Arc};
 
         struct SelectionCapture {
@@ -8683,6 +9034,7 @@ mod tests {
 
     #[test]
     fn chat_send_stop_end_to_end() {
+        let _turn_guard = lock_chat_turns();
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
@@ -8759,6 +9111,7 @@ mod tests {
 
     #[test]
     fn chat_send_stopped_success_emits_no_complete_marker() {
+        let _turn_guard = lock_chat_turns();
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
@@ -8919,6 +9272,12 @@ mod tests {
             "acp.cancel",
             "acp.answer_permission",
             "acp.create_session",
+            "acp.load_session",
+            "acp.resume_session",
+            "acp.close_session",
+            "acp.delete_session",
+            "acp.set_mode",
+            "acp.set_config_option",
         ] {
             let h = handlers
                 .get(method)
@@ -9019,6 +9378,52 @@ while True:
                     }},
                 })
         send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/load":
+        sid = msg["params"]["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "replayed-history"},
+            }},
+        })
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "modes": {
+                    "currentModeId": "agent",
+                    "availableModes": [
+                        {"id": "agent", "name": "Agent"},
+                        {"id": "plan", "name": "Plan"},
+                    ],
+                },
+                "configOptions": [{"id": "model", "value": "m1"}],
+            },
+        })
+    elif method == "session/resume":
+        sid = msg["params"]["sessionId"]
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "modes": {"currentModeId": "plan", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "plan", "name": "Plan"}]},
+            },
+        })
+    elif method == "session/close":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/delete":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/set_mode":
+        assert msg["params"]["modeId"] == "plan", msg
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/set_config_option":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {"configOptions": [{"id": "model", "value": msg["params"].get("value")}]},
+        })
     elif method == "session/cancel":
         pass
     elif mid is not None:
@@ -9127,6 +9532,109 @@ while True:
         )
         .expect_err("unknown permission request must error");
         assert!(err.contains("no pending permission request"), "{err}");
+    }
+
+    #[test]
+    fn acp_lifecycle_verbs_round_trip_and_drop_handles() {
+        if !python3_available() {
+            eprintln!("skipping test: python3 is not available on this system");
+            return;
+        }
+        let (gateway, _tmp) = isolated_gateway();
+        let handlers = handlers(&gateway);
+        enable_actions(&gateway);
+        let create = handlers.get("acp.create_session").expect("registered");
+        let created = create(
+            "acp.create_session",
+            &serde_json::json!({
+                "command": "python3",
+                "args": ["-c", ACP_MOCK_AGENT, "basic"],
+                "timeout": 5,
+            }),
+        )
+        .expect("create_session via registry");
+        assert_eq!(created["sessionId"], "sess-mock-1");
+
+        let load = handlers.get("acp.load_session").expect("registered");
+        let reply = load(
+            "acp.load_session",
+            &serde_json::json!({ "sessionId": "sess-mock-1", "cwd": "/tmp" }),
+        )
+        .expect("load_session via registry handle");
+        assert_eq!(reply["sessionId"], "sess-mock-1");
+        assert_eq!(reply["updateCount"], 1);
+        assert_eq!(reply["updates"][0]["text"], "replayed-history");
+        assert_eq!(reply["modes"]["currentModeId"], "agent");
+        assert_eq!(reply["configOptions"][0]["value"], "m1");
+
+        let resume = handlers.get("acp.resume_session").expect("registered");
+        let reply = resume(
+            "acp.resume_session",
+            &serde_json::json!({ "session_id": "sess-mock-1" }),
+        )
+        .expect("resume_session via registry handle");
+        assert_eq!(reply["modes"]["currentModeId"], "plan");
+
+        let set_mode = handlers.get("acp.set_mode").expect("registered");
+        let reply = set_mode(
+            "acp.set_mode",
+            &serde_json::json!({ "sessionId": "sess-mock-1", "mode_id": "plan" }),
+        )
+        .expect("set_mode via registry handle");
+        assert_eq!(reply["modeId"], "plan");
+        assert_eq!(reply["ok"], true);
+
+        let set_config = handlers.get("acp.set_config_option").expect("registered");
+        let reply = set_config(
+            "acp.set_config_option",
+            &serde_json::json!({
+                "sessionId": "sess-mock-1",
+                "configId": "model",
+                "value": "m2",
+            }),
+        )
+        .expect("set_config_option via registry handle");
+        assert_eq!(reply["configId"], "model");
+        assert_eq!(reply["configOptions"][0]["value"], "m2");
+
+        // Missing-argument errors are typed before any RPC.
+        let err = set_mode(
+            "acp.set_mode",
+            &serde_json::json!({ "sessionId": "sess-mock-1" }),
+        )
+        .expect_err("missing mode must error");
+        assert!(err.contains("missing mode_id"), "{err}");
+
+        let close = handlers.get("acp.close_session").expect("registered");
+        let reply = close(
+            "acp.close_session",
+            &serde_json::json!({ "sessionId": "sess-mock-1" }),
+        )
+        .expect("close_session via registry handle");
+        assert_eq!(reply["acknowledged"], true);
+        assert_eq!(reply["ok"], true);
+        // The handle is dropped: further lifecycle calls fail typed.
+        let err = set_mode(
+            "acp.set_mode",
+            &serde_json::json!({ "sessionId": "sess-mock-1", "mode_id": "plan" }),
+        )
+        .expect_err("closed handle must error");
+        assert!(err.contains("no live ACP client owns session"), "{err}");
+        let err = close(
+            "acp.close_session",
+            &serde_json::json!({ "sessionId": "sess-mock-1" }),
+        )
+        .expect_err("double close must error");
+        assert!(err.contains("no live ACP client owns session"), "{err}");
+
+        // delete_session on an unknown handle errors typed (no respawn).
+        let delete = handlers.get("acp.delete_session").expect("registered");
+        let err = delete(
+            "acp.delete_session",
+            &serde_json::json!({ "sessionId": "sess-mock-1" }),
+        )
+        .expect_err("deleted/closed handle must error");
+        assert!(err.contains("no live ACP client owns session"), "{err}");
     }
 
     #[test]
@@ -10004,6 +10512,7 @@ while True:
 
     #[test]
     fn chat_send_uses_requested_session_and_indexes_deltas() {
+        let _turn_guard = lock_chat_turns();
         use anima_llm::{ChatChunk, ChatRequest, ChatStream, ModelInfo};
         use async_trait::async_trait;
         use futures_util::stream;
@@ -10155,6 +10664,7 @@ while True:
     // stream-active flag.
     #[test]
     fn chat_send_without_provider_finalizes_with_the_ack_message_id() {
+        let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
         let lane = gateway.publisher().bus().new_lane();
         lane.subscribe(anima_channel::EventTopic::ALL);

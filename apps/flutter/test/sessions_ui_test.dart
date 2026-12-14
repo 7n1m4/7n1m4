@@ -246,7 +246,7 @@ void main() {
     unawaited(
       tester
           .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-          .onRefresh!(),
+          .onRefresh(),
     );
     await tester.pump();
     oldPage.complete(

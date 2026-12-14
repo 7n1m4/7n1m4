@@ -164,7 +164,7 @@ void main() {
       );
       final image = tester.widget<Image>(find.byType(Image));
       expect(image.image, isA<FileImage>());
-      expect((image.image! as FileImage).file.path, file.absolute.path);
+      expect((image.image as FileImage).file.path, file.absolute.path);
       expect(image.fit, BoxFit.cover);
     });
 

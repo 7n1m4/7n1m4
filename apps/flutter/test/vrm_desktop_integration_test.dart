@@ -70,7 +70,6 @@ class _RecordingVrmPlatform {
     calls.add(call);
     switch (call.method) {
       case 'load':
-        final args = call.arguments as Map<Object?, Object?>;
         _nextHandle++;
         return <String, Object?>{
           'handle': 'vrm-handle-$_nextHandle',
@@ -153,13 +152,21 @@ void main() {
       ),
     );
     // Let the card read, the asset resolve and the native load complete.
-    for (var i = 0; i < 8; i++) {
+    // The resolver reads the real fixture from disk, so wait until the
+    // load is observable (or the error UI is) instead of a fixed delay;
+    // a fixed 80ms budget races the file read under load.
+    for (var i = 0; i < 100; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump();
+      if (platform.calls.any((c) => c.method == 'load') ||
+          find.byIcon(Icons.error_outline).evaluate().isNotEmpty) {
+        break;
+      }
     }
     await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump();
   }
 
   testWidgets('the desktop stage loads the bundled VRM over the frozen channel', (

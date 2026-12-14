@@ -264,7 +264,7 @@ void main() {
       await connecting;
       await peer.drain(() => tester.pump());
       expect(client.snapshot.state, DaemonConnectionState.connected);
-      expect(peer.actions.where((a) => a == 'event.subscribe').length, 4);
+      expect(peer.actions.where((a) => a == 'event.subscribe').length, 5);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -348,7 +348,7 @@ void main() {
       unawaited(
         tester
             .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-            .onRefresh!(),
+            .onRefresh(),
       );
       await peer.drain(() => tester.pump());
       await tester.pumpAndSettle();

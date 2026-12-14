@@ -58,6 +58,7 @@ enum EventTopic {
   settingsChanged('settings.changed'),
   liveSessionFrame('live_session.frame'),
   sttSessionFrame('stt_session.frame'),
+  acpEvent('acp.event'),
   unknown('');
 
   const EventTopic(this.wireName);
@@ -136,6 +137,64 @@ class PresenceChangedData {
       state: state,
       seq: seq,
       tsMs: tsMs,
+    );
+  }
+}
+
+/// One daemon-published `acp.event` payload (`AcpEventData` in
+/// crates/anima-channel/src/wire.rs). `kind` is `permission` or `update`;
+/// permission-only fields (`requestId`/`toolCall`/`options`) and
+/// update-only fields (`updateKind`/`text`) are null on the other shape.
+class AcpEventData {
+  const AcpEventData({
+    required this.kind,
+    required this.sessionId,
+    required this.seq,
+    required this.tsMs,
+    this.requestId,
+    this.toolCall,
+    this.options,
+    this.updateKind,
+    this.text,
+  });
+
+  final String kind;
+  final String sessionId;
+  final int seq;
+  final int tsMs;
+  final String? requestId;
+  final Object? toolCall;
+  final List<Map<String, dynamic>>? options;
+  final String? updateKind;
+  final String? text;
+
+  /// Returns null unless every required wire field has the expected type;
+  /// optional fields with the wrong type are dropped, not fabricated.
+  static AcpEventData? fromJson(Map<String, dynamic> json) {
+    final kind = json['kind'];
+    final sessionId = json['sessionId'];
+    final seq = json['seq'];
+    final tsMs = json['ts_ms'];
+    if (kind is! String || sessionId is! String) return null;
+    if (seq is! int || tsMs is! int) return null;
+    final requestId = json['requestId'];
+    final updateKind = json['updateKind'];
+    final text = json['text'];
+    final rawOptions = json['options'];
+    return AcpEventData(
+      kind: kind,
+      sessionId: sessionId,
+      seq: seq,
+      tsMs: tsMs,
+      requestId: requestId is String ? requestId : null,
+      toolCall: json['toolCall'],
+      options: rawOptions is List
+          ? rawOptions
+                .whereType<Map<String, dynamic>>()
+                .toList(growable: false)
+          : null,
+      updateKind: updateKind is String ? updateKind : null,
+      text: text is String ? text : null,
     );
   }
 }
@@ -247,5 +306,6 @@ class ServerFrame {
 Object? parseEventPayload(GatewayEventFrame frame) => switch (frame.topic) {
       EventTopic.presenceChanged => PresenceChangedData.fromJson(frame.data),
       EventTopic.statusChanged => StatusChangedData.fromJson(frame.data),
+      EventTopic.acpEvent => AcpEventData.fromJson(frame.data),
       _ => null,
     };

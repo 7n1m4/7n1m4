@@ -189,13 +189,6 @@ Future<void> _reveal(WidgetTester tester, Finder finder) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
-  await tester.drag(find.byType(ListView), const Offset(0, -4000));
-  await tester.pump();
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-}
-
 Future<void> _scrollToTop(WidgetTester tester, Finder finder) async {
   await tester.drag(find.byType(ListView), const Offset(0, 4000));
   await tester.pump();

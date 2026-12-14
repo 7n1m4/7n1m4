@@ -119,15 +119,15 @@ pub use event_bus::{EventBus, EventLane, DEFAULT_EVENT_POLL_INTERVAL, DEFAULT_LA
 pub use server::{ChannelServer, ServerHandle, HANDLER_DEADLINE};
 pub use session::{CloseInfo, Session, SessionOutcome, SessionState, CLOSE_POLICY_VIOLATION};
 pub use wire::{
-    AuthenticatedData, CapabilitiesReply, CardInfo, CardMetadataReply, CardMetadataSetRequest,
-    ChatMessage, CoreStatusReply, CueKind, EmotionTagData, EventPayload, EventSubscriptionReply,
-    EventTopic, GatewayAuthReply, GatewayClientFrame, GatewayConfigReply, GatewayEvent,
-    GatewayServerFrame, HeartbeatData, HeartbeatKind, JournalEntry, LipSyncRmsData,
-    LiveSessionCloseReply, LiveSessionCloseRequest, LiveSessionConnectReply,
-    LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply, LiveSessionSendRequest,
-    ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
-    SessionExportReply, SessionImportReply, SessionInfo, SettingsChangedData, StatusChangedData,
-    StmmSummary, SttTranscribeRequest, TokenDeltaData, CANONICAL_EMOTION_KEYS,
+    AcpEventData, AcpEventKind, AcpPermissionOption, AuthenticatedData, CapabilitiesReply,
+    CardInfo, CardMetadataReply, CardMetadataSetRequest, ChatMessage, CoreStatusReply, CueKind,
+    EmotionTagData, EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply,
+    GatewayClientFrame, GatewayConfigReply, GatewayEvent, GatewayServerFrame, HeartbeatData,
+    HeartbeatKind, JournalEntry, LipSyncRmsData, LiveSessionCloseReply, LiveSessionCloseRequest,
+    LiveSessionConnectReply, LiveSessionConnectRequest, LiveSessionFrameData, LiveSessionSendReply,
+    LiveSessionSendRequest, ModuleAuthData, PresenceChangedData, RpcErrorObject, RuntimePingReply,
+    RuntimeStatusReply, SessionExportReply, SessionImportReply, SessionInfo, SettingsChangedData,
+    StatusChangedData, StmmSummary, SttTranscribeRequest, TokenDeltaData, CANONICAL_EMOTION_KEYS,
 };
 pub use ws::{accept_key, encode_frame, Frame, FrameDecoder, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT};
 

@@ -1,0 +1,22 @@
+{
+  "data": {
+    "kind": "permission",
+    "options": [
+      {
+        "kind": "allow_once",
+        "name": "Allow once",
+        "optionId": "allow-1"
+      }
+    ],
+    "requestId": "9001",
+    "seq": 103,
+    "sessionId": "sess-abc",
+    "toolCall": {
+      "kind": "read",
+      "toolCallId": "tc-1"
+    },
+    "ts_ms": 1700000001000
+  },
+  "topic": "acp.event",
+  "type": "event"
+}

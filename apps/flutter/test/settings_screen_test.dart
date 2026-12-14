@@ -584,7 +584,6 @@ void main() {
       // subclass that really throws like the client does on an RPC failure.
       final client = _FailingSettingsClient();
       addTearDown(client.dispose);
-      const secret = '/home/user/.config/anima/token=abc123?key=secret';
 
       await tester.pumpWidget(screen(client));
       await tester.pumpAndSettle();

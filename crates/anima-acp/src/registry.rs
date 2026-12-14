@@ -19,12 +19,12 @@
 //! Streamed prompt turns use [`AcpClientRegistry::prompt_stream`], whose
 //! receiver the embedder drains the same way.
 //!
-//! ## Deferred lifecycle
+//! ## Lifecycle
 //!
 //! `load`/`resume`/`delete`/`close` session verbs and
-//! `set_mode`/`set_config_option` are intentionally **not** wrapped here
-//! yet — they remain available on [`AcpAgentClient`] directly. The registry
-//! covers spawn-once reuse + prompt/cancel/create + permission answering.
+//! `set_mode`/`set_config_option` delegate to the owning client by
+//! session handle; `close`/`delete` also drop the handle mapping once
+//! the client reports an outcome.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -34,7 +34,10 @@ use std::time::Duration;
 
 use crate::client::{AcpAgentClient, SessionEvent};
 use crate::error::AcpError;
-use crate::types::{PermissionPolicy, PermissionRequest, PromptDecision, PromptResult};
+use crate::types::{
+    CloseSessionResult, DeleteSessionResult, PermissionPolicy, PermissionRequest, PromptDecision,
+    PromptResult, SessionConfigValue, SessionSetupResult, SetSessionConfigOptionResult,
+};
 
 /// What to spawn: the agent command line plus ACP knobs.
 #[derive(Debug, Clone)]
@@ -260,6 +263,94 @@ impl AcpClientRegistry {
         self.client_for(session_id)?
             .cancel(session_id)
             .map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Re-attach to a registered session (`session/load`) on its owning
+    /// client. Replayed `session/update` notifications are returned in
+    /// wire order inside [`SessionSetupResult::updates`].
+    pub fn load_session(
+        &self,
+        session_id: &str,
+        cwd: Option<&Path>,
+    ) -> Result<SessionSetupResult, RegistryErrorOrAcp> {
+        self.client_for(session_id)?
+            .load_session(session_id, cwd)
+            .map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Resume a registered session (`session/resume`) on its owning
+    /// client, without replaying its history.
+    pub fn resume_session(
+        &self,
+        session_id: &str,
+        cwd: Option<&Path>,
+    ) -> Result<SessionSetupResult, RegistryErrorOrAcp> {
+        self.client_for(session_id)?
+            .resume_session(session_id, cwd)
+            .map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Close a registered session (`session/close`) and drop its handle.
+    /// The mapping is removed whenever the client reports an outcome
+    /// (acknowledged or refused — local routing is already gone either
+    /// way); transport errors keep the handle so the caller can retry.
+    pub fn close_session(
+        &self,
+        session_id: &str,
+    ) -> Result<CloseSessionResult, RegistryErrorOrAcp> {
+        let result = self.client_for(session_id)?.close_session(session_id);
+        if result.is_ok() {
+            self.unregister(session_id);
+        }
+        result.map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Delete a registered session (`session/delete`) and drop its
+    /// handle. The mapping is removed on an acknowledged/refused
+    /// outcome, and on `Unsupported`/`SessionNotFound` (the session
+    /// cannot be deleted or does not exist agent-side; the client has
+    /// already dropped local routing). Other errors keep the handle.
+    pub fn delete_session(
+        &self,
+        session_id: &str,
+    ) -> Result<DeleteSessionResult, RegistryErrorOrAcp> {
+        let result = self.client_for(session_id)?.delete_session(session_id);
+        if matches!(
+            result,
+            Ok(_) | Err(AcpError::Unsupported { .. } | AcpError::SessionNotFound(_))
+        ) {
+            self.unregister(session_id);
+        }
+        result.map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Set the mode of a registered session (`session/set_mode`) on its
+    /// owning client.
+    pub fn set_mode(&self, session_id: &str, mode_id: &str) -> Result<(), RegistryErrorOrAcp> {
+        self.client_for(session_id)?
+            .set_mode(session_id, mode_id)
+            .map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Set a configuration option of a registered session
+    /// (`session/set_config_option`) on its owning client.
+    pub fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: &SessionConfigValue,
+    ) -> Result<SetSessionConfigOptionResult, RegistryErrorOrAcp> {
+        self.client_for(session_id)?
+            .set_config_option(session_id, config_id, value)
+            .map_err(RegistryErrorOrAcp::Acp)
+    }
+
+    /// Drop the session-handle mapping (the owning client itself stays
+    /// registered: it may own other sessions).
+    fn unregister(&self, session_id: &str) {
+        if let Ok(mut inner) = self.lock_inner() {
+            inner.sessions.remove(session_id);
+        }
     }
 
     /// Answer a queued permission request on whichever registered client

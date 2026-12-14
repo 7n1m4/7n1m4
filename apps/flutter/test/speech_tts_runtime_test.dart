@@ -12,7 +12,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/main.dart' show speakCompletedTurns;
 import 'package:anima_control/speech/speech.dart';
 import 'package:anima_control/ui/lip_sync_controller.dart';

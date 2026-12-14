@@ -464,6 +464,7 @@ mod tests {
 
     #[test]
     fn sessions_list_excludes_deleted_session() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
         send(&fixture, "keep-session", "keep me");
@@ -565,6 +566,7 @@ mod tests {
 
     #[test]
     fn session_delete_message_count_zero_after_delete() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
         send(&fixture, "deleted-messages", "one");
@@ -596,6 +598,7 @@ mod tests {
 
     #[test]
     fn chat_send_rpc_ack_shape() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
         let request = ChatSendRequest {
@@ -644,6 +647,7 @@ mod tests {
     /// stream, winning over env and row order; a stale selection fails closed.
     #[test]
     fn chat_send_uses_daemon_selection_over_env_and_row_order() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         use async_trait::async_trait;
         use futures_util::stream;
         use std::sync::Arc;
@@ -964,6 +968,7 @@ mod tests {
     /// The archive is carried as base64 with no credential fields on the wire.
     #[test]
     fn vault_archive_collect_inspect_apply_round_trip() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
         // A real message row, written through the gateway like a thin client.
@@ -1680,6 +1685,7 @@ mod tests {
 
     #[test]
     fn sessions_media_scrub_reports_zero_without_images() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
         send(&fixture, "scrub-image-session", "plain text only");
@@ -2410,6 +2416,7 @@ mod tests {
     /// echoing a codec. Sibling-module constants are not in scope; use locals.
     #[test]
     fn chat_send_attachments_golden_execution_replays_through_real_handler() {
+        let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();
         enable_actions(&fixture);
 

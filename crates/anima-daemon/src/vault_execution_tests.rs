@@ -66,7 +66,13 @@ fn load_golden(name: &str) -> Value {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn vault_status_golden_execution_replays_through_real_handler() {
+    // chat.send below takes a permit from the process-global CHAT_TURNS
+    // semaphore; serialize with every other chat-turn test in this binary.
+    // Held across awaits on purpose: every other holder is a blocking test
+    // that never awaits, so no lock-order cycle exists.
+    let _turn_guard = crate::gateway::lock_chat_turns();
     // The golden is read verbatim; no fixture field is restated here.
     let golden = load_golden("vault_status.reply.json");
 

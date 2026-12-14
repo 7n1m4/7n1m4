@@ -63,6 +63,8 @@ void main() {
       'event.status_changed.healthy': 'status.changed',
       'event.status_changed.unhealthy': 'status.changed',
       'event.settings_changed.captions': 'settings.changed',
+      'event.acp_event.permission': 'acp.event',
+      'event.acp_event.update': 'acp.event',
     };
 
     eventFixtures.forEach((fixtureName, expectedTopic) {
@@ -151,6 +153,35 @@ void main() {
       final data = frame.event!.data;
       expect(data['final'], isFalse);
       expect(data.containsKey('reason'), isFalse);
+    });
+
+    test('acp_event.permission decodes via parseEventPayload', () {
+      final frame = ServerFrame.parse(
+        _loadFixture('event.acp_event.permission'),
+      );
+      expect(frame.event!.topic, EventTopic.acpEvent);
+      expect(frame.event!.rawTopic, 'acp.event');
+      final payload = parseEventPayload(frame.event!);
+      expect(payload, isA<AcpEventData>());
+      final data = payload! as AcpEventData;
+      expect(data.kind, 'permission');
+      expect(data.sessionId, 'sess-abc');
+      expect(data.requestId, '9001');
+      expect(data.options!.single['optionId'], 'allow-1');
+      expect(data.updateKind, isNull);
+      expect(data.text, isNull);
+    });
+
+    test('acp_event.update decodes via parseEventPayload', () {
+      final frame = ServerFrame.parse(_loadFixture('event.acp_event.update'));
+      expect(frame.event!.topic, EventTopic.acpEvent);
+      final data = parseEventPayload(frame.event!)! as AcpEventData;
+      expect(data.kind, 'update');
+      expect(data.sessionId, 'sess-abc');
+      expect(data.updateKind, 'agent_message_chunk');
+      expect(data.text, 'hi');
+      expect(data.requestId, isNull);
+      expect(data.options, isNull);
     });
 
     test('status_changed.healthy has camelCase fields', () {

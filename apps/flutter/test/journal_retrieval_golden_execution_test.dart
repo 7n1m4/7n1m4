@@ -273,7 +273,7 @@ void main() {
       // flip the row. RefreshIndicator.onRefresh is the documented _load path.
       tester
           .widget<RefreshIndicator>(find.byType(RefreshIndicator))
-          .onRefresh!();
+          .onRefresh();
       await _feedLoad(
         tester,
         harness,

@@ -1,0 +1,12 @@
+{
+  "data": {
+    "kind": "update",
+    "seq": 104,
+    "sessionId": "sess-abc",
+    "text": "hi",
+    "ts_ms": 1700000001100,
+    "updateKind": "agent_message_chunk"
+  },
+  "topic": "acp.event",
+  "type": "event"
+}

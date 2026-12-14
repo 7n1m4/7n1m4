@@ -28,11 +28,13 @@ const ACT_MARKER: &str =
     r#"<|ACT:emotion="happy",intensity="0.8",duration_ms="3000",actor="character-7"|>"#;
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
-    // Turns take a permit from the process-global CHAT_TURNS semaphore.
-    static TURN_GUARD: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-    let _guard = TURN_GUARD.lock().await;
+    // Turns take a permit from the process-global CHAT_TURNS semaphore, so
+    // serialize with every other chat-turn test in this binary. Held across
+    // awaits on purpose: every other holder is a blocking test that never
+    // awaits, so no lock-order cycle exists.
+    let _turn_guard = crate::gateway::lock_chat_turns();
 
     // The fixture is read verbatim; never edit or restate it in this test.
     let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))

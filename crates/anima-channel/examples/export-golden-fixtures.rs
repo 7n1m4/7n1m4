@@ -20,17 +20,17 @@ use anima_channel::asset::{
 };
 use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
 use anima_channel::wire::{
-    CapabilitiesReply, CardCreateReply, CardCreateRequest, CardDeleteReply, CardDeleteRequest,
-    CardGetReply, CardImportReply, CardImportRequest, CardInfo, CardListReply, CardMetadataReply,
-    CardMetadataSetRequest, CardUpdateReply, CardUpdateRequest, CharacterStatsData,
-    ChatSendRequest, CoreStatusReply, DiscordStatusReply, DomainStatsData, EmotionTagData,
-    EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply, GatewayConfigReply,
-    GatewayEvent, GatewayServerFrame, HeartbeatData, HeartbeatKind, LipSyncRmsData,
-    MemoryStatsData, PersonaPrompt, ProviderInfo, ProviderModelInfo, ProviderStatsData,
-    ProvidersListReply, ProvidersModelsReply, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
-    SessionDeleteReply, SessionDeleteRequest, SessionImportReply, SessionImportStatus,
-    SettingsChangedData, SettingsGetReply, SettingsSetReply, StatusChangedData, TokenDeltaData,
-    VaultStatsData, VaultStatusReply,
+    AcpEventData, AcpEventKind, AcpPermissionOption, CapabilitiesReply, CardCreateReply,
+    CardCreateRequest, CardDeleteReply, CardDeleteRequest, CardGetReply, CardImportReply,
+    CardImportRequest, CardInfo, CardListReply, CardMetadataReply, CardMetadataSetRequest,
+    CardUpdateReply, CardUpdateRequest, CharacterStatsData, ChatSendRequest, CoreStatusReply,
+    DiscordStatusReply, DomainStatsData, EmotionTagData, EventPayload, EventSubscriptionReply,
+    EventTopic, GatewayAuthReply, GatewayConfigReply, GatewayEvent, GatewayServerFrame,
+    HeartbeatData, HeartbeatKind, LipSyncRmsData, MemoryStatsData, PersonaPrompt, ProviderInfo,
+    ProviderModelInfo, ProviderStatsData, ProvidersListReply, ProvidersModelsReply, RpcErrorObject,
+    RuntimePingReply, RuntimeStatusReply, SessionDeleteReply, SessionDeleteRequest,
+    SessionImportReply, SessionImportStatus, SettingsChangedData, SettingsGetReply,
+    SettingsSetReply, StatusChangedData, TokenDeltaData, VaultStatsData, VaultStatusReply,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -195,6 +195,38 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
                 section: "captions".into(),
                 seq: 102,
                 ts_ms: 1_700_000_000_900,
+            }),
+        ),
+        (
+            "event.acp_event.permission",
+            EventPayload::AcpEvent(AcpEventData {
+                kind: AcpEventKind::Permission,
+                session_id: "sess-abc".into(),
+                request_id: Some("9001".into()),
+                tool_call: Some(serde_json::json!({ "toolCallId": "tc-1", "kind": "read" })),
+                options: Some(vec![AcpPermissionOption {
+                    option_id: "allow-1".into(),
+                    name: "Allow once".into(),
+                    kind: "allow_once".into(),
+                }]),
+                update_kind: None,
+                text: None,
+                seq: 103,
+                ts_ms: 1_700_000_001_000,
+            }),
+        ),
+        (
+            "event.acp_event.update",
+            EventPayload::AcpEvent(AcpEventData {
+                kind: AcpEventKind::Update,
+                session_id: "sess-abc".into(),
+                request_id: None,
+                tool_call: None,
+                options: None,
+                update_kind: Some("agent_message_chunk".into()),
+                text: Some("hi".into()),
+                seq: 104,
+                ts_ms: 1_700_000_001_100,
             }),
         ),
     ];

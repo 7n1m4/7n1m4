@@ -5,7 +5,7 @@
 //! topic and retain all payload fields. Unknown and non-object data are rejected
 //! without a panic; absent optional values retain their defaults.
 
-use anima_channel::wire::{CueKind, EventPayload, GatewayServerFrame};
+use anima_channel::wire::{AcpEventKind, CueKind, EventPayload, GatewayServerFrame};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -191,6 +191,42 @@ fn settings_changed_fixture_round_trip() {
     assert_eq!(data.seq, source["seq"].as_u64().unwrap());
     assert_eq!(data.ts_ms, source["ts_ms"].as_u64().unwrap());
     assert!(source.get("settings").is_none(), "no values on the wire");
+}
+
+#[test]
+fn acp_event_fixtures_round_trip() {
+    let name = "event.acp_event.permission";
+    let source = event_data(name);
+    let decoded = decode_fixture(name, "acp.event");
+    let EventPayload::AcpEvent(data) = decoded else {
+        panic!("{name}: wrong payload variant");
+    };
+    assert_eq!(data.kind, AcpEventKind::Permission);
+    assert_eq!(data.session_id, source["sessionId"].as_str().unwrap());
+    assert_eq!(data.request_id.as_deref(), source["requestId"].as_str());
+    assert_eq!(data.tool_call.as_ref(), Some(&source["toolCall"]));
+    let options = data.options.as_ref().expect("permission options");
+    assert_eq!(options.len(), source["options"].as_array().unwrap().len());
+    assert_eq!(options[0].option_id, source["options"][0]["optionId"]);
+    assert_eq!(options[0].name, source["options"][0]["name"]);
+    assert_eq!(options[0].kind, source["options"][0]["kind"]);
+    assert!(data.update_kind.is_none() && data.text.is_none());
+    assert_eq!(data.seq, source["seq"].as_u64().unwrap());
+    assert_eq!(data.ts_ms, source["ts_ms"].as_u64().unwrap());
+
+    let name = "event.acp_event.update";
+    let source = event_data(name);
+    let decoded = decode_fixture(name, "acp.event");
+    let EventPayload::AcpEvent(data) = decoded else {
+        panic!("{name}: wrong payload variant");
+    };
+    assert_eq!(data.kind, AcpEventKind::Update);
+    assert_eq!(data.session_id, source["sessionId"].as_str().unwrap());
+    assert_eq!(data.update_kind.as_deref(), source["updateKind"].as_str());
+    assert_eq!(data.text.as_deref(), source["text"].as_str());
+    assert!(data.request_id.is_none() && data.options.is_none());
+    assert_eq!(data.seq, source["seq"].as_u64().unwrap());
+    assert_eq!(data.ts_ms, source["ts_ms"].as_u64().unwrap());
 }
 
 #[test]

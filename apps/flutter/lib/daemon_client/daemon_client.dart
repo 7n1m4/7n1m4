@@ -17,6 +17,7 @@ import 'transport.dart';
 
 export 'protocol.dart'
     show
+        AcpEventData,
         EventTopic,
         GatewayEventFrame,
         PresenceChangedData,
@@ -682,6 +683,7 @@ class DaemonClient {
       EventTopic.settingsChanged.wireName,
       EventTopic.presenceChanged.wireName,
       EventTopic.statusChanged.wireName,
+      EventTopic.acpEvent.wireName,
     ]) {
       unawaited(_subscribeTopic(topic));
     }

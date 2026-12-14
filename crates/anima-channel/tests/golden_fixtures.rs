@@ -108,6 +108,14 @@ mod golden_fixtures {
     }
 
     #[test]
+    fn event_acp_event_fixtures() {
+        for name in &["event.acp_event.permission", "event.acp_event.update"] {
+            let value = load_json(name);
+            round_trip::<GatewayServerFrame>(name, &value);
+        }
+    }
+
+    #[test]
     fn event_status_changed_fixtures() {
         for name in &[
             "event.status_changed.healthy",

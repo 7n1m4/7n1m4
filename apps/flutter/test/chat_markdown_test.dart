@@ -171,7 +171,7 @@ String? _tagContaining(String markdown, String needle) {
 /// The displayed markdown source of the bubble under test: the assistant body
 /// after a bound send, or the single user-history body in replay-only tests.
 String _bubbleSource(WidgetTester tester) =>
-    tester.widget<MarkdownBody>(find.byType(MarkdownBody).last).data!;
+    tester.widget<MarkdownBody>(find.byType(MarkdownBody).last).data;
 
 /// Captures `Clipboard.setData` payloads without a platform clipboard.
 List<String> _mockClipboard() {
