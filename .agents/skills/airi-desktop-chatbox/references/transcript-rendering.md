@@ -1,41 +1,51 @@
-# Transcript rendering
+# Transcript rendering: markup and scroll
 
 ## Sources
 
-Under `packages/stage-ui/src/components/scenarios/chat/`:
+- `apps/flutter/lib/features/chat/chat_screen.dart` — `ChatScreen`/`ChatScreenState`: transcript list, `_messages`, `_scrollController`, `_loadOlderHistory()`, `_followBottomIfPinned(bool)`, `_onScroll()`.
+- `apps/flutter/lib/features/chat/chat_message_display.dart` — `stripMarkers(String)`: display-time removal of `<|...|>` blocks and legacy ACT-family tags.
+- `apps/flutter/lib/features/chat/chat_fence_balancer.dart` — `balanceChatCodeFences(String)`: display-only repair of unterminated Markdown code fences.
+- `apps/flutter/test/chat_markdown_test.dart` — Markdown/fence/clipboard rendering behavior.
+- `apps/flutter/test/chat_scroll_pinning_test.dart` — older-history prepend and live-tail scroll pinning.
 
-- `history.vue`, `assistant-item.vue`, `user-item.vue`: list and message rendering.
-- `response-part.vue`, `tool-call-block.vue`: text/tool slices.
-- `DirectorNoteBubble.vue`: Director-specific presentation.
-- `components/action-menu/index.ts`: `ChatActionMenuAction`, `createChatActionMenuItems`.
-- `components/action-menu/index.vue`: menu handlers/emits.
-- Locate `ChatGroundingPopover`, journal preview consumers, and message-key utilities with source search before editing their consumers.
+## Markup pipeline (per bubble, in `ChatScreenState.build` itemBuilder)
 
-## Rendering contracts
+1. Assistant text: `stripMarkers(m.text)` first; user text is passed through verbatim.
+2. Both sides: `balanceChatCodeFences(...)` on the display string only.
+3. Rendered with `MarkdownBody(data: displayed.isEmpty ? '…' : displayed, extensionSet: md.ExtensionSet.gitHubFlavored, imageBuilder: (_, __, alt) => Text(alt ?? ''))`.
+4. Copy-source button writes `m.isUser ? m.text : stripMarkers(m.text)` — never the fence-balanced display string.
 
-Preserve ordered slices: text, tool, text must not collapse into a single text bubble around tool output. Keep raw content available for legacy actor-slice hydration. ACTOR-free replies remain ordinary messages; no phantom actor chip or inferred actor identity. Delegate grammar/hydration to `airi-acting-cue-act-tokens`.
+## Invariants
 
-An action-menu change spans the action type, menu builder, handler/emits, and consuming render sites. Search all callers rather than adding a visible item with no handler. Forking includes universe selection; preserve scope instead of copying messages directly into the current session.
+- `m.text` (raw accumulated turn) is never mutated by display cleanup: `_finishGenUiTurn`/GenUI rehydration sees the full raw turn. `stripMarkers` and `balanceChatCodeFences` are display-only.
+- Synthetic fence closers inserted by `balanceChatCodeFences` must not leak into clipboard/storage: copy uses the un-balanced source (marker-stripped for assistant).
+- Assistant Markdown is untrusted: `imageBuilder` must keep returning alt text only; never fetch remote images (IP leak/tracking) from model output.
+- Empty-after-cleanup assistant text renders `…`, not a blank bubble.
+- `balanceChatCodeFences` is pure/stateless (no Flutter/clock): normalizes `\r\n`/`\r`, closes unterminated fences right after their opener (same char, >= length, empty info, same blockquote depth), and clamps >2000 lines / >256 KiB to a bounded preview ending in `… (truncated)`. A single trailing newline is a terminator, not a content line.
+- Marker grammar/hydration belongs to `airi-acting-cue-act-tokens`; streaming/frame reconciliation belongs to `airi-interaction-pipelines`. This file covers only what the bubble does with the resulting text.
 
-Journal chips use grouped text entries and latest image entries. Distinguish journal preview/download from creating a journal moment. Preserve mood/flavor presentation and echo grouping; generation and persistence remain in memory skills.
+## Scroll behavior
 
-## Grounding controls
+- Bottom-follow: `_isAtBottom` is sampled by `_onScroll()` (within `_bottomSlop` = 16.0 of `maxScrollExtent`) *before* the append/rebuild mutates geometry. `_followBottomIfPinned(pinned)` post-frame `jumpTo(maxScrollExtent)` only if still pinned; a user scroll away before the callback cancels the follow. Re-deriving pin state after growth is a bug: grown content makes everything look unpinned.
+- Older-history prepend (`_loadOlderHistory()`): capture `oldExtent`/`oldOffset` before `setState` prepends the older page (oldest-first, ahead of existing); post-frame, `jumpTo(oldOffset + delta)` where `delta = maxScrollExtent - oldExtent`, so rows under the user's eyes do not shift.
+- Prepend must stay correct while a live delta grows the tail during the in-flight page fetch: compensate by geometry delta, not by counting prepended rows/heights.
+- Overlapping older pages (first row already shown) must not duplicate rows or jump the anchor.
 
-Trace these settings through actual prompt injection, not only the preview:
+## Symptoms -> first checks
 
-| Setting | Context represented |
-| --- | --- |
-| `groundingEnabled` | Environmental awareness |
-| `groundingMemoryEnabled` | Grounded long-term memories |
-| `groundingTopicsEnabled` | Recent topics |
-| `groundingDirectorScratchpadEnabled` | Visual state board / Director scratchpad |
+- Prose after an unclosed ``` fence renders as code: check `balanceChatCodeFences` closer logic in `apps/flutter/lib/features/chat/chat_fence_balancer.dart` (`_closes`, `_parseFence`), not the MarkdownBody extension set.
+- Raw `<|...|>` markers visible in a bubble: display path skipped `stripMarkers` (assistant only) — check the `displayed` computation; do not strip user text.
+- Copied text contains a fence closer the model never wrote: clipboard path used `displayed` instead of the raw/stripMarkers source.
+- View jumps to bottom while user is reading history: pin sampled after rebuild, or `_onScroll` listener not updating `_isAtBottom` before `_followBottomIfPinned`.
+- View jumps after "Load older messages": prepend compensation missing/wrong sign — compare `oldOffset + delta` against measured extent growth.
+- Remote image loads from assistant text: `imageBuilder` was replaced; restore alt-text-only rendering.
 
-Keep `salienceGateEnabled` distinct from the grounding switches. The In-context History placeholder is not evidence of an implemented independent switch. Verify character/universe filters in retrieval code when changing displayed scope.
+## Verification
 
-## Performance and verification
+From `apps/flutter`:
 
-Avoid eager deep watchers on streaming history or large store objects. Use targeted dependencies and stable message keys. Do not make reasoning previews feed their measured size back into their own layout.
+```
+flutter test test/chat_markdown_test.dart test/chat_scroll_pinning_test.dart
+```
 
-Preserve `healMozibake` Unicode handling: code points, not blind UTF-16 `charCodeAt` conversion. Check emoji and non-Latin text after any repair change.
-
-Test reasoning plus text, text/tool/text, multiple actors, no actor tags, edit/retry/delete/fork, image/text journal previews, and grounding toggles. Check a second window and stage-web when changing shared components. For CPU/layout regressions, read `docs/archive/linux-wayland-chat-cpu-spikes.md` and `docs/rosetta-stone.md` §16.
+Expected: all tests pass, including unterminated-fence balancing, marker stripping, copy-source fidelity, prepend anchor retention, and overlapping-page + live-tail pinning. These tests inject fakes (`apps/flutter/test/support/fakes.dart`); no daemon or network needed.

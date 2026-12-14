@@ -1,45 +1,63 @@
 ---
 name: airi-binary-safety
 description: >-
-  Prevent/debug File/Blob/ArrayBuffer corruption during Vue reactive-proxy serialization and IndexedDB/localforage writes. Covers toRaw, empty persisted models, lightweight asset catalogs, eager deep watchers. General repository design uses airi-data-persistence.
+  Prevent/debug binary corruption at Rust/Flutter boundaries: base64 wire payloads,
+  Uint8List picker bytes, ZIP vault archives, scrubbed inline images, model-asset
+  cache writes. Storage design uses airi-data-persistence; wire verbs use airi-daemon-rpc.
 ---
 
-Binary payloads die silently. Vue 3 reactive proxies plus `JSON.stringify()` will strip `File`/`Blob`/`ArrayBuffer` contents and persist an empty `{}`. Never cite `crates/` (legacy Tauri; current desktop is Electrobun/Hutch `apps/stage-tamagotchi/`). Authoritative lessons live in Rosetta Stone §16.
+# Binary Safety
 
-## Key Files/Locations
+Corruption happens when bytes are text-decoded, base64-ed twice, or renamed
+into a cache before complete. Daemon owns stored bytes; Flutter carries bytes
+only at an explicit boundary. Keep bytes as `Uint8List`/`Vec<u8>`/`&[u8]`;
+base64 only for the JSON wire field, `utf8` only for proven-text payloads.
 
-- `packages/stage-ui/src/database/storage.ts` — the localforage-backed persistence surface.
-- `packages/stage-ui/src/stores/display-models.ts` — the display-model store (`displayModels` catalog, `getDisplayModel(id)`, mapping updates).
-- `docs/rosetta-stone.md` §16 (Lessons Learned → Model Persistence & IndexedDB Serialization) — the canonical failure-mode reference.
+## Boundaries
 
-## When to Use
+- Asset DTOs only: `crates/anima-channel/src/asset.rs` — `AssetCatalogEntry`,
+  `AssetCatalogManifest`, `AssetDownloadMetadata` carry metadata
+  (`asset_id`, `size_bytes`, `content_hash`, `max_data_bytes`), never payloads.
+  Budget for these DTOs: `ASSET_METADATA_MAX_DATA_BYTES` =
+  `MAX_WS_PAYLOAD_BYTES - ASSET_METADATA_ENVELOPE_BYTES` (8 KiB reserve).
+  Symptom: metadata reply exceeds one frame.
+- Encoding: `crates/anima-channel/src/base64.rs` — `base64_encode(&[u8])`
+  only (RFC 4648, padded); no decoder there. Decode at the receiver; verify
+  against `content_hash`/`size_bytes` where the DTO provides them.
+- Daemon vault (daemon-owned storage, not Flutter cache):
+  `crates/anima-core/src/vault.rs` — `zip_stored`, `zip_read`,
+  `collect_archive`, `inspect_archive`, `commit_archive`. Stored ZIP of
+  `[u8]`; names use `/`, never absolute or `..`. `commit_archive`:
+  `INSERT OR IGNORE`, existing rows win; providers/characters → `not_applied`.
+- Media scrub (verified): `scrub_session_media` in
+  `crates/anima-core/src/vault.rs` decodes inline base64 image spans
+  (`base64_image_spans`, `STANDARD.decode(payload.trim())`), hashes decoded
+  bytes with `fnv1a(&decoded)`, writes `<backgrounds>/scrubbed/{hash:016x}.<ext>`,
+  rewrites message to `![image](airi-asset://<file>)` (replaced back-to-front);
+  bad base64 is skipped. `create_backup=true` writes a pre-scrub vault ZIP to
+  `<backgrounds>/scrub-backups/pre-scrub-<millis>.zip` first.
+- Flutter cards import: `apps/flutter/lib/features/cards/cards_screen.dart` —
+  `_pickCardFile` → `CardFileSelection(name, bytes)` via `readAsBytes()`;
+  `_importFile` base64-encodes PNG (`base64Encode(selection.bytes)`) or
+  `utf8.decode`s JSON. Never `utf8.decode` PNG/model bytes.
+- Flutter vault ports: `apps/flutter/lib/features/data/daemon_vault_ports.dart`
+  — `VaultFilePorts`/`NativeVaultFilePorts` carry `Uint8List` through picker
+  `saveFile(bytes: …)`. Pass bytes, not a text-decoded string.
+- Flutter model cache (device cache, distinct from daemon vault):
+  `apps/flutter/lib/features/stage/model_asset_resolver.dart` —
+  `ModelAssetResolver.resolve`, `ResolvedModelAsset`, `modelCacheDirectory`.
+  Local `file:` resolves in place, never copied. Remote downloads as
+  `List<int>`, writes `<key>.bin.tmp` (`flush:true`) under `path_provider`
+  application-cache `model-cache/`, then renames to `<key>.bin`; on error temp
+  cleanup is best-effort and the typed error surfaces. Codes: `missing-asset`, `no-downloader`,
+  `download-failed`, `cache-failed`, `cache-directory`. Never `systemTemp`.
+  FNV-1a fingerprints (`_defaultFingerprint`) are cache keys, not security hashes.
 
-- Persisting a model or any object that carries a `File`, `Blob`, or `ArrayBuffer`.
-- Writing to localforage/IndexedDB via `storage.ts`.
-- Editing the display-models catalog or model mapping persistence.
-- Adding watchers on store data inside UI wrapper components (e.g. `mmd.vue`, `live2d.vue`, `vrm-expressions.vue`).
+## Verification (narrow, unexecuted)
 
-## Common Pitfalls
+- Repo root: `cargo test --locked -p anima-channel base64_rfc4648_vectors` — RFC 4648 vectors pass.
+- Repo root: `cargo test --locked -p anima-core scrub_extracts_inline_image_and_records_run` — decoded-byte hash, `airi-asset://` pointer, no `base64` left, valid backup ZIP.
+- `apps/flutter`: `flutter test test/cards_file_import_test.dart test/stage_asset_resolver_test.dart` — exact picked bytes base64-ed; local in-place, one download serves repeats, failed download leaves no cache entry.
 
-- **`JSON.stringify()` strips prototype getters.** On native Web binary objects (`File`, `Blob`, `ArrayBuffer`) it returns `{}` and destroys the payload on disk. The fix: un-proxy before persisting — `toRaw(model)` and `toRaw(model.file)` — then `localforage.setItem(id, cleanModel)`.
-- **Eager `{ deep: true }` watchers on store data.** Attaching deep watchers to store data inside UI wrappers fires immediately on mount (model selection / navigation). Delegate storage to explicit store methods triggered by user events or debounced handlers instead.
-- **Heavy catalogs hold live binaries.** Catalog items in `displayModels.value` must carry lightweight metadata only (name, format, tags, groups, previewImage) with `file: undefined` to avoid multi-megabyte memory bloat. Load full binary payloads on demand via `displayModelsStore.getDisplayModel(id)`.
-- **Scattered mapping write paths.** Persist model mappings (`emotionMappings`, `motionMappings`, `hiddenExpressions`, `hiddenMotions`, `favoriteExpressions`) directly on `DisplayModelFile` (1:1 with the model object) through a single store action (`displayModelsStore.updateDisplayModelMappings()`), not duplicate write paths.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical failure-mode index; §16 Model Persistence & IndexedDB Serialization (binary-proxy lesson).
-- [docs/arch-indexeddb-storage.md](../../../docs/arch-indexeddb-storage.md) — IndexedDB storage architecture.
-
-## Verification
-
-- Confirm no `JSON.stringify()` runs on objects containing binary references before persistence.
-- Confirm `toRaw` is applied to both the model and `model.file` ahead of `localforage.setItem`.
-- Confirm catalog entries use `file: undefined` and full binaries come only from `getDisplayModel(id)`.
-- Confirm no new eager deep watcher was added in a UI wrapper — persistence flows through explicit store methods.
-- Logic changes to `.ts`/Pinia stores: run affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` for the affected workspace (per `AGENTS.md`), then run `git status` and report open/unstaged files.
-
-## Related Skills & References
-
-- **Key Documents**: [[rosetta-stone]], [[arch-indexeddb-storage]], [[AGENTS]]
+Peers: [airi-data-persistence](../airi-data-persistence/SKILL.md),
+[airi-daemon-rpc](../airi-daemon-rpc/SKILL.md).

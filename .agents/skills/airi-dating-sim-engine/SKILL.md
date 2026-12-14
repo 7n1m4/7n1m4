@@ -1,141 +1,63 @@
 ---
 name: airi-dating-sim-engine
 description: >-
-  Implement/debug Dating Sim gameplay: storyline presets, choices, mood/intimacy state, Amagami-style turns, HUD/overlay, per-card scenery routing, synchronized game state. Prompt composition uses airi-prompt-builder-engine; subtitle playback uses airi-caption-subsystem.
+  Implement/debug dating-sim evaluation, choices, mood/intimacy, storylines,
+  narrative generation, persisted state and Flutter dating screen. Prompt
+  composition uses airi-prompt-builder-engine; settings use airi-settings.
 ---
 
-# Dating Sim Engine
+# Dating Sim Engine (Rust daemon + Flutter UI)
 
-Amagami-inspired game layer on top of the Actor Stage. Intimacy/tension/action points, branching `Choice`s, preset storylines, and mood-driven character reactions. Activated / deactivated per session via `toggleDatingSim()`.
+Daemon owns state, evaluation, and narrative generation. Flutter only renders daemon replies and persists fail-soft.
 
-## Surface Map
+## Ownership map
 
-- **Overlay UI (choices / subtitles / HUD)**: `packages/stage-ui/src/components/scenes/DatingSimOverlay.vue`
-- **Preset picker (storyline selection)**: `packages/stage-ui/src/components/scenes/StorySelectorModal.vue`
-- **Stage integration (motion / expression triggers)**: `packages/stage-ui/src/components/scenes/RendererStage.vue`
-- **Settings page**: `packages/stage-pages/src/pages/settings/dating-sim.vue`
+| Concern | Exact source |
+|---|---|
+| Pure metrics, mood, timer | `crates/anima-core/src/dating_sim.rs`: `Variables`, `Variable`, `MoodState`, `TimerOutcome`, `DatingSim::{enable,disable,toggle,reset}`, `Variables::{get,set,apply_delta,mood,tick_timer}` |
+| LLM payload parsing/evaluation | `crates/anima-core/src/dating_sim_choices.rs`: `extract_json_object`, `parse_choices`, `evaluate_parameters`, `narrative_prompt`, `parse_narrative`, `LiveChoice`, `ParameterOutcome`, `NarrativeOutcome` |
+| Storyline presets/scripts | `crates/anima-core/src/storylines.rs`: `StorylinePreset`, `storyline_preset`, `ScriptCue`, `evaluate_condition`, `execute_assignment`, `execute_script` |
+| Persisted per-character state | `crates/anima-core/src/dating_sim.rs`: `DatingSimService` over `anima_store::DatingSimStateRepo` (`dating_sim_state` table, opaque `state_json`) |
+| Daemon verbs | `crates/anima-daemon/src/gateway.rs`: `dating_sim.get`, `dating_sim.set` (gated), `dating_sim.evaluate`, `dating_sim.generate_narrative` (gated) |
+| Wire types | `crates/anima-channel/src/wire.rs`: `dating_sim_premise`, `dating_sim_appearances`, `dating_sim_scene`; `DatingSimGenerateNarrativeRequest` / reply |
+| Flutter UI | `apps/flutter/lib/features/dating_sim/dating_screen.dart`: `DatingScreen`, `boundedDatingContext` |
+| Flutter client | `apps/flutter/lib/daemon_client/daemon_client.dart`: `datingSimGet`, `datingSimSet`, `datingSimEvaluate`, narrative call |
+| Settings values | `crates/anima-core/src/settings.rs`: `DatingSimSettings` (`settings/dating-sim`); `apps/flutter/lib/features/settings/dating_sim_values.dart`: `validateDatingSim`, `normalizeDatingSim` |
 
-## Store Map
+## Invariants
 
-- **`useDatingSimStore`** — `packages/stage-ui/src/stores/dating-sim.ts:L23` (`'dating-sim'`, ~851 lines)
+- `Variables::default` is exact: intimacy `0`, tension `50`, action_points `5`, time_of_day `12`, timer/scores/turns `0`. `get`/`set` never clamp; evaluator clamps intimacy/tension to `0..=100` after applying deltas (`evaluate_parameters`).
+- Mood (`Variables::mood`, strict): `Max` iff intimacy>80 and tension>80; else `High` iff tension>60; `Low` iff tension<30; else `Normal`. Boundary: intimacy=80, tension=81 is `High` (not `Max`, because intimacy is not >80).
+- `DatingSim::disable` resets metrics and clears `enabled`; `enable` does not reset. `tick_timer(dt)` needs finite non-negative `dt`, floors at 0, returns `Fired` only when a running countdown lands on 0.
+- Saved metadata != active playback: `dating_sim.get`/`dating_sim.set` persist opaque `state_json` per `character_id` in the daemon store. `_load` rehydrates `characterId`, `universeId`, `mood`, `intimacy`, `transcript`, `subtitle`, `choices` (unreadable state renders empty, fail-soft). `_persist` writes JSON with `characterId`/`universeId`/`mood`/`intimacy` only when non-null, plus always `transcript`, `subtitle`, `choices`; it is awaited after every `_choose` attempt, including a failed `datingSimGenerateNarrative`. A persist failure is swallowed (`on Object`) and never blocks or re-renders the turn; the already-rendered `_subtitle`/`_choices` stay, and on narrative error `_unavailable` shows `Narrative unavailable: ...` and hides choice buttons. Settings (`DatingSimSettings`) are separate persisted preferences, not game progress.
+- `dating_sim.evaluate` is pure text-in/metrics-out: first `{`..last `}` JSON, missing/non-numeric deltas leave values untouched, magnitude beyond the prompt's suggested -20..20 is accepted then clamped.
+- `dating_sim.generate_narrative`: daemon resolves provider from `chat-provider` settings / `resolve_provider`; client credentials (`apiKey`, `api_key`, `baseUrl`, `base_url`) are rejected. Context must be non-empty and <=8 KiB (screen: `boundedDatingContext`, tail kept). Reply caps: subtitle 4 KiB, choice 512 B, max 4 choices; empty subtitle/choices fail validation without echoing raw model text.
+- Chat prompt: when a storyline is active, wire `dating_sim_premise`/`dating_sim_appearances`/`dating_sim_scene` replace the card scenario section (see `airi-prompt-builder-engine`); do not reintroduce a Flutter-side scenario override.
 
-### Core state atoms
+## Symptoms -> actions
 
-```ts
-const currentPhase = ref<'idle' | 'conversation' | 'map' | 'action'>('idle')
-const variables = ref({
-  Intimacy: 0,
-  Tension: 50,
-  ActionPoints: 5,
-  TimeOfDay: 12,
-  Timer: 0,
-  positiveScore: 0,
-  negativeScore: 0,
-  turnsElapsed: 0,
-})
-```
-
-- `GamePhase = 'idle' | 'conversation' | 'map' | 'action'`
-- `MoodState = 'low' | 'normal' | 'high' | 'max'` (computed from `Intimacy` & `Tension` at `L39-48`)
-- `Choice` interface at `L12`
-
-### Settings (localStorage via `useLocalStorage`)
-
-| Key | Default | Notes |
-| :--- | :--- | :--- |
-| `airi:producer:context-depth` | `6` | Producer / scenario context depth |
-| `airi:dating-sim:game-mode` | `'goal_driven'` | `'open_ended'` \| `'goal_driven'` |
-| `airi:dating-sim:show-choice-weights` | `false` | Show score impacts in UI |
-| `airi:dating-sim:max-score` | `15` | Goal-driven win threshold |
-| `airi:dating-sim:max-turns-temp` | `18` | Max turns per session (temp pending real save-system) |
-| `airi:dating-sim:scenery-route` | `'inherit'` | `'background'` \| `'widget'` \| `'bg_widget'` \| `'inherit'` — routes overlay rendering |
-
-### Cross-window sync
-
-Raw `new BroadcastChannel('dating-sim-sync')` at `L627`. Registry canonical in Glossary §13 of the Rosetta Stone — do not introduce a new channel or normalize naming.
-
-## Key Code Paths
-
-| Path | Notes |
-| :--- | :--- |
-| `packages/stage-ui/src/stores/dating-sim.ts:L9` | `GamePhase` export |
-| `packages/stage-ui/src/stores/dating-sim.ts:L12` | `Choice` interface export |
-| `packages/stage-ui/src/stores/dating-sim.ts:L25` | `currentPhase` ref |
-| `packages/stage-ui/src/stores/dating-sim.ts:L28-37` | Amagami variables (`Intimacy`, `Tension`, `ActionPoints`, `TimeOfDay`, `Timer`, `positiveScore`, `negativeScore`, `turnsElapsed`) |
-| `packages/stage-ui/src/stores/dating-sim.ts:L39-48` | `mood` MoodState computed (clamped tension/intimacy) |
-| `packages/stage-ui/src/stores/dating-sim.ts:L571` | Dispatch `window.dispatchEvent(new CustomEvent('dating-sim:trigger-motion', { detail: target }))` |
-| `packages/stage-ui/src/stores/dating-sim.ts:L711` | `toggleDatingSim()` — entry/exit |
-| `packages/stage-ui/src/stores/dating-sim.ts:L627` | `const bc = new BroadcastChannel('dating-sim-sync')` |
-| `packages/stage-ui/src/stores/modules/airi-card.ts:L1417-1431` | System-prompt override — `isDatingSimActive ? '' : card.scenario` |
-| `packages/stage-ui/src/components/scenes/RendererStage.vue:L319` | `handleTriggerMotion` — receives motion triggers and routes them to the active model |
-| `packages/stage-ui/src/components/scenes/RendererStage.vue:L337` | `window.addEventListener('dating-sim:trigger-motion', ...)` |
-
-## Core SOPs
-
-### 1. Triggering a motion / expression change
-
-Send a custom `window` event (same-process) — the store wraps this in dedicated helpers (`emote()`, `triggerMotion()`):
-
-```ts
-window.dispatchEvent(new CustomEvent('dating-sim:trigger-motion', { detail: target }))
-```
-
-`RendererStage.vue` listens at `L337` and routes the target to the Live2D / VRM model. Never call the model store directly; use the custom event bridge for decoupling.
-
-### 2. Adding a branching choice
-
-Populate the `choices` ref in the store (`Choice[]`). The overlay reads from it reactively — the canonical shape is the interface at `packages/stage-ui/src/stores/dating-sim.ts:L12`:
-
-```ts
-export interface Choice {
-  id: string
-  text: string
-  icon?: string
-  action: string
-  condition?: string
-  cost?: number // Time or tension cost
-  positiveScoreChange?: number
-  negativeScoreChange?: number
-}
-```
-
-Intimacy/tension deltas (`intimacyChange`, `tensionChange`, `mood`) are **not** `Choice` fields — they come back from the LLM evaluation endpoint (`evaluateParameters`, prompt at `L472`, applied at `L483-491`) via `setVariable` / `broadcastMood`.
-
-The LLM dialog controller (`L240`, `L293`, `L374`) also generates choices dynamically; if editing narrative logic, target the prompt sections near those lines.
-
-### 3. System-prompt override (`card.scenario`)
-
-When dating-sim is active, `airi-card.ts:L1427` omits `card.scenario` from the system prompt and lets `dating-sim.ts` inject its own directive. If the dating sim is active but the character seems to ignore card scenario, this is expected behavior — verify `useDatingSimStore().enabled`.
-
-## Known Pitfalls
-
-### Ephemeral localStorage state — NOT synced by BYOS
-
-Dating-sim state lives in `localStorage` (`useLocalStorage`). The BYOS "Background/Yield Outbox Storage" sync does **not** propagate these values. Cross-window sync relies on the `BroadcastChannel('dating-sim-sync')` raw constructor at `L627` and is limited to in-memory mirror — a reload clears everything except `localStorage` settings.
-
-### Action Points misnomer
-
-`ActionPoints` is really "Conversation Topic budget." Do not treat it as a general resource pool.
-
-### Raw vs VueUse BroadcastChannel
-
-Two styles coexist in AIRI. Dating-sim uses the raw `new BroadcastChannel('dating-sim-sync')`. Do not "upgrade" it to VueUse `useBroadcastChannel` to match other stores — name normalization breaks cross-window contract.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-dating-sim-gamestate-mechanics.md](../../../docs/design-dating-sim-gamestate-mechanics.md) — Dating sim gamestate mechanics.
-- [docs/design-dating-sim-intimacy-spec.md](../../../docs/design-dating-sim-intimacy-spec.md) — Dating sim intimacy spec.
-- [docs/design-director-producer-roles.md](../../../docs/design-director-producer-roles.md) — Director/producer roles document.
-- [docs/content/en/docs/showcase/07-producer-subsystem.md](../../../docs/content/en/docs/showcase/07-producer-subsystem.md) — Producer subsystem showcase.
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §13 BroadcastChannel registry.
+1. Mood/score wrong at boundary -> check strict comparisons in `Variables::mood` and clamping only in `evaluate_parameters`; do not clamp in `set`.
+2. Choices missing/empty -> `parse_narrative`/`parse_choices`: `topics.slice(0,4)` semantics, string topics get zero weights, ids `t{index}`; empty subtitle or no choices is an error shown as unavailable, never invented content.
+3. State lost on restart -> confirm `datingSimSet` succeeded and `character_id` matches `dating_sim.get`; screen persistence is fail-soft, so a failed write silently keeps only local transcript.
+4. Narrative 401/empty -> provider resolution in gateway, not client headers; credentials on the wire are rejected by design.
+5. Settings rejected -> `validateDatingSim` fails closed on present invalid fields; `normalizeDatingSim` only fills absent keys and preserves unknown keys.
 
 ## Verification
 
 ```bash
-cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cargo test -p anima-core --lib dating_sim --locked
+cargo test -p anima-core --lib storylines --locked
 ```
 
-## Related Skills & References
+Run from repo root; expect dating_sim/dating_sim_choices unit tests (mood boundaries, defaults, evaluator clamping) to pass.
 
-- **Key Documents**: [[design-dating-sim-gamestate-mechanics]], [[design-dating-sim-intimacy-spec]], [[design-director-producer-roles]], [[07-producer-subsystem]], [[rosetta-stone]]
+```bash
+flutter test test/dating_screen_test.dart test/e2e_dating_sim_evaluate_test.dart
+```
+
+Run from `apps/flutter`; expect `DatingScreen` render/load and `dating_sim.evaluate` roundtrip over `ScriptedTransport` to pass with no socket/daemon.
+
+## Peers
+
+- Prompt assembly/grounding: `airi-prompt-builder-engine`
+- Settings sections/catalog: `airi-settings`

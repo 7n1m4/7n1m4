@@ -479,50 +479,78 @@ mod tests {
     /// echoes its own `reject-b`, despite the reversed answering order.
     #[test]
     fn forwarded_responses_stay_with_agents() {
-        // Minimal ACP agent: initialize / session/new handshake, then on
-        // prompt it sends `session/request_permission` (raw id 9001) with
-        // suffix-specific option ids, waits for the reply, and echoes the
-        // chosen option id back as the turn text.
-        const MOCK_AGENT: &str = r#"
-import sys, json
-suffix = sys.argv[1]
-def send(o):
-    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
-def recv():
-    line = sys.stdin.readline()
-    if not line: sys.exit(0)
-    return json.loads(line)
-while True:
-    m = recv(); mid = m.get("id")
-    if m.get("method") == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1,
-            "agentCapabilities": {}, "authMethods": []}})
-    elif m.get("method") == "session/new":
-        send({"jsonrpc": "2.0", "id": mid,
-              "result": {"sessionId": "sess-" + suffix}})
-    elif m.get("method") == "session/prompt":
-        sid = m["params"]["sessionId"]
-        send({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
-              "params": {"sessionId": sid, "toolCall": {"kind": "read"},
-                         "options": [
-                             {"optionId": "allow-" + suffix, "name": "Allow", "kind": "allow_once"},
-                             {"optionId": "reject-" + suffix, "name": "Reject", "kind": "reject_once"}]}})
-        resp = recv()
-        chosen = ((resp.get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
-        send({"jsonrpc": "2.0", "method": "session/update",
-              "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
-                         "content": {"type": "text", "text": chosen}}}})
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-    elif mid is not None:
-        send({"jsonrpc": "2.0", "id": mid,
-              "error": {"code": -32601, "message": "unsupported"}})
-"#;
+        const SUFFIX: &str = "ANIMA_ACP_REGISTRY_MOCK_SUFFIX";
+        if let Ok(suffix) = std::env::var(SUFFIX) {
+            use serde_json::{json, Value};
+            use std::io::{self, BufRead, Write};
+
+            // Separate libtest's preamble from the first JSON record.
+            println!();
+            let mut out = io::stdout().lock();
+            let mut send = |message: Value| {
+                writeln!(out, "{message}").unwrap();
+                out.flush().unwrap();
+            };
+            let mut messages = io::stdin()
+                .lock()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+            while let Some(msg) = messages.next() {
+                let id = &msg["id"];
+                let result = match msg["method"].as_str() {
+                    Some("initialize") => json!({
+                        "protocolVersion": 1, "agentCapabilities": {}, "authMethods": [],
+                    }),
+                    Some("session/new") => json!({"sessionId": format!("sess-{suffix}")}),
+                    Some("session/prompt") => {
+                        let sid = &msg["params"]["sessionId"];
+                        send(json!({
+                            "jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
+                            "params": {"sessionId": sid, "toolCall": {"kind": "read"}, "options": [
+                                {"optionId": format!("allow-{suffix}"), "name": "Allow", "kind": "allow_once"},
+                                {"optionId": format!("reject-{suffix}"), "name": "Reject", "kind": "reject_once"},
+                            ]},
+                        }));
+                        let Some(reply) = messages.next() else {
+                            return;
+                        };
+                        let chosen = reply["result"]["outcome"]["optionId"]
+                            .as_str()
+                            .unwrap_or("cancelled");
+                        send(json!({
+                            "jsonrpc": "2.0", "method": "session/update",
+                            "params": {"sessionId": sid, "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": chosen},
+                            }},
+                        }));
+                        json!({"stopReason": "end_turn"})
+                    }
+                    _ => {
+                        if !id.is_null() {
+                            send(json!({"jsonrpc": "2.0", "id": id,
+                                "error": {"code": -32601, "message": "unsupported"}}));
+                        }
+                        continue;
+                    }
+                };
+                send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+            }
+            return;
+        }
+
         let registry = Arc::new(AcpClientRegistry::new());
         let spec_for = |suffix: &str| {
             let mut spec = AcpAgentSpec::new(
-                "python3",
-                vec!["-c".into(), MOCK_AGENT.into(), suffix.into()],
+                std::env::current_exe().unwrap().to_str().unwrap(),
+                vec![
+                    "--exact".into(),
+                    "registry::tests::forwarded_responses_stay_with_agents".into(),
+                    "--quiet".into(),
+                    "--nocapture".into(),
+                ],
             );
+            spec.env = Some(vec![(SUFFIX.into(), suffix.into())]);
             spec.request_timeout = Duration::from_secs(5);
             spec.prompt_timeout = Duration::from_secs(5);
             spec

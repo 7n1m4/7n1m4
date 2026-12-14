@@ -2,85 +2,104 @@
 #![deny(missing_docs)]
 
 //! End-to-end round-trip test of [`McpStdioClient`] against a mock MCP stdio
-//! server implemented in python3 (`python3 -c '<script>'`).
-//!
-//! If python3 is not available the test prints a note and returns without
-//! failing the suite.
+//! server running in a child copy of this test executable.
 
-use std::process::Command;
+use std::env;
+use std::io::{self, BufRead, Write};
 
 use anima_mcp::{McpError, McpStdioClient, McpToolContent};
+use serde_json::{Value, json};
 
-const MOCK_SERVER: &str = r#"
-import json, os, sys
+const CHILD_ENV: &str = "ANIMA_MCP_STDIO_MOCK_CHILD";
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+fn spawn_mock() -> McpStdioClient {
+    let exe = env::current_exe().expect("locate test executable");
+    let args = [
+        "--quiet",
+        "--exact",
+        "handshake_tools_list_and_call_roundtrip",
+        "--nocapture",
+    ];
+    let env = [
+        (CHILD_ENV.to_owned(), "1".to_owned()),
+        ("AIRI_MCP_TEST".to_owned(), "1".to_owned()),
+    ];
+    McpStdioClient::spawn(exe.to_str().expect("UTF-8 test path"), &args, Some(&env))
+        .expect("spawn mock server")
+}
 
-for raw in sys.stdin:
-    line = raw.strip()
-    if not line:
-        continue
-    try:
-        msg = json.loads(line)
-    except Exception:
-        continue
-    method = msg.get("method")
-    if method == "initialize":
-        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "airi-mock", "version": "0.1.0"},
-        }})
-    elif method == "notifications/initialized":
-        pass
-    elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [
-            {"name": "echo", "description": "Echoes arguments",
-             "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
-            {"name": "sum", "description": "Adds numbers",
-             "input_schema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}},
-        ]}})
-    elif method == "tools/call":
-        params = msg.get("params") or {}
-        name = params.get("name")
-        args = params.get("arguments") or {}
-        if name == "__boom__":
-            send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32000, "message": "boom", "data": {"why": "testing"}}})
-        elif name == "env_report":
-            send({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                "content": [{"type": "text", "text": "env:" + os.environ.get("AIRI_MCP_TEST", "unset")}],
-                "isError": False,
+fn call_tool(params: &Value) -> Value {
+    match params["name"].as_str() {
+        Some("__boom__") => json!({
+            "error": {"code": -32000, "message": "boom", "data": {"why": "testing"}}
+        }),
+        Some("env_report") => {
+            let value = env::var("AIRI_MCP_TEST").unwrap_or_else(|_| "unset".into());
+            json!({"result": {
+                "content": [{"type": "text", "text": format!("env:{value}")}],
+                "isError": false,
             }})
-        else:
-            send({"jsonrpc": "2.0", "id": msg["id"], "result": {
-                "content": [{"type": "text", "text": "echo:" + json.dumps(args, sort_keys=True)}],
+        }
+        _ => {
+            let args = params["arguments"].as_object().cloned().unwrap_or_default();
+            let mut fields: Vec<_> = args.iter().collect();
+            fields.sort_unstable_by_key(|(key, _)| *key);
+            let text = fields
+                .into_iter()
+                .map(|(key, value)| format!("{}: {value}", json!(key)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            json!({"result": {
+                "content": [{"type": "text", "text": format!("echo:{{{text}}}")}],
                 "structuredContent": {"echo": args},
-                "isError": False,
+                "isError": false,
             }})
-    elif "id" in msg:
-        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "Method not found"}})
-"#;
+        }
+    }
+}
 
-fn python3_available() -> bool {
-    Command::new("python3")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+fn serve_mock() -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    // Keep any partial libtest output off the first JSON-RPC line.
+    writeln!(out)?;
+    for line in io::stdin().lock().lines() {
+        let Ok(msg) = serde_json::from_str::<Value>(&line?) else {
+            continue;
+        };
+        let Some(id) = msg.get("id") else {
+            continue;
+        };
+        let mut reply = match msg["method"].as_str() {
+            Some("initialize") => json!({"result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "airi-mock", "version": "0.1.0"},
+            }}),
+            Some("notifications/initialized") => continue,
+            Some("tools/list") => json!({"result": {"tools": [
+                {"name": "echo", "description": "Echoes arguments",
+                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+                {"name": "sum", "description": "Adds numbers",
+                 "input_schema": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}}},
+            ]}}),
+            Some("tools/call") => call_tool(&msg["params"]),
+            _ => json!({"error": {"code": -32601, "message": "Method not found"}}),
+        };
+        reply["jsonrpc"] = json!("2.0");
+        reply["id"] = id.clone();
+        writeln!(out, "{reply}")?;
+        out.flush()?;
+    }
+    Ok(())
 }
 
 #[test]
 fn handshake_tools_list_and_call_roundtrip() {
-    if !python3_available() {
-        eprintln!("python3 not available; skipping MCP stdio round-trip test");
-        return;
+    if env::var(CHILD_ENV).as_deref() == Ok("1") {
+        return serve_mock().expect("serve MCP requests");
     }
 
-    let env = [(String::from("AIRI_MCP_TEST"), String::from("1"))];
-    let mut client = McpStdioClient::spawn("python3", &["-c", MOCK_SERVER], Some(&env))
-        .expect("spawn mock server");
+    let mut client = spawn_mock();
 
     // Handshake completes.
     let init = client.initialize().expect("initialize");
@@ -142,8 +161,8 @@ fn handshake_tools_list_and_call_roundtrip() {
 
 #[test]
 fn repeated_calls_share_fixture_process() {
-    let mut client =
-        McpStdioClient::spawn("python3", &["-c", MOCK_SERVER], None).expect("spawn mock server");
+    let mut client = spawn_mock();
+    let pid = client.pid().expect("fixture process running");
     client.initialize().expect("initialize");
 
     let tools = client.tools_list().expect("tools/list");
@@ -163,6 +182,7 @@ fn repeated_calls_share_fixture_process() {
     assert_eq!(second.text(), r#"echo:{"text": "second"}"#);
     assert_eq!(second.structured_content.as_ref().unwrap()["echo"]["text"], "second");
     assert!(!second.is_error);
+    assert_eq!(client.pid(), Some(pid));
 
     client.close();
 }

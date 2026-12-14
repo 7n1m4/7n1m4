@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// One-way fingerprint metadata for the configuration snapshot a validation
 /// ran against. The digest cannot reveal its input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderValidationHash {
     /// Digest algorithm tag (e.g. `sha256`), never the input material.
@@ -27,7 +27,7 @@ pub struct ProviderValidationHash {
 /// The two flags describe presence of a recorded validation result, not the
 /// credential itself. `validation_bypassed` means the operator deliberately
 /// skipped validation; `validated` means the hashed snapshot passed it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderValidationState {
     /// Stable provider instance identifier. Not a credential.

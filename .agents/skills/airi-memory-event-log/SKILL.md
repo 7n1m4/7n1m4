@@ -1,46 +1,57 @@
 ---
 name: airi-memory-event-log
 description: >-
-  Implement/debug Event Log/Event Ledger: AiriSystemEvent records, appendEvent, clearLog, recent-event context, bounded activity history, proactivity ledger injection. System activity tracing; conversation messages use airi-memory-chat-sessions.
+  Implement/debug daemon event log: AiriSystemEvent, EventLogService append/recent/recent_text/clear, event_log.append/recent/clear gateway verbs, 500-cap in-memory ledger. Conversation messages use airi-memory-chat-sessions; durable journal use airi-memory-text-journal.
 ---
 
-# Memory Pillar 7 — Event Log
+# Memory Event Log (Rust daemon owns it)
 
-A bounded, append-mostly system ledger of what AIRI has been doing — the character's short-term awareness of her own recent activity. Not a chat memory pillar; it informs proactivity heartbeats and the user-facing Event Ledger view.
+Bounded system-activity ledger in the daemon. Flutter consumes it via RPC; it never stores events locally. Not chat history and not durable memory.
 
-## Store & Persistence
+## Core owner
 
-| Attribute | Value |
-| :--- | :--- |
-| Store | `packages/stage-ui/src/stores/event-log.ts` (144 ln) — `useEventLogStore` :25 |
-| Persistence | unstorage key `local:event-log` via `database/storage.ts` |
-| Capacity | 500 events (`DEFAULT_MAX_CAPACITY` :23) — newest-first, tail-trimmed on overflow |
-| Record | `AiriSystemEvent` — id, timestamp/isoTime, category, type, source, textSummary, payload?, inspectable? |
-| Categories | `'vision' \| 'tools' \| 'chat' \| 'proactivity' \| 'memory' \| 'stage' \| 'discord'` (:6) |
+- `crates/anima-core/src/event_log.rs`: `AiriSystemEvent` (`id`, `timestamp`, `isoTime`, `category`, `type`/`event_type`, `source`, `textSummary`, `autonomous?`, `payload?`, `inspectable?`), `EventCategory` (`vision|tools|chat|proactivity|memory|stage|discord|agentic`, serde lowercase), `EventLogService` (`Arc<Mutex<Inner>>`), re-exported from `crates/anima-core/src/lib.rs`.
+- `EventLogService::new()` caps at 500, newest-first (`insert(0, …)` + `truncate(cap)`). In-memory only: restart loses the log; no file/SQLite persistence.
+- `append(event)`: fills empty `id` via `crate::new_id()`, `timestamp == 0` via `crate::now_ms()`, empty `isoTime` from `iso_time(timestamp)`; defaults `autonomous` from `payload["autonomous"]` else `false`, `inspectable` from a non-empty object payload. Returns the stored clone.
+- `recent(limit)`: newest-first clones. `recent_text(limit)`: one `• [<format_time>] <textSummary>` line per event (`format_time` = `OffsetDateTime::time().to_string()`), `""` when empty. `clear()`: empties the vec.
+- Symptom: events vanish on daemon restart is expected (in-memory); events beyond 500 silently drop.
 
-## Key Mechanisms
+## Daemon gateway
 
-- `appendEvent({ category, type, source, textSummary, payload?, inspectable? })` (:59) — lazy `init()` (:33), newest-first unshift, trimmed + persisted per write (:85-89); `inspectable` defaults true when payload is non-empty.
-- `isPaused` (:29) gates recording — while paused events are not appended or persisted.
-- `getRecentEventsText(count = 6)` (:115) — plain-text digest for prompt injection. Primary consumer: **proactivity heartbeats** (`proactivity.ts:673`) feed the last six ledger lines into the heartbeat context so AIRI can reflect on what she just did (journaling, dreaming, artistry) — the introspective feedback loop.
-- UI: Event Ledger pane in the desktop chat workspace (`chat_event_log.vue`) with category filter/search/pause (`searchQuery` / `selectedCategory` / `isPaused` refs :28-30).
+`crates/anima-daemon/src/gateway.rs` registers three verbs against `core.event_log_service()` (`None` → `"core unavailable"` error; constructed in `crates/anima-daemon/src/core.rs`):
 
-## Pitfalls
+| Verb | Gating | Params → reply |
+|---|---|---|
+| `event_log.append` | `gated(...)` | `category` (unknown/missing → `chat`), `id`, `timestamp`, `isoTime`, `type`, `source`, `textSummary`, `autonomous`, `payload`, `inspectable` → stored `AiriSystemEvent` JSON |
+| `event_log.recent` | ungated `handler` | `limit` via `rpc_limit(value, 6)` → `{events, text}` (`text` = `recent_text(limit)`) |
+| `event_log.clear` | `gated(...)` | ignores body → `{ok: true}` |
 
-- This is a rolling log, not archive-grade memory — 500-cap means older events fall off; anything meant to be durable belongs in the journal (pillar 2).
-- `appendEvent` persists per write; high-frequency appenders (e.g. per-chunk stage events) can thrash IndexedDB — batch or downsample at the source.
-- Categories are a fixed union — adding one requires updating `EventCategory` (:6) and the ledger UI filter.
-- Unlike other pillars there is no `characterId`/`universeId` scoping — the ledger is app-global by design.
+Invariant: append/clear are writes and stay `gated`; do not downgrade them to plain handlers. Unknown category never errors: it becomes `chat`.
+
+## Flutter consumption (UI only, no generation/storage)
+
+- `apps/flutter/lib/daemon_client/daemon_client.dart`: `eventLogAppend({required category, required type, required source, required textSummary, autonomous?, payload?, inspectable?})` — omits null optionals from the payload, throws `DaemonClientException(kind: protocol)` if reply `data` is not a map; `eventLogRecent({int limit = 6})` — reads only `data['events']` (non-list → `[]`), ignores the `text` field; `eventLogClear()` → `bool` from `data['ok']`. No local copy is kept.
+- `apps/flutter/lib/features/memory/memory_screen.dart`: calls `eventLogRecent()` (default limit 6) alongside the other memory reads on load, and `eventLogClear()` from its clear action; rendering/filtering lives there, storage semantics here.
+
+## Failure symptoms → check
+
+1. Append reply missing `id`/`isoTime` — gateway passed empty values; `EventLogService::append` should fill them; check core, not Flutter.
+2. `recent` empty after restart — in-memory by design, not a persistence bug.
+3. Clear succeeds but list repopulates — another client re-appended; log is app-global, no `characterId`/`universeId` scoping.
+4. `event_log.recent` `text` empty — `recent_text` on an empty vec returns `""`; check the limit actually sent.
+5. `"core unavailable"` — `event_log_service()` is `None`; core not initialised in daemon state.
 
 ## Verification
 
-`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`); runtime: perform actions across categories (tool call, Discord message, heartbeat) and confirm entries stream into the Event Ledger pane and `local:event-log` persists.
+From `apps/flutter/`:
 
-## Sources
+```bash
+flutter test test/e2e_event_log_append_test.dart test/e2e_event_log_clear_test.dart
+```
 
-`apps/stage-tamagotchi/src/renderer/components/chat/chat_event_log.vue` (UI); `docs/memory_lab/state-of-system.md`; peer: `airi-memory-systems` (hub), `airi-proactivity-sensory-telemetry` (ledger consumer), `airi-tool-registry-builtin-tools` (tool-category events).
+Expected observables (engine `flutter test`, fake `ScriptedTransport` from `apps/flutter/test/support/fakes.dart`, no socket/daemon): `eventLogAppend emits event_log.append verb and decodes the reply`, `eventLogAppend omits null optionals from the payload`, `eventLogAppend rejects a reply whose data is not a map`, and `event_log.clear roundtrip emits verb and decodes ok reply` all pass.
 
-## Related Skills & References
+## Boundaries
 
-- **Peer Skills**: [[airi-memory-systems]], [[airi-proactivity-sensory-telemetry]], [[airi-tool-registry-builtin-tools]]
-- **Key Documents**: [[state-of-system]]
+- Durable journal entries belong to [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md); settings persist via [airi-settings](../airi-settings/SKILL.md).
+- Wire/gating mechanics: [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md).

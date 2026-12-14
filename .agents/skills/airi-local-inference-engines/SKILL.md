@@ -1,117 +1,53 @@
 ---
 name: airi-local-inference-engines
 description: >-
-  Load/debug local WebGPU/WASM inference workers: Kokoro, Whisper, WebLLM, Web-RWKV, Moondream, embeddings search worker, Laya System-1, worker protocols, model load queues, GpuResourceCoordinator, VRAM pressure. Provider definitions use airi-provider-core-registry; retrieval semantics use airi-memory-retrieval-engine; decision policy uses airi-jev-decision-engine.
+  Load/debug on-device inference: Rust anima-local-llm GGUF/llama.cpp, whisper-local STT, Kokoro TTS; Flutter Piper and sherpa-onnx TTS engines, missing-model and fake-PCM failures. Provider definitions use airi-provider-core-registry; retrieval ranking uses airi-memory-retrieval-engine.
 ---
 
-# AIRI Local Inference Engines (WebGPU & WASM)
+# AIRI Local Inference Engines
 
-This skill provides comprehensive guidelines and exact code paths for local browser-side inference workers using WebGPU, WASM, ONNX Runtime Web, and WebLLM.
+Rust daemon owns native model loading and inference; Flutter owns its two on-device TTS engines.
 
-## 1. Overview & Surface Map
+## Rust engines (daemon)
 
-AIRI executes local neural models directly in the browser via dedicated Web Worker threads:
-- **Kokoro TTS Worker**: Local neural speech synthesis (`packages/stage-ui/src/workers/kokoro/`).
-- **Whisper STT Worker**: Local speech-to-text inference with Eventa server streaming (`packages/stage-ui/src/libs/workers/worker.ts`, adapter at `packages/stage-ui/src/libs/inference/adapters/whisper.ts`, provider `whisper-local`).
-- **WebLLM Worker**: Local LLM text generation (`packages/stage-ui/src/workers/web-llm/`).
-- **Web-RWKV Worker**: Local RWKV-7 RNN model execution (`packages/stage-ui/src/workers/web-rwkv/`).
-- **Moondream VLM Worker**: Local 1.6B vision-language model inference (`packages/stage-ui/src/workers/moondream/`, adapter at `packages/stage-ui/src/libs/inference/adapters/moondream.ts`, provider `moondream-local`).
-- **Search Embedding Worker**: Local text-embedding engine behind memory retrieval (`packages/stage-ui/src/libs/workers/search/search.worker.ts`, loader at `packages/stage-ui/src/libs/workers/search/index.ts`). Currently `Xenova/bge-small-en-v1.5` via `pipeline('feature-extraction')`; migrating to the EmbeddingGemma 2 text backbone — see `docs/design-embedding-provider-support.md`.
-- **Laya System-1 Worker**: Local non-autoregressive decision engine behind the `laya-local` System-1 provider (`packages/stage-ui/src/workers/laya/worker.ts`: ModernBERT ONNX via `onnxruntime-web`, `tozp/laya-onnx` int8 424MB / fp16 843MB, WASM/WebGPU EPs, Cache Storage `laya-cache`). The standard-pattern citizen: `createGpuWorkerHost` + `runOnGpu` + VRAM estimates (see adapter below).
-- **Apple Core AI Bridge**: Hardware-accelerated speculative dialogue and on-device vision via Apple Neural Engine (ANE) and Metal (`NativeAI` bridge).
+### Local LLM: GGUF via llama.cpp
 
-> **Ownership boundary:** this skill owns worker model loading, VRAM allocation, device fallback, and load serialization — including the embedding worker and the Laya worker. Ranking, memory layers, candidate fusion, and query analysis belong to `airi-memory-retrieval-engine`; triage/rerank policy and the OpenRouter Decisions path belong to `airi-jev-decision-engine`; prefix formatting and embedding cache invalidation live at the worker boundary per `docs/design-embedding-provider-support.md` §7–§8.
+- `crates/anima-local-llm/src/lib.rs`: `LlamaChatProvider` (`PROVIDER_ID = "llama-cpp-local"`), `LocalLlmConfig` (defaults: context 2048, temperature 0.8, max tokens 512, GPU layers 0). Implements `anima_llm::ChatProvider` in-process, no HTTP server.
+- Model source: `AIRI_QT_LLAMA_MODEL` wins, else `settings/local-llm` (`modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers`) in `crates/anima-core/src/settings.rs` (`LocalLlmSettings`). Core `resolve_provider` in `crates/anima-core/src/chat.rs` intercepts id `llama-cpp-local` before HTTP registry lookup; feature `local-llm` on `anima-core` gates the dependency (default off).
+- Invariants: model loaded once per provider instance and reused (`load_model` returns the same `Arc`); context creation serialized process-wide (`CONTEXT_LOCK`); generation runs on `tokio::task::spawn_blocking`, never the async executor; dropping the stream cancels generation.
+- Symptoms: empty model path or missing `.gguf` file rejects with `LlmError::InvalidConfig`; image input is rejected (no vision in the local engine); template-less GGUFs fall back to the generic `### System:` prompt in `crates/anima-local-llm/src/prompt.rs` with a logged warning and weaker output.
+- Registry row: `crates/anima-llm/src/registry.rs` (`llama-cpp-local`, `CredentialSchema::local_engine()`). Provider definitions belong to `airi-provider-core-registry`; dispatch/stream semantics belong to `airi-llm-dispatch-gateway`.
 
-VRAM budget accounting, WebGPU hardware feature detection, memory pressure telemetry, and worker load queues are coordinated by `GpuResourceCoordinator`.
+### STT: whisper-local
 
-## 2. Key Code Paths
+- `crates/anima-stt/src/stt/whisper_local.rs`: `WhisperLocalClient` (`id() = "whisper-local"`), whole-blob `SttClient`, `whisper-rs` over s16 PCM converted to f32 at 16 kHz mono.
+- Model: `ggml-base.en.bin` (~148 MB, English-only) cached under `<data_dir>/airi-slint/models/`. Path precedence in `resolve_model_path` is explicit argument, then non-empty `AIRI_QT_WHISPER_MODEL`, then the default cache path; `AIRI_QT_WHISPER_SKIP_DOWNLOAD=1` disables download. Never commit the model file; downloads below 100 MB are refused as error pages.
+- Symptoms: non-16 kHz input is rejected; empty PCM is rejected; short clips may hallucinate tokens from whisper.cpp padding; no streaming. Live test gated on `WHISPER_TEST_MODEL`.
+- Wiring: `crates/anima-stt/src/mic.rs` (`SttConfig::WhisperLocal`), selection and transcribe path in `crates/anima-daemon/src/core.rs`.
 
-### Protocol & Coordinator
-- `packages/stage-ui/src/libs/inference/gpu-resource-coordinator.ts` — `GpuResourceCoordinator`. Manages estimated VRAM budget accounting, WebGPU device locks, memory pressure telemetry, and LRU worker eviction.
-- `packages/stage-ui/src/libs/inference/gpu-worker-host.ts` — `createGpuWorkerHost`. Resilient single-tenant worker lifecycle wrapper: manages lazy worker creation, exclusive execution locks (`runExclusive`), shared GPU priority execution slots (`runOnGpu`), device-loss telemetry, exponential restart backoff, and **GPU OOM circuit breaker**.
-- `packages/stage-ui/src/libs/inference/protocol.ts` — Message protocol schemas, error classification (`classifyError`), and worker error sanitization (`serializeWorkerError`).
-- `packages/stage-ui/src/libs/inference/adapters/web-llm-channel.ts` — Single-owner WebLLM coordinator using `airi:inference:web-llm` BroadcastChannel. Elects `mainWindow` as Inference Leader to prevent duplicate VRAM allocation across multiple desktop windows.
-- `packages/stage-ui/src/libs/inference/adapters/` — Thin UI adapters bridging Pinia stores to underlying Web Workers (e.g. `whisper.ts`, `blip.ts`, `web-llm.ts`).
+### TTS: Kokoro (Rust)
 
-### Local Worker Locations
-- `packages/stage-ui/src/workers/kokoro/` — Kokoro WASM/WebGPU TTS worker implementation.
-- `packages/stage-ui/src/libs/workers/worker.ts` — Eventa WebGPU/WASM Whisper STT worker.
-- `packages/stage-ui/src/workers/web-llm/` — WebLLM (TVM WebGPU) worker implementation.
-- `packages/stage-ui/src/workers/web-rwkv/` — Web-RWKV WebGPU worker implementation.
-- `packages/stage-ui/src/workers/moondream/` — Moondream2 (`Xenova/moondream2`) WebGPU/WASM VLM worker (`Moondream1ForConditionalGeneration`). Adapter at `packages/stage-ui/src/libs/inference/adapters/moondream.ts`, chat provider with `/chat/completions` interception at `packages/stage-ui/src/stores/providers/moondream/index.ts`.
-- `packages/stage-ui/src/libs/workers/search/` — Search embedding worker (`search.worker.ts`: ONNX embedder, in-memory embedding + BM25 caches, `MAX_WORKER_DOCUMENTS = 600` FIFO cap) and loader (`index.ts`: serialized load via `getGpuExecutor().run()` at `GPU_PRIORITY.BG_REMOVAL_LOAD + 1`, VRAM allocation via `getGPUCoordinator().requestAllocation()` — ~100MB BGE-small, ~185MB post-migration — `updateInferenceStatus` keys). **Exception path**: predates `createGpuWorkerHost` — raw `Worker` + `callWorker` RPC with AbortSignal, so no OOM circuit breaker or TTL unload; memory is bounded by the FIFO doc cap plus coordinator-level LRU eviction.
-- `packages/stage-ui/src/workers/laya/worker.ts` — Laya System-1 ONNX worker (direct `onnxruntime-web` session, int8/fp16 precision switch, threaded-WASM config with SAB-gated `numThreads`, Eventa `inference:laya:*` contract in `libs/inference/contract.ts`). Adapter at `packages/stage-ui/src/libs/inference/adapters/laya.ts` (the reference `createGpuWorkerHost` integration: `runOnGpu` with `GPU_PRIORITY.LAYA_LOAD` / `LAYA_DECIDE`, `TIMEOUTS.LAYA_LOAD/DECIDE`, `MODEL_VRAM_ESTIMATES`, `updateInferenceStatus`); facade at `packages/stage-ui/src/libs/inference/laya-engine.ts`; selected via the `laya-local` provider in `stores/modules/system-one.ts`. Decision policy itself belongs to `airi-jev-decision-engine`.
+- `crates/anima-speech/src/client_kokoro.rs`: `KokoroSynthesizer`, `KokoroConfig`, `DEFAULT_VOICE = "af_heart"`, `SAMPLE_RATE = 24_000`; ONNX Runtime (`ort`) Kokoro-82M v1.0, model sha256 pinned in the module.
+- Model and voice bins fetched on first run into `<data_dir>/airi-slint/models/kokoro/`; overrides `AIRI_QT_KOKORO_MODEL`, `AIRI_QT_KOKORO_VOICES_DIR`; `AIRI_QT_KOKORO_SKIP_DOWNLOAD=1` disables network. Live test gated on `KOKORO_TEST_MODEL=1`.
+- G2P: prefers local `espeak-ng` (`AIRI_QT_ESPEAK` override); the rule-based fallback degrades non-English and out-of-dictionary output. Voice ids reject paths and uppercase (`validate_voice_id`).
+- Wiring: `crates/anima-speech/src/config.rs` selects it; daemon constructs it in `crates/anima-daemon/src/core.rs` and `crates/anima-daemon/src/gateway.rs`. Speech intent/queue behavior belongs to `airi-speech-runtime`; synthesis plumbing to `airi-audio-pipeline`.
 
-### Related Specs
-- `docs/design-local-whisper-stt.md` — Comprehensive design doc for Local Whisper STT engine, Eventa worker, GPU queuing, and single-tenant cache.
-- `docs/proposal-built-in-llm-webgpu.md` — Technical proposal and harness specification for WebGPU local inference.
-- `docs/design-embedding-provider-support.md` — Embedding backend migration (BGE-small → EmbeddingGemma 2): §7 prefix catalog, §8 exhaustive BGE-mark checklist.
+## Flutter engines (client UI process)
 
-## 3. Core SOPs & Guidelines
+These run in the Flutter app, not the daemon; they produce PCM for the speech pipeline and must never fabricate audio.
 
-### 1. Registering a New Local Inference Worker
-1. Place the worker entry script under `packages/stage-ui/src/workers/<name>/` or `packages/stage-ui/src/libs/workers/`.
-2. Wrap the worker using `createGpuWorkerHost` in the adapter to inherit single-tenant lifecycle management, GPU slot locking (`runOnGpu`), device-loss telemetry, and OOM circuit breaking.
-3. Catch all worker errors and serialize them with `serializeWorkerError(error)` before re-throwing or posting to avoid `DataCloneError`.
-4. Add a thin adapter in `packages/stage-ui/src/libs/inference/adapters/` and register with `GpuResourceCoordinator`.
+- `apps/flutter/lib/speech/piper_tts_engine.dart`: `PiperTtsEngine` shells out to a user-installed `piper` CLI (`PIPER_PATH` or PATH), reads text on stdin, decodes the real WAVE output via `WavPcmSource`. Model via `PIPER_MODEL` or constructor `modelPath`.
+- `apps/flutter/lib/speech/sherpa_tts_engine.dart`: `SherpaTtsEngine` over optional `sherpa_onnx` FFI (`OfflineTts`). No production call site registers a loader: `registerSherpaLoader` (`SherpaLoaderRegistry`) is only invoked by `apps/flutter/test/speech_tts_runtime_test.dart`. `SherpaTtsEngine.initialize()` resolves constructor `loader ?? sherpaLoader` and throws `TtsEngineUnavailable` when both are absent, so the shipped app is inactive until a host registers a real adapter and adds the plugin.
+- Invariant: missing binary, model, or native library raises `TtsEngineUnavailable`; callers fall back only to an explicitly supplied real WAVE asset, never synthetic PCM. Nonzero Piper exit is reported, not decoded as audio.
 
-### 2. Multi-Window Inference & Single-Owner Leader Architecture
-In desktop or multi-tab web, each BrowserWindow or tab possesses an isolated V8 heap.
-- **Do not** instantiate independent heavy WebGPU models in secondary renderers (Chat, Dating Sim, Onboarding, Memory).
-- Use the single-owner BroadcastChannel pattern (`web-llm-channel.ts`): the primary stage window (`mainWindow`) acts as the Inference Leader and hosts the physical Web Worker / GPUDevice. Secondary windows connect as clients, forwarding `loadModel` and `generate` calls over `BroadcastChannel`.
+## Not local engines (registry stubs and remote embeddings)
 
-### 3. GPU Out-of-Memory (OOM) Circuit Breaker
-- When an OOM occurs, `classifyError()` marks it as `OOM`.
-- `GpuWorkerHost` transitions `phase = 'error'`, sets `isOom = true`, tears down the dead worker, and **halts** `scheduleRestart()`.
-- Automatic restart loops after an OOM create an expensive reload storm that repeatedly crashes WebGPU device contexts.
-- Subsequent calls while in `isOom` immediately reject with `GPUOutOfMemoryError`.
-- To recover, call `host.reset()`, which frees tokens, re-arms the error guard, and resets `isOom = false`.
+- `laya-local` and `openjev-local` rows in `crates/anima-llm/src/registry.rs` are `no_chat` stubs ("lands in a later phase"); `moondream-local` likewise has no Rust engine. Do not diagnose them as load failures.
+- Embeddings are remote: `crates/anima-core/src/memory/embedding.rs` calls an OpenAI-compatible `/embeddings` endpoint (`EmbeddingClient`). Ranking and index semantics belong to `airi-memory-retrieval-engine`.
 
-### 4. Linux WebGPU & Driver Configuration
-- In apps/stage-tamagotchi, Chromium flags are set via build.{mac,win,linux}.chromiumFlags in electrobun.config.ts; enable-features must be a single comma-separated string (e.g. 'SharedArrayBuffer,Vulkan') because setting it repeatedly clobbers prior features.
-- On Linux with NVIDIA GPUs, Dawn gates `shader-f16` behind `vulkan_enable_f16_on_nvidia`. Without enable-dawn-features: 'vulkan_enable_f16_on_nvidia' in the linux chromiumFlags, WGSL shaders with `enable f16;` fail with fatal compile error `extension 'f16' is not allowed in the current environment`.
+## Verification
 
-### 5. Handling Model Shard Downloads
-- Report download progress events via `progress` messages containing `loadedBytes` and `totalBytes` so UI progress bars update smoothly (e.g. in Onboarding).
-
-### 6. Automated VRAM Eviction & Standby Hibernation
-- **Active LRU Eviction Under Pressure**: `GpuResourceCoordinator` maintains an advisory budget (`estimatedVRAM * 0.70`). When total allocation reaches `CRITICAL_THRESHOLD = 0.95`, the coordinator invokes `getLRUModel()` to evict the oldest inactive model before an unrecoverable `GPUOutOfMemoryError` occurs.
-- **Inactivity TTL Countdown**: `createGpuWorkerHost` manages an inactivity timer (default: 15 minutes). If no new inference requests arrive within the TTL window, the worker triggers `.unload()` and releases its `AllocationToken`.
-- **Desktop Deep Standby Coordination**: When the desktop lifecycle reports extended lock (>10m) or OS `suspend` (powerMonitor is a port gap under Electrobun), background neural workers unmount.
-- **Manifest Retention & Fast Re-hydration**: Unloaded workers retain their `lastLoadManifest` (`quantization`, `device`, `modelId`). When the user resumes interaction, the adapter executes `ensureLoaded()` from local OPFS/browser cache, re-mounting the pipeline in < 2s without network overhead. Full spec in `docs/design-vram-eviction-and-standby-hibernation.md`.
-
-## 4. Known Pitfalls & Failure Modes
-
-- **Web Worker `DataCloneError`**: WebGPU error objects (`GPUPipelineError`, `GPUOutOfMemoryError`, `DOMException`) cannot be serialized by browser `structuredClone`. Always pass them through `serializeWorkerError(err)` before posting or throwing across thread boundaries.
-- **Multi-Renderer VRAM Duplication**: Spawning local LLM engines in multiple desktop windows duplicates model weights in VRAM (~4 GB each), causing GPU OOM on 8 GB cards. Always route requests through the single-owner leader (`web-llm-channel.ts`).
-- **OOM Reload Storms**: Never blindly restart a worker after `GPUOutOfMemoryError`. `GpuWorkerHost` halts restarts on OOM; downstream callers must handle the rejection and offer smaller models or manual retries.
-- **WebGPU Memory Leaks**: Failing to call `.destroy()` on `GPUBuffer` or ONNX `InferenceSession` objects during worker reload causes VRAM exhaustion and browser tab crashes.
-- **Worker Script Bundling**: Worker scripts must be bundled with Vite using `new Worker(new URL('...', import.meta.url), { type: 'module' })` to support cross-origin worker loading.
-- **Transformers.js AutoModel Class Gap**: `AutoModelForVision2Seq` in `@huggingface/transformers` does not support `moondream1` architecture directly (`Unsupported model type: moondream1`). It must be instantiated via direct class load: `Moondream1ForConditionalGeneration.from_pretrained(modelId, { dtype: { embed_tokens: 'fp32', vision_encoder: 'q8', decoder_model_merged: 'q4' } })`.
-- **Web-RWKV In-Browser Quantization (`from_reader` vs `from_prefab`)**: In-browser on-the-fly quantization (`quantize_mat_int8.wgsl`, `quantize_mat_nf4.wgsl` via `Session.from_reader()`) corrupts weights due to WebGPU buffer synchronization race conditions. The WGSL matrix multiplication kernels are healthy; deliver quantized models via pre-quantized CBOR `.prefab` files (`Session.from_prefab()`), saving 38%–58% download size and VRAM with 5s load times. See `docs/design-web-rwkv-quantization-architecture.md`.
-- **Embedding Model Swaps Invalidate Cached Vectors**: 384d BGE vectors vs 256d Gemma vectors silently score 0 on dimension mismatch — both `cosineSimilarity` copies (`search.worker.ts`, `hybrid-scorer.ts`) `return 0`, never throw. Gate reuse on the snapshot header + prefix version and never trust stored `entry.embedding` across a model change. Full mark list in `docs/design-embedding-provider-support.md` §8.
-
-## 5. Verification Workflows
-
-- **Inference Suite Tests**: `cargo test --workspace --locked` (the TS suite was deleted with web-death)
-- **Search Worker Tests** (mocked worker, dim-agnostic): `cargo test --workspace --locked` (the TS suite was deleted with web-death)
-- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
-- **Hardware Check**: Test WebGPU availability in DevTools console via `navigator.gpu.requestAdapter()`.
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-local-whisper-stt.md](../../../docs/design-local-whisper-stt.md) — Local Whisper Speech-to-Text (STT) architecture and unified WebGPU design.
-- [docs/proposal-built-in-llm-webgpu.md](../../../docs/proposal-built-in-llm-webgpu.md) — WebGPU local inference harness specification.
-- [docs/design-web-rwkv-quantization-architecture.md](../../../docs/design-web-rwkv-quantization-architecture.md) — Web-RWKV local quantization architecture, empirical cleanroom matrix, and prefab distribution pipeline.
-- [docs/design-attention-ecology-screen-watching.md](../../../docs/design-attention-ecology-screen-watching.md) — Attention ecology & screen watching local WebGPU / System-1 salience guard.
-- [docs/proposal-toggle4-rework-and-rwkv-harness.md](../../../docs/proposal-toggle4-rework-and-rwkv-harness.md) — Toggle4 rework and RWKV harness proposal.
-- [docs/project-rwkv-kimi.md](../../../docs/project-rwkv-kimi.md) — RWKV Kimi project.
-- [docs/project-rwkv-cleanroom-harness-plan.md](../../../docs/project-rwkv-cleanroom-harness-plan.md) — RWKV cleanroom harness plan.
-- [docs/proposal-moss-tts-nano-provider-unified-webgpu.md](../../../docs/proposal-moss-tts-nano-provider-unified-webgpu.md) — MOSS TTS nano provider unified WebGPU proposal.
-- [docs/research-moss-tts-nano-report.md](../../../docs/research-moss-tts-nano-report.md) — MOSS TTS nano research report.
-- [docs/design-vram-eviction-and-standby-hibernation.md](../../../docs/design-vram-eviction-and-standby-hibernation.md) — VRAM eviction, LRU pressure reclamation, and multi-tier standby hibernation specification.
-- [docs/design-embedding-provider-support.md](../../../docs/design-embedding-provider-support.md) — Embedding backend migration: provider taxonomy, EmbeddingGemma 2 q4 baseline, prefix catalog, BGE-mark checklist.
-
-## Related Skills & References
-
-- **Key Documents**: [[design-local-whisper-stt]], [[proposal-built-in-llm-webgpu]], [[design-web-rwkv-quantization-architecture]], [[design-attention-ecology-screen-watching]], [[proposal-toggle4-rework-and-rwkv-harness]], [[project-rwkv-kimi]], [[project-rwkv-cleanroom-harness-plan]], [[proposal-moss-tts-nano-provider-unified-webgpu]], [[research-moss-tts-nano-report]], [[design-vram-eviction-and-standby-hibernation]], [[design-embedding-provider-support]]
+1. Rust local LLM: from repo root, `cargo test -p anima-local-llm --lib tests::` — expect `local_llm_config_defaults_match_spec`, `local_llm_config_serializes_camel_case`, `sampler_selection_treats_nonpositive_and_nan_as_greedy`, `seed_plumbing_is_stable_for_reproducible_sampling`, `models_reports_single_local_model`, `stream_rejects_empty_model_path`, and `stream_rejects_missing_file` to pass.
+2. Rust STT: `cargo test -p anima-stt --lib whisper_local::tests` — expect `id_is_whisper_local`, `empty_pcm_is_rejected`, `non_16khz_is_rejected`, `s16_to_f32_scales_to_unit_range`, `resolve_model_path_prefers_explicit`, `resolve_model_path_env_override`, and `model_switch_preserves_in_flight_context_and_failed_load_keeps_cache` to pass (live transcription additionally needs `WHISPER_TEST_MODEL`).
+3. Rust TTS: `cargo test -p anima-speech --lib client_kokoro::tests` — expect `phoneme_table_has_boundary_glyph`, `vocab_binary_search_hits_all_entries`, `degraded_g2p_maps_common_words`, `voice_id_validation_rejects_paths_and_uppercase`, `style_vector_picks_expected_row`, and `wav_output_roundtrip_shape` to pass (live synth needs `KOKORO_TEST_MODEL=1`).
+4. Flutter TTS: from `apps/flutter`, `flutter test test/speech_tts_runtime_test.dart` — expect Piper WAVE-driven LipSync, missing-model `TtsEngineUnavailable`, nonzero-exit reporting, and sherpa registry-adapter tests to pass without a real `piper` binary.

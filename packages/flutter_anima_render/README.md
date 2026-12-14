@@ -67,8 +67,10 @@ Dart never sees vertices, draws or pages — only the integer `textureId`.
 
 The C ABI is implemented once (`cpp/render_contract.cpp`). The Linux plugin
 links the Rust staticlib `libanima_render.a` plus the C++ backend archives
-(`libairi_render_backends.a`, `libairi_spine_cpp.a`); build them with
-`packages/flutter_anima_render/linux/build_native.sh` before a desktop build.
+(`libairi_render_backends.a`, `libairi_spine_cpp.a`). Before building the
+Linux app, run `cargo build --locked -p anima-render --lib` from the repository
+root. Add `--release` for release archives. If both profiles exist, CMake
+selects the debug archives first.
 The live host registers a backend per implemented kind: VRM
 (`cpp/vrm_backend.*`, a Rust-driven CPU rasterizer writing RGBA into
 platform-minted `FlTexture`s), Spine (`cpp/spine_shell.*` over the vendored

@@ -11,9 +11,9 @@
 
 | Scope | License | Required action |
 | --- | --- | --- |
-| Upstream-derived TypeScript, Vue, and other third-party code (remaining under `packages/**`; the deleted Vue/Electrobun trees survive only in git history) | Its existing MIT/upstream license | Preserve upstream headers and attribution. Root [`LICENSE`](./LICENSE) is MIT; third-party texts are in [`LICENSES/`](./LICENSES). Never relicense upstream code or strip its notices. |
+| Upstream-derived and other third-party code | Its existing MIT/upstream license | Preserve upstream headers and attribution. Root [`LICENSE`](./LICENSE) is MIT. Third-party texts are in [`LICENSES/`](./LICENSES). Never relicense upstream code or strip its notices. |
 | All new code written for this pivot — `crates/**` and the Flutter client in `apps/flutter/**` | **GPL-3.0-or-later** | Put `// SPDX-License-Identifier: GPL-3.0-or-later` at the top of every new source file; keep the crate manifests' `license = "GPL-3.0-or-later"` in sync. |
-| Generated bindings/fixtures | Same license as their source | Regenerate in the same commit as the source change; never hand-edit generated TS. |
+| Golden JSON fixtures | Same license as their source | Regenerate fixtures with the source change and commit them together. Never edit fixtures by hand. |
 
 Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstream code, but upstream MIT trees must not absorb GPL-only implementation without an explicit licensing decision.
 
@@ -46,7 +46,7 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 │   └── anima-daemon/           # Session daemon: gateway host, D-Bus control, privileged integrations
 ├── apps/
 │   └── flutter/                # GPL-3.0-or-later — sole active renderer (desktop + mobile)
-├── packages/                   # flutter_anima_render (native render plugin) + server-shared generated wire types
+├── packages/                   # flutter_anima_render (native render plugin)
 └── docs/                       # Canonical design, parity ledger, ADRs
 ```
 
@@ -97,7 +97,7 @@ Utterance ids are monotonically increasing per character; an interrupt publishes
 
 - Every **mutating** verb must be registered through the `gated()` wrapper (`gateway.rs:885`): `allowActions: true`, plus `allowRemoteActions: true` beyond loopback. Mutating verbs are denied by default and the denial is tested.
 - Read-only verbs may be ungated only when their reply is a scrubbed projection. `settings.get("mcp")` masks `env`/`headers`/`token`; `settings.get("discord")` exposes `hasToken` instead of `token` via `core.discord_settings_get()` (`crates/anima-daemon/src/gateway.rs:1187-1208`, `crates/anima-core/src/settings.rs`, commit `1bbe6942`). Both are the mandatory precedents: a new credential-bearing section needs the same treatment, and a mask-echo PATCH must preserve the stored secret.
-- `wire.rs` is Rust-canonical. Typed additions must regenerate the cargo-checked golden `packages/server-shared/src/types/generated/anima-channel.ts` with `cargo run -p anima-channel --example export-wire-types --locked` (check: `cargo run -p anima-channel --example export-wire-types --locked -- --check`) in the same commit. Raw `serde_json::Value` verbs are allowed only when no client codegen is needed; document the choice at the handler.
+- `wire.rs` defines the protocol. Regenerate `crates/anima-channel/fixtures/golden/` with `cargo run -p anima-channel --example export-golden-fixtures --locked` and commit the fixtures with the wire changes. [Conformance CI](.github/workflows/ci-wire-conformance.yml) checks that Rust round-trips the same JSON fixtures that the Dart codec parses. Raw `serde_json::Value` verbs are allowed only when no client codegen is needed. Document the choice at the handler.
 - Auth tokens, API keys and secret configuration never appear in logs, event payloads, backups or unmasked reads.
 
 ## 5. Agent implementation guidelines
@@ -105,5 +105,5 @@ Utterance ids are monotonically increasing per character; an interrupt publishes
 - Use `thiserror` for library crates (`anima-core`, `anima-channel`, etc.); reserve `anyhow` for binary entry points. `anima-core::lib.rs` currently uses `anyhow::Result` — legacy debt, not a pattern to copy into new modules.
 - Target `#![deny(clippy::unwrap_used)]` in `anima-core`. Until the attribute can be enabled, production code must have no `unwrap`/`expect` on untrusted input; tests may use them. Panics in a worker must never take down the character brain.
 - File new source with the correct SPDX header (§1), follow the nearest existing module pattern, and keep the diff scoped to the owning lane: `apps/flutter/**` only for Flutter work; `crates/**` and `packages/flutter_anima_render/**` for Rust work. Never stage another lane's paths.
-- Validate proportionally: `cargo test --workspace --locked`, `cargo fmt` / `cargo clippy`, `cargo run -p anima-channel --example export-wire-types --locked -- --check` for typed wire changes, `flutter test` plus `flutter analyze` on changed Dart files. `flutter analyze` has a pre-existing baseline of infos/warnings; only new errors/warnings matter.
+- Run `cargo test --workspace --locked`, `cargo fmt` and `cargo clippy` for Rust changes. For wire changes, check fixture drift with `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` and run the [Rust and Dart conformance tests](.github/CONTRIBUTING.md#before-commit). For Dart changes, run `flutter test` and `flutter analyze` on changed files. Only new analyzer errors and warnings matter.
 - Record non-obvious decisions in Beads evidence and in the parity ledger when a capability lands; do not claim parity without a passing assertion.

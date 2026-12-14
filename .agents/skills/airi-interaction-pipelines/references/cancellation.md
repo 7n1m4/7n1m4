@@ -1,30 +1,60 @@
-# Cancellation
+# Cancellation: chat transport vs speech stop
 
-## Current implementation
+Two independent stops. Stopping speech does not cancel the daemon turn;
+cancelling a turn only stops speech via the terminal handling below.
 
-`packages/stage-ui/src/stores/chat.ts:stopCurrentGeneration(targetSessionId?)` is implemented. Older architecture/audit text describing decorative Stop controls is historical.
+## Chat transport stop (daemon-owned)
 
-Read `activeSendHandles`, `cancelPendingSends`, `shouldAbort`, and the input-bridge stop receiver together. The cancellation contract spans queued work, the current response, provider I/O, and speech.
+- `apps/flutter/lib/features/chat/chat_screen.dart:_stop()` calls
+  `ChatComposerController.stopGeneration()` in
+  `apps/flutter/lib/features/chat/chat_composer_controller.dart`.
+- `stopGeneration()` sends the `chat.cancel` RPC via
+  `DaemonClient.cancelChat()` in `apps/flutter/lib/daemon_client/daemon_client.dart`
+  (camelCase `sessionId`, per `crates/anima-channel/src/wire.rs`).
+- Daemon side: `chat.cancel` handler in `crates/anima-daemon/src/gateway.rs`
+  flags the session so the send pump breaks; `crates/anima-daemon/src/events.rs`
+  publishes a terminal `token.delta` with `reason: cancelled`.
+- Pre-RPC (`_preparing`): `finishTurn()` only, draft restored, no RPC sent.
+- Targets `_activeSendSessionId ?? _sessionId`; `_sendSerial` captured before
+  the await fences a stale ack from clearing a newer turn's lock.
+- `cancelChat` false sets `No active turn to cancel.`; `DaemonClientException`
+  surfaces its message and returns false, leaving the turn open.
+- `isTerminalTokenFrame` in `apps/flutter/lib/features/chat/chat_terminal_frame.dart`
+  treats `reason: cancelled|error` as terminal even when `final` is false.
+- Empty-`message_id` cancel echo is dropped while composing in `chat_screen.dart`;
+  terminals beating the `chat.send` ack are buffered (`bufferEarlyFrame`) and
+  replayed once the ack binds the message id. See `apps/flutter/test/chat_early_terminal_test.dart`.
+- `apps/flutter/lib/features/chat/state/chat_transport.dart` (`ChatTransportAdapter`)
+  is an unratified local seam only; Stop does not route through it.
 
-## Preserve operation order
+## Speech stop (client-local)
 
-1. Resolve the target session. A secondary window relays `{ type: 'stop', targetSessionId }` to the owning window.
-2. If there is no active handle, cancel queued sends for that session.
-3. For an active handle, persist the partial assistant reply before bumping generation. Preserve `rawContent` and mark `aborted: true`.
-4. Bump session generation and cancel pending sends. Generation checks reject stale stream callbacks, including callbacks arriving after transport abort.
-5. Record the user-stop Event Log entry and abort the active controller.
-6. Emit generation-stopped, stream-end, then assistant-response-end hooks. Preserve this order: speech cancellation/fallback suppression precede completion.
-
-The abort catch path recognizes stale, intentionally aborted work. Do not turn user Stop into a provider-error bubble or rethrow it as a failed send. Idle-timeout abort remains a separate failure condition.
-
-## Other cancellation domains
-
-- `ControlStripHost.vue:onGenerationStopped` cancels pacing and current intent, resets captions, and preserves the literal-received flag needed to avoid replaying a partial reply.
-- Speech cancellation must discard queued/synthesizing output; normal `end` is not cancellation. See `airi-speech-runtime`.
-- Session reset and Discord steering also invalidate generations. Preserve their own history/steering semantics rather than routing every invalidation through user-stop persistence.
-- Gemini Live bypasses `performSend`; ordinary generation bump/HTTP abort does not establish Live interruption. Inspect Live turn/interrupt/socket handling with `airi-gemini-live-api`.
-- Cancelling a local stream does not prove an external tool's side effect was rolled back. Verify late tool-result handling and cancellation capability at the actual tool boundary.
+- `SpeechIntentQueue` in `apps/flutter/lib/speech/speech_intent_queue.dart`:
+  `cancelIntent(id)`, `interrupt()` (active only), `stopAll()` (all intents,
+  aborts each `AbortHandle`, clears queues).
+- `openIntent` with `IntentBehavior.replace` always cancels the active intent;
+  `interrupt` only when new priority >= active. Lower priorities queue.
+- Turn-driven: `speakCompletedTurns` in `apps/flutter/lib/main.dart` — on a
+  terminal frame, `reason != null && reason != 'complete'` calls
+  `speechQueue.stopAll()` and returns without speaking. Absent `reason` is
+  treated as `complete` (older daemons); only `complete` opens an intent.
+  Foreign `session_id` deltas are ignored, so one session's cancel cannot
+  stop another's speech.
+- Vs player: `PcmPlayer.stop()`/`stopQueue()` in
+  `apps/flutter/lib/speech/pcm_player.dart` stop platform playback only;
+  they do not abort queued/synthesizing intents. Use `speechQueue.stopAll()`
+  for synthesis cancellation; player stop alone leaves intents alive.
+- `_stop()` in `chat_screen.dart` also calls pacing `cancelTurn()`; filler
+  cancellation is separate, see `airi-conversational-pacing`.
 
 ## Verification
 
-Stop before the first token, midway through text, during tool execution, and with queued sends. Repeat from a secondary window. Assert one persisted partial at most, retained raw text, cleared sending state, no stale error bubble, no new speech/captions, and a successful next send. Switch sessions during pending work and verify the unrelated session remains intact. Test Live interruption separately if changing that route.
+From `apps/flutter/`:
+
+```bash
+flutter test test/speech_stop_test.dart test/chat_early_terminal_test.dart test/speech_intent_queue_test.dart
+```
+
+Expected: all pass — cancelled/error (final or not) abort in-flight intent,
+foreign terminals do not; early/stale terminals release/hold Stop correctly;
+queue priority and `replace`/`interrupt` rules hold.

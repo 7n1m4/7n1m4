@@ -2,16 +2,11 @@
 
 //! Auto-healing `server-channel/config.json` persistence.
 //!
-//! Mirrors the deleted Electron stage-tamagotchi contract
-//! (`createConfig('server-channel', 'config.json', …, { autoHeal: true })`,
-//! deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`): if the file is
-//! missing or invalid,
-//! a fresh random `authToken` (UUIDv4) is generated and the file is rewritten.
-//! The token is stored in **plaintext** — same posture as the Electron build,
-//! no worse, no better. Protect the data dir accordingly.
+//! If the file is missing or invalid, the server generates a fresh random
+//! `authToken` (UUIDv4) and rewrites the file. Protect the data directory
+//! because the token is stored in **plaintext**.
 //!
-//! On-disk shape (the Electron `tlsConfig` flag is round-tripped verbatim —
-//! anything else is tolerated on read but dropped on write):
+//! Example on-disk configuration with TLS enabled:
 //!
 //! ```json
 //! { "hostname": "127.0.0.1", "authToken": "<uuid-v4>", "tlsConfig": {} }
@@ -40,7 +35,7 @@ use crate::uuid::uuid_v4;
 pub const DEFAULT_HOSTNAME: &str = "127.0.0.1";
 
 /// The persisted channel-server configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelConfig {
     /// Bind address. Defaults to `127.0.0.1`; use `0.0.0.0` deliberately and
     /// only to permit LAN access (see crate-level security notes).
@@ -52,9 +47,6 @@ pub struct ChannelConfig {
     /// Round-tripped verbatim so enabling TLS in one build survives a
     /// reload in another.
     #[serde(rename = "tlsConfig", default, skip_serializing_if = "Option::is_none")]
-    // specta rejects serde_json::Value wholesale (BigInt-style Number inside);
-    // the opaque flag exports as `unknown`, same as the frame payload fields.
-    #[specta(type = specta_typescript::Unknown)]
     pub tls_config: Option<serde_json::Value>,
     /// Strict `allowActions` opt-in for mutating/executing WS verbs
     /// (`chat.send`, `settings.set`, `journal.append`, MCP/ACP, …).

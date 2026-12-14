@@ -1,127 +1,45 @@
 ---
 name: airi-app-entry-wiring
 description: >-
-  Wire/debug application startup: Electrobun (Bun) main-process window creation, injeca dependency injection, renderer entry points, Vite routing, web bootstrap. Use for initialization order or missing windows; stage layout uses airi-stage-ui-surfaces.
+  Trace/debug application startup through the Linux Flutter runner, Dart entry, daemon connection, and Rust daemon/gateway boot. Use for blank window, spinner stuck, daemon not connecting, port 6121 unbound, or first-run gate issues. Stage layout uses airi-stage-ui-surfaces.
 ---
+# AIRI App Entry Wiring: Linux Runner, Flutter, Daemon
 
-# AIRI App Entry Wiring & Bootstrap
+Rust daemon owns state; Flutter is the sole renderer. Startup is two independent processes: `anima-daemon` (D-Bus awareness + WebSocket gateway) and the Flutter app (Linux GTK runner hosting Dart). Closing the Flutter window never stops the daemon; the client holds view state only.
 
-This skill provides comprehensive guidelines for understanding and modifying the application lifecycle, from the Electrobun (Bun) main-process bootstrap through window management, dependency injection (DI) via `injeca`, and Vite-powered renderer routing.
+## 1. Trace the boot chain
 
-## 1. Overview & Surface Map
+1. **Linux runner:** `apps/flutter/linux/runner/main.cc` `main()` calls `g_application_run`; `apps/flutter/linux/runner/my_application.cc` `my_application_local_command_line` strips argv[0] into `dart_entrypoint_arguments`, registers, activates. `my_application_activate` creates the 1280x720 `anima_control` window and a `FlView`, connects `first_frame_cb` to the view's `first-frame` signal, realizes the view, then calls `fl_register_plugins`. The callback is connected before registration and fires later, when the first Dart frame renders; it is what shows the window. A blank window with a live process: check that callback/registration ordering, not Dart startup.
+2. **Dart entry:** `apps/flutter/lib/main.dart` `main()` constructs one shared `DaemonClient()` (starts `disconnected`; it does **not** auto-connect), optionally builds lip-sync only when `PIPER_MODEL` env is set (`_localLipSync`), then `runApp(AnimaApp(...))` with `defaultSceneStorageDirectory`, `lipSyncFrames`, and the lip-sync widget mounted under every tab.
+3. **App gate:** `apps/flutter/lib/app.dart` `_AnimaAppState.initState` subscribes to `client.statusStream` and fires `_loadTheme()` + `_decideFirstRun()` immediately and again on each `disconnected -> connected` edge. `_firstRun == null` shows the spinner only until `FirstRunGate.decide()` (`apps/flutter/lib/features/onboarding/first_run_gate.dart`) settles: it reads `settingsGet('onboarding')` (`onboardingSettingsSection` in `draft_store.dart`); `onboarding/v3-completed` or `onboarding/v3-skipped` true means `enterStage`, otherwise `onboard`, and any error, including an unreachable daemon, resolves to `enterStage` — offline startup enters the shell, it does not wait for a connection. `onboard` shows `OnboardingFlow`; `enterStage` shows `NavigationShell` (`apps/flutter/lib/navigation/navigation_shell.dart`, `StatefulWidget`) with the lip-sync widget below it. `_loadTheme` failure keeps daemon-default theme and never writes a local fallback back.
+4. **Connection is user-initiated:** `apps/flutter/lib/features/connections/connections_screen.dart` passes `client.connect`/`client.disconnect` to `ConnectionSettingsScreen` (`apps/flutter/lib/connection/connection_settings_screen.dart`), whose `initState` runs `discoverGatewayOnLinux()` to prefill host/port/scheme/CA only. `DaemonClient.connect` (`apps/flutter/lib/daemon_client/daemon_client.dart`) validates `ConnectionSettings`, then `_open()`: `connecting` -> transport connect -> `authenticating` (first frame is always auth via `encodeAuthFrame`) -> `connected` (resets attempt budget, starts 30s heartbeat), best-effort `probeCoreStatus()`, then per-socket `_subscribeEvents()`. Bad-token auth failure is terminal, not retried.
+5. **Daemon:** `crates/anima-daemon/src/main.rs` `main()` runs `logging::init`, `anima_channel::install_default_crypto_provider`, `parse_args` (`Mode::Run|RunNoGateway|SelfTest|Version|Help`). `Run*` acquires `anima_core::single_instance` lock (already-running exits 0 silently). `run()` prunes the audit JSONL first, then the session bus is mandatory: connect failure or failing to own `org.moeru.airi.Daemon1` (`BUS_NAME` in `crates/anima-daemon/src/control.rs`) exits 1; the system bus is optional and degrades honestly. It then installs `observe::MATCH_RULES`, negotiates opt-in AT-SPI screen awareness, opens `core::CoreService::open(None)`, and starts `gateway::Gateway::start_with_core` (or `start_disabled_with_core` for `--no-gateway`). A settings-forwarding thread publishes `settings.changed` section notices. The main loop calls `gateway.maybe_retry()` each pass; there is no in-process bus reconnect — systemd restart is the retry story.
 
-AIRI initializes in three distinct phases:
-1. **Process Bootstrap & Hardware Flags** (`main/index.ts`): Top-level-await bootstrap plus `chromiumFlags` in `electrobun.config.ts` before window creation (Vulkan, WebGPU, SharedArrayBuffer, Wayland portal flags).
-2. **Composition Root & Dependency Injection** (`injeca` in `main/index.ts`): Typed DI container wiring core services (`serverChannel`, `mcpStdioManager`, window managers, `i18n`, `appConfig`).
-3. **Window Lifecycle & Routing**: Main window (Control Strip `#/`) boots first; secondary windows (Chatbox `#/chat`, Actor Stage `#/actor`, Onboarding, Settings) mount dynamically with `@moeru/eventa` IPC and `BroadcastChannel` cross-window synchronization.
+## 2. D-Bus is not the gateway
 
-## 2. Key Code Paths
+- **D-Bus (`org.moeru.airi.Daemon1`):** awareness/control only (`GetGatewayConfig`, `ApplyGatewayConfig`, `RegenerateGatewayToken` in `crates/anima-daemon/src/gateway.rs` and `control.rs`). Discovery in `apps/flutter/lib/connection/linux_gateway_discovery.dart` is read-only: literal `busctl` argv (never shell), 1200ms timeout, rejects `bound:false`, and deliberately sets `authToken: ''` — never adopt the token from the D-Bus reply.
+- **WebSocket gateway:** `Gateway` binds `<hostname>:<port>` (default loopback, port from `SERVER_CHANNEL_PORT` else 6121; `ConnectionSettings.defaultHost/defaultPort/defaultScheme/defaultPath` in `apps/flutter/lib/connection/connection_settings.dart` mirror it). Bind failure is non-fatal: `bound:false` + `lastError`, retried every 15s, awareness keeps running. Non-loopback forces TLS (`bound_tls`); Flutter fail-closes `ws://` to `wss://` beyond loopback. `--no-gateway` always reports unbound.
 
-- `apps/stage-tamagotchi/src/main/index.ts` — Main process bootstrap, hardware/Chromium command-line switches, composition root (`injeca`), and app lifecycle.
-- `apps/stage-tamagotchi/src/main/windows/` — Per-window manager factories (reusable window wrappers, bounds persistence, Eventa RPC handlers).
-- `apps/stage-tamagotchi/src/shared/eventa.ts` — Strongly typed Eventa IPC contract schemas.
-- `apps/stage-tamagotchi/src/renderer/App.vue` — Desktop renderer entry point (`isMainWindow` resolution, window title synchronization, onboarding gate watcher).
-- `apps/stage-web/src/App.vue` — Web platform entry point.
+## 3. Invariants and pitfalls
 
-## 3. Core SOPs & Guidelines
-### 1. Main Process Bootstrap & Dependency Injection (DI)
+- One `DaemonClient` per app, injected into `AnimaApp`; its `snapshot`/`statusStream` is the only connection truth. Screens must not construct second clients. Event subscriptions are per-socket: reconnect must re-run `_subscribeEvents()` or chat goes deaf.
+- Startup `loadUstOptionsOnce` and `settings.changed` reloads in `apps/flutter/lib/main.dart` must share one `UstOptionsReloadState`; a late startup reply must not clobber a newer reload.
+- Spinner forever means only that the first `settingsGet('onboarding')` has not settled (RPC timeout pending); an unreachable daemon resolves offline to `enterStage`, so a stuck spinner is not a connection problem — inspect the pending RPC, not the Connections tab.
+- Port 6121 dead but daemon alive: inspect `GetGatewayConfig` (`bound`, `lastError`); startup bind failure self-heals via `maybe_retry` only when the port frees.
+- Second daemon exits 0 on the single-instance lock but exits 1 if it cannot own the D-Bus name — distinguish them in logs before blaming systemd.
+- Scene storage resolves via `getApplicationSupportDirectory()` in `navigation_shell.dart` (`defaultSceneStorageDirectory`); a failed lookup surfaces an error, never a temp-dir fallback.
 
-AIRI uses `injeca` for its composition root to wire dependencies before application logic starts. This happens primarily in `apps/stage-tamagotchi/src/main/index.ts`.
+## 4. Verification
 
-### Adding a New Service
-When adding a new core service:
-1. Define the service creation function in `apps/stage-tamagotchi/src/main/services/airi/`.
-2. Provide it via `injeca.provide` in `main/index.ts`.
-3. If it depends on other services (e.g., `serverChannel`, `mainWindow`), declare them in the `dependsOn` block.
-4. Call it inside `injeca.invoke` if it needs to run at startup without being requested by another dependency.
+- Flutter startup/connection (cwd `apps/flutter`): `flutter test test/linux_gateway_discovery_test.dart test/connection_status_test.dart test/connection_settings_test.dart test/daemon_client_test.dart` — expect all pass, no live daemon or busctl required.
+- Daemon single-instance (cwd repo root): `cargo test -p anima-daemon --locked --bin anima-daemon instance_lock_narrow` — expect pass (test in `crates/anima-daemon/src/main.rs`).
+- Wire changes touch both sides of the shared golden JSON: `cargo test -p anima-channel --locked --test golden_fixtures` (`crates/anima-channel/tests/golden_fixtures.rs`) and (cwd `apps/flutter`) `flutter test test/golden_fixtures_test.dart`; both must pass against the same fixtures.
 
-Example:
-```typescript
-const myNewService = injeca.provide('services:my-new-service', {
-  dependsOn: { appConfig, serverChannel },
-  build: async ({ dependsOn }) => setupMyNewService(dependsOn),
-})
-```
+## Related skills
 
-### 2. Window Managers
-
-Every UI window is backed by a Main Process Window Manager located in `apps/stage-tamagotchi/src/main/windows/<name>/`.
-
-### Core Windows
-- **Main Window (Control Strip):** `main/` -> UI: `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue`
-- **Actor Stage (Floating Island):** `stage/` -> UI: `packages/stage-ui/src/components/scenes/RendererStage.vue`
-- **Chatbox:** `chat/` -> UI: `apps/stage-tamagotchi/src/renderer/pages/chat.vue`
-- **Settings:** `settings/`
-- **Widgets:** `widgets/`
-- **Caption:** `caption/`
-
-### Window Manager Rules
-- Always extend existing window manager patterns (e.g., `setupSettingsWindowReusableFunc`).
-- Ensure window configuration (bounds, visibility) is fully resolved before calling `.show()`.
-- Use the window registry + `isDestroyed()` guard before touching window objects; never call methods on destroyed windows.
-- Do not assume a specific window is the "main window". The Control Strip is the true main window (`isMainWindow: true`).
-
-### 3. Eventa IPC Contract
-
-Communication between the Main and Renderer processes uses `@moeru/eventa` for strongly typed RPC.
-
-- **Contract Location:** `apps/stage-tamagotchi/src/shared/eventa.ts`
-- **Renderer Side:** Uses `invokeEventa` to call main process handlers.
-- **Main Side:** Uses `defineInvokeHandler(context, eventName, handler)` in `index.ts` or window managers.
-
-### Pitfalls with Eventa
-- **Vue 3 Proxy Destruction:** When sending objects across IPC, DO NOT send Vue reactivity proxies. They will break binary serialization. Always use `toRaw()` to sanitize objects before crossing IPC boundaries.
-- **Context Dispatch:** If you are dispatching an event from Main to Renderer, use the explicit context instead of bypassing the serializer:
-  ```typescript
-  // CORRECT
-  const { context, dispose } = createContext(ipcMain, targetWin)
-  context.emit(myEvent, payload)
-  dispose()
-
-  // INCORRECT (bypasses serializer)
-  targetWin.webContents.send('eventa:event:myEvent', payload)
-  ```
-
-### 4. Renderer Routing via Vite
-
-Renderer logic is located in `apps/stage-tamagotchi/src/renderer/`.
-- **Electrobun Config:** `apps/stage-tamagotchi/electrobun.config.ts`
-- **App Entry:** `App.vue`
-- **Routing:** Handled via standard Vue router with file-based definitions or manual routes in `router.ts`.
-
-### 5. Web App Entry
-
-The standalone web version lives in `apps/stage-web/`.
-- **Entry point:** `apps/stage-web/src/App.vue`
-- **Vite Config:** `vite.config.ts`
-It shares most UI components from `packages/stage-ui/` but lacks Main Process features (no IPC).
-
-### 6. Chromium Command-Line Switches & Hardware Feature Enablement
-
-Hardware switches are configured via `build.{mac,win,linux}.chromiumFlags` in `electrobun.config.ts` before window creation.
-
-- **Single `enable-features` rule**: Always join multiple Chromium features into a single comma-delimited string (e.g. `enable-features: ['SharedArrayBuffer', 'Vulkan', ...].join(',')`). Setting `enable-features` multiple times silently overwrites earlier features in Chromium.
-- **Dawn NVIDIA Vulkan `shader-f16`**: On Linux, Dawn gates `shader-f16` for WGSL compute shaders behind `vulkan_enable_f16_on_nvidia`. Add `enable-dawn-features: 'vulkan_enable_f16_on_nvidia'` to the linux chromiumFlags so WebLLM `q4f16` models (e.g. Qwen 3.5) compile shaders without fatal syntax errors. Currently this gap is only logged.
-
-## 4. Known Pitfalls & Failure Modes
-
-- **Chromium Switch Clobbering**: Setting `enable-features` multiple times in `build.{mac,win,linux}.chromiumFlags` of `electrobun.config.ts` overwrites prior features instead of combining them. Always merge feature flags into a single comma-separated list.
-- **Missing Dawn NVIDIA f16 on Linux**: Without `enable-dawn-features: vulkan_enable_f16_on_nvidia` in the linux chromiumFlags, WebLLM crashes on Linux/NVIDIA during pipeline creation with `extension 'f16' is not allowed in the current environment`.
-- **Vue 3 Proxy Destruction**: When sending objects across Eventa IPC, never send reactive proxies. Always pass through `toRaw()` to preserve binary/plain-object serialization.
-- **Eventa Bus Disposal**: Eventa handlers and contexts must be disposed with window disposal to avoid leaks; do not rely on `ipcMain.setMaxListeners(0)`.
-
-## 5. Verification Workflows
-
-- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (verifies both Node and Web targets).
-- **Build / Packaging**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (runs `hutch run build`: Hutch/Electrobun).
-- **Local Dev**: Run `cargo test --workspace --locked` and confirm that all primary windows mount without IPC timeout or `Object has been destroyed` errors.
-
-### Authoritative Design & Architecture Documents
-
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §1 eventa/DI composition, §13 BroadcastChannel registry.
-- [docs/design-stage-ui-context-bridge-control-island.md](../../../docs/design-stage-ui-context-bridge-control-island.md) — Control Island / Stage UI context bridge architecture.
-- [docs/project-navigation-routing-overhaul.md](../../../docs/project-navigation-routing-overhaul.md) — Navigation & routing overhaul project plan.
-
-## Related Skills & References
-
-- **Key Documents**: [[rosetta-stone]], [[design-stage-ui-context-bridge-control-island]], [[project-navigation-routing-overhaul]]
+- [airi-stage-ui-surfaces](../airi-stage-ui-surfaces/SKILL.md) — shell/tab layout inside `NavigationShell`.
+- [airi-gateway-websocket-protocol](../airi-gateway-websocket-protocol/SKILL.md) — handshake, sessions, transport.
+- [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md) — RPC envelope both sides.
+- [airi-daemon-events](../airi-daemon-events/SKILL.md) — event bus to feed/presence.
+- [airi-onboarding-v3](../airi-onboarding-v3/SKILL.md) — first-run gate semantics.
+- [airi-desktop-lifecycle-power-throttling](../airi-desktop-lifecycle-power-throttling/SKILL.md) — daemon presence/lifecycle edges.

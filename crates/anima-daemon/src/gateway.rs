@@ -3599,12 +3599,11 @@ impl Gateway {
                     let session_id = value
                         .get("session_id")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
+                        .ok_or_else(|| "missing session_id".to_string())?;
                     // Never report success with a partial snapshot: an oversized
                     // session is an explicit error naming the bound.
                     let jsonl = core
-                        .session_export_bounded_jsonl(&session_id)
+                        .session_export_bounded_jsonl(session_id)
                         .map_err(|e| e.to_string())?
                         .ok_or_else(|| {
                             format!(
@@ -3665,9 +3664,8 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        // Raw Value DTO: no wire type, so fork stays out of the
-                        // specta drift check. Both spellings match the other
-                        // session verbs (`session_id` and camelCase clients).
+                        // Read the session ID and optional fork index from raw JSON,
+                        // accepting both snake_case and camelCase keys.
                         let session_id = value
                             .get("session_id")
                             .or_else(|| value.get("sessionId"))
@@ -3733,9 +3731,8 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        // Raw Value DTO like fork/activate: no wire type, so this
-                        // verb stays out of the specta drift check. Both spellings
-                        // of each id match the other session verbs.
+                        // Read both IDs from raw JSON, accepting snake_case and
+                        // camelCase keys for each.
                         let session_id = value
                             .get("session_id")
                             .or_else(|| value.get("sessionId"))
@@ -3766,9 +3763,8 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        // Raw Value DTO like fork/activate: no wire type, so this
-                        // verb stays out of the specta drift check. Both spellings
-                        // of each id match the other session verbs.
+                        // Read both IDs from raw JSON, accepting snake_case and
+                        // camelCase keys for each.
                         let session_id = value
                             .get("session_id")
                             .or_else(|| value.get("sessionId"))
@@ -9331,6 +9327,90 @@ mod tests {
     }
 
     #[test]
+    fn sessions_export_requires_explicit_session_id() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let import = handlers
+            .get("sessions.import")
+            .expect("sessions.import registered");
+        let export = handlers
+            .get("sessions.export")
+            .expect("sessions.export registered");
+
+        fn snapshot(id: &str, title: &str, message_id: &str, content: &str) -> String {
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "session": {
+                        "id": id,
+                        "title": title,
+                        "created_at": 1,
+                        "updated_at": 10,
+                        "metadata": {},
+                    },
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "message": {
+                        "id": message_id,
+                        "session_id": id,
+                        "role": "user",
+                        "content": content,
+                        "created_at": 10,
+                        "metadata": {},
+                    },
+                }),
+            )
+        }
+
+        for (id, title, message_id, content) in [
+            ("", "Empty", "m-empty", "empty-body"),
+            (" padded ", "Padded", "m-padded", "padded-body"),
+        ] {
+            let reply = import(
+                "sessions.import",
+                &serde_json::json!({ "jsonl": snapshot(id, title, message_id, content) }),
+            )
+            .expect("import snapshot");
+            assert_eq!(reply["status"], "applied");
+        }
+
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({ "session_id": 42 }),
+            serde_json::json!({ "sessionId": "" }),
+            serde_json::json!({ "sessionId": " padded " }),
+        ] {
+            let err = export("sessions.export", &params)
+                .expect_err("missing, non-string, or camelCase session_id must fail");
+            assert_eq!(err, "missing session_id");
+        }
+
+        let empty = export("sessions.export", &serde_json::json!({ "session_id": "" }))
+            .expect("explicit empty session_id");
+        let empty_jsonl = empty["jsonl"].as_str().expect("jsonl payload");
+        let empty_header: serde_json::Value =
+            serde_json::from_str(empty_jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(empty_header["session"]["id"], "");
+        assert_eq!(empty_header["session"]["title"], "Empty");
+        assert!(empty_jsonl.contains("empty-body"));
+        assert!(!empty_jsonl.contains("padded-body"));
+
+        let padded =
+            export("sessions.export", &serde_json::json!({ "session_id": " padded " }))
+                .expect("padded session_id");
+        let padded_jsonl = padded["jsonl"].as_str().expect("jsonl payload");
+        let padded_header: serde_json::Value =
+            serde_json::from_str(padded_jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(padded_header["session"]["id"], " padded ");
+        assert_eq!(padded_header["session"]["title"], "Padded");
+        assert!(padded_jsonl.contains("padded-body"));
+        assert!(!padded_jsonl.contains("empty-body"));
+    }
+
+    #[test]
     fn read_only_acp_list_agents_bypasses_actions_gate() {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
@@ -9341,157 +9421,140 @@ mod tests {
         assert_eq!(reply, serde_json::json!({ "agents": [] }));
     }
 
-    /// Minimal ACP agent (`python3 -c`): initialize, one session
-    /// (`sess-mock-1`), prompt echoes the prompt text back as two chunks,
-    /// and `perm_read` mode first asks permission. Mirrors the
-    /// anima-acp integration mock so the daemon wiring is exercised against
-    /// the real protocol without a live agent binary.
-    const ACP_MOCK_AGENT: &str = r#"
-import sys
-import json
+    // Re-enter the round-trip test as an ACP agent only in the spawned process.
+    const ACP_AGENT_ARGS: [&str; 4] = [
+        "--exact",
+        "gateway::tests::acp_registry_reuse_create_prompt_cancel_round_trip",
+        "--nocapture",
+        "--quiet",
+    ];
 
-mode = sys.argv[1]
-# Distinct session per agent process (argv[2] when given) so two agents in
-# one registry never share a handle; the permission wire id stays 9001.
-SESSION_ID = "sess-mock-" + (sys.argv[2] if len(sys.argv) > 2 else "1")
-closed_sessions = set()
+    fn run_acp_agent(mode: &str) {
+        use serde_json::{Value, json};
+        use std::io::{BufRead, Write};
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+        fn send(frame: Value) {
+            let mut stdout = std::io::stdout().lock();
+            // Keep libtest output on a separate line from each JSON record.
+            writeln!(stdout, "\n{frame}").unwrap();
+            stdout.flush().unwrap();
+        }
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit(0)
-    return json.loads(line)
-
-while True:
-    msg = recv()
-    method = msg.get("method")
-    mid = msg.get("id")
-
-    if method == "initialize":
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "protocolVersion": 1,
-                "agentCapabilities": {"loadSession": True},
-                "authMethods": [],
-                "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
-            },
-        })
-    elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SESSION_ID}})
-    elif method == "session/prompt":
-        sid = msg["params"]["sessionId"]
-        text = msg["params"]["prompt"][0]["text"]
-        if sid in closed_sessions:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "session closed"}})
-            continue
-        if mode == "perm_read":
-            send({
-                "jsonrpc": "2.0",
-                "id": 9001,
-                "method": "session/request_permission",
-                "params": {
-                    "sessionId": sid,
-                    "toolCall": {"toolCallId": "tc-1", "title": "Read file", "kind": "read", "status": "pending"},
-                    "options": [
-                        {"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
-                        {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
-                    ],
-                },
-            })
-            resp = recv()
-            outcome = (resp.get("result") or {}).get("outcome") or {}
-            chosen = outcome.get("optionId", "cancelled")
-            send({
+        fn chunk(session_id: &Value, text: &str) {
+            send(json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
-                "params": {"sessionId": sid, "update": {
+                "params": {"sessionId": session_id, "update": {
                     "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": chosen},
+                    "content": {"type": "text", "text": text},
                 }},
-            })
-        else:
-            for chunk in ["echo:", text]:
-                send({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {"sessionId": sid, "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": chunk},
-                    }},
-                })
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-    elif method == "session/load":
-        sid = msg["params"]["sessionId"]
-        send({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {"sessionId": sid, "update": {
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "replayed-history"},
-            }},
-        })
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "modes": {
-                    "currentModeId": "agent",
-                    "availableModes": [
-                        {"id": "agent", "name": "Agent"},
-                        {"id": "plan", "name": "Plan"},
-                    ],
-                },
-                "configOptions": [{"id": "model", "value": "m1"}],
-            },
-        })
-    elif method == "session/resume":
-        sid = msg["params"]["sessionId"]
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "modes": {"currentModeId": "plan", "availableModes": [{"id": "agent", "name": "Agent"}, {"id": "plan", "name": "Plan"}]},
-            },
-        })
-    elif method == "session/close":
-        closed_sessions.add(msg["params"]["sessionId"])
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/delete":
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/set_mode":
-        assert msg["params"]["modeId"] == "plan", msg
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/set_config_option":
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {"configOptions": [{"id": "model", "value": msg["params"].get("value")}]},
-        })
-    elif method == "session/cancel":
-        pass
-    elif mid is not None:
-        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "mock: unsupported method"}})
-"#;
+            }));
+        }
 
-    fn python3_available() -> bool {
-        std::process::Command::new("python3")
-            .arg("--version")
-            .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false)
+        // Each agent has a distinct session but reuses permission wire ID 9001.
+        let suffix = std::env::var("ANIMA_GATEWAY_ACP_SUFFIX").unwrap_or_else(|_| "1".into());
+        let session_id = format!("sess-mock-{suffix}");
+        let mut closed_sessions = std::collections::HashSet::new();
+        let mut messages = std::io::stdin()
+            .lock()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+        while let Some(msg) = messages.next() {
+            let id = &msg["id"];
+            let params = &msg["params"];
+            let sid = &params["sessionId"];
+            let result = match msg["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {"loadSession": true},
+                    "authMethods": [],
+                    "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
+                }),
+                Some("session/new") => json!({"sessionId": session_id}),
+                Some("session/prompt") => {
+                    if closed_sessions.contains(sid.as_str().unwrap()) {
+                        send(json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": {"code": -32002, "message": "session closed"},
+                        }));
+                        continue;
+                    }
+                    if mode == "perm_read" {
+                        send(json!({
+                            "jsonrpc": "2.0", "id": 9001,
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": sid,
+                                "toolCall": {
+                                    "toolCallId": "tc-1", "title": "Read file",
+                                    "kind": "read", "status": "pending",
+                                },
+                                "options": [
+                                    {"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
+                                    {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
+                                ],
+                            },
+                        }));
+                        let Some(reply) = messages.next() else {
+                            return;
+                        };
+                        let chosen = reply["result"]["outcome"]["optionId"]
+                            .as_str()
+                            .unwrap_or("cancelled");
+                        chunk(sid, chosen);
+                    } else {
+                        chunk(sid, "echo:");
+                        chunk(sid, params["prompt"][0]["text"].as_str().unwrap());
+                    }
+                    json!({"stopReason": "end_turn"})
+                }
+                Some(method @ ("session/load" | "session/resume")) => {
+                    let load = method == "session/load";
+                    if load {
+                        chunk(sid, "replayed-history");
+                    }
+                    let mut result = json!({"modes": {
+                        "currentModeId": if load { "agent" } else { "plan" },
+                        "availableModes": [
+                            {"id": "agent", "name": "Agent"},
+                            {"id": "plan", "name": "Plan"},
+                        ],
+                    }});
+                    if load {
+                        result["configOptions"] = json!([{"id": "model", "value": "m1"}]);
+                    }
+                    result
+                }
+                Some("session/close") => {
+                    closed_sessions.insert(sid.as_str().unwrap().to_owned());
+                    json!({})
+                }
+                Some("session/delete") => json!({}),
+                Some("session/set_mode") => {
+                    assert_eq!(params["modeId"], "plan", "{msg}");
+                    json!({})
+                }
+                Some("session/set_config_option") => json!({
+                    "configOptions": [{"id": "model", "value": params["value"]}],
+                }),
+                Some("session/cancel") => continue,
+                _ if id.is_null() => continue,
+                _ => {
+                    send(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32601, "message": "mock: unsupported method"},
+                    }));
+                    continue;
+                }
+            };
+            send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+        }
     }
 
     #[test]
     fn acp_registry_reuse_create_prompt_cancel_round_trip() {
-        if !python3_available() {
-            eprintln!("skipping test: python3 is not available on this system");
-            return;
+        if let Ok(mode) = std::env::var("ANIMA_GATEWAY_ACP_FIXTURE") {
+            return run_acp_agent(&mode);
         }
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
@@ -9500,8 +9563,9 @@ while True:
         let created = create(
             "acp.create_session",
             &serde_json::json!({
-                "command": "python3",
-                "args": ["-c", ACP_MOCK_AGENT, "basic"],
+                "command": std::env::current_exe().unwrap(),
+                "args": ACP_AGENT_ARGS,
+                "env": {"ANIMA_GATEWAY_ACP_FIXTURE": "basic"},
                 "timeout": 5,
             }),
         )
@@ -9569,10 +9633,6 @@ while True:
     /// the mock rejects prompts after an explicit close.
     #[test]
     fn acp_permission_flow_same_connection_survives_turns_and_routes_agents() {
-        if !python3_available() {
-            eprintln!("skipping test: python3 is not available on this system");
-            return;
-        }
         let (gateway, _tmp) = isolated_gateway();
         enable_actions(&gateway);
         let status = get_json(&gateway);
@@ -9635,8 +9695,12 @@ while True:
                 client,
                 "acp.run",
                 serde_json::json!({
-                    "command": "python3",
-                    "args": ["-c", ACP_MOCK_AGENT, "perm_read", agent_suffix],
+                    "command": std::env::current_exe().unwrap(),
+                    "args": ACP_AGENT_ARGS,
+                    "env": {
+                        "ANIMA_GATEWAY_ACP_FIXTURE": "perm_read",
+                        "ANIMA_GATEWAY_ACP_SUFFIX": agent_suffix,
+                    },
                     "prompt": "please read",
                     "permission_policy": "prompt",
                     "prompt_timeout": 10,
@@ -9797,10 +9861,6 @@ while True:
 
     #[test]
     fn acp_lifecycle_verbs_round_trip_and_drop_handles() {
-        if !python3_available() {
-            eprintln!("skipping test: python3 is not available on this system");
-            return;
-        }
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
@@ -9808,8 +9868,9 @@ while True:
         let created = create(
             "acp.create_session",
             &serde_json::json!({
-                "command": "python3",
-                "args": ["-c", ACP_MOCK_AGENT, "basic"],
+                "command": std::env::current_exe().unwrap(),
+                "args": ACP_AGENT_ARGS,
+                "env": {"ANIMA_GATEWAY_ACP_FIXTURE": "basic"},
                 "timeout": 5,
             }),
         )

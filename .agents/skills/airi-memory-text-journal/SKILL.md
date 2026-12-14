@@ -1,53 +1,41 @@
 ---
 name: airi-memory-text-journal
 description: >-
-  Implement/debug Long-Term Text Journal (LTMM): append-only entries, Sacred Journal Rule, text_journal create/search tool, universe filtering, semantic indexing. Retrieval ranking uses airi-memory-retrieval-engine; daily summaries use airi-memory-short-term.
+  Implement/debug long-term text journal (LTMM) in Rust daemon and Flutter:
+  scoped append/search, kind whitelist, immutable entries, explicit user
+  deletion, legacy NULL-scope rows, journal_scope failures. Retrieval ranking
+  and remote sync are separate/out of scope.
 ---
 
-# Memory Pillar 2 — Text Journal (LTMM)
+# Long-Term Text Journal (LTMM)
 
-The durable, append-only long-term memory archive. Entries are authored by the assistant via the `text_journal` tool (or manual edits) and are the highest-authority memory class — core to the Sacred Journal Rule.
+Daemon-owned SQLite journal; Flutter only calls RPC and renders results.
 
-## Store & Repo
+## Anchors
 
-| Attribute | Value |
-| :--- | :--- |
-| Store | `packages/stage-ui/src/stores/memory-text-journal.ts` (598 ln) — `useTextJournalStore` :60 |
-| Repo | `packages/stage-ui/src/database/repos/text-journal.repo.ts` → `local:memory/text-journal/{userId}` |
-| Entries | `TextJournalEntry` (`characterId`, `universeId?`, `sessionId?`, title/content, timestamps) |
-| Data catalog | `docs/data-catalog.md` §1.6 |
+- Store: `crates/anima-store/src/lib.rs` — `Database`, `JournalRepo`, `StoredJournalEntry`, `JournalScope`, `JOURNAL_KINDS`, `append_scoped`, `search_scoped`, `delete`.
+- Core: `crates/anima-core/src/memory/journal.rs` — `TextJournalService`, `JournalKind` (`note|dream|milestone|summary`), `append_note_scoped`, `append_with_embedding_scoped`.
+- Gateway: `crates/anima-daemon/src/gateway.rs` — gated `journal.append`, `journal.search`, gated `journal.delete`.
+- Flutter: `apps/flutter/lib/daemon_client/daemon_client.dart` (`journalAppend`, `journalSearch`, `journalDelete`); `apps/flutter/lib/features/memory/memory_screen.dart` (scope keys `memory-character-scope`/`memory-universe-scope`, debounced search, append, delete).
 
-## Key Mechanisms
+## Invariants
 
-- **Universe scoping**: `sortedEntries` computed (:80+) resolves the active session's `universeId` via `chatSessionStore.getSessionMeta(activeSessionId)` and filters `entry.universeId || 'global'` (:90) — the canonical fallback every read must use.
-- **Writing path**: assistant tool call `text_journal` (`apps/stage-tamagotchi/src/renderer/stores/tools/builtin/text-journal.ts`; actions `create`/`search`) → store append → repo persist → search index refresh.
-- **Search integration**: `backgroundIndexAll()` (:131+) maps entries into the layered search pipeline (`journal_entry` kind → `ltmm` layer) so semantic recall covers the journal.
-- **Cross-intrusion staging**: journal writes are announced over the `airi-intrusion-staging` BroadcastChannel for contextual card updates (:67-70).
+- Append-only for tools/workers: `TextJournalService` has no update/delete; corrections are new entries (Sacred Journal Rule).
+- Sole deletion exception is explicit user action: `JournalRepo::delete(id)` deletes the `journal_entries` row and its `memory_embeddings` row (`kind='journal'`) in one transaction, returning whether a row was removed. Never invoke from assistant tools or background loops.
+- `append_scoped` atomically writes both tables, rejects blank content and non-whitelisted kinds, sets `created_at == updated_at`, stores content verbatim. Optional caller-supplied embedding only — never call a provider on append; lexical row uses `[]` fallback.
+- `JournalScope{character_id, universe_id}`: `None` = unfiltered (`JournalScope::all()`), `Some(x)` = exact match. Legacy NULL-scope rows appear only unfiltered; never silently assign them to the active scope.
+- Filter scope in SQL before `LIMIT` (`search_scoped`); post-filtering drops valid rows. Gateway `journal.search` scans are capped (`JOURNAL_SEARCH_SCAN_CAP`, `JOURNAL_SEARCH_MAX_SCAN_BYTES`, `truncated` flag).
 
-## The Sacred Journal Rule
+## Contract and failures
 
-Manual and assistant-written journal entries are **append-only and high-authority**:
+- `journal.append`: non-blank `content`, `kind` default `note` (unknown coerces to `note` at gateway; store whitelist still guards), optional snake_case `character_id`/`universe_id`, optional finite `embedding`/`embeddingVector` (non-finite dropped, capped at `JOURNAL_EMBEDDING_MAX_DIM`). Reply: `id` + scope echo.
+- `journal.search`: `query`, `limit` default 50 (`rpc_limit`), optional scope keys, optional `queryEmbedding`/`query_embedding` for cosine ranking. Flutter must omit absent scope keys entirely — consecutive scoped searches stay independent.
+- `journal.delete`: non-empty `id` ≤256 bytes, gated; reply `{"deleted": bool}`. `deleted:false` = already gone, not an error; `missing id`/`id exceeds cap` = client bug.
+- Symptoms: cross-scope leak → stale/null scope sent or filter after limit; legacy rows missing under scope → expected NULL behavior; truncated search → narrow scope before raising limits.
+- UI is consumption only: reload via `journal.search` after append/delete. No Flutter-side persistence, no remote sync start. Wire/gating: [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md); prompt consumption: [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
 
-- No automated worker may edit, delete, or rewrite an entry in place.
-- Derived stores (lifetime artifacts, echo chips, STMM) may be regenerated; the journal cannot.
-- Any feature that "updates" a journal entry must create a new entry instead. This is audited by `airi-memory-consolidation-dreaming` and the Rosetta Stone.
-- **User-Initiated Deletions**: While automated background loops and assistant tools remain append-only, users may manually delete journal records or daily summary blocks from the UI (modal preview or settings) via `useTextJournalStore.deleteEntry()` / `useShortTermMemoryStore.deleteBlock()`, which synchronizes state and updates layered memory indexes.
+## Verification (narrow, unexecuted)
 
-## Pitfalls
-
-- Filtering by `characterId` alone without the universe fallback leaks memories across storylines.
-- The `text_journal` tool gate: cards without an `allowedTools` entry for `text_journal` filter the tool out at the gateway (`llm.ts` `filterToolsByAllowedTools`).
-- Do not store large blobs in entries — text only; images belong to pillar 6.
-
-## Verification
-
-`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`); runtime: trigger a journal tool call, confirm the `local:memory/text-journal/{userId}` write, and that the Eternal Thread UI lists it (see `airi-memory-ui-pages`).
-
-## Sources
-
-`docs/arch-long-term-memory-journal.md`; `docs/design-text-journal-storage.md`; `docs/memory_lab/memory-schema-and-lifecycle-spec.md` (Journal/Sacred record family); peer skills: `airi-memory-systems` (hub), `airi-memory-retrieval-engine`, `airi-memory-consolidation-dreaming`, `airi-data-persistence`.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-data-persistence]], [[airi-memory-consolidation-dreaming]], [[airi-memory-retrieval-engine]], [[airi-memory-systems]], [[airi-memory-ui-pages]]
-- **Key Documents**: [[data-catalog]], [[arch-long-term-memory-journal]], [[design-text-journal-storage]], [[memory-schema-and-lifecycle-spec]]
+1. From repo root: `cargo test -p anima-store --locked --test journal_scoping scoped_insert_search_filtered_and_unfiltered` — scoped row found by matching/unfiltered search, absent otherwise.
+2. From repo root: `cargo test -p anima-core --locked append_helpers_write_expected_kinds` — `note`/`milestone`/`dream` kinds persisted.
+3. From `apps/flutter`: `flutter test test/journal_scope_test.dart` — independent consecutive scopes, snake_case payloads, both scope controls rendered. Add `test/memory_screen_test.dart` when touching delete/list rendering.

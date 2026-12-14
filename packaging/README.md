@@ -1,34 +1,35 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Packaging
 
-No dev-release artifacts ship from this directory after the Slint cutover
-(`airi-wxp.1.7`). The daemon ships via `packaging/systemd/airi-daemon.service`.
+## Linux daemon installation
 
-## Linux release install (daemon)
-
-The Linux desktop release workflow builds the real `anima-daemon` Rust crate
-for x64 and arm64 and uploads the binary as a release asset named
-`*-linux-<arch>-anima-daemon`. Download the binary for your architecture
-into a directory (default: `dist-daemon/` in a checkout), then run:
+From the repository root, build the daemon and install it for your user account.
 
 ```sh
-ANIMA_BIN_DIR=dist-daemon ANIMA_ARTIFACT=linux-x64 \
-  bash packaging/scripts/install-user-services.sh
+cargo build --locked --release -p anima-daemon --bin anima-daemon
+ANIMA_BIN_DIR=target/release cargo run --locked --release -p anima-daemon --example install-user-services
 ```
 
-The installer copies the binary into `~/.local/bin`, installs the systemd
-user unit into `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`, installs the
-D-Bus activation file into `${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services`,
-and reloads the user systemd manager. Start the service with:
+If Cargo uses a custom target directory, set `ANIMA_BIN_DIR` to its `release`
+subdirectory. The installer defaults to `dist-daemon/` in the checkout. It
+prefers the first `*-${ANIMA_ARTIFACT}-anima-daemon` file in filename order
+and falls back to `anima-daemon`. `ANIMA_ARTIFACT` defaults to `linux-x64`.
+
+| File | Default directory | Override |
+| --- | --- | --- |
+| `anima-daemon` | `~/.local/bin` | `ANIMA_USER_BIN` |
+| `anima-daemon.service` | `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user` | `ANIMA_SYSTEMD_USER_DIR` |
+| `org.moeru.airi.Daemon1.service` | `${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services` | `ANIMA_DBUS_SERVICES_DIR` |
+
+Both service files reference `%h/.local/bin/anima-daemon`. Changing
+`ANIMA_USER_BIN` only changes where the installer copies the binary.
+
+The installer reloads the user manager when `systemctl` is available.
+To enable and start the daemon, run the following command.
 
 ```sh
 systemctl --user enable --now anima-daemon.service
 ```
-
-D-Bus activation (`org.moeru.airi.Daemon1`) and `systemctl --user start
-anima-daemon.service` then resolve the same `~/.local/bin/anima-daemon` path.
-Without this installer the units fail with `status=203/EXEC` because the
-binaries are not present.
 
 ## Determination: deleted Slint packaging files are intentional (domain migration complete)
 

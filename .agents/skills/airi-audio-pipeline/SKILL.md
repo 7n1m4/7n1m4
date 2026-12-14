@@ -1,67 +1,46 @@
 ---
 name: airi-audio-pipeline
 description: >-
-  Implement/debug TTS synthesis, STT transcription, microphone/speaker switching, VAD, VoiceProfiles, UST speech transformers, PCM/WAV playback, audio stutter or silence. Intent scheduling uses airi-speech-runtime; Gemini sessions use airi-gemini-live-api.
+  Implement/debug Rust TTS synthesis, STT transcription, daemon stt_session streaming, VAD/mic capture, PCM/WAV playback, VoiceProfiles/UST, Flutter speech engines. Intent scheduling uses airi-speech-runtime; Gemini Live sessions use airi-gemini-live-api; local kokoro/whisper engines use airi-local-inference-engines.
 ---
 
 # Audio Pipeline
 
-Own voice configuration, text-to-audio synthesis, transcription, and physical audio formats/devices. Intent lifecycle belongs to [speech runtime](../airi-speech-runtime/SKILL.md); filler budgets/cache belong to [pacing](../airi-conversational-pacing/SKILL.md); worker execution belongs to [local inference](../airi-local-inference-engines/SKILL.md).
+Rust daemon owns synthesis/transcription verbs (returns audio bytes/text, no daemon playback); Flutter is the sole UI and local playback/mic surface. Intent queue/cancel belongs to [speech runtime](../airi-speech-runtime/SKILL.md); Gemini Live sockets belong to [Gemini Live](../airi-gemini-live-api/SKILL.md); new provider registration belongs to [provider core registry](../airi-provider-core-registry/SKILL.md).
 
-## Source map
+## Source map (repo-relative, actionable entry points only)
 
-Repository-relative paths:
+- **Daemon verbs (actual wiring):** `crates/anima-daemon/src/gateway.rs` handlers `speech.synthesize`, `stt.transcribe`, `stt_session.connect/send/close`; admission/selection in `crates/anima-daemon/src/core.rs`: `SPEECH_SYNTHESIZE_ALLOWED`, `normalize_speech_provider_id`, `stt_cloud_selection`, `stt_transcribe`; streaming registry `crates/anima-daemon/src/stt_session.rs` (`SttSessionRegistry`, `decode_chunk`); frames `events.rs` (`stt_session_frame`).
+- **Rust TTS library:** `crates/anima-speech/src/config.rs` (`TtsProviderKind`/`find_tts_provider`/`build_tts_client`), `synth.rs` (`SpeechSynthesizer`), `pipeline.rs` (`SpeechPipeline`); add a client beside existing `client_*.rs` only when its `TtsProviderKind` is admitted (below).
+- **Rust STT library:** `crates/anima-stt/src/stt.rs` (`SttClient`, `SttRequest`, `SttEvent`); implementations under `crates/anima-stt/src/stt/` — note which one the daemon verb actually calls (below). Capture/VAD/mic (`capture.rs`, `vad.rs` `SileroVad`, `mic.rs` `MicService`) are library-only: no daemon/core caller; live capture is Flutter-side.
+- **Flutter:** UST/text transform `apps/flutter/lib/speech/speech.dart` (`UstOptions`, wired in `apps/flutter/lib/main.dart`); local engines `piper_tts_engine.dart`/`sherpa_tts_engine.dart` behind `speech_provider_registry.dart`; playback `pcm_player.dart` + `pcm_source.dart`/`wav_pcm_source.dart`; hearing `apps/flutter/lib/daemon_client/stt_session_client.dart` (`SttSessionClient`) and `apps/flutter/lib/features/speech/stt_session_controller.dart` (`VadGate`).
 
-| Responsibility | Source |
-| --- | --- |
-| TTS settings, saved profiles, speech transformation | `packages/stage-ui/src/stores/modules/speech.ts` |
-| STT provider/model, detection mode, auto-send settings | `packages/stage-ui/src/stores/modules/hearing.ts` |
-| AudioContext unlock and microphone selection | `packages/stage-ui/src/stores/audio.ts`: `useAudioContext`, `useAudioDevice` |
-| VoiceProfile / UST editor | `packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue` |
-| Synthesis integration and playback | `packages/stage-ui/src/components/scenes/ControlStripHost.vue` |
-| Segmentation / scheduling | `packages/pipelines-audio/src/speech-pipeline.ts` |
-| Streaming transcription transport | `packages/audio-pipelines-transcribe/src/` |
-| Whisper adapter and worker | `packages/stage-ui/src/libs/inference/adapters/whisper.ts`, `packages/stage-ui/src/libs/workers/worker.ts` |
+## Library capability != daemon exposure
 
-## Synthesis and profiles
+- `speech.synthesize` (gateway) admits only `core.rs` `SPEECH_SYNTHESIZE_ALLOWED` ids after `normalize_speech_provider_id` alias mapping; non-admitted ids fail `not admitted` (check `providers.capabilities` `speechSynthesize`). It returns **base64 audio bytes, it does not play** — playback is Flutter `PcmPlayer` (or library `player.rs` in Rust-only contexts). `moss-nano-local`/`pocket-tts-local`/`ming3-local` are admitted but `build_tts_client` returns honest `UnsupportedProvider`; `kokoro-local` is `TtsStatus::Partial`. Remote-family client `base_url` is dropped (SSRF guard); loopback families accept loopback-only.
+- `stt.transcribe` (`core.rs::stt_transcribe`) routes **only**: no hint or `whisper-local` -> `WhisperLocalClient`; the six ids in `stt_cloud_selection` (`openai-[compatible-]audio-transcription`, `openrouter-…`, `deepgram-…`, `xai-…`, `comet-api-…`) -> `OpenAiTranscribeClient` with saved-provider baseUrl/key/model. Other library clients (Aliyun NLS, Deepgram streaming) are **not** reachable through this verb; Aliyun/browser rows in `TRANSCRIPTION_REGISTRY` are rejected by `stt_cloud_selection`. `path` input is sandboxed to the daemon media dir, max 50 MB.
 
-1. Trace selected profile to a physical provider, model, and voice. A virtual Audio Studio profile is a configuration wrapper, not a synthesis endpoint. Preserve saved-profile and card-profile resolution; fail clearly when unresolved.
-2. Use `transformTextForSpeech(text, providerId, voiceProfileId?)` and existing UST behavior. Preserve configured bracket/expression handling and transform order. Do not strip all parenthetical text unconditionally.
-3. Treat transformed-empty text as no speech; do not enqueue an empty synthesis job. Keep raw assistant text and rendering separate from transformed spoken text.
-4. Check provider capability and output format before decode. PCM needs correct sample rate, channel count, and sample representation; encoded WAV/MP3 is not raw PCM.
-5. Resolve actor speech overrides without changing the visible actor ahead of playback. See `airi-director-orchestration` and `airi-speech-runtime`.
+## Invariants / pitfalls
 
-For a new provider, use `airi-provider-core-registry` and inspect existing capability registration. Do not assume adding a switch in `speech.ts` completes registry, configuration, and provider UI wiring.
+1. **Credentials stay daemon-side.** `stt.transcribe` rejects supplied credentials and base URLs before provider selection, even for local requests. Local Whisper needs no key. Cloud selection requires a saved base URL, with an optional key (`core.rs::stt_cloud_selection`). Deepgram streaming requires a saved key.
+2. **Streaming STT is Deepgram-only.** `stt_session.connect` with any other provider id fails; whole-blob `stt.transcribe` covers only the six `stt_cloud_selection` cloud ids (via `OpenAiTranscribeClient`) plus local `whisper-local` — Aliyun NLS is **not** supported by either daemon verb despite its library client and `TRANSCRIPTION_REGISTRY` row. Interim frames must never become a second user turn; only `final` commits.
+3. **Session lifecycle:** `SttSessionRegistry` mints ids, `send` base64-decodes via `decode_chunk` to `i16` PCM, sweeps stale sessions (`sweep_locked`), frames are sessionId-filtered on Flutter. Late frames after `close` must be dropped (`SttSessionClient` closed-state isolation) and must not flip a restarted session to unavailable.
+4. **UST before synthesis, raw text preserved.** In `apps/flutter/lib/main.dart` the empty check is on the **trimmed pre-transform** text (`if (text.isNotEmpty)` before `applyUstTransform(text, ustOptions())`), so a brackets-only turn can still enqueue and transform to empty downstream — do not claim main.dart guards transformed-empty. Apply `UstOptions` (bracket/code-block/link/legacy modes) leaving display text intact; never strip all parentheses unconditionally.
+5. **PCM format discipline:** check `AudioFormat`/sample rate/channels before decode; Kokoro is 24 kHz `f32`-origin, player sources expect s16 PCM. Encoded WAV/MP3 fed as raw PCM = stutter/garble. `wav_from_pcm16` wraps OpenRouter-style PCM16 deltas.
+6. **Missing local model != fake audio.** Piper/Sherpa (`TtsEngineUnavailable`) and whisper_local/Kokoro `ensure_model` failures must surface as unavailable/error, never silent PCM substitution. Whisper path env overrides: `AIRI_QT_WHISPER_MODEL`, `AIRI_QT_WHISPER_SKIP_DOWNLOAD`. Do not claim real-engine audio from unit tests unless the test actually loads a model/engine binary; most Flutter speech tests use fakes/fixtures.
+7. Diagnose silence by stage: provider config → UST-empty → synth error event (`SpeechEvent`) → decode → wrong output device (`list_output_devices`) → cancelled intent (speech-runtime). Diagnose stutter at PCM conversion/player queue in `pcm_player.dart`, not by adding retries.
 
-## Hearing and physical playback
+## Troubleshooting steps
 
-Follow the actual detection-mode caller from microphone acquisition through VAD or manual recording, transcription, and final ingestion. VAD tuning belongs at the detector implementation; hearing settings are not proof that a particular threshold field exists.
+1. Reproduce with the named test below for the layer (client / daemon verb / Flutter controller).
+2. For TTS: trace `TtsProviderConfig.id` → `find_tts_provider` kind/status → `build_tts_client` → client wire shape; check `TtsStatus::Unsupported` stubs early.
+3. For STT: confirm Flutter mic capture (`RecordMicInput` in `apps/flutter/lib/speech/mic_input.dart`) → Flutter RMS `VadGate` (`apps/flutter/lib/features/speech/vad_gate.dart` — energy gate mapping the persisted Silero-probability `vadThreshold` to RMS levels; it does **not** use Rust `AudioCapture`/`SileroVad`) → `stt_session.send` chunk size/encoding → interim vs final frame kinds. Use Rust `capture.rs`/`vad.rs` only when debugging Rust library callers directly.
+4. For device switches: preserve permission errors, track cleanup, and reselect on disappearance; verify on the actual output route.
 
-Preserve permission errors, device disappearance/reselection, old stream-track cleanup, and auto-send debouncing. STT partials must not become duplicate user turns. Follow provider-specific streaming/final-result semantics.
+## Verification (narrow, run from repo root unless noted)
 
-For silence, distinguish suspended AudioContext, empty transformed text, synthesis failure, decode failure, cancelled intent, and wrong output route. `useAudioContext` unlocks on interaction; do not invent an `ensureContext` API. For stutter, inspect actual scheduling and PCM conversion at the host/transport; the cross-window runtime is not a PCM underrun buffer.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/feat-audio-studio.md](../../../docs/feat-audio-studio.md) — Audio studio feature spec (VoiceProfiles, UST).
-- [docs/design-openai-compatible-tts.md](../../../docs/design-openai-compatible-tts.md) — OpenAI-compatible TTS.
-- [docs/blueprint-tts-universal-speech-transformer.md](../../../docs/blueprint-tts-universal-speech-transformer.md) — TTS universal speech transformer blueprint. UST source of truth: `packages/stage-ui/src/stores/modules/README-speech-transformer.md`.
-- [docs/blueprint-aws-polly-integration.md](../../../docs/blueprint-aws-polly-integration.md) — AWS Polly integration blueprint.
-- [docs/analysis-pocket-tts-viability.md](../../../docs/analysis-pocket-tts-viability.md) — Pocket TTS viability analysis.
-- [docs/analysis-gpt-sovits-onnx-webgpu-viability.md](../../../docs/analysis-gpt-sovits-onnx-webgpu-viability.md) — GPT-SoVITS ONNX WebGPU viability analysis.
-- [docs/proposal-higgs-audio-v3-tts-integration.md](../../../docs/proposal-higgs-audio-v3-tts-integration.md) — Higgs Audio V3 TTS integration proposal.
-- [docs/proposal-moss-tts-nano-provider-unified-webgpu.md](../../../docs/proposal-moss-tts-nano-provider-unified-webgpu.md) — MOSS TTS nano provider unified WebGPU proposal.
-- [docs/project-multimodal-audio-transport.md](../../../docs/project-multimodal-audio-transport.md) — Multimodal audio transport project.
-- [docs/research-tts.md](../../../docs/research-tts.md) — TTS research reference.
-- [docs/research-lipsync.md](../../../docs/research-lipsync.md) — Lipsync research reference.
-
-## Verification
-
-Run relevant existing tests such as `cargo test --workspace --locked` for the touched Rust crates; there is no TS test runner anymore for transformation changes. Typecheck the affected workspace with affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter`.
-
-Check direct and virtual voices, actor overrides, transformed-empty input, provider/decode errors, and supported audio formats. For hearing changes, test permission denial, microphone switching, silence, one recording, and streaming transcription. Playback claims require listening on the affected app/output route.
-
-## Design context
-
-Read `docs/feat-audio-studio.md`, `docs/blueprint-tts-universal-speech-transformer.md`, and `docs/design-openai-compatible-tts.md` for the relevant task. UST source of truth: `packages/stage-ui/src/stores/modules/README-speech-transformer.md`. They explain intent; executable provider and transformation code determine current support.
+- `cargo test -p anima-speech --test mock_tts_e2e --locked` — expect `mock_tts_server_end_to_end`, `provider_error_surfaces_as_error_event`, `cancel_current_aborts_playback` pass; provider errors surface as events, cancelled synthesis never reaches the sink.
+- `cargo test -p anima-stt --test mock_stt --locked` — expect `transcribe_pcm_roundtrip_against_mock_server` pass against mock OpenAI-compatible server.
+- `cargo test -p anima-daemon --locked stt_session` — expect `stt_session_verbs_registered_and_gated`, `stt_session_connect_without_key_and_with_client_key_fail_cleanly`, `stt_session_send_bounds_and_close_idempotent` pass.
+- From `apps/flutter`: `flutter test test/stt_session_client_test.dart test/e2e_stt_transcribe_test.dart test/speech_tts_runtime_test.dart test/pcm_player_queue_test.dart` — expect sessionId filtering, interim/final/error parsing, closed-stream isolation, and PCM-queue behavior through `PcmPlayer` fakes; treat any real Piper/Sherpa/Kokoro/Whisper-model case as opt-in only when its model fixture is present, otherwise expect an unavailable-engine result.
+- Daemon admission units (in `core.rs` tests): `stt_cloud_selection_admits_openai_compatible_rows`, `stt_cloud_selection_rejects_local_and_unknown_ids`, `stt_transcribe_missing_audio_and_cloud_row_errors_are_typed`.

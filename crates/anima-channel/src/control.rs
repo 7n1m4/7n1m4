@@ -4,10 +4,8 @@
 //! (`org.moeru.airi.Daemon1`: `GetGatewayConfig` / `ApplyGatewayConfig` /
 //! `RegenerateGatewayToken`).
 //!
-//! These mirror the JSON payloads the D-Bus handlers speak today — the
-//! Electrobun app consumes them over eventa once re-backed to D-Bus (see
-//! `docs/design-daemon-gateway.md`, increment 2). They are exported to
-//! TypeScript by the `export-wire-types` example, alongside the wire frames.
+//! These mirror the JSON payloads exchanged with the D-Bus handlers
+//! (see `docs/design-daemon-gateway.md`, increment 2).
 //!
 //! Field names match the hand-built payloads byte-for-byte: `tlsEnabled`,
 //! `lastError`, `adoptedFrom`, `caCertPath`, `authToken`,
@@ -18,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// Reply of `GetGatewayConfig`. Field order matches the historical payload;
 /// `None`s serialize as explicit `null` (no `skip_serializing_if`) so older
 /// consumers see the same keys as before.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GatewayControlStatus {
     /// Bind address (`127.0.0.1` by default).
     pub hostname: String,
@@ -38,8 +36,8 @@ pub struct GatewayControlStatus {
     /// Path of the CA certificate clients must trust, present only once minted.
     #[serde(rename = "caCertPath", default)]
     pub ca_cert_path: Option<String>,
-    /// Shared secret clients must present (the D-Bus client is local and
-    /// trusted with it, same as the web settings UI today).
+    /// Shared secret clients must present. The local D-Bus client is trusted
+    /// with this value.
     #[serde(rename = "authToken")]
     pub auth_token: String,
 }
@@ -58,14 +56,13 @@ where
     Ok(Some(T::deserialize(deserializer)?))
 }
 
-/// Patch payload of `ApplyGatewayConfig` (Electron handler shape).
+/// Patch payload of `ApplyGatewayConfig`.
 ///
 /// All fields are optional; absent means "keep the current value".
 /// `websocketTlsConfig` is an opaque TLS flag: `null` disables TLS, any
 /// other value (object, even `{}`) enables it. The legacy `tlsConfig`
-/// spelling is accepted as well (and wins over `websocketTlsConfig`, as
-/// before) but is deliberately not part of the exported schema.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+/// spelling takes precedence when both keys are present.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GatewayControlApply {
     /// Opaque TLS flag: `null` = disable, present (any JSON value) = enable.
     #[serde(
@@ -74,7 +71,6 @@ pub struct GatewayControlApply {
         deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[specta(type = specta_typescript::Unknown)]
     pub websocket_tls_config: Option<serde_json::Value>,
     /// New shared secret; empty/whitespace is rejected (kept as-is).
     #[serde(rename = "authToken", default, skip_serializing_if = "Option::is_none")]
@@ -82,15 +78,13 @@ pub struct GatewayControlApply {
     /// New bind address; empty/whitespace is rejected (kept as-is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
-    /// Legacy alias for `websocketTlsConfig`, kept for the Electron handler
-    /// contract. Not exported to TypeScript. Three-state like
-    /// `websocket_tls_config` (absent / `null` / other value).
+    /// Legacy alias for `websocketTlsConfig` with the same three states
+    /// (absent / `null` / other value).
     #[serde(
         rename = "tlsConfig",
         default,
         deserialize_with = "deserialize_some",
         skip_serializing_if = "Option::is_none"
     )]
-    #[specta(skip)]
     pub tls_config: Option<serde_json::Value>,
 }

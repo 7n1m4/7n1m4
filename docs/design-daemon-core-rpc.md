@@ -87,9 +87,10 @@ any daemon core code is linked.
 8. **No existing wire semantics change.**
    Current `auth`, `module:authenticate`, `ping`,
    `transport:connection:heartbeat`, and `rpc` semantics stay intact. New core
-   methods are additive `rpc` actions with typed DTOs exported through the
-   existing specta/TypeScript drift pipeline. Stable `rpc_*` codes are reused;
-   new codes must follow the same no-secret-message rule.
+   methods are additive `rpc` actions with typed Rust serde DTOs. Check shared
+   golden JSON for drift with `export-golden-fixtures --check` and run Flutter's
+   `test/golden_fixtures_test.dart` for Dart codec conformance. Reuse stable `rpc_*`
+   codes. New codes must follow the same no-secret-message rule.
 
 9. **Control plane and data plane stay separate.**
    D-Bus remains the Linux control plane for privileged gateway verbs
@@ -110,7 +111,8 @@ any daemon core code is linked.
 Slice B is complete only when:
 
 - the daemon links `anima-core` behind an explicit service object;
-- `core.status` has a typed DTO, specta/TS export, and drift check;
+- `core.status` has a typed Rust serde DTO and shared golden JSON that passes
+  the Rust drift check and Dart conformance test.
 - a daemon handler returns a sanitized core/store status;
 - the Rust client exposes a typed `core.status` helper or documented request;
 - Slint can select daemon/fallback mode explicitly and tests prove no dual

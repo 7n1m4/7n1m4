@@ -4,7 +4,7 @@
 
 > **Status**: Active Architecture Specification & Shipped Inventory
 > **Canonical RFC / Future Roadmap**: [`docs/proposal-jev-integration.md`](./proposal-jev-integration.md)
-> **Related Domain Skill**: [`.agents/skills/airi-jev-decision-engine/SKILL.md`](../.agents/skills/airi-jev-decision-engine/SKILL.md)
+> [Jev decision engine (historical)](./project-specialized-skills.md#retired-topics)
 > **Primary Store**: [`packages/stage-ui/src/stores/modules/system-one.ts`](../packages/stage-ui/src/stores/modules/system-one.ts)
 
 ---

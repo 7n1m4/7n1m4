@@ -344,23 +344,72 @@ impl Drop for McpStdioClient {
 #[cfg(all(test, unix))]
 #[test]
 fn registration_after_stdout_eof_fails_even_with_writable_stdin() {
-    let mut client = McpStdioClient::spawn("sh", &["-c", "exec 1>&-; read -r line"], None).unwrap();
+    use std::os::unix::process::CommandExt;
+
+    const ROLE: &str = "ANIMA_MCP_TEST_WRITABLE_STDIN";
+    let exe = std::env::current_exe().unwrap();
+    let args = [
+        "--quiet",
+        "--exact",
+        "client::registration_after_stdout_eof_fails_even_with_writable_stdin",
+        "--nocapture",
+    ];
+    match std::env::var(ROLE).as_deref() {
+        Ok("redirect") => {
+            // Replace the pipe writer without closing stdin or changing the child PID.
+            let err = Command::new(exe)
+                .args(args)
+                .env(ROLE, "read")
+                .stdout(Stdio::null())
+                .exec();
+            panic!("failed to redirect child stdout: {err}");
+        }
+        Ok("read") => {
+            assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 1);
+            return;
+        }
+        _ => {}
+    }
+    let mut client = McpStdioClient::spawn(
+        exe.to_str().unwrap(),
+        &args,
+        Some(&[(ROLE.into(), "redirect".into())]),
+    )
+    .unwrap();
     client.reader.take().unwrap().join().unwrap();
     let (tx, _) = mpsc::channel();
     assert!(matches!(client.pending_insert(1, tx), Err(McpError::Closed)));
     assert!(client.pending.lock().unwrap().is_empty());
+    client.write_line("\n").unwrap();
+    assert!(client.child.as_mut().unwrap().wait().unwrap().success());
 }
 
 #[cfg(all(test, unix))]
 #[test]
 fn pending_requests_end_on_stdout_eof() {
-    let mut client = McpStdioClient::spawn("sh", &["-c", "read -r _; exec 1>&-"], None).unwrap();
+    const CHILD: &str = "ANIMA_MCP_TEST_PENDING_EOF";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(std::io::stdin().read_line(&mut String::new()).unwrap(), 1);
+        return;
+    }
+    let mut client = McpStdioClient::spawn(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        &[
+            "--quiet",
+            "--exact",
+            "client::pending_requests_end_on_stdout_eof",
+            "--nocapture",
+        ],
+        Some(&[(CHILD.into(), "1".into())]),
+    )
+    .unwrap();
     let (tx1, rx1) = mpsc::channel();
     let (tx2, rx2) = mpsc::channel();
     client.pending_insert(1, tx1).unwrap();
     client.pending_insert(2, tx2).unwrap();
     client.write_line("\n").unwrap();
     client.reader.take().unwrap().join().unwrap();
+    assert!(client.child.as_mut().unwrap().wait().unwrap().success());
     for rx in [rx1, rx2] {
         let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(result, Err(McpError::Closed)));

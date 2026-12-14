@@ -18,8 +18,8 @@
 - [`docs/project-rwkv-cleanroom-harness-plan.md`](./project-rwkv-cleanroom-harness-plan.md) — Cleanroom Test Harness, Scaffold-Prefill Breakthrough, and Phase 7–10 Verification.
 - [`docs/design-text-to-motion.md`](./design-text-to-motion.md) — Parallel Dual-Engine Pattern (Procedural LLM vs. Dedicated Neural Engine).
 - [`.agents/skills/airi-provider-core-registry/`](../.agents/skills/airi-provider-core-registry/SKILL.md) — Provider registry, OPFS storage, and ModelCacheManager architecture.
-- [`.agents/skills/airi-artistry-comfyui-widgets/`](../.agents/skills/airi-artistry-comfyui-widgets/SKILL.md) — Artistry store, widget routing, and headless generation contracts.
-- [`.agents/skills/airi-generative-motion-vrma/`](../.agents/skills/airi-generative-motion-vrma/SKILL.md) — Dual-engine module reference implementation.
+- [Artistry store, widget routing, and headless generation contracts (historical)](./project-specialized-skills.md#retired-topics)
+- [Dual-engine motion generation and VRMA export (historical)](./project-specialized-skills.md#retired-topics)
 
 ---
 

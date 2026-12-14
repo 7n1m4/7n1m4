@@ -320,7 +320,7 @@ export async function evaluateJevVisualAttentionGate(
 ---
 
 ### Domain E: AnimaDex Wizard Fast Voice Matching & Acoustic Fine-Tuning [SHIPPED]
-*Relevant Docs: [`proposal-animadex-wizard.md`](./proposal-animadex-wizard.md), [`airi-animadex-wizard/SKILL.md`](../.agents/skills/airi-animadex-wizard/SKILL.md)*
+*Relevant Docs: [`proposal-animadex-wizard.md`](./proposal-animadex-wizard.md), [AnimaDex wizard (historical)](./project-specialized-skills.md#retired-topics)*
 *Implementation: [`packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue`](packages/stage-pages/src/pages/settings/airi-card/components/AutoVoiceConfigModal.vue)*
 
 #### 1. The Bottleneck
@@ -626,7 +626,7 @@ We resolve this by decoupling prompt interpretation from real-time sentence-stri
 ---
 
 ### Domain G: Token Compaction & Pre-Summary Salience Curation
-*Relevant Docs: [`design-subconscious-system1-inference-providers.md`](./design-subconscious-system1-inference-providers.md), [`airi-memory-short-term/SKILL.md`](../.agents/skills/airi-memory-short-term/SKILL.md), [`airi-memory-lifetime/SKILL.md`](../.agents/skills/airi-memory-lifetime/SKILL.md)*
+*Relevant Docs: [`design-subconscious-system1-inference-providers.md`](./design-subconscious-system1-inference-providers.md), [`airi-memory-short-term/SKILL.md`](../.agents/skills/airi-memory-short-term/SKILL.md), [lifetime memory synthesis (historical)](./project-specialized-skills.md#retired-topics)*
 
 #### 1. The Bottleneck: Raw Transcript Bloat in Memory Summarization
 At the end of a session or when context windows hit budget limits, AIRI compiles daily Short-Term Memory (STMM) summaries and distills Lifetime Memory artifacts.

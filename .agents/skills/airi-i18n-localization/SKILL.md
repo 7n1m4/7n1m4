@@ -1,58 +1,49 @@
 ---
 name: airi-i18n-localization
 description: >-
-  Add/update translations, locale YAML, missing keys, render completeness in packages/i18n: settings.yaml, stage.yaml, base.yaml. Use yaml-manager.js per docs/settings-yaml.md; no brute-force locale searches.
+  Add/update Flutter translations in app_en.arb, regenerate app_localizations*.dart, and edit onboarding copy in OnboardingStrings. Fix missing ARB keys, Locale('en') gaps, stale generated getters, and hardcoded onboarding strings.
 ---
 
-LOCALE YAML IS MANAGED, NOT GREPPED. Before locating or editing any translation key, read `docs/settings-yaml.md` and drive the task through `scripts/yaml-manager.js`. Never brute-force search the locale tree or read the manager source, and never cite `crates/` (legacy Tauri; current desktop is Electrobun/Hutch `apps/stage-tamagotchi/`).
+# Flutter Localization (ARB + Onboarding Strings)
 
-## Key Files/Locations
+Rust owns state; Flutter is the sole renderer. This skill covers Flutter copy only.
 
-- `packages/i18n/` — the i18n package root.
-- `packages/i18n/src/locales/<locale>/` — per-locale translation files live here; inspect this directory to learn which locales actually exist before deciding cross-locale targets (do not assume a fixed locale list).
-- `scripts/yaml-manager.js` — the only sanctioned interface for locating, validating, and mutating locale YAML.
-- `docs/settings-yaml.md` — the canonical key→file map and command interface guide. Read it first.
+## Owned surfaces
 
-Key→file map (from `docs/settings-yaml.md`):
-- `settings.*` → `settings.yaml` (strip the leading `settings.` prefix)
-- `stage.*` → `stage.yaml` (strip the leading `stage.` prefix)
-- `onboarding.*` → `onboarding.yaml` (strip the leading `onboarding.` prefix)
-- any other prefix → `base.yaml` (use the key as-is)
+- `apps/flutter/lib/l10n/app_en.arb` — only ARB template; flat camelCase keys (`navChat`, `connectionToken`), `"@@locale": "en"`.
+- `apps/flutter/l10n.yaml` — `arb-dir: lib/l10n`, `template-arb-file: app_en.arb`, `output-localization-file: app_localizations.dart`; paths relative to `apps/flutter`.
+- `apps/flutter/pubspec.yaml` — `generate: true`, `flutter_localizations` (sdk), `intl` constraint.
+- `apps/flutter/lib/l10n/app_localizations.dart` + `app_localizations_en.dart` — generated `AppLocalizations` (`of`, `delegate`, `localizationsDelegates`, `supportedLocales=[Locale('en')]`) and `AppLocalizationsEn`. Never hand-edit.
+- `apps/flutter/lib/features/onboarding/onboarding_strings.dart` / `onboarding_strings.g.dart` — library + checked-in part: `final class OnboardingStrings`, `static const OnboardingStrings.instance`. No surviving generator found; edit getters directly, sync call sites.
 
-## When to Use
+## ARB strings
 
-- Adding a new translation key or updating an existing one.
-- Checking render completeness / finding which keys a target locale is missing.
-- Doing a per-locale update or propagating a new source-language key across locales.
-- Any edit that touches `settings.yaml`, `stage.yaml`, or `base.yaml`.
+1. Add/change the camelCase key in `app_en.arb`, regenerate from `apps/flutter` so `l10n.yaml` resolves. Dart-only key = stale output; ARB-only key = generation not run.
+2. Consume via `AppLocalizations.of(context)!.<key>`, e.g. `apps/flutter/lib/navigation/navigation_shell.dart` (`navControl`…`navStage`). Null from `of` = enclosing `MaterialApp` lacks `AppLocalizations.delegate`.
+3. Production wiring: `_AnimaAppState.build` in `apps/flutter/lib/app.dart` — `AppLocalizations.delegate` plus `supportedLocales: const <Locale>[Locale('en')]`. Tests mirror it via `AppLocalizations.localizationsDelegates` / `.supportedLocales`. Only `en` exists; a new locale needs `app_<code>.arb`, regeneration, and both lists updated.
+4. Hardcoded nav/chat/connection label → move into ARB (e.g. `connectionToken`), not a parallel const map.
 
-## Common Pitfalls
+## Onboarding strings
 
-- **Brute-force search instead of the manager.** Discover hierarchy with `analyze`, locate exact segments with `find-key`, and only use `search` when you know the display text but not the key. Do not `grep`/`rg` through raw locale YAML; the docs say to use the manager unless the guide and `--help` cannot answer the task.
-- **Wrong file or wrong prefix.** Confirm the key→file map first. Example: `settings.pages.providers.provider.blip-local.title` belongs at `pages.providers.provider.blip-local.title` inside `settings.yaml`.
-- **Skipping `audit` after a structural edit.** YAML parsers silently overwrite duplicate keys; run `audit` after any structural change.
-- **Assuming a fixed locale list for cross-locale work.** After adding a source key, run `sync` against each locale actually in scope for the task — inspect `packages/i18n/src/locales/`, don't guess.
-- **Reaching for recovery-only commands during normal work.** `clean`, `fix-syntax`, `truncate`, `truncate-at-line`, `replace-line`, and `insert-line` rewrite or discard raw YAML. Use them only when the task is explicitly repairing corrupted YAML, then review the complete diff immediately afterward.
+1. No ARB/`BuildContext` lookup. Callers read `OnboardingStrings.instance.<getter>` in `features/onboarding/onboarding_flow.dart`, `step_defs.dart`, `steps/onboarding_step_view.dart`.
+2. Getters are const literals; placeholders stay literal (`stepperStepCount => 'Step {current} of {total}'`) — caller formats values in.
+3. Change copy in `onboarding_strings.g.dart` (keep `part of` header), then update every `OnboardingStrings.instance.<getter>` call site; a stale call site is a compile error, the intended signal.
+4. No test asserts this copy (nothing under `apps/flutter/test` references `OnboardingFlow`/`OnboardingStrings`). Concrete check: pump `AnimaApp` with `firstRunDecision: FirstRunDecision.onboard` (test-only override in `lib/app.dart`); welcome step must render `stepsWelcomeHeroTitle`, shell must show `shellNext` ("Continue").
 
+## Symptoms → cause
 
-### Authoritative Design & Architecture Documents
-
-- [docs/settings-yaml.md](../../../docs/settings-yaml.md) — Canonical key→file map and yaml-manager command interface guide.
-- [docs/proposal-broader-unicode-support.md](../../../docs/proposal-broader-unicode-support.md) — Broader Unicode support proposal.
+- Raw key or stale label after an ARB edit → regeneration not run, or the Dart file was hand-edited and then overwritten.
+- `AppLocalizations.of(context)` returns null in a widget test → that test's `MaterialApp` omitted `localizationsDelegates: AppLocalizations.localizationsDelegates`.
+- Nav label missing in one locale list → `lib/app.dart` `supportedLocales` and generated `supportedLocales` disagree; only `Locale('en')` is wired today.
+- Wizard shows `{count}` literally → caller passed the raw getter without formatting; getters never substitute placeholders.
+- Compile error naming `OnboardingStrings` after a rename → a call site in `onboarding_flow.dart`, `step_defs.dart`, or `steps/onboarding_step_view.dart` still uses the old getter.
 
 ## Verification
 
-- After a structural edit, run `audit` on the edited file.
-- For cross-locale completeness, run `sync <source> <destination>` to list source keys missing from the target locale.
-- Review the YAML diff before finishing.
-- A text/translation/label edit normally needs no typecheck script (per `AGENTS.md` validation rules) — but always run `git status` afterward and report any open/unstaged files.
+- ARB: from `apps/flutter`, run `flutter gen-l10n`, then `flutter test test/navigation_tab_activation_refresh_test.dart`. Regenerated files gain the getter and the test passes.
+- Onboarding: the `AnimaApp(firstRunDecision: onboard)` render check shows new copy (`app_theme_test.dart` drives `AnimaApp` but asserts theme only).
 
-Command form (all commands):
-```bash
-`<historical: scripts/yaml-manager.js (deleted)>` <command> <file> [args]
-```
-Typical sequence: `analyze` → `find-key`/`search` → `update <file> <dotted-path> <value>` → `audit` → `sync` → review diff.
+## Boundaries
 
-## Related Skills & References
-
-- **Key Documents**: [[settings-yaml]], [[proposal-broader-unicode-support]], [[AGENTS]]
+- Onboarding flow/step wiring: `airi-onboarding-v3`.
+- Theme surfaces consuming labels: `airi-ui-design-conventions`.

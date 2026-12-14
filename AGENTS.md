@@ -2,13 +2,14 @@
 
 ## 0. The Pivot: What This Repo Is Becoming (read first, verify before citing)
 
-Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime core of a personal agentic OS**: one long-lived Rust daemon/backend owns state and business logic as the single source of truth. Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile, with native character/model rendering. The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference. Godot was purged 2026-11-25. "Thin client" means no competing state writer — never a reduced feature surface.
+Anima is becoming the **agent-runtime core of a personal agentic OS**. The active stack is Rust and Flutter only. One long-lived Rust daemon owns state and business logic as the single source of truth. Flutter (`apps/flutter`) is the sole renderer on desktop and mobile, with native character/model rendering. A thin client offers the full feature surface without becoming a competing state writer.
 
-- **Renderer parity rule:** a capability landed in the daemon is tracked in [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) for Flutter (sole live column; Vue rows RETIRED historical). Godot is no longer a parity target. Retiring TypeScript **business logic** (the gated opt-in TS remote-sync slice, `airi-3cp`) is a separate, still-blocked scope; it does **not** retire the Vue renderer (already deleted). Keep all gateway trust gates and `airi-3cp` DO NOT START unless the user explicitly says otherwise.
-- **Architecture:** `crates/anima-daemon` hosts the WS/wss gateway (port 6121, loopback by default; `wss://` + a locally minted CA beyond loopback). `crates/anima-channel` defines the Rust-canonical wire protocol and the D-Bus control surface (`GetGatewayConfig` / `ApplyGatewayConfig` / `RegenerateGatewayToken` on `org.moeru.airi.Daemon1`); specta exports those types to TypeScript (drift-checked in CI).
+- Track every daemon capability for Flutter in [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md). Use git history for retired renderer behaviour.
+- **Keep all gateway trust gates. DO NOT START `airi-3cp` (opt-in remote sync) unless the user explicitly says otherwise.**
+- `crates/anima-daemon` hosts the WebSocket gateway on port 6121, using loopback by default and `wss://` with a locally minted CA beyond loopback. `crates/anima-channel` defines the canonical Rust wire protocol and the D-Bus control surface (`GetGatewayConfig` / `ApplyGatewayConfig` / `RegenerateGatewayToken` on `org.moeru.airi.Daemon1`). Rust and Flutter check the wire contract against shared serde JSON golden fixtures.
 - **Thin-client rule:** when the daemon answers on the session bus, clients bind nothing on 6121 — no token mint, no WS server. The app talks to the daemon via `busctl --user --json=short`. If the daemon does not answer, the app falls back to its in-app path (macOS/Windows remain functional until the daemon ports).
 - **Canonical docs:** [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md) (design + invariants + threat model), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) (Flutter-first client contract; historical filename), [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) (per-capability renderer status), [`docs/README.md`](./docs/README.md) (architecture overview), [`docs/rosetta-stone.md`](./docs/rosetta-stone.md) (concept → code map), [`docs/data-catalog.md`](./docs/data-catalog.md) (persisted keys), [`docs/proposal-unified-rust-native-app.md`](./docs/proposal-unified-rust-native-app.md) (historical/superseded, not current mobile direction; the Capacitor stage-pocket is purged). [`README.md`](./README.md) carries the under-construction notice: this is a work-in-progress mid-pivot, not a daily driver.
-- **Verify, don't believe:** `cargo test --workspace --locked`, the wire-types drift check (`cargo run -p anima-channel --example export-wire-types --locked -- --check`), and `flutter analyze` / `flutter test` in `apps/flutter`.
+- Verify with `cargo test --workspace --locked` and, in `apps/flutter`, `flutter analyze` and `flutter test`. For wire changes, run all three golden fixture checks in §8.
 - Mid-pivot state (merged increments, pending work, branch state) belongs in the wave log and the docs above, not in this file — check the tree and those docs before citing them from memory.
 
 ## 0.5 User-Authorized Autonomy and Experimental Main
@@ -23,7 +24,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - **Start by identifying relevant domain skills.** At the beginning of a task, review the user's request and consult `.agents/skills/` and [`docs/project-specialized-skills.md`](./docs/project-specialized-skills.md) to identify the most relevant guidance. Read the associated `SKILL.md` files and useful references before substantial codebase exploration or implementation.
 - Scale the depth of preparation to the task. For a trivial documentation edit, a short targeted review may be sufficient. For unfamiliar subsystems, architectural changes, or complex debugging, perform a more thorough review.
 - Before broad architecture exploration or cross-cutting changes, consult the relevant section of [`docs/rosetta-stone.md`](./docs/rosetta-stone.md). It maps concepts to canonical code locations and documents known failure modes. If current source code contradicts the documentation, trust the source and update the documentation when the discrepancy reveals a durable lesson or changes a canonical entry point.
-- Consult [`docs/data-catalog.md`](./docs/data-catalog.md) before adding, renaming, or changing persisted storage keys, including IndexedDB `local:*`/`outbox:*`, localforage assets, and localStorage settings. Update the catalog when the change affects its documented inventory.
+- Consult [`docs/data-catalog.md`](./docs/data-catalog.md) before adding, renaming, or changing persisted storage keys. Update the catalog when the change affects its documented inventory.
 - Consult [`docs/project-testing-parity.md`](./docs/project-testing-parity.md) before broad architectural changes, investigating apparent test gaps, or adding tests that might duplicate existing coverage.
 - Keep [`docs/project-specialized-skills.md`](./docs/project-specialized-skills.md) synchronized with the skills directory when adding or materially reorganizing domain skills.
 
@@ -55,14 +56,15 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - If a request appears to concern a different repository or application, check whether the relevant project is actually available in the current workspace. Do not probe parent or sibling directories or assume authority over an unrelated project.
 - If work in another repository is genuinely necessary, ask the user to identify or authorize the intended workspace before crossing that boundary.
 - Avoid broad formatting, cleanup, or unrelated refactoring. Prefer the smallest coherent diff that solves the requested problem.
+- Use targeted edits and preserve existing content. Before an intentional full-file replacement, review what would be removed and preserve unrelated changes.
 - Upstream (`dasilva333/airi`) MAY be inspected, fetched, and compared against for mergeability and upstream alignment (read-only reference operations: `git fetch upstream`, `git show upstream/<branch>:<path>`, `gh` API reads, `git diff upstream/main...HEAD` for review). Never push to, rebase onto, or merge from `upstream` without explicit current user authorization — those remain write/history operations, not reference reads.
-- `crates/` is the Rust runtime core (`anima-daemon` hosts the WS/wss gateway, `anima-channel` the wire protocol); the maintained renderer is `apps/flutter` on desktop and mobile. `apps/stage-web` (Vue web UI) and `apps/stage-tamagotchi` (Electrobun desktop) were deleted 2026-12-13 (web-death C1–C3); git history is the behaviour reference.
+- Keep runtime work in `crates/` and desktop and mobile renderer work in `apps/flutter`.
 
 ## 6. Git, Commits, and Releases
 
 - Treat the `main` branch and published remote as release surfaces, since community users may consume published commits.
 - Before a requested commit or push, inspect the full `git status` and review the complete intended diff. Separate pre-existing changes from task-related changes and preserve unrelated work.
-- Validate the complete intended change before publishing. Never push known-untested changes or bypass required checks after a failure. If a meaningful Rust, Flutter/Dart, or build-automation change is involved, run the relevant scoped checks first (`cargo test --workspace --locked`, `flutter analyze` / `flutter test` in `apps/flutter`, and the wire-types drift check for wire changes).
+- Validate the complete intended change before publishing. Never push known-untested changes or bypass required checks after a failure. For meaningful Rust, Flutter/Dart, or build-automation changes, run the relevant scoped checks in §8 first, including all golden fixture checks for wire changes.
 - If validation fails, report the failure and its implications. Do not publish the affected change unless the issue has been resolved or the user explicitly requests a different, permissible local-only workflow.
 - If the user requests a clean working tree, account for all pending paths, including unrelated work. Do not claim the tree is clean until the actual status supports that conclusion.
 - Before handing off a tested but uncommitted checkpoint, summarize its state and leave the commit or push decision to the user.
@@ -78,11 +80,8 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 ## 7. Implementation Conventions
 
 - Follow the nearest established project pattern before introducing new abstractions.
-- For service composition and typed IPC/RPC, prefer the established `injeca` and `@moeru/eventa` patterns documented in the Rosetta Stone.
-- Prefer `@proj-anima/ui` components and Iconify icons over raw controls or bespoke SVGs where existing primitives fit the task.
-- Prefer UnoCSS to Tailwind. For substantial UnoCSS class lists, use readable Vue class arrays rather than attribute-mode syntax. Reuse existing animations when practical.
+- Reuse existing Flutter widgets, icons and animations where they fit the task.
 - Avoid unnecessary backward-compatibility guards and shims. Introduce them when the supported compatibility requirements justify the additional complexity.
-- Put translations in `packages/i18n`. Before finding or editing YAML settings keys, consult [`docs/settings-yaml.md`](./docs/settings-yaml.md) and follow its documented `scripts/yaml-manager.js` workflow.
 - Prefer documented project tools over brute-force searches or manual edits. If a documented tool cannot answer the question or complete the task, use the smallest reasonable alternative.
 - Write comments to explain non-obvious decisions, algorithms, workarounds, and platform-specific behavior rather than narrating the code. Use `// NOTICE:` for workarounds and include the cause and relevant reference where useful.
 
@@ -90,7 +89,11 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 
 - Choose validation based on the change's risk, scope, and failure modes. Testing should establish useful confidence, not serve as a ritual.
 - For text, label, or comment-only changes, review the diff; a script is usually unnecessary.
-- For CSS or layout changes, inspect the affected surface and run additional checks if the change could affect compilation or behavior.
+- For Flutter styling or layout changes, inspect the affected surface and run additional checks if the change could affect compilation or behavior.
+- For wire changes, check serde JSON golden fixtures on both sides of the gateway. Run the Cargo commands from the repository root and the Flutter command from `apps/flutter`.
+  - `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`
+  - `cargo test -p anima-channel --locked --test golden_fixtures`
+  - `flutter test test/golden_fixtures_test.dart`
 - For Rust logic, interfaces, or imports, run the scoped cargo checks (e.g. `cargo test --workspace --locked`); for Flutter/Dart logic, run `flutter analyze` in `apps/flutter`.
 - For build configuration, entry points, or packaging, run the affected workspace build.
 - For meaningful changes to executable code, run the most relevant tests (`cargo test --workspace --locked` for Rust, `flutter test` in `apps/flutter` for Flutter).
@@ -136,7 +139,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - Use wait only when blocked, and consume results as they arrive rather than holding everything for a single batch.
 - Keep read-only research and write tasks explicitly separated. Do not mix investigation and mutation in the same worker.
 - Do not wait idly for workers, and do not serialize independent reads or checks. Fan out independent work and keep moving.
-- **Phase-0 evidence gate (nested waves, §11.11).** No lane lead or worker spawns before the shared evidence (verb registry, caller maps, importer indexes) is built exactly once, frozen, and its hash published in the coordinator matrix. Per-worker rebuilds of shared inventories are prohibited — workers consume per-file evidence slices. (Evidence §4: 50× `gateway.rs` + 50× Flutter-caller + 3× resolver rebuilds in one 50-worker wave; bottlenecks #1/#2)
+- **Phase-0 evidence gate (nested waves, §11.11).** No lane lead or worker spawns before the shared evidence (verb registry, caller maps and target-file evidence) is built once, frozen and its hash published in the coordinator matrix. Workers consume per-file evidence slices and never rebuild shared inventories.
 - **Supervise through lane leads (nested waves, §11.10).** The coordinator's direct reports are lane leads; lane leads supervise workers. Consume one JSONL-validated lane handoff per lane, not worker chat. (Evidence §6: 22% handoff-JSON compliance at 50 direct reports; ~15 coordinator turns spent hand-recording verdicts)
 
 ## 11.5 Execution Record
@@ -191,17 +194,17 @@ Use native harness plans, todos, memory, and subagents for execution. Durable ou
 
 ## 11.11 Frozen evidence pipeline
 
-- **Build once, in Phase 0, by script — never by per-worker grep.** One evidence-builder agent (coordinator-spawned, before any lane spawn) runs a deterministic script producing three inventories: (1) verb registry from `crates/anima-daemon/src/gateway.rs` (verb, handler line, implemented vs not-implemented, per-verb allowlists); (2) Flutter caller map over `apps/flutter/lib` (per verb: `wrapper` / `feature` / `test` call sites — wrapper-with-zero-feature is precomputed as `wrapper-only`); (3) a **multiline-aware** importer resolver over all `apps/`+`packages/` `.ts`/`.vue` (prod/test importers, direct vs via-barrel, package-export-path hits, barrel registry, settings-section inventory, connected components). (Evidence §4: 50× verb-registry + 50× Flutter-caller rebuilds; coordinator resolver rebuilt 3×, v1 invalidated by multiline imports, shard-20 catch)
-- **Freeze, hash, slice.** Output is `/tmp/<wave>-frozen-evidence.json` + `.sha256` sidecar, pinned to the git SHA it was built at. The builder also emits one slice file per target file (its importer/barrel/cluster entry); lane leads concatenate slices into worker briefs mechanically — no lane-lead investigation. Blob hash is published in the coordinator matrix before fan-out. A HEAD change touching evidence surfaces invalidates the freeze: coordinator re-runs Phase 0. Workers never patch the blob; a slice-vs-tree contradiction is an escalation to the coordinator (§11.13), never a local rebuild. (Evidence §4: 51st coordinator rebuild, 14 `eval` runs over 2,408 files)
-- **Coordinator verification gate before fan-out.** Reuse known answers as fixtures; all must pass or re-run: multiline-import catch present; `dating_sim.*`/`echo.*` classify `feature:0`; `speech.synthesize` allowlist exact; known zero-consumer shapes correct; resolver keys == target file set exactly (N/N census up front, not at synthesis). No lane spawns until the gate passes. (Evidence §4: shard-20 invalidated v1 post-hoc — fixtures move that check before fan-out)
-- **Worker evidence discipline.** Workers are forbidden to rebuild any of the three inventories (no grep sweeps of `gateway.rs`, `apps/flutter/lib`, or the importer universe). Allowed searches: own owned files, the escrow R-002 dynamic-import probe for zero-consumer claims, and confirming one named anchor. Search via `grep`/`read` tools; bash search probing is banned (41 of 42 tool failures were bash-grep probes redone with the `grep` tool, ~2 wasted calls per shard). (Evidence §3; bottlenecks #1–#3)
+- **Build once in Phase 0.** Before any lane spawns, the coordinator dispatches one evidence builder to run a deterministic script. Record verbs, handler lines, implementation status and per-verb allowlists from `crates/anima-daemon/src/gateway.rs`. Map Flutter callers in `apps/flutter/lib` and tests by verb, distinguishing `wrapper`, `feature` and `test` call sites. Mark wrappers with zero feature callers as `wrapper-only`. For deletion audits, include production and test consumers and re-exports for each target.
+- **Freeze, hash, slice.** Write `/tmp/<wave>-frozen-evidence.json` and its `.sha256` sidecar, pinned to the git SHA. Emit one evidence slice per target file. Lane leads concatenate slices into worker briefs mechanically without independent investigation. Publish the blob hash in the coordinator matrix before fan-out. If HEAD changes an evidence surface, the coordinator reruns Phase 0. Workers escalate contradictions under §11.13 and never patch or rebuild the blob.
+- **Coordinator verification gate before fan-out.** Check the evidence against known fixtures for caller classifications, exact verb allowlists and zero-consumer cases where applicable. The slice keys must match the target file set exactly. Rerun Phase 0 on failure. No lane spawns until the gate passes.
+- **Worker evidence discipline.** Never rebuild shared inventories or sweep `gateway.rs` or `apps/flutter/lib`. Limit searches to owned files, the R-002 probe for zero-consumer claims and confirmation of one named anchor. Use `grep`/`read` tools. Bash search probing is banned.
 
 ## 11.12 Ruling escrow
 
 - **One file, one writer, append-only.** `/tmp/<wave>-rulings.jsonl` (evidence pack, §11.9; never committed), written only by the coordinator. One ruling per line: `{id, class, scope, ruling, decided_at, supersedes, evidence}`. Overturns only by a later ruling naming `supersedes`. Every brief and every new-ruling notification carries `rulings_head: <last-ruling-id>@<first 12 hex chars of the rulings file's sha256>`, recomputed after each append; lane handoffs echo the `rulings_head` in force at handoff verbatim (superseding any bare `rulings_through` citation), and admission string-compares the echoed token against the current escrow head — any mismatch blocks the lane until corrected. (Evidence §2: test-co-delete decided mid-synthesis, shard-37 disagreed with the later ruling)
 - **Set standing rulings once in Phase 0** before dispatching workers.
   - **R-001** Test-only consumers deleted with the file do not block. Limit deletion to the dead test block.
-  - **R-002** A zero-consumer READY claim requires a fresh probe for string-built imports, `import()` and package export paths. Residual doubt caps confidence at `med` and requires a coordinator probe.
+  - **R-002** A zero-consumer READY claim requires a fresh probe for dynamic loading, string-based references and package exports. Residual doubt caps confidence at `med` and requires a coordinator probe.
   - **R-003** A barrel re-export does not count as a consumer when direct imports exist. List known barrels in the frozen evidence and judge each on its own importers.
   - **R-004** Decide once per orphan. A zero-importer component proves neither consumption nor coverage.
   - **R-005** Use the frozen evidence classification. A Flutter wrapper with zero feature callers counts as no caller.

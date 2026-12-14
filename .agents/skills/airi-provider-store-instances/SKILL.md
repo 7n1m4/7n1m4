@@ -1,75 +1,56 @@
 ---
 name: airi-provider-store-instances
 description: >-
-  Manage/debug providersStore runtime state: multiple provider accounts, instance lifecycle, providersRepo persistence, configuration boundaries, connection validation state. Backend definitions use airi-provider-core-registry; settings forms use airi-provider-ui-pages.
+  Manage/debug provider accounts and instance persistence: StoredProvider rows,
+  providers.save/list/delete/get_instance, secret stripping on list replies,
+  validation cache, primary selection. Backend definitions use
+  airi-provider-core-registry; settings forms use airi-provider-ui-pages.
 ---
 
-# Multi-Instance Provider Store
+# Provider store instances
 
-This skill manages the state for AIRI's Multi-Instance Provider architecture, providing rules and SOPs for handling user configurations (instances), Pinia stores (`provider-catalog`, `providers`), and local-first persistence via IndexedDB.
+The Rust daemon (`anima-daemon`) owns provider accounts and persistence; Flutter is a thin client over the gateway verbs below.
 
-## 1. Overview & Surface Map
-### Architecture
+## Owned surfaces
 
-The multi-instance architecture resolves the "Single-Slot Constraint", allowing users to register multiple endpoints of the same provider type (e.g., `Ollama: Local Mac`, `Ollama: Workstation GPU`).
-- Instances are defined by `ProviderCatalogProvider` which holds an `id`, `definitionId`, `name`, `config`, and validation states.
-- The `providersRepo` caches instances in IndexedDB (`local:providers`) for zero-latency startup.
-- The `useProviderCatalogStore` wraps data access in `useLocalFirstRequest`, eagerly returning IndexedDB data while synchronizing with the remote cloud/backend.
+- `crates/anima-store/src/lib.rs` — `StoredProvider` (`id`, `kind`, JSON `config`, `enabled`, `updated_at`, `instance_id`, `label`, `is_primary`) and `ProviderRepo::{list,get,upsert,upsert_instance,get_instance,set_primary,delete}` over the SQLite `providers` table.
+- `crates/anima-daemon/src/gateway.rs` — ungated reads `providers.list`, `providers.get_instance`, `providers.voices`, `providers.capabilities`; gated writes `providers.save`, `providers.delete`, `providers.validate`, `providers.load_model`, `providers.dispose_instance` (`require_actions`: `allowActions`, plus `allowRemoteActions` beyond loopback, fail-closed per call).
+- `crates/anima-daemon/src/core.rs` — `CoreService::{providers_list,providers_save,providers_delete,providers_get_instance,providers_validate}` and the shared `redacted_config` funnel.
+- `crates/anima-core/src/providers.rs` — `resolve_provider_selection`, `clean_instance_infix`, `provider_instance_storage_key`, `normalize_legacy_credential_keys`, `merge_config_preserving_secrets`/`merge_config_rotating_secrets`, `strip_secret_config_keys`, `is_secret_config_key`.
+- `crates/anima-daemon/src/provider_validation.rs` — validation cache in the raw `settings/provider-validation` blob (`SETTINGS_KEY`): `config_hash` (sha256-v1 over the whole config), `cached_is_configured`, `record_validation` via `SettingsRepo::set_if_unchanged` CAS. Secret-free `ProviderValidationState` only.
+- `apps/flutter/lib/features/providers/providers_engine.dart` — `ProvidersEngineClient` wrappers (`callOk`) and secret-free reply types `ProviderInstance`, `ProviderValidation`, `ProviderCapabilities`, `ProviderRegistryEntry`.
+- `apps/flutter/lib/speech/provider_instance.dart` — pure Dart mirror (`cleanInfix`, `toStorageKey`, `normalizeInstance`, `listInstances`, `setPrimaryInstance`, `removeInstance`); no storage writes, never materializes rows.
 
-## 2. Key Code Paths
+Backend/provider-type definitions, SDK clients and model discovery: see `airi-provider-core-registry`. Settings forms, pickers and validation UX: see `airi-provider-ui-pages`.
 
-- [`packages/stage-ui/src/stores/providers/runtime/instance-store.ts`](../../../packages/stage-ui/src/stores/providers/runtime/instance-store.ts) — Runtime multi-instance storage, persistence projections, legacy key alias migration (`api_key` → `apiKey`), and strict credential checks.
-- [`packages/stage-ui/src/stores/providers/runtime/instances.ts`](../../../packages/stage-ui/src/stores/providers/runtime/instances.ts) — SDK instantiation lifecycle and client fail-fast guards.
-- [`packages/stage-ui/src/stores/providers/selectors/config.ts`](../../../packages/stage-ui/src/stores/providers/selectors/config.ts) — Strict configuration presence validation (`isProviderConfigured`).
-- [`packages/stage-ui/src/stores/provider-catalog.ts`](../../../packages/stage-ui/src/stores/provider-catalog.ts) — Pinia store for provider catalog configurations.
-- [`packages/stage-ui/src/database/repos/providers.repo.ts`](../../../packages/stage-ui/src/database/repos/providers.repo.ts) — IndexedDB persistence layer.
-- [`packages/stage-ui/src/composables/use-provider-validation.ts`](../../../packages/stage-ui/src/composables/use-provider-validation.ts) — Validation logic and debouncing.
-- [`docs/design-multi-instance-provider-studio.md`](../../../docs/design-multi-instance-provider-studio.md) — Architecture design document.
+## Three different "default instance" notions — do not conflate
 
-## 3. Core SOPs & Guidelines
+1. **Stored empty `instance_id` (`""`)** — the legacy/default row in SQLite. `providers_save` defaults a missing `instanceId` to `""`; `providers_get_instance` on a legacy row projects `instance_id: ""` back.
+2. **Selected primary row (`is_primary = 1`)** — a flag on whichever row was last marked via `ProviderRepo::set_primary(id, instance_id)` (demotes all siblings first) or `providers.save` with `setPrimary: true`. It need not be the `""` row.
+3. **Normalized helper key (`<providerId>:*`)** — `PRIMARY_INSTANCE_INFIX = "*"` produced by `clean_instance_infix`/`provider_instance_storage_key` (Rust) and `cleanInfix`/`toStorageKey` (Dart `apps/flutter/lib/speech/provider_instance.dart`). It is a key spelling, not a stored value: daemon `lookup_instance` in `crates/anima-daemon/src/core.rs` maps a requested `"*"` onto the stored `""` row, and `split_instance_key` peels repeated prefixes (`openai:openai:prod` → `openai` + `prod`).
 
-### 1. Store Management & Fetching
-- When adding or removing instances, always use the Pinia actions `addProvider`, `removeProvider`, and `commitProviderConfig` in `useProviderCatalogStore` or `instance-store.ts`.
-- Do not mutate `configs.value` directly outside of the store actions.
-- Use `useLocalFirstRequest` when interacting with API endpoints to ensure the local repository (`providersRepo`) and the memory store update optimisticially.
+## Invariants and symptoms
 
-### 2. Persistence Layer Updates
-- The `providersRepo` exposes `getAll`, `saveAll`, `upsert`, and `remove`.
-- Ensure changes made to local instances are subsequently flushed using `providersRepo.upsert(provider)` or `remove(id)`.
-- Never bypass the repository when saving credentials; doing so breaks the `local-first` offline access.
+- Instance identity is `(id, instance_id)` as stored; use the exact stored spelling when calling `ProviderRepo::get_instance`. Symptom: lookup by `:*` misses a named row — `*` only aliases the `""` row.
+- **Promotion is helper-side only.** Daemon `providers_delete` deletes the addressed row (present-but-empty `instanceId` → the `""` row; absent → whole provider family via `ProviderRepo::delete`) and does **not** promote a successor: deleting the `is_primary` row leaves no primary until `setPrimary`/`set_primary` runs. The Dart `removeInstance` promotion exists only in its in-memory row map.
+- `providers.list` **and** `providers.get_instance` are both secret-free: every config echo passes `redacted_config` → `strip_secret_config_keys`. Never treat either reply as a way to inspect, confirm, or debug a stored credential value; check presence only via the `providers.validate` verdict. Symptom: API key in a reply or log = projection bypass; fix in `crates/anima-daemon/src/core.rs`, not in Flutter.
+- Secret rotation is explicit: a normal patch preserves stored credentials (`merge_config_preserving_secrets`); only literal `rotateSecrets: true` lets the new value through (`merge_config_rotating_secrets`, also rejects non-boolean flags). Symptom: edited key silently reverts, or a blank field wipes a working key.
+- Legacy snake_case credentials (`api_key`, `base_url`, `aws_access_key_id`, `aws_secret_access_key`) normalize only for the four canonical keys in `LEGACY_CREDENTIAL_CANONICAL_KEYS`; unknown snake keys never gain camelCase twins. Empty stubs are dropped by `is_empty_credential_stub`/`migrate_legacy_provider_credential_keys`.
+- Validation cache hits require the whole-config digest to match; any config change (credentials included) invalidates. Symptom: stale "configured" after editing key/URL — check `config_hash`/`cached_is_configured` in `crates/anima-daemon/src/provider_validation.rs`, not the UI.
+- Active selection: a non-empty active id must name an enabled stored row and beats the env override; a stale selection resolves to `None`. Symptom: send silently routes elsewhere — check `resolve_provider_selection` callers in `crates/anima-core/src/providers.rs`.
+- Gated verbs failing closed (`allowActions` unset) is expected behavior, not a store bug. Present a sanitized message to the user; never surface the raw gateway error text (it may embed request detail) in UI, logs, or replies.
 
-### 3. Connection Validation & UX Guardrails
-- Rely on `useProviderValidation` to manage API key verifications. It automatically handles input debouncing, manual testing modes (`runManualValidation`), and UI validation states.
-- When configuring fields, be mindful of prioritizations: Local providers (e.g., LM Studio, Ollama) should surface `Base URL` primarily, while Cloud providers (e.g., OpenAI, Deepgram) prioritize `API Key`.
+## Troubleshooting
 
-## 4. Known Pitfalls & Failure Modes
+1. Instance missing after save: check the `providers.save` reply `id` (`{ok, id}` only), then verify the stored row via `ProviderRepo::get_instance(id, instance_id)` with the exact stored `instance_id` in `crates/anima-store/src/lib.rs`; confirm infix normalization at the call site.
+2. Key not applied: verify rotation semantics above — without `rotateSecrets: true` the stored credential wins over every incoming spelling.
+3. List/get_instance shows missing credential fields for a configured provider: expected redaction on both verbs. Confirm configuration through `providers.validate`'s verdict; never widen the projection to debug secrets.
+4. Validation stuck: inspect the `settings/provider-validation` blob and force revalidation rather than clearing stored credentials.
+5. No primary after a delete: expected on the daemon (no promotion). Re-mark via `providers.save` `setPrimary: true` or `ProviderRepo::set_primary`.
+6. Flutter row helpers disagree with daemon: `apps/flutter/lib/speech/provider_instance.dart` is a pure mirror of `crates/anima-core/src/providers.rs` — fix Rust first, then mirror. Its `removeInstance` promotion has no daemon equivalent.
 
-1. **Local-First Sync Desync:** When modifying providers, make sure both `local:` and `remote:` closures in `useLocalFirstRequest` perform identical updates to the application state to prevent jarring UI rewrites when the remote request resolves.
-2. **Credential Leaks:** Be extremely cautious to avoid logging or exposing `API Keys` within unhandled promise rejections or validation error bounds.
-3. **Reactivity Breakage:** Assigning a completely new object reference to an existing configuration dictionary can break reactivity if child components are bound to it. Always spread or Object.assign when mutating inner config properties.
-4. **Empty Credential Projections:** Unconfigured providers must resolve strictly to `undefined` rather than `{}` in `providerCredentials.value` getters to prevent unauthorized 401 calls on startup.
+## Verification
 
-## 5. Verification Workflows
-
-- Run the multi-instance test suite: `cargo test --workspace --locked`.
-- Validate `configs` reactivity updates dynamically when creating, editing, or deleting provider instances in the UI.
-- Verify `isValidating`, `isValid`, and `validationMessage` accurately reflect the state in `useProviderValidation`.
-- Run `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) after modifying any provider stores to guarantee interface integrity.
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-multi-instance-provider-studio.md](../../../docs/design-multi-instance-provider-studio.md) — Multi-instance provider studio architecture design.
-- [docs/provider-catalog.md](../../../docs/provider-catalog.md) — Provider catalog reference.
-- [docs/arch-provider-store-current-structure.md](../../../docs/arch-provider-store-current-structure.md) — Provider store current structure architecture.
-- [docs/project-provider-store-restructuring-plan.md](../../../docs/project-provider-store-restructuring-plan.md) — Provider store restructuring plan.
-- [docs/project-codex-provider-restructuring-plan.md](../../../docs/project-codex-provider-restructuring-plan.md) — Codex provider restructuring plan.
-- [docs/archive/project-provider-store-phase1-handoff.md](../../../docs/archive/project-provider-store-phase1-handoff.md) — Phase 1 handoff.
-- [docs/archive/project-provider-store-phase2-handoff.md](../../../docs/archive/project-provider-store-phase2-handoff.md) — Phase 2 handoff.
-- [docs/archive/project-provider-store-phase3-handoff.md](../../../docs/archive/project-provider-store-phase3-handoff.md) — Phase 3 handoff.
-- [docs/archive/project-provider-store-phase4-handoff.md](../../../docs/archive/project-provider-store-phase4-handoff.md) — Phase 4 handoff.
-- [docs/archive/project-provider-store-phase5-handoff.md](../../../docs/archive/project-provider-store-phase5-handoff.md) — Phase 5 handoff.
-- [docs/settings-yaml.md](../../../docs/settings-yaml.md) — Canonical key→file map and yaml-manager guide.
-
-## Related Skills & References
-
-- **Key Documents**: [[design-multi-instance-provider-studio]], [[provider-catalog]], [[arch-provider-store-current-structure]], [[project-provider-store-restructuring-plan]], [[project-codex-provider-restructuring-plan]], [[settings-yaml]]
+- From repo root: `cargo test -p anima-daemon --locked providers_get_instance_splits_composite_and_redacts_secrets` — expect composite `providerId:instanceId` splitting (repeated prefixes peeled), secret-redacted config in the reply, and unknown ids rejected with a remedy message.
+- From repo root: `cargo test -p anima-daemon --locked providers_save_` — expect all `providers_save_*` tests pass: patch preserves extras and the managed credential, explicit `rotateSecrets: true` replaces it, and a non-boolean rotation flag is rejected.
+- From `apps/flutter`: `flutter test test/providers_engine_test.dart test/provider_instance_test.dart test/provider_selection_test.dart` — expect engine wrappers, row helpers and selection precedence pass.

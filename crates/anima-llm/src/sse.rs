@@ -2,8 +2,8 @@
 
 //! Incremental Server-Sent Events (`text/event-stream`) frame parsing.
 //!
-//! Spec-shaped (`WHATWG` SSE): lines are split on `\n` (a trailing `\r` is
-//! stripped), a blank line dispatches the accumulated frame, multiple `data:`
+//! Spec-shaped (`WHATWG` SSE): one initial UTF-8 BOM is ignored, lines end
+//! at CR, LF, or CRLF, a blank line dispatches the frame, multiple `data:`
 //! lines in one frame are joined with `\n`, and `event:` / `id:` lines are
 //! captured on the frame (comment `:` lines and unknown fields such as
 //! `retry:` are ignored). The `data: [DONE]` sentinel (OpenAI) is reported as
@@ -36,14 +36,17 @@ pub enum SseItem {
 
 /// Incremental parser fed with arbitrary byte chunks from the response stream.
 ///
-/// Handles `\n` and `\r\n` line endings and lines/frames split across chunk
-/// boundaries: unterminated bytes stay buffered instead of being reparsed.
+/// Lines and frames may span chunks. Only incomplete lines need buffering.
 #[derive(Default)]
 pub struct SseParser {
     /// Bytes of the current unterminated line.
     pending: Vec<u8>,
-    /// Accumulated `data:` lines of the frame being built.
-    data_lines: Vec<String>,
+    /// A CR already ended the line. Swallow the LF if it follows.
+    after_cr: bool,
+    /// Only the first line can start with a stream BOM.
+    seen_line: bool,
+    /// Joined `data:` lines. An empty value still dispatches a frame.
+    data: Option<String>,
     /// Accumulated `event:` value of the frame being built.
     event: Option<String>,
     /// Accumulated `id:` value of the frame being built.
@@ -60,16 +63,31 @@ impl SseParser {
     /// Feed a chunk of response bytes; returns all frames it completed.
     ///
     /// Incomplete trailing lines are buffered for the next call.
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<SseItem> {
+    pub fn feed(&mut self, mut bytes: &[u8]) -> Vec<SseItem> {
         let mut items = Vec::new();
-        self.pending.extend_from_slice(bytes);
-        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.pending.drain(..=pos).collect();
-            line.pop(); // '\n'
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        while !bytes.is_empty() {
+            if self.after_cr {
+                self.after_cr = false;
+                bytes = bytes.strip_prefix(b"\n").unwrap_or(bytes);
             }
-            if let Some(item) = self.parse_line(&line) {
+            let Some(end) = bytes.iter().position(|&b| b == b'\r' || b == b'\n') else {
+                self.pending.extend_from_slice(bytes);
+                break;
+            };
+            self.after_cr = bytes[end] == b'\r';
+            let line = &bytes[..end];
+            bytes = &bytes[end + 1..];
+            let item = if self.pending.is_empty() {
+                self.parse_line(line)
+            } else {
+                let mut pending = std::mem::take(&mut self.pending);
+                pending.extend_from_slice(line);
+                let item = self.parse_line(&pending);
+                pending.clear();
+                self.pending = pending;
+                item
+            };
+            if let Some(item) = item {
                 items.push(item);
             }
         }
@@ -94,16 +112,10 @@ impl SseParser {
     /// Dispatch the accumulated frame on a blank line (or EOF). Frames with
     /// no `data:` line are not dispatched, per spec.
     fn dispatch(&mut self) -> Option<SseItem> {
-        if self.data_lines.is_empty() {
-            self.event = None;
-            self.id = None;
-            return None;
-        }
-        let data = std::mem::take(&mut self.data_lines).join("\n");
         let frame = SseFrame {
             event: self.event.take(),
             id: self.id.take(),
-            data,
+            data: self.data.take()?,
         };
         if frame.data == "[DONE]" {
             Some(SseItem::Done)
@@ -116,7 +128,12 @@ impl SseParser {
         // Lines are expected to be valid UTF-8; invalid bytes are replaced rather than
         // aborting the stream, mirroring `String::from_utf8_lossy` semantics.
         let line = String::from_utf8_lossy(line);
-        let line = line.strip_suffix('\r').unwrap_or(&line);
+        let line = if self.seen_line {
+            line.as_ref()
+        } else {
+            self.seen_line = true;
+            line.strip_prefix('\u{feff}').unwrap_or(&line)
+        };
         if line.is_empty() {
             return self.dispatch();
         }
@@ -133,7 +150,13 @@ impl SseParser {
             value = stripped;
         }
         match field {
-            "data" => self.data_lines.push(value.to_owned()),
+            "data" => match &mut self.data {
+                Some(data) => {
+                    data.push('\n');
+                    data.push_str(value);
+                }
+                None => self.data = Some(value.to_owned()),
+            },
             "event" => self.event = Some(value.to_owned()),
             // Spec: ignore ids containing NUL (never valid over the wire here).
             "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
@@ -205,12 +228,66 @@ mod tests {
         let mut p = SseParser::new();
         assert_eq!(p.feed(b"data: caf\xc3"), vec![]);
         assert_eq!(p.feed(b"\xa9\r"), vec![]);
-        assert_eq!(p.feed(b"\n\r"), vec![]);
-        assert_eq!(
-            p.feed(b"\ndata: [DONE]\r\n\r\n"),
-            vec![data("caf\u{e9}"), SseItem::Done]
-        );
+        assert_eq!(p.feed(b"\n\r"), vec![data("caf\u{e9}")]);
+        assert_eq!(p.feed(b"\ndata: [DONE]\r\n\r\n"), vec![SseItem::Done]);
         assert!(p.finish().is_empty());
+    }
+
+    #[test]
+    fn fragmented_cr_only_multiline_dispatches_immediately() {
+        let mut p = SseParser::new();
+        for byte in "data: café\rdata:\rdata: 雪\r".as_bytes().chunks(1) {
+            assert!(p.feed(byte).is_empty());
+        }
+        assert_eq!(p.feed(b"\r"), vec![data("café\n\n雪")]);
+        assert!(p.finish().is_empty());
+    }
+
+    #[test]
+    fn bom_and_mixed_endings_at_every_byte_split() {
+        let stream =
+            "\u{feff}event: delta\r\nid: 42\rdata: 雪\ndata: ice\r\n\rdata: [DONE]\n\n".as_bytes();
+        let expected = vec![
+            SseItem::Frame(SseFrame {
+                event: Some("delta".into()),
+                id: Some("42".into()),
+                data: "雪\nice".into(),
+            }),
+            SseItem::Done,
+        ];
+        for split in 0..=stream.len() {
+            let mut p = SseParser::new();
+            let mut items = p.feed(&stream[..split]);
+            assert!(p.feed(b"").is_empty());
+            items.extend(p.feed(&stream[split..]));
+            assert_eq!(items, expected, "split at byte {split}");
+            assert!(p.finish().is_empty());
+        }
+    }
+
+    #[test]
+    fn strips_only_one_bom_at_stream_start() {
+        let mut p = SseParser::new();
+        let first = "\u{feff}\u{feff}data: ignored\n\n";
+        assert!(p.feed(first.as_bytes()).is_empty());
+        assert_eq!(
+            p.feed("\u{feff}data: ignored\ndata: \u{feff}kept\n\n".as_bytes()),
+            vec![data("\u{feff}kept")]
+        );
+    }
+
+    #[test]
+    fn bom_and_lossy_utf8_on_unterminated_first_line() {
+        let mut p = SseParser::new();
+        assert!(p.feed(b"\xef\xbb").is_empty());
+        assert!(p.feed(b"\xbfdata: tail\xc3").is_empty());
+        assert_eq!(p.finish(), vec![data("tail\u{fffd}")]);
+    }
+
+    #[test]
+    fn empty_data_dispatches_without_metadata_from_skipped_frame() {
+        let mut p = SseParser::new();
+        assert_eq!(p.feed(b"event: ping\rid: 1\r\rdata\r\r"), vec![data("")]);
     }
 
     #[test]

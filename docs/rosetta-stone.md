@@ -4,7 +4,20 @@ Concept-to-file-path index for rapid context retrieval. Use this to find where a
 
 > **Architecture in one line (user-directed 2026-11-25, updated 2026-12-13):** the Rust daemon/backend is the single source of truth; **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, including native character/model rendering. "Thin client" means no competing state writer, never a reduced UI surface. The Godot renderer was purged from the active architecture (historical files only); the Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1 `c331e8ed`, C2 `f5d2d3a2`, C3 `f40c2d277`, C4 `ba26e1d8b`) and survive only in git history. **RETIRED entries:** any row below whose path points into `apps/stage-web`, `apps/stage-tamagotchi`, `packages/stage-ui*`, `packages/stage-pages`, `packages/stage-layouts`, or `packages/stage-shared` describes deleted code — treat it as historical evidence, not a live home. Live homes today are the Rust daemon (`crates/anima-daemon/src/gateway.rs` handlers, `crates/anima-core`, `crates/anima-channel`) and the Flutter client (`apps/flutter/lib/`). TS business-logic retirement (`airi-3cp`/`airi-h8du` remote-sync cutover) is a logic slice only; gateway trust gates remain in force. Canonical overview: [`docs/README.md`](./README.md); per-capability status: [`docs/feature-parity-checklist.md`](./feature-parity-checklist.md).
 >
-> **Relationship to `.agents/skills/`:** The skills directory contains deep-dive domain guides (staged entry points, pitfalls, SOPs). This Rosetta Stone is the dense index layer — use it to locate where something lives; load the corresponding skill for implementation procedure.
+## Live Rust and Flutter skill map
+
+Start with the [current skill catalog](./project-specialized-skills.md) for implementation procedures. The Rust daemon owns application state and business logic. Flutter provides the desktop and mobile UI.
+
+| Task | Start here |
+| --- | --- |
+| Trace startup and the Flutter connection | [App entry wiring](../.agents/skills/airi-app-entry-wiring/SKILL.md) and [WebSocket gateway](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) |
+| Follow a request from Flutter to the Rust handler and back | [Daemon RPC](../.agents/skills/airi-daemon-rpc/SKILL.md) |
+| Follow a daemon event into chat or stage presence | [Daemon events](../.agents/skills/airi-daemon-events/SKILL.md) |
+| Trace agent connections and permission decisions | [ACP integration](../.agents/skills/airi-acp-integration/SKILL.md) |
+| Find a setting in the Flutter catalog and trace its update | [Settings](../.agents/skills/airi-settings/SKILL.md) |
+| Export or restore local data | [Vault backup](../.agents/skills/airi-vault-backup/SKILL.md) |
+
+**Historical sections.** The numbered index below mixes current paths with migration history. Treat TypeScript stores, Eventa IPC, the §13 BroadcastChannel registry and browser storage as historical references. Use the [retired topics index](./project-specialized-skills.md#retired-topics) to check which features have a current counterpart.
 
 ---
 
@@ -25,7 +38,7 @@ Concept-to-file-path index for rapid context retrieval. Use this to find where a
 > | LLM orchestration, ACT pipeline, tool calls, system-prompt composition, dating sim | **10** |
 > | Discord bot, slash commands, vision routing | **11** |
 > | MCP servers, tool bridges, stdio services | **12** |
-> | Cross-window state sync — the **canonical BroadcastChannel registry (27 channels as of this pass)** | **13** |
+> | Historical cross-window state sync and BroadcastChannel registry | **13** |
 > | Repo layout — "which package/app owns X" | **14** |
 > | Decoding slang a user/agent used ("the tamagotchi", "the brain", "the strip") | **15** |
 > | Hard-won pitfalls & failure modes (binary proxies, eventa serializer, eager watchers) | **16** |
@@ -282,7 +295,7 @@ interface ProviderMetadata {
 - **Adapter**: RETIRED — `packages/stage-ui/src/libs/inference/adapters/web-rwkv.ts` (web-death C3)
 - **Provider store**: RETIRED — `packages/stage-ui/src/stores/providers/web-rwkv/index.ts` (web-death C3)
 - **Provider page**: RETIRED — `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue` (web-death C1)
-- **Domain skill**: [`.agents/skills/airi-rwkv-webgpu-engine/SKILL.md`](../.agents/skills/airi-rwkv-webgpu-engine/SKILL.md)
+- [RWKV WebGPU engine (historical)](./project-specialized-skills.md#retired-topics)
 - **Quantization Architecture**: See [`docs/design-web-rwkv-quantization-architecture.md`](./design-web-rwkv-quantization-architecture.md). Always use `Session.from_prefab` for quantized models (Int8/NF4); `Session.from_reader` in-browser shader quantization corrupts weights.
 
 ---
@@ -414,7 +427,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 
 ### Director Notes
 
-Implementation guide: [Director orchestration](../.agents/skills/airi-director-orchestration/SKILL.md) covers Studio Base/Layer ownership, actor manifestations and decision/note lifecycle.
+[Director orchestration (historical)](./project-specialized-skills.md#retired-topics) covered Studio Base/Layer ownership, actor manifestations and decision/note lifecycle.
 
 - **Repo**: RETIRED — `packages/stage-ui/src/database/repos/director-notes.repo.ts` — `local:director/sessions/{sessionId}` (web-death C3); live: daemon director handling (`crates/anima-daemon/src/gateway.rs`)
 - **Autonomous execution**: RETIRED — `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (web-death C3); image generation disabled
@@ -603,7 +616,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `packages/plugin-sdk/` | RETIRED with the JS toolchain (waves 55–58) — was: plugin SDK |
 | `packages/server-runtime/` | RETIRED with the JS toolchain (waves 55–58) — was: server runtime; live gateway is `crates/anima-channel` + `crates/anima-daemon` |
 | `packages/server-sdk/` | RETIRED with the JS toolchain (waves 55–58) — was: server SDK |
-| `packages/server-shared/` | Live — generated wire types only (`src/types/generated/anima-channel.ts`, drift-checked by `cargo run -p anima-channel --example export-wire-types --locked -- --check`) |
+| `packages/server-shared/` | RETIRED — Rust serde types in `crates/anima-channel/src/wire.rs` define the wire format. CI checks shared golden JSON with `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`. Flutter checks codec conformance in `apps/flutter/test/golden_fixtures_test.dart`. |
 | `packages/stream-kit/` | RETIRED with the JS toolchain (waves 55–58) — was: streaming utilities |
 | `packages/electron-eventa/` | RETIRED as active surface — Electron Eventa bindings (deleted waves 55–58; Electrobun app deleted web-death C1–C3) |
 | `packages/font-*` | RETIRED with the JS toolchain (waves 55–58) — was: allseto, departure-mono, xiaolai font packages |
@@ -741,30 +754,9 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 
 ## Relevant Skills
 
-- [[airi-app-entry-wiring]]
-- [[airi-artistry-comfyui-widgets]]
-- [[airi-binary-safety]]
-- [[airi-broadcast-channels]]
-- [[airi-caption-subsystem]]
-- [[airi-character-rendering]]
-- [[airi-codebase-verification]]
-- [[airi-code-testing-hygiene]]
-- [[airi-data-persistence]]
-- [[airi-dating-sim-engine]]
-- [[airi-desktop-chatbox]]
-- [[airi-desktop-lifecycle-power-throttling]]
-- [[airi-infra-library-references]]
-- [[airi-interaction-pipelines]]
-- [[airi-ipc-eventa]]
-- [[airi-llm-dispatch-gateway]]
-- [[airi-local-inference-engines]]
-- [[airi-mcp-integration]]
-- [[airi-memory-retrieval-engine]]
-- [[airi-memory-systems]]
-- [[airi-release-packaging-deploy]]
-- [[airi-scenes-backgrounds]]
-- [[airi-stage-ui-surfaces]]
-- [[airi-tool-registry-builtin-tools]]
+Use the [live Rust and Flutter skill map](#live-rust-and-flutter-skill-map) for common tasks and the [full catalog](./project-specialized-skills.md) for domain guides.
+
+## Historical TypeScript tooling
 
 ### Repo-Wide Lint Sweeps: The Regex Rule That Must Not Be Applied
 

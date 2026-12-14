@@ -44,14 +44,6 @@ rusqlite = { version = "0.31", features = [
 dirs = "5"
 
 # LLM / HTTP
-# Wire types: Rust-canonical schema exported to TS (D2). specta-typescript
-# 0.0.15 pins specta =2.0.0-rc.28 exactly — keep both in sync.
-specta = { version = "=2.0.0-rc.28", features = [
-  "derive",
-  "serde_json"
-] }
-specta-typescript = "0.0.15"
-specta-serde = "0.0.15"
 # Gateway TLS (mkcert-style local CA, self-contained; D3). The unified
 # workspace build carries both rustls providers (ring via quinn-proto,
 # aws-lc-rs via rustls defaults); binaries/tests install aws-lc-rs explicitly.

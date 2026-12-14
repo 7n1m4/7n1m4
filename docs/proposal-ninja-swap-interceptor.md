@@ -3,7 +3,7 @@
 > **Status**: Tier 1 and Character Card Schema SHIPPED (Oct 2026) — `EmotionCalibrationStudio.vue` + `settings/models/emotions` route + guided Meet/Name/Verify dots shipped; canonical `expressionCapabilities` / `motionCapabilities` on `DisplayModelFile` shipped; `CharacterCueAllowlistSchema` (`cueAllowlist` with version 1, emotions & motions) shipped on `card.extensions.airi.acting`. Acting tab streamlined to 4 side-by-side hubs (`Cues`, `Voice`, `Thinking`, `Lab`) with the Autonomous Cues (System-1 Interceptor) UI live.
 > **Current Focus**: Tier 2 live chat integration — shared module extraction from Rehearsal Room into chat pipeline, enforcing the Evaporation Doctrine (zero history pollution), landing the pipe with emotions first before widening to motions.
 > **Promoted from**: [`docs/proposal-jev-integration.md`](./proposal-jev-integration.md) Domain F (Phase 6 — NEXT UP) and [`docs/design-jev-integrations.md`](./design-jev-integrations.md) §4 Domain F.
-> **Related domain skill**: [`.agents/skills/airi-jev-decision-engine/SKILL.md`](../.agents/skills/airi-jev-decision-engine/SKILL.md)
+> [Jev decision engine (historical)](./project-specialized-skills.md#retired-topics)
 > **Adjacent docs (do not duplicate, integrate with)**:
 > - [`design-act-token-expression-system.md`](./design-act-token-expression-system.md) — ACT token formats + parser pipeline (actuation side).
 > - [`design-acting-tab-and-chatterbox.md`](./design-acting-tab-and-chatterbox.md) — Acting tab authoring surface + Chatterbox capabilities (Tier 1 upstream).

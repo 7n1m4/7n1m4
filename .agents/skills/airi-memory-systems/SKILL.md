@@ -1,94 +1,59 @@
 ---
 name: airi-memory-systems
 description: >-
-  Map memory subsystem ownership, storage boundaries, universe isolation, prompt-injection points. Use for cross-pillar architecture or locating relevant memory skill; individual session, journal, summary, retrieval, and UI tasks use dedicated skills.
+  Map/trace AIRI memory ownership across Rust daemon and Flutter UI: journal, STMM, echo chips, retrieval, sessions, event log, grounding, universe scope. Debug cross-pillar scope leaks, unavailable-vs-empty RPC, stale prompt context. Prompt assembly uses airi-prompt-builder-engine; wire calls use airi-daemon-rpc.
 ---
 
-# AIRI Memory Systems — The Eight Pillars Hub
+# AIRI Memory Systems — ownership hub
 
-Every durable piece of character memory in AIRI is one of **eight pillars** (user canonical framing; the six-pillar table in `docs/design-timeline-flat.md` §2 is the original citation, extended here with Event Log and Provisioning). Each pillar is effectively **its own store/repo and its own feature** — this hub skill only maps them; for implementation depth, load the pillar's dedicated skill.
+Daemon owns persistence and business logic; Flutter is sole UI and only consumes/renders daemon replies. Never fabricate memory rows in Dart, and do not start remote sync from memory surfaces.
 
-## 1. The Eight Pillars at a Glance
+## Pillar map
 
-| # | Pillar | Store | Repo / key | Dedicated skill |
-| --- | --- | --- | --- | --- |
-| 1 | Chat Sessions | `stores/chat/session-store.ts` (1529 ln) | `chat-sessions.repo` → `local:chat/*` | `airi-memory-chat-sessions` |
-| 2 | Text Journal (LTMM) | `stores/memory-text-journal.ts` (598 ln) | `text-journal.repo` → `local:memory/text-journal/{userId}` | `airi-memory-text-journal` |
-| 3 | Short-Term Memory (STMM) | `stores/memory-short-term.ts` (574 ln) | `short-term-memory.repo` → `local:memory/short-term/{userId}` | `airi-memory-short-term` |
-| 4 | Echo Chips | `stores/echo-chips.ts` (374 ln) | `echo-chips.repo` → `local:memory/echo-chips/{userId}` | `airi-memory-echo-chips` |
-| 5 | Lifetime Artifact | `stores/memory-lifetime.ts` (995 ln) | `lifetime-memory.repo` → `local:memory/lifetime/{characterId}:{universeId}` | `airi-memory-lifetime` |
-| 6 | Image Journal (incl. Autonomous Artistry) | `stores/background.ts` | `localforage` `bg-{nanoid}` keys (`BackgroundEntry` type `journal`/`selfie`) | `airi-memory-image-journal` |
-| 7 | Event Log | `stores/event-log.ts` (144 ln) | unstorage key `local:event-log` (cap 500) | `airi-memory-event-log` |
-| 8 | Provisioning Session | (lives in #5's pipeline) | `provisioning-session.repo` → `local:memory/provisioning-session/{characterId}` | `airi-memory-provisioning` |
+| Pillar | Owning code | Guide |
+|---|---|---|
+| Chat sessions | `crates/anima-core/src/sessions.rs` (`export_bounded`, `import_jsonl`); `sessions`/`messages` tables in `crates/anima-store/src/lib.rs` | [airi-memory-chat-sessions](../airi-memory-chat-sessions/SKILL.md) |
+| Text journal | `crates/anima-core/src/memory/journal.rs` (`TextJournalService`, `JournalKind`) over `JournalRepo`; `journal_entries` table | [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md) |
+| Short-term memory | `crates/anima-core/src/memory/short_term.rs` (`ShortTermMemoryService`, `bucket_sessions_by_day`, `session_scope`); `summaries` table | [airi-memory-short-term](../airi-memory-short-term/SKILL.md) |
+| Retrieval / embeddings | `crates/anima-core/src/memory/retrieval.rs` (`MemoryRetrieval`, `search_scoped`, `search`), `crates/anima-core/src/memory/embedding.rs` (`Embedder`, `EmbeddingClient`); `memory_embeddings` table | [airi-memory-retrieval-engine](../airi-memory-retrieval-engine/SKILL.md) |
+| Echo chips | `crates/anima-core/src/memory/echo.rs` (`EchoService`, `EchoChip`); `echo_chips` table | [airi-memory-echo-chips](../airi-memory-echo-chips/SKILL.md) |
+| Event log | `crates/anima-core/src/event_log.rs` (`EventLogService`, `AiriSystemEvent`) — in-memory only, cap 500 | [airi-memory-event-log](../airi-memory-event-log/SKILL.md) |
+| Grounding | `crates/anima-core/src/grounding.rs` (`GroundingBlock`, `assemble`, `budget_grounding_messages`); pure formatting/budgeting, no storage | [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md) |
+| Memory UI | `apps/flutter/lib/features/memory/memory_screen.dart`, `apps/flutter/lib/features/settings/memory_signals_screen.dart` | [airi-memory-ui-pages](../airi-memory-ui-pages/SKILL.md) |
 
-Secondary engines sitting across pillars (not pillars themselves):
-- **Retrieval/RAG** — `libs/search/layered-memory.ts`, `hybrid-scorer.ts`, search worker → `airi-memory-retrieval-engine`
-- **Consolidation/Dreaming** — nightly summarization, Sacred Journal Rule, DRMM → `airi-memory-consolidation-dreaming`
-- **Memory Settings UI / Eternal Thread** → `airi-memory-ui-pages`
+Storage handle: `Database` in `crates/anima-store/src/lib.rs`. Errors and empty results are distinct: an RPC/protocol error or unavailable verb is a failure state, while a successful reply with zero rows is genuinely empty — never render an error as “no memories” or vice versa.
 
-## 2. The Prompt-Injection Spine (how pillars reach the LLM)
+## Retrieval paths (do not conflate)
 
-All memory lands in the system prompt through `session-store.ts`, never directly from the memory stores:
+- `journal.search` (gateway in `crates/anima-daemon/src/gateway.rs`, client `journalSearch` in `apps/flutter/lib/daemon_client/daemon_client.dart`) queries `journal_entries` directly: lexical by default, cosine-ranked when a query embedding is supplied.
+- `retrieval.status` does **not** mirror search: gateway handler returns `{ "available": core.available() }`, so it can be `true` whenever the core is up. Only `retrieval.search` always replies `available: false` with empty `entries`/`results` (no embeddings backend wired at the gateway) — an empty result there means unavailable, not “no matches”. Check `retrievalStatus()` before interpreting emptiness.
+- In-chat retrieval is separate: `crates/anima-core/src/chat.rs` opts in only when `grounding_memory_enabled()` and an embedder exist, then calls `MemoryRetrieval::search_scoped(query, None, RETRIEVAL_TOP_K, &scope)` and maps positive-score hits into `GroundingBlock::SemanticMemories`. Two distinct degradations: **no embedder** (`retrieval_embedder()` returns `None` — provider/settings resolution failure) skips the block entirely and never aborts the turn; **embedder present but query-embedding call errors** inside `search_scoped` degrades to lexical-only ranking (`query_vector = None`, `hybrid_score` yields the lexical score alone) and still returns hits. DB errors still propagate.
 
-- `buildShortTermMemoryContext(characterId)` (:210) — last `windowSize` (default 3, `card.extensions.airi.shortTermMemory`) STMM blocks as `[Short-Term Memory]`.
-- `buildLifetimeMemoryContext(characterId)` (:226) — the single distilled lifetime artifact as `[Lifetime Artifact]`.
-- Grounded journal RAG — top-3 journal entries (plus search-scoped candidates) per `airi-memory-retrieval-engine` limits.
-- Recent Echo Chips and Event-Ledger text (`eventLogStore.getRecentEventsText(6)`, consumed by proactivity at `proactivity.ts:673`) ride the heartbeat/retrieval paths.
+## Lifetime text (consumption only)
 
-## 3. Universe Isolation (the flat model, not Git branching)
+No lifetime generation/provisioning pipeline is asserted. The only anchored consumption is in `crates/anima-core/src/chat.rs`: the active card's `eternal_record` is formatted by `format_eternal_record_block` and pushed as `GroundingBlock::LifetimeMemory`, rendered by `format_lifetime_memory_block` in `crates/anima-core/src/grounding.rs`. Missing/empty record pushes nothing. Do not invent a build verb, table, or resume flow.
 
-Per `docs/design-timeline-flat.md`: a Universe (`universeId`) decouples chat threads from memory banks; multiple sessions share one universe's memory. Consequences every pillar skill must respect:
+## Scopes and invariants
 
-- Entries carry `universeId?: string`; every query falls back `entry.universeId || 'global'` (implemented in text-journal :90, STMM `collectCharacterDayBuckets(charId, universeId)`, background `journalEntries` computed :299).
-- Lifetime is universe-keyed; sessions carry `universeId` in `sessionMetas`; migration/rescoping flows edit tags, never move history (flat-model §3 / §7 Smart-Heal).
-- The old nested-timeline design (`docs/design-timeline-nested.md`) is superseded — do not implement ancestry walking.
+- Rows carry nullable `character_id`/`universe_id`. Distinguish three states: scoped to a character/universe, NULL-scoped (legacy/global), and unscoped `JournalScope::all()` / default `SummaryScope` — they are not interchangeable, and conflating them leaks memory across universes. Match with `session_matches_scope`/`session_scope` in `short_term.rs` and scoped repo queries in `crates/anima-store/src/lib.rs`.
+- `retag_universe` in `crates/anima-store/src/lib.rs` moves only `universe_id` on `journal_entries`, `summaries`, `echo_chips`; content/timestamps untouched, NULL rows untouched, re-run is a no-op.
+- Journal core is append-only: `TextJournalService` exposes append/list/count, no update/delete. `journal.delete` is an explicit gateway/UI-layer exception — do not add core update paths or rewrite entries during retagging.
+- Event log is non-persistent (`Arc<Mutex<...>>`, newest-first, truncated at 500): disappearance on daemon restart is expected, not sync loss. `event_log.append/recent/clear` are the only surfaces.
+- Grounding budgets truncate in insertion order (`DEFAULT_MAX_TOTAL_CHARS`, `DEFAULT_MAX_PER_BLOCK_CHARS` in `grounding.rs`). Memory present in DB but absent from prompt usually means wrong scope first, budget truncation second.
+- STMM day keys are local-time (`format_local_day_key`/`local_day_key`, `bucket_sessions_by_day` in `short_term.rs`); regrouping by UTC makes today/yesterday summaries vanish or duplicate.
+- Session export is bounded: `export_bounded` in `sessions.rs` fails oversized exports instead of silently truncating.
 
-## 4. Storage-Layer Boundary
+## Flow
 
-`local:*` namespaces go through `database/storage.ts` (unstorage, sync-engine tracked). **Binary blobs bypass it**: backgrounds/images live in `localforage` (separate IndexedDB) reconciled via `reconcileBackgrounds()` — see `docs/data-catalog.md` §3.1 and `airi-binary-safety` for the binary-proxy pitfalls (toRaw before setItem).
+Session rows → STMM rebuild (daemon) → journal appends index lexically in `JournalRepo` → optional embeddings enable cosine ranking → grounding assembles budget-limited blocks → Flutter renders daemon replies only. Search typing is presentation (debounce/kind filter in `memory_screen.dart`); scoring and scope stay daemon-side.
 
-## 5. Cross-Pillar Flows
+## Verification artifacts (named, not run here)
 
-1. **Turn → memory**: `chat.ts` inscribes turn → STMM rebuild (today/yesterday) → journal tool calls (LTMM) → AA/headless image save (pillar 6) → event-log append (pillar 7).
-2. **Consolidation**: Dreaming/summarization loops (STMM→ journal candidates → chips → lifetime distill) — `airi-memory-consolidation-dreaming`.
-3. **Provisioning**: raw history → 5-stage artifact build tracked by pillar 8 → lifetime keyed per universe.
-4. **Retrieval**: semantic index (`airi-search-index` IndexedDB) unifies `memory_block`→stmm, `journal_entry`→ltmm, raw turns for verbatim recall.
+- `crates/anima-store/tests/journal_scoping.rs` — scope isolation.
+- `apps/flutter/test/memory_ui_test.dart` — real `journal.search` verb, presentation-only filtering, unavailable surfaces fabricate nothing; plus `apps/flutter/test/journal_scope_test.dart`.
+- `crates/anima-daemon/src/stmm_upsert_tests.rs`, `crates/anima-daemon/src/journal_retrieval_execution_tests.rs`, `crates/anima-daemon/src/session_execution_tests.rs`.
+- Narrow command (cwd = repo root, not run here): `cargo test -p anima-core --locked --lib memory::retrieval` — expect retrieval unit tests green, including lexical-fallback-on-embedding-error; from `apps/flutter/`: `flutter test test/memory_ui_test.dart` — expect journal search to call the real verb and unavailable surfaces to fabricate nothing.
 
-## 6. Common Pitfalls
+## Related
 
-- **Breaking the Sacred Journal rule** — pillar 2 manual entries are append-only; workers may derive but never rewrite/delete (see consolidation skill).
-- **Forgetting `|| 'global'` universe fallback** — every per-character read must apply it; missing it causes memories to leak across universes.
-- **Confusing `image_journal` with Autonomous Artistry** — the tool is assistant-initiated; AA is a deterministic side-channel (2nd LLM) that calls the same save path while the talking assistant stays unaware. Details: `airi-memory-image-journal`.
-- **Assuming everything is in `local:*`** — blob-heavy pillars (backgrounds/image journal, models, stickers) are `localforage`.
-- **Lifetime key shape** — current key is `{characterId}:{universeId}` with one-way migration from bare `{characterId}` (`lifetime-memory.repo.ts:10`).
-
-## 7. Verification
-
-- `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for store/repo changes (add App: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)).
-- Spot-check each touched pillar's key in DevTools Application → IndexedDB (`airi-*` / `local:*`), and binaries under the `localforage` instance — keep Subject A's memory distinct per universe while testing.
-
-## 8. Authoritative Sources
-
-- `docs/data-catalog.md` — the storage ground truth for all eight pillars (IndexedDB/`localforage`/localStorage split).
-- `docs/design-timeline-flat.md` / `docs/design-timeline-nested.md` — Universe model (flat is canonical).
-- `docs/memory_lab/` — schema, retrieval, provisioning, evaluation specs (see pillar skills for per-spec links).
-- `docs/rosetta-stone.md` — canonical path index; §9 memory-systems.
-- Peer skills: `airi-memory-chat-sessions`, `airi-memory-text-journal`, `airi-memory-short-term`, `airi-memory-echo-chips`, `airi-memory-lifetime`, `airi-memory-image-journal`, `airi-memory-event-log`, `airi-memory-provisioning`, `airi-memory-retrieval-engine`, `airi-memory-consolidation-dreaming`, `airi-memory-ui-pages`, `airi-data-persistence`, `airi-binary-safety`.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-binary-safety]], [[airi-data-persistence]], [[airi-memory-chat-sessions]], [[airi-memory-consolidation-dreaming]], [[airi-memory-echo-chips]], [[airi-memory-event-log]], [[airi-memory-image-journal]], [[airi-memory-lifetime]], [[airi-memory-provisioning]], [[airi-memory-retrieval-engine]], [[airi-memory-short-term]], [[airi-memory-text-journal]], [[airi-memory-ui-pages]]
-- **Key Documents**: [[data-catalog]], [[design-timeline-flat]], [[design-timeline-nested]], [[rosetta-stone]]
-
-### Authoritative Design & Architecture Documents
-
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §9 memory-systems canonical path index.
-- [docs/arch-memory-system-overview.md](../../../docs/arch-memory-system-overview.md) — Memory system architecture overview.
-- [docs/arch-long-term-memory-journal.md](../../../docs/arch-long-term-memory-journal.md) — Long-term memory journal architecture.
-- [docs/arch-short-term-memory-summaries.md](../../../docs/arch-short-term-memory-summaries.md) — Short-term memory summaries architecture.
-- [docs/design-text-journal-storage.md](../../../docs/design-text-journal-storage.md) — Text journal storage design.
-- [docs/design-image-journal-storage.md](../../../docs/design-image-journal-storage.md) — Image journal storage design.
-- [docs/memory_lab/state-of-system.md](../../../docs/memory_lab/state-of-system.md) — Memory lab state-of-system document.
-- [docs/memory_lab/memory-engine-integration-plan.md](../../../docs/memory_lab/memory-engine-integration-plan.md) — Memory engine integration plan.
-- [docs/memory_lab/production-transition-spec.md](../../../docs/memory_lab/production-transition-spec.md) — Memory production transition spec.
-- [docs/proposal-echo-chips-rwkv-synthesis.md](../../../docs/proposal-echo-chips-rwkv-synthesis.md) — Echo chips RWKV synthesis proposal.
+- [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md), [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md), [airi-settings](../airi-settings/SKILL.md)

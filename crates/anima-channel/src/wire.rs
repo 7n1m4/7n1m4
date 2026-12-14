@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Rust-canonical wire types for the `anima-channel` gateway protocol
-//! (D2: Rust owns the schema; TS imports the generated definitions).
+//! Rust owns the wire schema for the `anima-channel` gateway protocol (D2).
 //!
-//! These types describe every frame the channel server speaks today. They
-//! are load-bearing — [`crate::session`] serializes these instead of
-//! hand-built `json!` values — and they are exported to TypeScript by the
-//! `export-wire-types` example (`cargo run -p anima-channel --example export-wire-types`),
-//! which writes `packages/server-shared/src/types/generated/anima-channel.ts`.
-//! The generated file is checked in; CI fails if it drifts from these types
-//! (`--check`).
+//! [`crate::session`] serializes these types into gateway frames. Regenerate
+//! the JSON fixtures in `fixtures/golden/` with
+//! `cargo run -p anima-channel --example export-golden-fixtures`. Append
+//! `-- --check` to detect drift. Flutter conformance tests in
+//! `apps/flutter/test/` use the same fixtures to check client codecs.
 //!
 //! ## Scope
 //!
@@ -17,9 +14,7 @@
 //! ping/pong, heartbeat mirror, and the `rpc` request/reply family with the
 //! stable `rpc_*` error codes. The plugin-protocol envelope
 //! (`WebSocketBaseEvent` + `metadata`) used by module-protocol traffic is
-//! **not** modelled here yet; when the gateway serves module-protocol events
-//! the envelope becomes canonical in a follow-up slice and the generated
-//! file grows with it.
+//! **not** modelled here yet.
 //!
 //! ## Field naming
 //!
@@ -71,19 +66,18 @@
 //!   (`emotion | motion | vfx`) and an optional `duration_ms`, plus a
 //!   normalized `tag` (raw model-specific pass-through is allowed). No morph
 //!   names, `.exp3` paths, blend modes or DSL opcodes cross the wire — each
-//!   renderer derives those from card/model metadata. This also fixes the TS
-//!   host bug where a motion cue was treated as a facial morph.
+//!   renderer derives those from card/model metadata.
 //! - **Why JSON / reuse.** MessagePack and UDS are parked (design decision 9):
-//!   a second codec would force new bindings for three languages with no
-//!   measurement to justify it. Reusing `anima-channel` keeps auth, TLS, the
-//!   D-Bus control plane and the specta→TS drift check in one place — the
-//!   event lane is simply another typed frame on the same WS connection.
+//!   a second codec would require additional client bindings without a
+//!   measured benefit. Reusing `anima-channel` keeps auth, TLS, the D-Bus
+//!   control plane and JSON fixture checks together. The event lane is
+//!   another typed frame on the same WS connection.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Wire kind of a heartbeat frame's `data.kind` field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HeartbeatKind {
     /// Client heartbeats with kind `ping`; mirrored back as `pong`.
@@ -97,7 +91,7 @@ pub enum HeartbeatKind {
 /// Client→server heartbeats carry only `kind`; server→client pongs carry
 /// `kind`, `message` (the 💛 mirror) and `at` (unix millis). The fields are
 /// optional so the one type covers both directions.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HeartbeatData {
     /// `ping` or `pong`.
     pub kind: HeartbeatKind,
@@ -106,27 +100,26 @@ pub struct HeartbeatData {
     pub message: Option<String>,
     /// Present on server→client pongs only: unix epoch milliseconds.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub at: Option<u64>,
 }
 
 /// `data` payload of the `module:authenticate` handshake frame
 /// (server-runtime mirror shape).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleAuthData {
     /// The shared gateway auth token.
     pub token: String,
 }
 
 /// `data` payload of the `module:authenticated` reply frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthenticatedData {
     /// Always `true` on success; only success is ever sent.
     pub authenticated: bool,
 }
 
 /// The `error` object carried by `error` frames and failing `rpc` replies.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpcErrorObject {
     /// Stable machine-readable code (e.g. `rpc_unknown_method`,
     /// `invalid_token`). Never carries user or handler internals.
@@ -137,21 +130,19 @@ pub struct RpcErrorObject {
 }
 
 /// `data` payload of a `runtime.ping` reply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimePingReply {
     /// Always `true`.
     pub pong: bool,
     /// Server unix epoch seconds at ping time.
-    #[specta(type = specta_typescript::Number)]
     pub time: u64,
     /// Seconds since the gateway server started.
     #[serde(rename = "uptimeSeconds")]
-    #[specta(type = specta_typescript::Number)]
     pub uptime_seconds: u64,
 }
 
 /// `data` payload of a `runtime.status` reply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeStatusReply {
     /// Application name (e.g. `airi-slint`).
     pub app: String,
@@ -161,7 +152,6 @@ pub struct RuntimeStatusReply {
     pub pid: u32,
     /// Seconds since the gateway server started.
     #[serde(rename = "uptimeSeconds")]
-    #[specta(type = specta_typescript::Number)]
     pub uptime_seconds: u64,
     /// Protocol identifier ([`crate::dispatch::PROTOCOL`]).
     pub protocol: String,
@@ -172,7 +162,7 @@ pub struct RuntimeStatusReply {
 /// Carries only coarse, secret-free health information. It MUST NOT contain
 /// auth tokens, D-Bus tokens, provider configs, API keys, secrets, prompts,
 /// secret-revealing paths, or raw memory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreStatusReply {
     /// Application name (e.g. `airi-daemon`).
     pub app: String,
@@ -191,11 +181,9 @@ pub struct CoreStatusReply {
     pub protocol: String,
     /// Coarse count of persisted sessions.
     #[serde(rename = "sessionCount")]
-    #[specta(type = specta_typescript::Number)]
     pub session_count: u64,
     /// Coarse count of persisted messages.
     #[serde(rename = "messageCount")]
-    #[specta(type = specta_typescript::Number)]
     pub message_count: u64,
 }
 
@@ -203,7 +191,7 @@ pub struct CoreStatusReply {
 ///
 /// Lists configured LLM providers (metadata only, no secrets). The `apiKey`
 /// field is NEVER included in this reply — it is write-only via `providers.set`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersListReply {
     /// List of provider metadata (no secrets).
@@ -216,7 +204,7 @@ pub struct ProvidersListReply {
 /// config (`strip_secret_config_keys`): secret-shaped keys are dropped,
 /// matching `providers.get_instance` policy — see the W4 options-bag ruling.
 /// The doc comment "never contains `config`" is retired by that ruling.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInfo {
     /// Provider identifier (e.g. `openai`, `llama-cpp-local`).
@@ -230,7 +218,6 @@ pub struct ProviderInfo {
     /// Whether this provider is active.
     pub enabled: bool,
     /// Unix milliseconds of last update.
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
     /// Instance id, if any (legacy rows project `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,7 +230,6 @@ pub struct ProviderInfo {
     pub is_primary: bool,
     /// Secret-redacted stored config. Credential-shaped keys are absent.
     #[serde(default)]
-    #[specta(type = specta_typescript::Unknown)]
     pub config: Value,
 }
 /// `data` payload of a `providers.get_instance` reply (V-01).
@@ -252,7 +238,7 @@ pub struct ProviderInfo {
 /// stored config (`strip_secret_config_keys`): secret-shaped keys are dropped,
 /// never masked, matching `providers.list` policy. `kind` here is the stored
 /// row kind, not the registry definition kind.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderInstanceInfo {
     /// Provider identifier (e.g. `openai`).
@@ -260,12 +246,10 @@ pub struct ProviderInstanceInfo {
     /// Stored provider kind tag (`open-ai-compatible`, `anthropic`, ...).
     pub kind: String,
     /// Secret-redacted stored config. Secret-shaped keys are absent.
-    #[specta(type = specta_typescript::Unknown)]
     pub config: Value,
     /// Whether this instance is enabled.
     pub enabled: bool,
     /// Unix milliseconds of last update.
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
     /// Instance id within the provider (empty string for the legacy row).
     pub instance_id: String,
@@ -283,7 +267,7 @@ pub struct ProviderInstanceInfo {
 /// value, raw API key, or token ever reaches this struct. Gated like
 /// `chat.send`: validation may issue a bounded network probe with the
 /// daemon-held credential, so it requires the `allowActions` opt-in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersValidateReply {
     /// Whether the effective config validates.
@@ -298,7 +282,7 @@ pub struct ProvidersValidateReply {
 }
 
 /// One voice in a `providers.voices` reply (V-03).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderVoiceInfo {
     /// Voice identifier the TTS call expects.
@@ -322,7 +306,7 @@ pub struct ProviderVoiceInfo {
 }
 
 /// Language tag on a [`ProviderVoiceInfo`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderVoiceLanguage {
     /// Language code (e.g. `en-US`).
@@ -332,7 +316,7 @@ pub struct ProviderVoiceLanguage {
 }
 
 /// `data` payload of a `providers.voices` reply (V-03).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersVoicesReply {
     /// Speech provider id the voices belong to.
@@ -347,7 +331,7 @@ pub struct ProvidersVoicesReply {
 /// Static, live-read projection of the daemon's provider definition plus
 /// speech catalog rows matching `providerId`. No config, no secret, no
 /// network: a client learns what a definition can do without a probe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersCapabilitiesReply {
     /// Provider definition id (`openai`, `kokoro-local`, ...).
@@ -387,7 +371,7 @@ pub struct ProvidersCapabilitiesReply {
 }
 
 /// `data` payload of a `providers.load_model` reply (V-04).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersLoadModelReply {
     /// Composite `providerId:instanceId` (or bare provider id) that loaded.
@@ -405,7 +389,7 @@ pub struct ProvidersLoadModelReply {
 /// copy as fallback and merge by `platform`/`modelId`. `counts` and the
 /// per-section arrays mirror the bundled JSON shape verbatim (opaque
 /// `Value` passthrough, so a catalog refresh needs no wire change).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersCatalogReply {
     /// Catalog version string (e.g. `2026.11.07.3db98c`).
@@ -417,31 +401,22 @@ pub struct ProvidersCatalogReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
     /// Section counts object, verbatim.
-    #[specta(type = specta_typescript::Unknown)]
     pub counts: Value,
     /// Platform rows, verbatim.
-    #[specta(type = specta_typescript::Unknown)]
     pub platforms: Value,
     /// Model rows, verbatim.
-    #[specta(type = specta_typescript::Unknown)]
     pub models: Value,
     /// Quirk rows, verbatim.
-    #[specta(type = specta_typescript::Unknown)]
     pub quirks: Value,
     /// Embedding rows, verbatim (empty array when absent).
-    #[specta(type = specta_typescript::Unknown)]
     pub embeddings: Value,
     /// Transcription model rows, verbatim (empty array when absent).
-    #[specta(type = specta_typescript::Unknown)]
     pub transcription_models: Value,
     /// Video model rows, verbatim (empty array when absent).
-    #[specta(type = specta_typescript::Unknown)]
     pub video_models: Value,
     /// Search engine rows, verbatim (empty array when absent).
-    #[specta(type = specta_typescript::Unknown)]
     pub search_engines: Value,
     /// Decision model rows, verbatim (empty array when absent).
-    #[specta(type = specta_typescript::Unknown)]
     pub decision_models: Value,
 }
 
@@ -449,23 +424,22 @@ pub struct ProvidersCatalogReply {
 ///
 /// Live projection of the daemon's static LLM [`crate::PROVIDER_DEFS`]-mirror
 /// is intentionally NOT modelled here as typed defs; instead the reply carries
-/// the merged metadata verbatim as `Value` so the TS registry merge (R-019:
+/// the merged metadata verbatim as `Value` so the client registry merge (R-019:
 /// daemon owns curated rows, client keeps local-engine entries) never needs a
 /// wire change when a definition is added. Struct shape stays typed at the
 /// envelope (`version`/`providers`) for forward compatibility.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersRegistryReply {
     /// Registry schema version (bumped on envelope changes only).
     pub version: u32,
     /// One entry per daemon-known LLM definition, plus speech/transcription
     /// catalog rows. Each entry is `{id,label,kind,baseUrl,compat,...}` JSON.
-    #[specta(type = specta_typescript::Unknown)]
     pub providers: Value,
 }
 
 /// Model metadata returned by a provider's model listing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderModelInfo {
     /// Model identifier (e.g. `gpt-4o`).
@@ -473,7 +447,7 @@ pub struct ProviderModelInfo {
     /// Owning organization, if reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owned_by: Option<String>,
-    /// Human-readable name (TS `ModelInfo.name`), when the upstream reports one.
+    /// Human-readable name, when the upstream reports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Description, when reported.
@@ -484,12 +458,11 @@ pub struct ProviderModelInfo {
     pub capabilities: Vec<String>,
     /// Context window length in tokens, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub context_length: Option<i64>,
 }
 
 /// `data` payload of a `providers.models` request.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersModelsRequest {
     /// Optional provider id filter; omitted or unknown ids fail closed with `provider not found`.
@@ -503,12 +476,11 @@ pub struct ProvidersModelsRequest {
     /// Optional unsaved config (may carry `apiKey`/`baseUrl`/`model`).
     /// Secrets are used for discovery only and never echoed in the reply.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub config: Option<Value>,
 }
 
 /// `data` payload of a `providers.models` reply.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersModelsReply {
     /// Provider identifier the models belong to.
@@ -518,7 +490,7 @@ pub struct ProvidersModelsReply {
 }
 
 /// `data` payload of a `settings.get` reply.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsGetReply {
     /// Settings section name.
@@ -528,7 +500,7 @@ pub struct SettingsGetReply {
 }
 
 /// `data` payload of a `settings.set` reply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsSetReply {
     /// Whether the save succeeded.
     pub ok: bool,
@@ -539,7 +511,7 @@ pub struct SettingsSetReply {
 /// Lifecycle state plus a readiness bit only. No bot token or config echo:
 /// the `MT...` credential is not matched by the audit redactor, so it must
 /// never appear on this wire at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscordStatusReply {
     /// Whether the daemon-local Discord lifecycle is started.
@@ -554,7 +526,7 @@ pub struct DiscordStatusReply {
 /// only. The daemon reads uploaded model bytes and reports what it can drive;
 /// no file paths, prompts, raw config, tokens or other secret material ever
 /// cross the gateway wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CapabilitiesReply {
     /// Whether expression vocabulary discovery is available.
@@ -562,13 +534,10 @@ pub struct CapabilitiesReply {
     /// Whether motion vocabulary discovery is available.
     pub has_motions: bool,
     /// Discovered expression tags, after the size cap.
-    #[specta(type = specta_typescript::Number)]
     pub expression_count: u32,
     /// Discovered motion tags, after the size cap.
-    #[specta(type = specta_typescript::Number)]
     pub motion_count: u32,
     /// Maximum vocabulary entries the daemon will report per kind.
-    #[specta(type = specta_typescript::Number)]
     pub vocab_limit: u32,
     /// Whether either vocabulary was truncated to `vocab_limit`.
     pub truncated: bool,
@@ -577,7 +546,7 @@ pub struct CapabilitiesReply {
 /// `data` payload of a `vault.status` reply.
 ///
 /// Vault statistics (counts and byte sizes only, no secret material).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultStatusReply {
     /// Whether the vault is available.
@@ -591,7 +560,7 @@ pub struct VaultStatusReply {
 /// `domains` accepts `characters`, `chats`, `memory` and `backgrounds`.
 /// `providers` is rejected: provider configuration contains API credentials
 /// and must never cross the gateway wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultArchiveCollectRequest {
     /// Data domains to include in the archive.
@@ -602,13 +571,12 @@ pub struct VaultArchiveCollectRequest {
 ///
 /// The archive is a base64-encoded ZIP. The daemon refuses to include the
 /// providers domain, so no credentials are present in `archive`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultArchiveReply {
     /// Base64-encoded stored ZIP archive.
     pub archive: String,
     /// Decoded archive byte size.
-    #[specta(type = specta_typescript::Number)]
     pub bytes: u64,
     /// Data domains actually included (`characters|chats|memory|backgrounds`).
     pub domains: Vec<String>,
@@ -618,7 +586,7 @@ pub struct VaultArchiveReply {
 ///
 /// The archive is a base64-encoded ZIP previously returned by
 /// `vault.archive.collect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultArchiveRequest {
     /// Base64-encoded vault archive.
@@ -626,7 +594,7 @@ pub struct VaultArchiveRequest {
 }
 
 /// Reply payload for `vault.archive.inspect` (metadata only, never contents).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultArchiveInspectReply {
     /// Format marker (`airi-vault`).
@@ -635,7 +603,6 @@ pub struct VaultArchiveInspectReply {
     pub version: u8,
     /// Archive creation time in epoch milliseconds, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub created_at: Option<i64>,
     /// Whether the archive advertises provider credentials.
     ///
@@ -643,39 +610,30 @@ pub struct VaultArchiveInspectReply {
     /// callers can explain the rejection without receiving the credentials.
     pub includes_secrets: bool,
     /// Per-domain counts and byte sizes (no payload bytes).
-    #[specta(type = Vec<specta_typescript::Unknown>)]
     pub domains: Vec<Value>,
     /// Session count inside the archive.
-    #[specta(type = specta_typescript::Number)]
     pub session_count: u64,
     /// Message count inside the archive.
-    #[specta(type = specta_typescript::Number)]
     pub message_count: u64,
     /// Companion names found in the archive.
     pub companion_names: Vec<String>,
 }
 
 /// Reply payload for `vault.archive.apply`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultArchiveApplyReply {
     /// Sessions inserted.
-    #[specta(type = specta_typescript::Number)]
     pub sessions_inserted: u64,
     /// Sessions skipped because the id already exists.
-    #[specta(type = specta_typescript::Number)]
     pub sessions_skipped: u64,
     /// Messages inserted.
-    #[specta(type = specta_typescript::Number)]
     pub messages_inserted: u64,
     /// Messages skipped because the id already exists.
-    #[specta(type = specta_typescript::Number)]
     pub messages_skipped: u64,
     /// Summaries inserted.
-    #[specta(type = specta_typescript::Number)]
     pub summaries_inserted: u64,
     /// Journal entries inserted.
-    #[specta(type = specta_typescript::Number)]
     pub journal_entries_inserted: u64,
     /// Domains applied (`chats`, `memory`).
     pub applied: Vec<String>,
@@ -684,7 +642,7 @@ pub struct VaultArchiveApplyReply {
 }
 
 /// Request payload for `sessions.media.scrub`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMediaScrubRequest {
     /// Write a pre-scrub vault archive before rewriting messages.
@@ -692,17 +650,14 @@ pub struct SessionMediaScrubRequest {
 }
 
 /// Reply payload for `sessions.media.scrub`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMediaScrubReply {
     /// Inline images found and extracted.
-    #[specta(type = specta_typescript::Number)]
     pub images_found: u64,
     /// Total decoded bytes written to the local backgrounds store.
-    #[specta(type = specta_typescript::Number)]
     pub bytes_extracted: u64,
     /// Sessions that contained at least one extracted image.
-    #[specta(type = specta_typescript::Number)]
     pub sessions_scanned: u64,
     /// Local path of the pre-scrub backup, when one was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -715,7 +670,7 @@ pub struct SessionMediaScrubReply {
 /// the MIME type and decoded byte size before persisting the descriptor in the
 /// user message metadata; this slice stores it but does not forward it to an
 /// inference provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentDescriptor {
     /// MIME type of the decoded payload (allowlisted by the daemon).
@@ -738,14 +693,13 @@ where
     Ok(Option::<Vec<AttachmentDescriptor>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// Ordered persona sections for a `chat.send` turn, mirroring the TS
-/// `buildSystemPrompt` composition (`airi-card.ts`).
+/// Ordered persona sections for a `chat.send` turn.
 ///
 /// Every field is optional and omitted when absent, so a client can send only
 /// the sections it has. `deny_unknown_fields` makes prompt injection by extra
 /// keys fail at the wire boundary: the daemon owns `system`, `a2ui` and all
 /// grounding/A2UI instruction text, and only these declared sections cross.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PersonaPrompt {
     /// Character card's own system prompt.
@@ -760,7 +714,7 @@ pub struct PersonaPrompt {
     /// Personality description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personality: Option<String>,
-    /// Scenario (the dating-sim storyline disables this in TS).
+    /// Scenario, omitted when the dating-sim storyline takes its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scenario: Option<String>,
     /// Greeting/dialog starters, emitted as `- …` bullets.
@@ -790,8 +744,8 @@ pub struct PersonaPrompt {
 }
 
 impl PersonaPrompt {
-    /// Join the declared sections with `\n`, skipping empty ones, in the same
-    /// fixed order as the TS `buildSystemPrompt`. Nicknames get their prefix
+    /// Join the declared sections with `\n` in a fixed order, skipping
+    /// empty sections. Nicknames get their prefix
     /// and greetings their bullet header here so the wire stays section-shaped.
     pub fn join(&self) -> String {
         let mut sections: Vec<String> = Vec::new();
@@ -802,8 +756,7 @@ impl PersonaPrompt {
         push_section(&mut sections, self.description.as_deref());
         push_section(&mut sections, self.personality.as_deref());
         push_section(&mut sections, self.scenario.as_deref());
-        // TS emits the section whenever the vector is non-empty and does not
-        // filter individual entries, so an empty entry becomes a `- ` bullet.
+        // Preserve individual entries so an empty greeting becomes a `- ` bullet.
         if let Some(greetings) = self.greetings.as_ref().filter(|g| !g.is_empty()) {
             let bullets = greetings
                 .iter()
@@ -820,7 +773,7 @@ impl PersonaPrompt {
         push_section(&mut sections, self.artistry_instruction.as_deref());
         push_section(&mut sections, self.text_journal_instruction.as_deref());
         push_section(&mut sections, self.sandbox_instruction.as_deref());
-        // Dating-sim sections carry the exact TS buildSystemPrompt prefixes.
+        // Keep the exact dating-sim prompt prefixes.
         if let Some(premise) = self.dating_sim_premise.as_deref().filter(|s| !s.is_empty()) {
             sections.push(format!("The user wants to customize or tweak the premise of this encounter, please adjust to the text below: {premise}"));
         }
@@ -851,7 +804,7 @@ fn push_section(sections: &mut Vec<String>, section: Option<&str>) {
 /// Unknown top-level keys stay ignored (clients historically send selection
 /// hints the daemon deliberately drops); the gateway rejects daemon-owned
 /// prompt keys explicitly, while [`PersonaPrompt`] denies nested injection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendRequest {
     /// Session id (created on demand when empty/unknown).
@@ -877,7 +830,6 @@ pub struct ChatSendRequest {
         deserialize_with = "deserialize_attachments",
         skip_serializing_if = "Vec::is_empty"
     )]
-    #[specta(type = Vec<AttachmentDescriptor>)]
     pub attachments: Vec<AttachmentDescriptor>,
     /// Opt this turn into the daemon's bounded tool-call loop.
     ///
@@ -910,7 +862,7 @@ pub struct ChatSendRequest {
 /// to release (client-side adapters dispose in the renderer; remote
 /// providers hold no handle). Mirrors [`ProvidersLoadModelReply`] minus
 /// the `loaded` field, which belongs to load semantics only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersDisposeReply {
     /// Composite `providerId:instanceId` (or bare provider id) disposed.
@@ -922,7 +874,7 @@ pub struct ProvidersDisposeReply {
 }
 
 /// Reply payload for `chat.send` (initial ack; deltas stream as events).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendReply {
     /// Effective session id.
@@ -938,7 +890,7 @@ pub struct ChatSendReply {
 /// persistence. Provider/model are optional hints resolved daemon-side
 /// against stored provider rows + the static registry; client-supplied
 /// credentials (`apiKey`/`baseUrl` and twins) are rejected by the gateway.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmCompleteRequest {
     /// Optional provider id hint; absent = daemon chat-provider selection.
@@ -951,7 +903,6 @@ pub struct LlmCompleteRequest {
     pub messages: Vec<LlmCompleteMessage>,
     /// Optional JSON Schema object (structured mode), object only, ≤16 KiB serialized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub schema: Option<Value>,
     /// `text` (default) or `json`; `json` implies prompt+parse structured mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -961,16 +912,14 @@ pub struct LlmCompleteRequest {
     pub temperature: Option<f64>,
     /// Max output tokens; daemon defaults 1024, clamps ≤8192.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub max_tokens: Option<u64>,
     /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub timeout_ms: Option<u64>,
 }
 
 /// One caller-supplied message for `llm.complete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmCompleteMessage {
     /// Role: `system` | `user` | `assistant`.
@@ -980,14 +929,13 @@ pub struct LlmCompleteMessage {
 }
 
 /// Reply payload for `llm.complete`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmCompleteReply {
     /// Raw completion text, capped at 256 KiB by the daemon.
     pub text: String,
     /// Parsed JSON value, present iff `responseFormat` was `json` and parsing succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub json: Option<Value>,
     /// Provider finish reason (`stop`, `length`, ...), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1005,7 +953,7 @@ pub struct LlmCompleteReply {
 /// client-supplied credentials (`apiKey`/`baseUrl` and twins) are rejected
 /// by the gateway. The local `llama-cpp-local` engine has no vision input
 /// and always errors scrubbed for image requests.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisionDescribeRequest {
     /// Optional provider id hint; absent = daemon chat-provider selection.
@@ -1023,12 +971,11 @@ pub struct VisionDescribeRequest {
     pub prompt: Option<String>,
     /// Overall timeout ms; daemon defaults 30s, clamps ≤120s.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub timeout_ms: Option<u64>,
 }
 
 /// Reply payload for `vision.describe`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisionDescribeReply {
     /// Image caption, capped at 4 KiB by the daemon.
@@ -1047,7 +994,7 @@ pub struct VisionDescribeReply {
 /// daemon-resolved (chat-provider selection like `chat.send`); client-supplied
 /// credentials are rejected by the gateway. The prompt template lives
 /// daemon-side in `anima-core`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatingSimGenerateNarrativeRequest {
     /// Optional character id hint (routing/logging only; no persistence).
@@ -1067,7 +1014,7 @@ pub struct DatingSimGenerateNarrativeRequest {
 }
 
 /// Reply payload for `dating_sim.generate_narrative`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatingSimGenerateNarrativeReply {
     /// Scene subtitle / character dialogue for this turn (≤4 KiB).
@@ -1081,19 +1028,17 @@ pub struct DatingSimGenerateNarrativeReply {
 }
 
 /// Stream cursor for daemon-authoritative gap detection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamCursor {
     /// Epoch; increments on server restart / session reset.
-    #[specta(type = specta_typescript::Number)]
     pub epoch: u64,
     /// Strictly monotonic seq within an epoch.
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
 }
 
 /// A streamed chat delta (transport-level, distinct from token.delta event).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatDelta {
     /// Session id.
@@ -1103,7 +1048,6 @@ pub struct ChatDelta {
     /// Delta text.
     pub delta: String,
     /// Zero-based token index.
-    #[specta(type = specta_typescript::Number)]
     pub index: u64,
     /// True on final.
     #[serde(rename = "final")]
@@ -1114,7 +1058,7 @@ pub struct ChatDelta {
 }
 
 /// Request payload for `chat.cancel`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatCancelRequest {
     /// Session id.
@@ -1129,7 +1073,7 @@ pub struct ChatCancelRequest {
 }
 
 /// Reply payload for `chat.cancel`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatCancelReply {
     /// Whether a generation was cancelled.
@@ -1137,7 +1081,7 @@ pub struct ChatCancelReply {
 }
 
 /// A stored chat message surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     /// Message id.
@@ -1149,9 +1093,7 @@ pub struct ChatMessage {
     /// Content.
     pub content: String,
     /// Created timestamp (ms).
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
-    #[specta(type = specta_typescript::Unknown)]
     /// Metadata JSON.
     pub metadata: Value,
     /// Optional stream cursor (daemon-authoritative).
@@ -1160,7 +1102,7 @@ pub struct ChatMessage {
 }
 
 /// A short-term-memory daily summary surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StmmSummary {
     /// Summary id.
     pub id: String,
@@ -1171,10 +1113,8 @@ pub struct StmmSummary {
     /// Source session ids.
     pub source_session_ids: Vec<String>,
     /// Token estimate.
-    #[specta(type = specta_typescript::Number)]
     pub token_estimate: i64,
     /// Created timestamp.
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// Owning character id (R-047); omitted for legacy/global rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1185,7 +1125,7 @@ pub struct StmmSummary {
 }
 
 /// A stored journal entry surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JournalEntry {
     /// Entry id.
     pub id: String,
@@ -1196,22 +1136,20 @@ pub struct JournalEntry {
     /// Embedding.
     pub embedding: Option<Vec<f32>>,
     /// Created timestamp.
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// Updated timestamp.
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
 }
 
 /// Opaque dating-sim state reply (state stays JSON-opaque).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatingSimStateReply {
     /// JSON-encoded state blob.
     pub state_json: String,
 }
 
 /// A stored echo chip surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EchoChip {
     /// Chip id.
     pub id: String,
@@ -1222,25 +1160,22 @@ pub struct EchoChip {
 }
 
 /// A stored chat session surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionInfo {
     /// Session id.
     pub id: String,
     /// Title.
     pub title: String,
     /// Created timestamp.
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// Updated timestamp.
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
-    #[specta(type = specta_typescript::Unknown)]
     /// Metadata JSON.
     pub metadata: Value,
 }
 
 /// A minimal character-card reference surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardInfo {
     /// Card id.
     pub id: String,
@@ -1249,7 +1184,7 @@ pub struct CardInfo {
 }
 
 /// Reply of `cards.list`: full list of available cards (id + name).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardListReply {
     /// Cards available locally.
     pub cards: Vec<CardInfo>,
@@ -1257,31 +1192,28 @@ pub struct CardListReply {
     pub truncated: bool,
     /// Keyset cursor of the last row, present on any non-empty page.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub cursor: Option<Value>,
 }
 
 /// Reply of `cards.get`: full-fidelity card document (opaque JSON).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardGetReply {
     /// Card document, if found.
-    #[specta(type = specta_typescript::Unknown)]
     pub card: Option<Value>,
 }
 
 /// Request of `cards.import`: import a card from JSON or base64 PNG.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardImportRequest {
     /// Card document (optional when importing from PNG).
-    #[specta(type = specta_typescript::Unknown)]
     pub card: Option<Value>,
     /// Base64-encoded PNG with embedded card (optional).
     pub png_base64: Option<String>,
 }
 
 /// Reply of `cards.import`: id, name, whether renamed for uniqueness.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardImportReply {
     /// Imported card id.
     pub id: String,
@@ -1292,17 +1224,16 @@ pub struct CardImportReply {
 }
 
 /// Request of `cards.create`: create a new card from a document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardCreateRequest {
     /// Card name.
     pub name: String,
     /// Card document.
-    #[specta(type = specta_typescript::Unknown)]
     pub document: Value,
 }
 
 /// Reply of `cards.create`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardCreateReply {
     /// Created card id.
     pub id: String,
@@ -1311,7 +1242,7 @@ pub struct CardCreateReply {
 }
 
 /// Request of `cards.update`: update an existing card.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardUpdateRequest {
     /// Card id.
@@ -1319,19 +1250,18 @@ pub struct CardUpdateRequest {
     /// New name (optional).
     pub name: Option<String>,
     /// New document.
-    #[specta(type = specta_typescript::Unknown)]
     pub document: Value,
 }
 
 /// Reply of `cards.update`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardUpdateReply {
     /// Whether the update succeeded.
     pub updated: bool,
 }
 
 /// Request of `cards.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CardDeleteRequest {
     /// Card id.
@@ -1339,14 +1269,14 @@ pub struct CardDeleteRequest {
 }
 
 /// Reply of `cards.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardDeleteReply {
     /// Whether the deletion succeeded.
     pub deleted: bool,
 }
 
 /// Format of a catalog asset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CatalogFormat {
     /// VRM model.
@@ -1366,7 +1296,7 @@ pub enum CatalogFormat {
 }
 
 /// Descriptor of a catalog entry.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogDescriptor {
     /// Stable catalog identifier.
@@ -1398,19 +1328,15 @@ pub struct CatalogDescriptor {
     pub external_catalog_id: Option<String>,
     /// Expression capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
     pub expression_capabilities: Option<Vec<Value>>,
     /// Motion capabilities (`ModelCapabilityItem` rows) as verbatim JSON, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
     pub motion_capabilities: Option<Vec<Value>>,
     /// Outfits (`AiriOutfit` rows) as verbatim JSON, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<Vec<specta_typescript::Unknown>>)]
     pub outfits: Option<Vec<Value>>,
     /// VFX mappings as verbatim JSON, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub vfx_mappings: Option<Value>,
 }
 
@@ -1418,7 +1344,7 @@ pub struct CatalogDescriptor {
 ///
 /// Merge precedence (R-019): the daemon catalog wins on id conflict,
 /// client presets fill gaps; IndexedDB binaries never cross the wire.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayModelListReply {
     /// All catalog descriptors known to the daemon.
@@ -1426,7 +1352,7 @@ pub struct DisplayModelListReply {
 }
 
 /// Request of `gaming.ping`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamingPingRequest {
     /// Host to probe (name or IP).
@@ -1436,13 +1362,12 @@ pub struct GamingPingRequest {
 }
 
 /// Reply of `gaming.ping`: a single TCP connect probe result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamingPingReply {
     /// Whether the TCP connect succeeded within the probe timeout.
     pub reachable: bool,
     /// Round-trip latency in milliseconds; `null` when unreachable.
-    #[specta(type = specta_typescript::Number)]
     pub latency_ms: Option<u64>,
 }
 
@@ -1451,7 +1376,7 @@ pub struct GamingPingReply {
 /// visibility explicitly; when absent the daemon toggles the current value.
 /// Only `stage` and `caption` carry a daemon-owned effect today; any other
 /// action id is rejected with a typed error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlStripDispatchRequest {
     /// Control-strip button id (`stage`, `caption`).
@@ -1463,7 +1388,7 @@ pub struct ControlStripDispatchRequest {
 
 /// Reply of `control_strip.dispatch`: the persisted visibility now in
 /// effect for the dispatched action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlStripDispatchReply {
     /// Dispatched button id, echoed back.
@@ -1474,7 +1399,7 @@ pub struct ControlStripDispatchReply {
 
 /// Sticker descriptor returned by `stickers.list` / `stickers.put`
 /// (metadata only; bytes cross the wire as base64 on `stickers.get`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerInfo {
     /// Sticker id.
@@ -1482,15 +1407,12 @@ pub struct StickerInfo {
     /// Display name.
     pub name: String,
     /// Byte length of the stored payload.
-    #[specta(type = specta_typescript::Number)]
     pub size: u64,
     /// Created timestamp (ms).
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// Updated timestamp (ms).
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
-    /// Optional display label; mirrors the TS `StickerMetadata.label`.
+    /// Optional display label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// Owning character id, when the sticker is bound to a character.
@@ -1502,7 +1424,7 @@ pub struct StickerInfo {
 }
 
 /// Reply of `stickers.list`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerListReply {
     /// All stickers, newest first.
@@ -1511,7 +1433,7 @@ pub struct StickerListReply {
 
 /// Request of `stickers.put`. Base64 at the boundary only; the daemon
 /// decodes and owns the bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerPutRequest {
     /// Sticker id.
@@ -1532,7 +1454,7 @@ pub struct StickerPutRequest {
 }
 
 /// Reply of `stickers.put`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerPutReply {
     /// Whether the write succeeded.
@@ -1542,7 +1464,7 @@ pub struct StickerPutReply {
 }
 
 /// Request of `stickers.get` / `stickers.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerRequest {
     /// Sticker id.
@@ -1550,7 +1472,7 @@ pub struct StickerRequest {
 }
 
 /// Reply of `stickers.get`: base64 payload at the boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerGetReply {
     /// Sticker id.
@@ -1562,7 +1484,7 @@ pub struct StickerGetReply {
 }
 
 /// Reply of `stickers.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StickerDeleteReply {
     /// Whether a row was removed.
@@ -1573,7 +1495,7 @@ pub struct StickerDeleteReply {
 ///
 /// Local, daemon-owned flags for one card. No user identity, social graph,
 /// hosted community count, or secret material crosses the wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardMetadataReply {
     /// Stable card identifier.
     pub id: String,
@@ -1587,7 +1509,7 @@ pub struct CardMetadataReply {
 ///
 /// Both flags are explicit booleans: a read-modify-write on the client must
 /// never turn a stale toggle into an unintended flip on the daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardMetadataSetRequest {
     /// Stable card identifier.
     pub id: String,
@@ -1598,14 +1520,14 @@ pub struct CardMetadataSetRequest {
 }
 
 /// Reply payload for `sessions.export`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionExportReply {
     /// JSONL export.
     pub jsonl: String,
 }
 
 /// Request payload for `sessions.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDeleteRequest {
     /// Session id to delete.
@@ -1613,14 +1535,14 @@ pub struct SessionDeleteRequest {
 }
 
 /// Reply payload for `sessions.delete`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionDeleteReply {
     /// Whether the session was deleted.
     pub deleted: bool,
 }
 
 /// Wire-level status of a `sessions.import` reply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionImportStatus {
     /// Snapshot applied (new session or newer revision).
@@ -1634,17 +1556,16 @@ pub enum SessionImportStatus {
 }
 
 /// Outcome of applying a `sessions.import` snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionImportReply {
     /// Outcome classification.
     pub status: SessionImportStatus,
     /// Revision (`sessions.updated_at`, ms) stored after the import.
-    #[specta(type = specta_typescript::Number)]
     pub revision: i64,
 }
 
 /// Request payload for `sessions.create`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreateRequest {
     /// Session title; defaults to "New chat" when absent or blank.
@@ -1658,12 +1579,11 @@ pub struct SessionCreateRequest {
     pub universe_id: Option<String>,
     /// Extra session metadata object, merged under the stamps above.
     #[serde(default)]
-    #[specta(type = specta_typescript::Unknown)]
     pub metadata: Option<Value>,
 }
 
 /// Reply payload for `sessions.create`: the new session id plus its row.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCreateReply {
     /// New session id.
@@ -1671,18 +1591,15 @@ pub struct SessionCreateReply {
     /// Session title.
     pub title: String,
     /// Created timestamp (ms).
-    #[specta(type = specta_typescript::Number)]
     pub created_at: i64,
     /// Updated timestamp (ms).
-    #[specta(type = specta_typescript::Number)]
     pub updated_at: i64,
     /// Stored metadata object (includes character/universe stamps).
-    #[specta(type = specta_typescript::Unknown)]
     pub metadata: Value,
 }
 
 /// Vault statistics data.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultStatsData {
     /// Chat domain statistics.
@@ -1696,7 +1613,7 @@ pub struct VaultStatsData {
 }
 
 /// Chat domain statistics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DomainStatsData {
     /// Number of sessions.
@@ -1708,7 +1625,7 @@ pub struct DomainStatsData {
 }
 
 /// Memory domain statistics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemoryStatsData {
     /// Number of summaries.
@@ -1720,7 +1637,7 @@ pub struct MemoryStatsData {
 }
 
 /// Provider domain statistics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderStatsData {
     /// Number of providers.
@@ -1730,7 +1647,7 @@ pub struct ProviderStatsData {
 }
 
 /// Character domain statistics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharacterStatsData {
     /// Number of characters.
@@ -1742,7 +1659,7 @@ pub struct CharacterStatsData {
 /// `data` payload of a `gateway.config` reply.
 ///
 /// Never includes the auth token — the token stays server-side.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayConfigReply {
     /// Hostname or address the gateway is bound to.
     pub hostname: String,
@@ -1751,13 +1668,12 @@ pub struct GatewayConfigReply {
 }
 
 /// `data` payload of a `gateway.auth` reply.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayAuthReply {
     /// Always `true` (only authenticated sessions can ask).
     pub authenticated: bool,
     /// Session start time, unix epoch milliseconds.
     #[serde(rename = "sessionStartedMs")]
-    #[specta(type = specta_typescript::Number)]
     pub session_started_ms: u64,
 }
 
@@ -1765,9 +1681,7 @@ pub struct GatewayAuthReply {
 ///
 /// The dotted wire names are fixed in protocol version 1; adding a variant is
 /// additive. Subscribe/unsubscribe RPC actions send these strings verbatim.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, specta::Type,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum EventTopic {
     /// One RMS amplitude sample for a speaking actor (~15–40 Hz in-tree).
     #[serde(rename = "lip_sync.rms")]
@@ -1877,12 +1791,12 @@ impl std::str::FromStr for EventTopic {
 
 /// Broad class of an `emotion.tag` cue.
 ///
-/// The TS host historically mis-routed a *motion* cue into a facial morph.
-/// Carrying the class on the wire lets every renderer (Vue, Flutter)
+/// Carrying the class on the wire lets every renderer distinguish a motion
+/// cue from a facial morph and
 /// dispatch correctly without embedding morph names, `.exp3` paths, blend
 /// modes or DSL opcodes in the daemon protocol — those stay in card/model
 /// metadata. `motion` and `vfx` MUST NOT be treated as facial expressions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CueKind {
     /// Facial expression / emotion key (the common case).
@@ -1911,23 +1825,20 @@ pub const CANONICAL_EMOTION_KEYS: &[&str] = &[
 ];
 
 /// Payload of a `lip_sync.rms` event: one amplitude sample in `[0, 1]`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LipSyncRmsData {
     /// Character/actor id the sample belongs to.
     pub actor_id: String,
     /// RMS level, clamped to `[0, 1]` by the producer.
-    #[specta(type = specta_typescript::Number)]
     pub level: f32,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
 /// Payload of an `emotion.tag` event: a discrete emotion for an actor.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmotionTagData {
     /// Chat session id that produced the cue. Absent for cues published
     /// outside a chat session; old daemons omit it entirely.
@@ -1941,23 +1852,19 @@ pub struct EmotionTagData {
     /// Broad cue class; `motion`/`vfx` must not be mapped to facial morphs.
     pub kind: CueKind,
     /// Strength of the cue in `[0, 1]`.
-    #[specta(type = specta_typescript::Number)]
     pub intensity: f32,
     /// Optional return-to-neutral duration in milliseconds; `None` lets the
     /// renderer use its own default decay.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Number)]
     pub duration_ms: Option<u64>,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
 /// Payload of a `token.delta` event: one streamed LLM token.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenDeltaData {
     /// Chat session id the turn belongs to.
     pub session_id: String,
@@ -1966,17 +1873,14 @@ pub struct TokenDeltaData {
     /// Raw token text (may be empty only on the terminal event).
     pub delta: String,
     /// Zero-based token index within the turn.
-    #[specta(type = specta_typescript::Number)]
     pub index: u64,
     /// `true` on the final token of the turn. Wire name is `final`; Rust
     /// cannot use the reserved keyword as a field name.
     #[serde(rename = "final")]
     pub final_: bool,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
     /// Terminal reason of the turn: `complete`, `cancelled` or `error`.
     /// Absent on non-final deltas; absent on a final frame from an old daemon
@@ -1986,17 +1890,15 @@ pub struct TokenDeltaData {
 }
 
 /// Payload of a `presence.changed` event: a connectivity/availability change.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PresenceChangedData {
     /// Subject whose presence changed (actor id, service name, …).
     pub subject: String,
     /// New coarse state (e.g. `online`, `away`, `offline`).
     pub state: String,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
@@ -2005,7 +1907,7 @@ pub struct PresenceChangedData {
 /// Mirrors the [`CoreStatusReply`] discipline: it MUST NOT carry auth tokens,
 /// D-Bus tokens, provider configs, API keys, prompts, secret-revealing paths or
 /// raw memory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusChangedData {
     /// Whether the core service is available.
     pub core_available: bool,
@@ -2014,10 +1916,8 @@ pub struct StatusChangedData {
     /// Coarse store health (`"ok"` or `"unavailable"`).
     pub store_health: String,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
@@ -2025,15 +1925,13 @@ pub struct StatusChangedData {
 ///
 /// Carries no values — a client must re-read the section through
 /// `settings.get` so it cannot cache a stale snapshot from the event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsChangedData {
     /// Settings section name accepted by `settings.get`/`settings.set`.
     pub section: String,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
@@ -2042,16 +1940,15 @@ pub struct SettingsChangedData {
 /// Deliberately carries NO credential: the daemon reads the Google key from
 /// its own provider store (`google-generative-ai`) and never accepts or
 /// echoes a client-supplied key.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionConnectRequest {
     /// Client-chosen relay session id; keys daemon-side relay state.
     #[serde(rename = "sessionId")]
     pub session_id: String,
     /// Optional Bidi `setup` object forwarded verbatim to Google as the
-    /// first upstream frame (the TS client owns its shape; the daemon only
+    /// first upstream frame (the client owns its shape and the daemon only
     /// requires a JSON object).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub setup: Option<Value>,
 }
 
@@ -2063,7 +1960,7 @@ pub struct LiveSessionConnectRequest {
 /// (`apiKey`/`baseUrl` and twins) are never part of this payload: the
 /// gateway rejects them and the daemon resolves secrets only from its
 /// own `ProviderRepo` rows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SttTranscribeRequest {
     /// Optional provider id hint; absent = whisper-local (today's path).
@@ -2075,7 +1972,7 @@ pub struct SttTranscribeRequest {
 }
 
 /// Reply payload of `live_session.connect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionConnectReply {
     /// Relay session id from the request, echoed back.
     #[serde(rename = "sessionId")]
@@ -2086,7 +1983,7 @@ pub struct LiveSessionConnectReply {
 
 /// Request payload of `live_session.send`: one Bidi message forwarded
 /// verbatim upstream (JSON text, or base64 PCM inside `inlineData`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveSessionSendRequest {
     /// Relay session id opened by `live_session.connect`.
     #[serde(rename = "sessionId")]
@@ -2096,7 +1993,7 @@ pub struct LiveSessionSendRequest {
 }
 
 /// Reply payload of `live_session.send`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionSendReply {
     /// Relay session id the frame was sent to.
     #[serde(rename = "sessionId")]
@@ -2106,7 +2003,7 @@ pub struct LiveSessionSendReply {
 }
 
 /// Request payload of `live_session.close`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionCloseRequest {
     /// Relay session id to tear down.
     #[serde(rename = "sessionId")]
@@ -2115,7 +2012,7 @@ pub struct LiveSessionCloseRequest {
 
 /// Reply payload of `live_session.close`. Closing an unknown session is a
 /// success with `existed: false` (close is idempotent).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveSessionCloseReply {
     /// Relay session id from the request, echoed back.
     #[serde(rename = "sessionId")]
@@ -2128,7 +2025,7 @@ pub struct LiveSessionCloseReply {
 /// verbatim, plus the relay session it belongs to. Errors caused by the
 /// upstream socket itself travel as a frame whose `message` is
 /// `{"error": "..."}` so clients see one uniform shape.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveSessionFrameData {
     /// Relay session id from `live_session.connect`.
     #[serde(rename = "sessionId")]
@@ -2136,10 +2033,8 @@ pub struct LiveSessionFrameData {
     /// Upstream frame, verbatim JSON text.
     pub message: String,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
@@ -2149,7 +2044,7 @@ pub struct LiveSessionFrameData {
 /// daemon mints the session id server-side and reads the Deepgram key from
 /// its own provider store (`deepgram-transcription` row). `providerId` and
 /// `model` are resolution hints only, applied daemon-side.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SttSessionConnectRequest {
     /// Optional provider-row id hint (resolved daemon-side; absent = the
     /// `deepgram-transcription` row). Only the Deepgram streaming client is
@@ -2169,7 +2064,7 @@ pub struct SttSessionConnectRequest {
 }
 
 /// Reply payload of `stt_session.connect`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SttSessionConnectReply {
     /// Server-minted session id; the client passes it back on every
     /// `stt_session.send`/`stt_session.close`.
@@ -2186,7 +2081,7 @@ pub struct SttSessionConnectReply {
 
 /// Request payload of `stt_session.send`: one base64-encoded chunk of
 /// 16 kHz mono s16le PCM forwarded to the streaming provider.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SttSessionSendRequest {
     /// Server-minted session id from `stt_session.connect`.
     #[serde(rename = "sessionId")]
@@ -2197,7 +2092,7 @@ pub struct SttSessionSendRequest {
 }
 
 /// Reply payload of `stt_session.send`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SttSessionSendReply {
     /// Session id the chunk was sent to.
     #[serde(rename = "sessionId")]
@@ -2207,7 +2102,7 @@ pub struct SttSessionSendReply {
 }
 
 /// Request payload of `stt_session.close`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SttSessionCloseRequest {
     /// Server-minted session id to tear down.
     #[serde(rename = "sessionId")]
@@ -2217,7 +2112,7 @@ pub struct SttSessionCloseRequest {
 /// Reply payload of `stt_session.close`. Closing an unknown session is a
 /// success with `existed: false` (close is idempotent), mirroring
 /// `LiveSessionCloseReply`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SttSessionCloseReply {
     /// Session id from the request, echoed back.
     #[serde(rename = "sessionId")]
@@ -2227,7 +2122,7 @@ pub struct SttSessionCloseReply {
 }
 
 /// Kind of one `stt_session.frame` transcript update.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SttSessionFrameKind {
     /// Provisional transcript; may be revised by the next frame.
@@ -2241,7 +2136,7 @@ pub enum SttSessionFrameKind {
 /// Payload of a `stt_session.frame` event: one interim/final transcript
 /// frame plus the server-minted session it belongs to. `text` is empty on
 /// error frames; the message then rides in `error` (scrubbed).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SttSessionFrameData {
     /// Server-minted session id from `stt_session.connect`.
     #[serde(rename = "sessionId")]
@@ -2254,15 +2149,13 @@ pub struct SttSessionFrameData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
 /// Kind of one `acp.event` frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AcpEventKind {
     /// A permission request awaiting an `acp.answer_permission` reply.
@@ -2272,7 +2165,7 @@ pub enum AcpEventKind {
 }
 
 /// One permission option offered on an `acp.event` permission request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpPermissionOption {
     /// Stable option id echoed back when answering the request.
     #[serde(rename = "optionId")]
@@ -2290,7 +2183,7 @@ pub struct AcpPermissionOption {
 /// Absent fields are omitted, so each shape stays flat. Replaces the
 /// wave61 stopgap carrier (`presence.changed`, subject `acp.permission` /
 /// `acp.update`, `state` a JSON string).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AcpEventData {
     /// Which ACP event this frame carries.
     pub kind: AcpEventKind,
@@ -2303,7 +2196,6 @@ pub struct AcpEventData {
     /// Tool-call payload for the permission request (`permission` frames
     /// only), forwarded verbatim from the agent.
     #[serde(rename = "toolCall", default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub tool_call: Option<Value>,
     /// Answer options offered with the request (`permission` frames only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2320,17 +2212,15 @@ pub struct AcpEventData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     /// Monotonic publication sequence (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub seq: u64,
     /// Producer timestamp, unix epoch milliseconds (stamped by the bus).
-    #[specta(type = specta_typescript::Number)]
     pub ts_ms: u64,
 }
 
 /// Typed payload of a `event` frame. Variants are `serde(untagged)` so the
 /// payload serializes as a flat JSON object; each payload struct has at least
 /// one unique required field, making deserialization unambiguous by shape.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EventPayload {
     /// A `lip_sync.rms` sample.
@@ -2402,7 +2292,7 @@ impl EventPayload {
 
 /// A server-initiated event value: topic, typed payload and optional
 /// correlation id. The bus stamps `seq`/`ts_ms` into the payload on publish.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GatewayEvent {
     /// Stable topic selecting the payload shape.
     pub topic: EventTopic,
@@ -2410,7 +2300,6 @@ pub struct GatewayEvent {
     pub data: EventPayload,
     /// Optional producer correlation id, echoed verbatim to clients.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[specta(type = specta_typescript::Unknown)]
     pub id: Option<Value>,
 }
 
@@ -2432,7 +2321,7 @@ impl GatewayEvent {
 }
 
 /// Reply of `event.subscribe` / `event.unsubscribe`: the resulting topic set.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventSubscriptionReply {
     /// Topics the session is subscribed to after the action, in wire order.
     pub topics: Vec<EventTopic>,
@@ -2440,7 +2329,7 @@ pub struct EventSubscriptionReply {
 
 /// A client→server text frame. Internally tagged on `type`, exactly as the
 /// gateway has always spoken.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum GatewayClientFrame {
     /// Simple auth shape: `{ "type": "auth", "authToken": "…" }`.
@@ -2475,18 +2364,16 @@ pub enum GatewayClientFrame {
         /// Arbitrary JSON payload; must be an object (or absent) to pass
         /// dispatch validation.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[specta(type = specta_typescript::Unknown)]
         payload: Option<Value>,
         /// Client-chosen echo identifier; any JSON value, verbatim.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[specta(type = specta_typescript::Unknown)]
         id: Option<Value>,
     },
 }
 
 /// A server→client text frame. Internally tagged on `type`, exactly as the
 /// gateway has always spoken.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum GatewayServerFrame {
     /// Reply to the simple auth shape: `{ "type": "auth", "ok": true }`.
@@ -2522,14 +2409,12 @@ pub enum GatewayServerFrame {
         ok: bool,
         /// Handler result, present on success only.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[specta(type = specta_typescript::Unknown)]
         data: Option<Value>,
         /// Stable code + sanitized message, present on failure only.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<RpcErrorObject>,
         /// Echoed from the request when the client sent one.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[specta(type = specta_typescript::Unknown)]
         id: Option<Value>,
     },
     /// Typed error frame; the connection stays open (post-auth) or closes
@@ -2549,7 +2434,6 @@ pub enum GatewayServerFrame {
         data: EventPayload,
         /// Optional producer correlation id, echoed verbatim.
         #[serde(skip_serializing_if = "Option::is_none")]
-        #[specta(type = specta_typescript::Unknown)]
         id: Option<Value>,
     },
 }
@@ -2564,142 +2448,6 @@ impl GatewayServerFrame {
             id: event.id,
         }
     }
-}
-
-/// Types collected for the TypeScript export. Extracted into a function so
-/// the exporter example and any future drift test agree on the schema
-/// without duplicating the list. `specta::Types` auto-registers transitive
-/// named dependencies, so the frame roots plus the gateway control-plane
-/// DTOs (`control.rs`, `config.rs`) are needed here.
-pub fn type_collection() -> specta::Types {
-    specta::Types::default()
-        .register::<GatewayClientFrame>()
-        .register::<GatewayServerFrame>()
-        .register::<EventTopic>()
-        .register::<CueKind>()
-        .register::<EventPayload>()
-        .register::<GatewayEvent>()
-        .register::<EventSubscriptionReply>()
-        .register::<LipSyncRmsData>()
-        .register::<EmotionTagData>()
-        .register::<TokenDeltaData>()
-        .register::<PresenceChangedData>()
-        .register::<StatusChangedData>()
-        .register::<SettingsChangedData>()
-        .register::<LiveSessionConnectRequest>()
-        .register::<SttTranscribeRequest>()
-        .register::<LiveSessionConnectReply>()
-        .register::<LiveSessionSendRequest>()
-        .register::<LiveSessionSendReply>()
-        .register::<LiveSessionCloseRequest>()
-        .register::<LiveSessionCloseReply>()
-        .register::<LiveSessionFrameData>()
-        .register::<SttSessionConnectRequest>()
-        .register::<SttSessionConnectReply>()
-        .register::<SttSessionSendRequest>()
-        .register::<SttSessionSendReply>()
-        .register::<SttSessionCloseRequest>()
-        .register::<SttSessionCloseReply>()
-        .register::<SttSessionFrameData>()
-        .register::<SttSessionFrameKind>()
-        .register::<AcpEventData>()
-        .register::<AcpEventKind>()
-        .register::<AcpPermissionOption>()
-        .register::<RuntimePingReply>()
-        .register::<RuntimeStatusReply>()
-        .register::<CoreStatusReply>()
-        .register::<GatewayConfigReply>()
-        .register::<GatewayAuthReply>()
-        .register::<ProvidersListReply>()
-        .register::<ProviderInfo>()
-        .register::<ProviderInstanceInfo>()
-        .register::<ProvidersValidateReply>()
-        .register::<ProviderVoiceInfo>()
-        .register::<ProvidersCapabilitiesReply>()
-        .register::<ProvidersLoadModelReply>()
-        .register::<ProvidersDisposeReply>()
-        .register::<ProvidersCatalogReply>()
-        .register::<ProvidersRegistryReply>()
-        .register::<ProviderModelInfo>()
-        .register::<ProvidersModelsRequest>()
-        .register::<ProvidersModelsReply>()
-        .register::<ChatSendReply>()
-        .register::<ChatCancelRequest>()
-        .register::<ChatCancelReply>()
-        .register::<SettingsGetReply>()
-        .register::<SettingsSetReply>()
-        .register::<DiscordStatusReply>()
-        .register::<CapabilitiesReply>()
-        .register::<VaultStatusReply>()
-        .register::<VaultArchiveCollectRequest>()
-        .register::<VaultArchiveReply>()
-        .register::<VaultArchiveRequest>()
-        .register::<VaultArchiveInspectReply>()
-        .register::<VaultArchiveApplyReply>()
-        .register::<SessionMediaScrubRequest>()
-        .register::<SessionMediaScrubReply>()
-        .register::<ChatSendRequest>()
-        .register::<LlmCompleteRequest>()
-        .register::<LlmCompleteMessage>()
-        .register::<LlmCompleteReply>()
-        .register::<VisionDescribeRequest>()
-        .register::<VisionDescribeReply>()
-        .register::<DatingSimGenerateNarrativeRequest>()
-        .register::<DatingSimGenerateNarrativeReply>()
-        .register::<PersonaPrompt>()
-        .register::<AttachmentDescriptor>()
-        .register::<ChatMessage>()
-        .register::<StmmSummary>()
-        .register::<JournalEntry>()
-        .register::<DatingSimStateReply>()
-        .register::<EchoChip>()
-        .register::<SessionInfo>()
-        .register::<CardInfo>()
-        .register::<CardListReply>()
-        .register::<CardGetReply>()
-        .register::<CardImportRequest>()
-        .register::<CardImportReply>()
-        .register::<CardCreateRequest>()
-        .register::<CardCreateReply>()
-        .register::<CardUpdateRequest>()
-        .register::<CardUpdateReply>()
-        .register::<CardDeleteRequest>()
-        .register::<CardDeleteReply>()
-        .register::<CatalogFormat>()
-        .register::<CatalogDescriptor>()
-        .register::<DisplayModelListReply>()
-        .register::<GamingPingRequest>()
-        .register::<GamingPingReply>()
-        .register::<ControlStripDispatchRequest>()
-        .register::<ControlStripDispatchReply>()
-        .register::<StickerInfo>()
-        .register::<StickerListReply>()
-        .register::<StickerPutRequest>()
-        .register::<StickerPutReply>()
-        .register::<StickerRequest>()
-        .register::<StickerGetReply>()
-        .register::<StickerDeleteReply>()
-        .register::<CardMetadataReply>()
-        .register::<CardMetadataSetRequest>()
-        .register::<SessionExportReply>()
-        .register::<SessionDeleteRequest>()
-        .register::<SessionDeleteReply>()
-        .register::<SessionImportReply>()
-        .register::<SessionCreateRequest>()
-        .register::<SessionCreateReply>()
-        .register::<VaultStatsData>()
-        .register::<DomainStatsData>()
-        .register::<MemoryStatsData>()
-        .register::<ProviderStatsData>()
-        .register::<CharacterStatsData>()
-        .register::<crate::config::ChannelConfig>()
-        .register::<crate::control::GatewayControlStatus>()
-        .register::<crate::control::GatewayControlApply>()
-        .register::<crate::provider::ProviderValidationState>()
-        .register::<crate::provider::ProviderValidationHash>()
-        .register::<crate::asset::AssetCatalogManifest>()
-        .register::<crate::asset::AssetCatalogEntry>()
-        .register::<crate::asset::AssetDownloadMetadata>()
 }
 
 #[cfg(test)]
@@ -3301,44 +3049,6 @@ mod tests {
     }
 
     #[test]
-    fn specta_type_collection_includes_event_types() {
-        let types = type_collection();
-        let ts = specta_typescript::Typescript::default()
-            .export(&types, specta_serde::Format)
-            .unwrap();
-        for name in [
-            "EventTopic",
-            "CueKind",
-            "EventPayload",
-            "GatewayEvent",
-            "EventSubscriptionReply",
-            "LipSyncRmsData",
-            "EmotionTagData",
-            "TokenDeltaData",
-            "PresenceChangedData",
-            "StatusChangedData",
-            // wave60 M5: previously client-used reply/request types that
-            // `client.rs` decodes but the TS export silently omitted.
-            "ProviderInstanceInfo",
-            "ProvidersValidateReply",
-            "ProviderVoiceInfo",
-            "ProvidersCapabilitiesReply",
-            "ProvidersLoadModelReply",
-            "ProvidersDisposeReply",
-            "ProvidersCatalogReply",
-            "ProvidersRegistryReply",
-            "ChatSendReply",
-            "ChatCancelRequest",
-            "ChatCancelReply",
-        ] {
-            assert!(
-                ts.contains(&format!("export type {name}")),
-                "{name} not exported"
-            );
-        }
-    }
-
-    #[test]
     fn core_status_reply_has_no_secret_bearing_fields() {
         let value = serde_json::to_value(CoreStatusReply {
             app: "airi-daemon".to_string(),
@@ -3833,7 +3543,7 @@ mod tests {
         assert_eq!(persona.join(), expected);
         assert!(
             expected.contains("The setting and location for this encounter is: PLACE"),
-            "scene prefix must mirror TS buildSystemPrompt"
+            "scene prefix must match the dating-sim prompt"
         );
 
         // Empty and absent sections are skipped; the order never changes.

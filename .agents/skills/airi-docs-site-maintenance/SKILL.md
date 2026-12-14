@@ -1,52 +1,53 @@
 ---
 name: airi-docs-site-maintenance
 description: >-
-  Maintain the in-app Markdown viewer and shared sidebar: docs/content/en/**/*.md, Markdown frontmatter, asset resolution, public manual versus technical docs. Application translation keys use airi-i18n-localization.
+  Maintain docs/content/en user guides, root docs/*.md engineering record, and Flutter About third-party notices. No in-app docs viewer: About opens external docs links and bundles notices separately. Translation keys use airi-i18n-localization.
 ---
 
-# AIRI Docs Site Maintenance
+# Docs maintenance: content + About notices (no viewer)
 
-## Key Files/Locations
+## Ownership
 
-- `docs/content/en/**/*.md` — English source documentation rendered by the in-app viewer.
-- `docs/shared-sidebar.ts` — Canonical single-source-of-truth sidebar definition consumed by the in-app documentation viewer (relative links as-is).
-- `apps/stage-tamagotchi/src/renderer/pages/settings/docs/[...path].vue` — In-app Markdown viewer route.
-- `docs/*.md` (Root) — Technical developer documentation: internal RFCs, architectural deep dives, state machine specs, and maintainer checklists.
+- Rust daemon (`crates/anima-daemon`, `crates/anima-core`) owns state/business logic; Flutter (`apps/flutter`) is the sole renderer and holds only view/client-local state. Docs never move logic: `docs/README.md` (code wins; fix the doc when they disagree).
+- This skill: `docs/content/en/**/*.md` user guides, root `docs/*.md` engineering record, and the About notices surface. Translation keys/locales: `airi-i18n-localization`. Release packaging: `airi-release-packaging-deploy`.
 
-## Separation Contract: Technical vs. User-Facing Docs
+## Two doc trees (do not duplicate)
 
-- **Root `docs/*.md`**: Internal engineering assets. Contains implementation details, raw research papers, data schemas, and PR planning documents. These live flat in `docs/` so coding agents and maintainers can locate them without recursive folder traversal.
-- **`docs/content/`**: Public user-facing documentation. Explains *how to use* AIRI, configure settings, import models, and connect tools without overwhelming the user with internal store schemas or implementation blueprints.
+- Root `docs/*.md`: engineering record — architecture, decisions, RFCs (`arch-*`, `design-*`/`decision-*`, `proposal-*`/`project-*`, `research-*`). Shipped/died proposals move to `docs/archive/` with a row in `docs/archive/README.md`.
+- `docs/content/en/`: user-facing how-to only (e.g. `docs/content/en/docs/manual/memory.md`, `docs/content/en/docs/showcase/*.md`, `docs/content/en/index.md`). Free of RPC names, store schemas, blueprints.
+- Per-feature technical detail lives beside the code: memory `crates/anima-core/src/memory/`, Live2D DSL `crates/anima-core/src/live2d_dsl/`, cards `crates/anima-core/src/cards.rs`, stage/captions `apps/flutter/lib/features/stage/`. Manual pages are short stubs linking out; extend the code-colocated doc, keep the stub a stub.
 
-## Content & Asset Conventions
+## No docs viewer in Flutter
 
-1. **Frontmatter Standards**:
+- `docs/content/en/**` is source content, not rendered in-app. There is no Flutter Markdown viewer and no sidebar/route wiring; do not add one or claim Flutter renders these files. Symptom of stale text: viewer, sidebar-file, or web-rendering claims.
+- About is the docs entry point instead: `apps/flutter/lib/features/about/about_screen.dart` (`AboutLinksSection`, `aboutLinks`) hands exact canonical URLs (e.g. `https://dasilva333.github.io/airi/en/docs/overview/`) to `url_launcher` via injectable `LaunchUrl` (`_launchExternal` in production). External docs open in the browser; the app stays a thin view client.
+- `docs/content/en/about/privacy.md` / `terms.md` are not rendered by Flutter; do not maintain them as the shipped legal surface.
+
+## Content conventions
+
+1. Frontmatter on content guides:
    ```yaml
    ---
    title: Page Title
-   description: Brief description for the in-app Markdown viewer.
+   description: One-line user-facing summary.
    ---
    ```
-2. **Asset Resolution Rules**:
-   - Store images in an `assets/` subfolder next to the markdown file (e.g., `./assets/screenshot.avif`).
-   - Use `.avif`, `.webp`, or `.png` for static images.
-   - **Avoid Uncommitted Local Video/GIF Imports**: Vite's rollup bundler resolves relative image/video links at build time. Never reference local `.mp4` or `.gif` files that are not checked into git; host large videos on CDN or use static image fallbacks.
-   - In blog frontmatter `preview-cover`, use `@assets('./assets/image.avif')` with existing files.
-3. **Sidebar Updates**:
-   - Whenever adding or moving a page in `docs/content/`, update `docs/shared-sidebar.ts`.
-   - Never add dead links to `shared-sidebar.ts`—the in-app viewer resolves links at runtime.
+2. Relative Markdown links must resolve to real files under `docs/content/en/` or root `docs/`. A moved technical page leaves a stub/link, not a dead relative link.
 
-## Common Pitfalls
+## About notices (bundled separately from docs)
 
-- **Broken Internal Links**: Relative markdown links must match actual files in `docs/content/`. If a document was moved to root `docs/`, link to the corresponding public manual guide or feature showcase instead.
-- **Shared Sidebar Navigation**: `shared-sidebar.ts` provides English-only viewer navigation. Ensure section IDs and paths match expected English document structures.
-- **Duplicate Architecture Files**: Do not duplicate internal design docs inside `docs/content/en/docs/advanced/`. Keep technical specs in root `docs/` and summarize user-facing functionality in `docs/manual/`.
+- `apps/flutter/lib/features/about/third_party_notices.dart`: `thirdPartyNoticesAssetPath` (`assets/notices/THIRD_PARTY_NOTICES.md`), `licenseTextsAssetDirectory` (`assets/notices/LICENSES`), `bundledLicenseNotices` (reading order), `distributionNoticeFacts`, `projectLicenseSummary` = `GPL-3.0-or-later`.
+- `apps/flutter/assets/notices/README.md` rule: `THIRD_PARTY_NOTICES.md` + `LICENSES/*.txt` there are byte-identical copies of repo-root `/THIRD_PARTY_NOTICES.md` + `/LICENSES/`, declared in `apps/flutter/pubspec.yaml` and read via `rootBundle` (`ThirdPartyNoticesScreen`, `_NoticesTile`, `_openText` in `about_screen.dart`). Never edit the copy — change root files and re-copy, or app text and repo text disagree.
+- Notices are shipped-artifact facts in the client, not daemon settings: no daemon verb, no wire change. Adding a licence: add verbatim text to root `LICENSES/`, copy into `apps/flutter/assets/notices/LICENSES/`, add a `BundledLicenseNotice` row, update root `THIRD_PARTY_NOTICES.md` (+ copy), record facts in `distributionNoticeFacts` (e.g. Spine Editor licence held by user; Live2D/Cubism deliberately absent per `docs/design-live2d-legal-gate.md`).
 
-## Verification
+## Pitfalls
 
-- Verify that all cross-references in `docs/shared-sidebar.ts` resolve to existing markdown files under `docs/content/en/`.
-- Verify the desktop docs viewer route `apps/stage-tamagotchi/src/renderer/pages/settings/docs/[...path].vue` renders the linked pages.
+- Claiming an in-app docs viewer, or adding sidebar/route wiring for `docs/content/en/**`.
+- Editing the bundled copy under `apps/flutter/assets/notices/` instead of the repo-root notice set.
+- Duplicating a root `docs/*.md` spec into a manual page instead of updating the code-colocated doc and stubbing.
 
-## Related Skills & References
+## Verify (reader-run; cwd matters)
 
-- **Key Documents**: [[interacting]], [[proactivity]], [[vision]], [[comfyui]], [[memory]], [[mcp-tools]], [[custom-models]], [[desktop-controls]]
+- From repo root: relative links in edited docs resolve to existing files.
+- From `apps/flutter`: `flutter test test/about_screen_test.dart` — `AboutScreen` renders links, injections show exact canonical URLs launched.
+- From `apps/flutter`: `flutter test test/third_party_notices_test.dart` — `ThirdPartyNoticesScreen` shows "Third-party notices" and `assets/notices/LICENSES`; tapping `GPL-3.0-or-later.txt` opens verbatim text containing `GNU GENERAL PUBLIC LICENSE` and `Version 3, 29 June 2007` via real `rootBundle`.

@@ -1,108 +1,74 @@
 ---
 name: airi-scenes-backgrounds
 description: >-
-  Build/debug stage backgrounds: layer composition, scene galleries, picker dialogs, per-card background selection, background-store sync. Generated image history uses airi-memory-image-journal; art generation routing uses airi-artistry-comfyui-widgets.
+  Build/debug Flutter stage backgrounds and scenes: tint/image backdrop resolution, client-local scene library, builtin seeding, per-card active selection, removal clearing. Stage layout uses airi-stage-ui-surfaces; card persistence uses airi-data-persistence.
 ---
-
 # AIRI Scenes & Backgrounds
+Flutter owns rendering and the scene library. The Rust daemon has no background
+verb and carries no background bytes; it owns only card documents. The library
+itself never writes to the daemon (write-back path below).
 
-Stage background layer, scene style galleries (settings), background pickers, and the `useBackgroundStore` Pinia store.
+## Owner files
+- `apps/flutter/lib/features/stage/stage_background.dart` — `StageBackground`,
+  `StageBackgroundKind {none, tint, image}`, `tintFromHex`, `StageBackgroundResolver`.
+- `apps/flutter/lib/features/stage/stage_scene_manager.dart` — `StageSceneStore`,
+  `StageSceneEntry`, `StageSceneException`, `stageBuiltinScenes`.
+- `apps/flutter/lib/features/stage/stage_scenes_screen.dart` — `StageScenesScreen`;
+  all mutations go through the injected `StageSceneStore`.
+- `apps/flutter/lib/navigation/navigation_shell.dart` — only caller: seeds store
+  on card select, writes selections back to card documents.
+- Painting: `apps/flutter/lib/features/stage/stage_overlays.dart` (`StageBackgroundLayer`).
+- Bundled art: `apps/flutter/assets/backgrounds/*.jpg` (JPEG; no AVIF codec here).
 
-## Surface Map
+## Invariants
+1. **Client-local, atomic.** `StageSceneStore` persists `scenes.json` in its
+   injected `storageDirectory` (temp file, then rename). Construction touches
+   no filesystem; the owning screen calls `load()`.
+2. **Fail loud.** `StageBackgroundResolver` gives absolute path + fingerprint
+   for a local file; remote URL, missing file, or bad tint throws
+   `StageBackgroundException`. Only `tintFromHex` is lenient (invalid → `none`).
+3. **Per-card fallback.** `activeBackgroundFor(cardId)`: card's own selection,
+   else library-wide, else `none`. `activeForCard` skips the fallback (per-card
+   Clear active ignores the global scene).
+4. **Non-destructive seeding.** `load()` seeds both `builtin:` scenes when
+   absent, repairs stale bundled copies, never overwrites a user entry sharing
+   a builtin id. `seedActiveForCard` ignores unknown ids; `'none'` clears.
+5. **Removal clears dependents** globally and per-card. Unknown activation
+   throws `StageSceneException('unknown-scene')`; malformed entries fail
+   `load()` with `invalid-entry`, never silently dropped.
+6. **Ids:** user `bg-…`; builtins `builtin:cozy-tea-corner`, `builtin:cute-streaming-room`.
 
-- **Stage background layer / compositor**: `packages/stage-ui/src/components/scenes/RendererStage.vue`
-- **Background picker** (stage-level): `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundPicker.vue`
-- **Background picker dialog wrapper**: `packages/stage-ui/src/components/scenarios/dialogs/stage-background-picker/StageBackgroundDialogPicker.vue`
-- **Legacy / alternate background picker** (older, lower-level): `packages/stage-ui/src/components/scenarios/dialogs/background-picker/background-picker.vue` and `background-picker-dialog.vue`
-  - NOTE the dual directory structure. Cite `stage-background-picker/` when working on stage-image configuration; the sibling `background-picker/` is for scene-entry-level choice.
-- **Scene / style gallery settings**: `packages/stage-pages/src/pages/settings/scene/index.vue`
-- **Per-card background linkage**: `packages/stage-ui/src/stores/modules/airi-card.ts:L159`, `L254`, `L783` (`activeBackgroundId: 'none'` default)
+## Card write-back (owner, not store)
+`StageSceneStore` never touches a card document; `navigation_shell.dart` does:
+- **Seed:** `_restoreBackdropForSelectedCard()` → `client.cardsGet` →
+  `readCardActiveField(card, 'activeBackgroundId')` (checks
+  `extensions.airi.{active_state,modules}`, then `data.extensions` mirror) →
+  `store.seedActiveForCard`. Best-effort: failed/null read leaves selection alone.
+- **Write:** `StageScenesScreen.onSelectionChanged` → `_activateBackdrop(cardId,
+  id ?? 'none')` → fresh `cardsGet` → `withCardActiveField(...)` (writes both
+  `modules` and `active_state`, root + nested mirrors, other fields verbatim)
+  → `client.cardsUpdate`; errors via `_runWrite`/`userSafeConnectionError`.
+  Clearing writes `'none'`; the field is never deleted.
 
-## Store Map
+## Screen behavior
+- Inject `StageImagePicker` in tests; never open a platform dialog in a test.
+- `_canPickImage` gates Add image (macOS/Android/iOS default, or host-set
+  `imagePickerAvailable`); tint scenes remain without the plugin.
+- Picker cancel (`null`/empty) adds nothing, not an error. `onChanged` fires
+  after every mutation; `onSelectionChanged` only on effective change.
+- Typed exception text renders inline; other errors show a generic message.
 
-- **`useBackgroundStore`** — `packages/stage-ui/src/stores/background.ts:L43` (`'background'`)
-  - `STORAGE_PREFIX = 'bg-'` (`L44`)
-  - Persistence via `localforage.setItem(entry.id, entry)` (`L368`)
-  - Cross-window sync via `useBroadcastChannel({ name: 'airi:background-sync' })` (`L197`)
-  - Sync to other windows is NOT via unstorage outbox — see `reconcileBackgrounds()` below
+## Troubleshooting
+- Listed but stage shows none: unknown stored id resolves silently to `none`.
+- Image breaks after source moves: entries store absolute `imagePath`; re-add
+  the file, do not hand-edit `scenes.json`.
+- Selection reverts on card switch: check the seed read and `_backdropRestored`.
 
-## Key Code Paths
+## Verification evidence
+- `apps/flutter/test/stage_scene_management_test.dart`: real store+screen vs
+  temp dir — seeding/repair, tint+image CRUD, loud errors, reload persistence,
+  per-card independence, removal clearing.
+- `apps/flutter/test/stage_background_test.dart`: `tintFromHex`, resolver, layer. From `apps/flutter/`: `flutter test test/stage_scene_management_test.dart test/stage_background_test.dart`.
 
-| Path | Notes |
-| :--- | :--- |
-| `packages/stage-ui/src/stores/background.ts:L95-143` | Legacy prefix migration (`startsWith('builtin:')`) — reads `localforage.keys()` and migrates in place |
-| `packages/stage-ui/src/stores/background.ts:L218-227` | Reads `extensions?.airi?.modules?.activeBackgroundId` from the active card and substitutes `'image-journal-'` IDs with the `bg-` prefix |
-| `packages/stage-ui/src/stores/background.ts:L330` | `id = \`${STORAGE_PREFIX}${nanoid()}\`` — all new backgrounds are prefixed |
-| `packages/stage-ui/src/stores/background.ts:L368` | `localforage.setItem(id, entry)` — the WRITE path; ensure `entry` is plain (use `toRaw`) |
-| `packages/stage-ui/src/stores/sync-engine.ts:L625` | `reconcileBackgrounds()` — dedicated background sync engine |
-| `packages/stage-ui/src/components/scenes/RendererStage.vue:L189-206` | Background canvas draw with center-cover offset (`offsetX = (canvas.width - drawWidth) / 2`) |
-| `packages/stage-ui/src/components/scenes/RendererStage.vue:L284-288` | Fallback compositing when IPC is unavailable (`compositeBg`) |
-| `packages/stage-pages/src/pages/settings/scene/index.vue:L14-16` | Gallery filter `e.type === 'scene' \|\| e.type === 'builtin'` |
-| `packages/stage-pages/src/pages/settings/scene/index.vue:L19-28` | Getter/setter for `activeBackgroundId` in `scene/index.vue` — mutates `extensions.airi.modules.activeBackgroundId` |
-
-## Core SOPs
-
-### 1. Adding a new background (picker or upload)
-
-1. Import `useBackgroundStore`.
-2. Enforce `backgroundStore.addBackground(type, file, file.name, ...)`.
-3. The store handles `id` prefixing, persistence, and broadcast (`airi:background-sync`).
-4. To **set** the active background, update the card: `cardStore.activeCard.extensions.airi.modules.activeBackgroundId = <newId>` — do not manipulate the background store entry directly for this mapping.
-
-### 2. Layer ordering vs stage model — Z offsets
-
-- Background is drawn on a raw `<canvas>` **behind** the Live2D / VRM model canvas.
-- The model canvas has its own stacking context; do not set `z-index` manually in CSS — `RendererStage.vue` controls the composition.
-- If a model appears behind the background, check `backgroundStore.activeBackgroundUrl`; if empty, the compositing falls back to the solid `activeBackgroundColor`.
-
-### 3. Per-card `activeBackgroundId`
-
-- Stored under `extensions.airi.modules.activeBackgroundId` (NOT `extensions.airi.modules.backgroundId`).
-- Default is `'none'`.
-- `'none'` disables compositing; the UI clears it via a `clearBackground()` helper in `scene/index.vue`.
-
-## Known Pitfalls
-
-### Storage sync via `reconcileBackgrounds()`, not unstorage outbox
-
-Binary blobs stored in `localforage` under `bg-*` keys are **excluded** from the normal unstorage sync outbox. Cross-window / cross-device sync is explicitly handled by `reconcileBackgrounds()` in `packages/stage-ui/src/stores/sync-engine.ts`. Never rely on unstorage persistence to propagate a new background blob.
-
-### Vue 3 `toRaw` before storing binary
-
-Do not pass a reactive object containing `Blob` or `File` directly into `localforage.setItem`. Always un-proxy first:
-
-```ts
-import { toRaw } from 'vue'
-
-const cleanModel = toRaw(model)
-const cleanFile = toRaw(model.file)
-await localforage.setItem(id, cleanModel)
-```
-
-Without `toRaw`, `JSON.stringify` strips non-enumerable prototype getters on `Blob`/`File`/`ArrayBuffer` and writes an empty `{}` to IndexedDB. (Rosetta §16)
-
-### Picker directory duality
-
-- `stage-background-picker/` — stage-level configuration dialog
-- `background-picker/` — scene-entry-level dialog (older)
-
-Both exist. Choose the correct import path for the surface you are editing; do not assume one is a rename of the other.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-scenes-and-backgrounds-system.md](../../../docs/design-scenes-and-backgrounds-system.md) — Scenes and backgrounds system design.
-- [docs/design-image-journal-storage.md](../../../docs/design-image-journal-storage.md) — Image journal storage design.
-- [docs/project-artistry-porting-report.md](../../../docs/project-artistry-porting-report.md) — Artistry porting report.
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §16 toRaw/binary lesson.
-
-## Verification
-
-```bash
-cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
-cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
-```
-
-## Related Skills & References
-
-- **Key Documents**: [[design-scenes-and-backgrounds-system]], [[design-image-journal-storage]], [[project-artistry-porting-report]], [[rosetta-stone]]
+## Related
+- Stage shell/overlays: `airi-stage-ui-surfaces`; card persistence: `airi-data-persistence`.

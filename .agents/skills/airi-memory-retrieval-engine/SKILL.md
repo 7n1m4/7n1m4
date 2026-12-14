@@ -1,58 +1,62 @@
 ---
 name: airi-memory-retrieval-engine
 description: >-
-  Implement/evaluate memory search and ranking: hybrid semantic retrieval, Tiered Router, 5W extraction, concept normalization, candidate search, reranking, search probes. Memory consolidation uses airi-memory-consolidation-dreaming.
+  Implement/debug memory retrieval and embedding search, hybrid cosine/lexical
+  ranking, journal.search scoping, 5W-expanded queries, stale/empty hits.
+  Journal storage uses airi-memory-text-journal; prompt consumers use
+  airi-prompt-builder-engine.
 ---
 
-## Key Files/Locations
+# Memory Retrieval Engine
 
-- `docs/memory_lab/retrieval-and-ranking-spec.md` — Canonical spec for the retrieval pipeline; defines query analysis, search plans, candidate fusion, reranking, category priors, and evidence selection.
-- `docs/memory_lab/search-probe-harness-plan.md` — Test-harness plan for measuring product-shaped search quality and latency (requires iterative search, hit@k, <30s wall clock).
-- `packages/stage-ui/src/libs/workers/search/search.worker.ts` — Browser-native search worker. Runs `@huggingface/transformers` (`Xenova/bge-small-en-v1.5` on WebGPU/WASM) for embeddings alongside an in-memory `Map<string, SearchDocument>` and token frequency caches for BM25.
-- `packages/stage-ui/src/libs/search/layered-memory.ts` — Wrapper over the search worker; persists index snapshots to a separate `airi-search-index` IndexedDB via unstorage; maps record kinds to layers (`raw`/`stmm`/`ltmm`).
-- `packages/stage-ui/src/libs/search/hybrid-scorer.ts` — `defaultScorerConfig` (`weightVector: 0.68`, `weightKeyword: 0.32`, `temporalWeight: 0.12`, `minVectorSimilarity: 0.38`, `minScoreSpread: 0.04`, `halfLifeDays: 30`, `rrfK: 60`, `mmrLambda: 0.5`) + `scoreHybridResults()` combine vector and keyword signals into a fused rank.
-- `packages/stage-ui/src/stores/memory-text-journal.ts` — `searchEntries({ query, limit: 3, characterId })` executes layered memory queries across LTMM/STMM/Raw.
-- Docs root: `docs/rosetta-stone.md` §9 for the memory-systems canonical path index.
+## Owns vs neighbors
 
-## When to Use
-Use this skill when you need to design, debug, or benchmark memory retrieval:
-- Implementing or improving the Tiered Router — distinguishing **Literal (single-hop)** from **Bridge C1 (multi-hop)** from **Detective C3 (open-domain)** queries and routing them appropriately.
-- Changing how 5W extraction works (`who`/`what`/`where`/`when`/`why` + `temporal_marker` + `resolved_date`).
-- Tuning multi-field candidate search over `fact`, `observed_text`, `subject`, `room`, etc.
-- Updating fused-signal reranking (vector, lexical/BM25, focus-query similarity, keyword overlap, predicate overlap, entity overlap, temporal relevance, room affinity, subject match, dimension match, record-kind prior, cross-plan reciprocal-rank fusion).
-- Working with the search-probe harness to validate that search is fast (<30s), iterative, and auditable (debug artifacts per run).
-- Adding or modifying the search storages listed in `docs/memory_lab/memory-lifecycle-and-features.md` (raw adapter, summary adapter, journal adapter).
+- Owns daemon-side candidate scoring and ranking over stored embeddings/journal rows, plus the `retrieval.*` and `journal.search` wire verbs.
+- Does not own journal persistence (see [airi-memory-text-journal](../airi-memory-text-journal/SKILL.md)) or prompt assembly (see [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md)).
+- The Rust daemon owns the SQLite store (`airi.sqlite`); Flutter is a client only. No remote sync start.
 
-## Common Pitfalls
+## Core hybrid retrieval (chat grounding)
 
-- **Candidate pool sizing vs limit** — `search.worker.ts` computes `candidateLimit = Math.max(limit * 5, 20)` (minimum 20 candidates). The final scored list is sliced to `limit` (default 3 in chat ingestion / pre-flight grounding). Do not assume `limit` is what the worker retrieves from raw vector candidates.
-- **Worker in-memory RAM vs IndexedDB** — Embeddings and BM25 index maps live in the Web Worker's heap in RAM for instant lookup. When documents are indexed/removed, `searchWorker.persist()` outputs a snapshot that is saved to IndexedDB (`airi-search-index`). If you bypass `layeredMemory.persist()` or fail to call `init()`, the worker starts empty.
-- **Single wide search** — The spec explicitly forbids "one wide blind search"; always prefer multi-pass retrieval with purpose-built search plans (baseline, temporal, multi-hop, causal, open-domain).
-- **Treating `room` as a hard filter** — `room` is optional experimental metadata and should only be a soft reranking feature / hint, not a mandatory taxonomy gate.
-- **Rewriting protected layers** — The retrieval spec says the system should remain "evidence-first"; summaries are allowed for open-domain but must stay anchored to evidence. Never let a retrospective/abstraction summary become the sole citation for a fact check.
-- **Key mismatch in search index** — `layered-memory.ts` uses `KIND_MAP` to translate document kinds (`user_turn`, `journal_entry`, `echo_chip`, …) to memory layers (`raw`, `stmm`, `ltmm`). If your new record type isn't mapped, it will be treated as `raw`.
-- **Ignoring latency targets** — The product requirement is <30s per search interaction, with a preference for speed over absolute top-1 perfection because the agent loop may search again.
-- **Missing debug observability** — Every benchmark/production run should emit a dated artifact folder with question analysis, raw search inputs, candidate pools, selected evidence, prompts, model outputs, and any failure traces.
-- **Overfitting to a category** — `c4` single-hop needs literal evidence lists; don't drown it in summaries. `c3` open-domain allows summaries, but still requires evidence-first grounding.
+1. `crates/anima-core/src/memory/retrieval.rs`: `MemoryRetrieval::search` / `search_scoped` / `search_expanded` / `build_prompt_block`, `MemoryIndexer`, `hybrid_score`, `cosine`, `lexical_overlap`, `five_w::FiveWAnalysis`.
+2. `crates/anima-core/src/memory/embedding.rs`: `Embedder` trait, `EmbeddingClient` (OpenAI-compatible `POST {base_url}/embeddings`), `DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"`, `EmbeddingError::{Transport,Empty,Decode,InvalidConfig}`.
+3. Table `memory_embeddings` (migration v3) via `MemoryEmbeddingRepo::list_for_prompt`; at most `MAX_EMBEDDINGS_SCANNED = 2000` most-recent rows scored per query.
+4. Score: `hybrid = 0.75 * cosine + 0.25 * Jaccard-token-overlap` (`SEMANTIC_WEIGHT`/`LEXICAL_WEIGHT`). Sort desc by score, tie-break `source_id` asc, truncate `top_k`. Empty query or `top_k == 0` returns empty without touching the DB.
+5. Embedding failure degrades, never fails: if the embedder errors/returns empty, or no candidate has a vector, `semantic` is `None` and ranking is lexical-only. DB errors still propagate as `Err`.
+6. `search_expanded` must not be treated as LLM 5W analysis: `five_w` is a documented extractive placeholder (`when`/`who`/`what` heuristics; `where_`/`why` fall back to the trimmed query). `expanded_query()` only feeds `search`.
+7. `kind` filters: `'journal'` | `'summary'`; `None` searches both. `search_scoped` applies `SummaryScope` (character/universe) before ranking — scope is a filter, not a re-ranking hint, in core retrieval.
+8. Indexing: `MemoryIndexer::index_journal_entry` (kind `journal`, source = journal id), `index_summary` (kind `summary`, source `summary:<id>`), `index_missing` backfills rows missing vectors. Journal append writes text + supplied vector atomically; retrieval never writes the journal/summary source tables.
 
+## Daemon wire verbs (separate paths — do not conflate)
 
-### Authoritative Design & Architecture Documents
+9. `crates/anima-daemon/src/gateway.rs`:
+   - `retrieval.status` -> `{"available": core.available()}`; acks even when unavailable.
+   - `retrieval.search` -> stub `{"available": false, "entries": [], "results": []}`. Only this verb lacks an embeddings backend; it never returns hits today. Do not "fix" ranking here, and do not generalize the stub to the chat path below.
+   - `journal.search` -> LTMM search over `journal_entries`: optional `queryEmbedding`/`query_embedding` (capped `JOURNAL_EMBEDDING_MAX_DIM = 4096`) enables cosine ranking against the stored `embedding` column; without it, order is `created_at desc, rowid desc`. Bounded by `JOURNAL_SEARCH_SCAN_CAP = 100_000` rows and `JOURNAL_SEARCH_MAX_SCAN_BYTES = 8 MiB`; sets `truncated` when exceeded. `character_id`/`universe_id`: missing/null leaves that dimension unfiltered (not global-only, not an error).
+10. Chat grounding is separate: `crates/anima-core/src/chat.rs` builds `MemoryRetrieval::new(db, retrieval_embedder)` only under `grounding_memory_enabled` (with `retrieval_embedder()`), and maps hits into grounding items so only one header appears. `build_prompt_block` is the standalone formatter for other callers. `crates/anima-daemon/src/core.rs` also constructs a `MemoryRetrieval`; neither is the `retrieval.search` wire stub.
 
-- [docs/memory_lab/retrieval-and-ranking-spec.md](../../../docs/memory_lab/retrieval-and-ranking-spec.md) — Canonical spec for the retrieval pipeline.
-- [docs/memory_lab/search-probe-harness-plan.md](../../../docs/memory_lab/search-probe-harness-plan.md) — Test-harness plan for measuring product-shaped search quality.
-- [docs/memory_lab/evaluation-and-benchmarking-methodology.md](../../../docs/memory_lab/evaluation-and-benchmarking-methodology.md) — Evaluation and benchmarking methodology.
-- [docs/memory_lab/benchmark_history_and_outlook.md](../../../docs/memory_lab/benchmark_history_and_outlook.md) — Benchmark history and outlook.
-- [docs/memory_lab/scoped-probe-window-plan.md](../../../docs/memory_lab/scoped-probe-window-plan.md) — Scoped probe window plan.
-- [docs/design-semantic-search-browser-native.md](../../../docs/design-semantic-search-browser-native.md) — Browser-native semantic search design.
-- [docs/blueprint-semantic-search-integration.md](../../../docs/blueprint-semantic-search-integration.md) — Semantic search integration blueprint.
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §9 memory-systems canonical path index.
+## Flutter consumption
 
-## Verification
+11. `apps/flutter/lib/daemon_client/daemon_client.dart`: `retrievalSearch(query, {limit})` calls verb `retrieval.search`, decodes `entries` first, falls back to `results`, both empty when unavailable. `retrievalStatus()` reads `data['available'] == true`.
+12. Flutter never embeds or ranks locally. Symptom "search returns nothing in UI": check `retrieval.status`/stub semantics first — empty is the current correct daemon reply, not a client bug, unless the journal path (`journal.search`) was intended.
 
-1. Run `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) to ensure the search libs and related stores compile after any change.
-2. Inspect the `airi-search-index` IndexedDB (DevTools → Application → IndexedDB) to confirm documents were indexed under the expected layer/kind.
-3. Execute a manual query through the search API (or a quick probe per `search-probe-harness-plan.md`) and confirm: (a) answers surface near top, (b) the experience is iterative, (c) the total loop stays <30s, and (d) per-run artifacts include plan names, per-plan ranks, matched fields, and final fusion scores.
+## Invariants / failure symptoms
 
-## Related Skills & References
+- Wire hygiene: `journal.search` replies must never carry `embedding`, vectors, secrets, or host paths; entry keys are exactly `id,kind,content,created_at,updated_at,character_id,universe_id` (golden-locked in the daemon test). Embeddings stay server-side.
+- Determinism: identical `journal.search` payload returns identical ordered reply; ordering ties are stable (core: `source_id`; journal: `created_at, rowid` desc).
+- Scope leak symptom (cross-character/universe hits): check `search_scoped` scope vs `journal.search` null-scope handling; `journal_search_isolates_two_scopes` is the oracle.
+- Empty-after-unavailable symptom (stale hits): Flutter `retrievalSearch` must return `[]`, not previous results, when the daemon reports unavailable.
+- Lexical-only surprise: scores drop but results persist when the embedding provider is down — that is designed degradation (`warn!` logged), not data loss.
+- `retrieval.status` available ≠ search works: status reflects core availability only.
 
-- **Key Documents**: [[retrieval-and-ranking-spec]], [[search-probe-harness-plan]], [[rosetta-stone]], [[memory-lifecycle-and-features]], [[evaluation-and-benchmarking-methodology]], [[benchmark_history_and_outlook]], [[scoped-probe-window-plan]], [[design-semantic-search-browser-native]], [[blueprint-semantic-search-integration]]
+## Verification (unexecuted by this guide)
+
+```sh
+# cwd: repo root
+cargo test -p anima-daemon --locked journal_retrieval_execution_tests
+# expect: journal_retrieval_golden_replays_through_real_handlers +
+# journal_search_isolates_two_scopes pass against crates/anima-channel/fixtures/golden/trace.journal.retrieval.json
+cargo test -p anima-core --locked memory::
+# expect: retrieval/embedding module tests pass (hybrid_score, cosine, lexical_overlap, index_missing, five_w)
+flutter test test/e2e_retrieval_search_test.dart   # cwd: apps/flutter
+# expect: retrievalSearch emits retrieval.search verb, decodes entries/results fallback, empty when unavailable, no stale hits
+```

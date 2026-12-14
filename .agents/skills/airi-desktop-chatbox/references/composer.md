@@ -1,34 +1,41 @@
-# Composer
+# Composer: draft and context ownership
 
-## Distinct input owners
+## Ownership split
 
-- Desktop: `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue` owns drafts, attachments, producer suggestions, send and Stop. It does not use `useChatComposer`.
-- Shared web input: `packages/stage-ui/src/composables/use-chat-composer.ts`. Inspect its consuming surface before changing behavior.
-- WhisperDock shell: `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue`; composer controls live in `WhisperComposerBar.vue`.
-- Shared suggestions: `packages/stage-ui/src/composables/use-producer.ts`.
-- Landscape layout and transcript hosting: `packages/stage-layouts/src/components/Widgets/ChatArea.vue` and its layout consumers.
+- Draft and send state: `apps/flutter/lib/features/chat/chat_composer_controller.dart`, `ChatComposerController`. Owns `input`, `attachments`, `isComposing`/`canStop`, `error`, sent-text recall (in-memory only, max 50).
+- Draft persistence: `apps/flutter/lib/features/chat/composer_draft_store.dart`, `ComposerDraftStore`. Client-local only; never sent to the daemon, no daemon verb, no cross-window channel.
+- Context settings: daemon-owned. Controller only mirrors `settingsGet('chat')`, `settingsGet('chat-provider')`, `settingsGet('cards')`, and `cardsGet(id)`; it never writes selection back.
+- Transcript, token reconciliation, GenUI rehydration: the chat view, not the composer. Cancel/speech semantics: [interaction pipelines](../../airi-interaction-pipelines/SKILL.md); prompt assembly in daemon: [prompt builder](../../airi-prompt-builder-engine/SKILL.md); dispatch: [LLM gateway](../../airi-llm-dispatch-gateway/SKILL.md).
 
-Shared `useChatComposer` also owns listening/auto-send, trash confirmation, and Imagine mode. Its Imagine branch calls `runArtistTask` instead of ordinary chat ingestion; preserve that branch when refactoring Send.
+## Draft rules
 
-Do not patch one composer and claim all chatboxes changed. Identify portrait/landscape and desktop consumers with source search.
+1. Key is session id; empty key `''` holds text typed before a session exists (`_draftKey`).
+2. Listener `_onDraftChanged` writes every edit; `_restoring` suppresses it during controller writes (restore, session switch, failure restore) so they are not filed as new drafts.
+3. `sessionId` setter parks outgoing text under the old key before clearing, then `restoreDraft()` for the new session. Never let the listener file old text under the incoming session.
+4. `restoreDraft()` never overwrites typed text: bails if disposed, `_sending`, field non-empty, draft empty, or session changed during `ready()`.
+5. Store: one shared process-wide instance unless `storageDirectory` injected (tests). File `composer_drafts.json`, atomic `.tmp` + rename, 200ms coalesced writes (`persistDelay`), `flush()` on dispose. Missing platform channel degrades to memory.
+6. Writes before load finishes go to `_pending` and replay after disk read, so a clear cannot be revived from file. Empty text in `write()` removes the entry: that is how a committed send clears a draft.
+7. Symptom: draft appears in wrong session after switch, or reappears after send. Check `_restoring`, parked write in `sessionId` setter, and the pinned `draftKey` in `handleSend()`.
 
-## Send, failure, Stop
+## Context rules
 
-Desktop `handleSend` optimistically clears input. Preserve draft/attachment restoration on failure and object-URL revocation after successful attachment handling. Keep file/drop validation, preview removal, and persisted draft behavior consistent.
+- `loadContextSettings()` loads `chat` settings into `contextSettings`; `sendMode` mirrors daemon setting, falling back to `'enter'` for missing/unknown values (`validSendModes`: `enter`, `ctrl-enter`, `double-enter`). Generation guard `_settingsGeneration` and `_sendSerial` drop stale loads after a send starts.
+- `_refreshActiveSelection()` mirrors daemon-owned `activeProvider`/`activeModel` from `settingsGet('chat-provider')`; failures keep the last mirror and the daemon still resolves on send. Empty provider/model means automatic/default.
+- `_refreshPersona(serial)` runs per send before dispatch: reads `settingsGet('cards')` for `activeCardId`, fetches `cardsGet(id)` only when the id changed (`_personaCardId` cache), derives sections via `personaFromCardDocument()` (card-owned sections only; tool allowlist gates `image_journal`/`text_journal`/`bash` in `extensions.airi.generation.known.allowedTools`).
+- No-id, no-card, or read failure clears persona to `null`: legacy text-only `chat.send` payload, no `persona` field. A card yielding no sections still caches its id so it is not re-read every send.
+- Provider/model are never sent by the composer: `chatSend` carries session, content, `genUi`, `persona`, attachments only. The daemon reads its own `chat-provider` selection at send time, so the mirror (`activeProvider`/`activeModel`) is display/state only; a stale mirror cannot put a stale provider on the wire. Symptom: wrong provider used after switching. Check daemon selection (`settingsGet('chat-provider')`), not the composer mirror.
+- Persona cache: `_personaCardId` stays non-null even when `_persona` is null (card yielded no sections), so that card is not re-read every send. It invalidates only when `settingsGet('cards')` returns a different id; no-id and card-read failures clear both fields. Symptom: stale persona after card switch. Check `_ownsPreparation(serial)` gating on the per-send `settingsGet('cards')` read and the `_personaCardId` comparison.
 
-`INVOKE_CHARACTER_FIRST` is an intentional empty-history first-turn trigger. Do not reject it through a generic empty-text guard or display the sentinel as user prose.
+## Send, attachments, Stop
 
-The Stop handler calls `stopCurrentGeneration(activeSessionId)`. Disable/enable controls from actual send/generation state; cancelling provider work, preserving the partial reply, and stopping speech belong to [interaction pipelines](../../airi-interaction-pipelines/SKILL.md), not a button-local flag.
-
-Producer/wand suggestions are user-reply candidates, not assistant responses. Preserve local generation options and explicit selection/send behavior. Prompt composition belongs to `airi-prompt-builder-engine`; request execution belongs to `airi-llm-dispatch-gateway`.
+- `handleSend()`: refuses while `_sending`, empty text with no valid attachments, or disconnected (`_client.snapshot.isConnected`). Pins `draftKey`, `sendSessionId`, `sendGeneration`, `sendSerial` before any await. Note the mismatch: the composer allows empty text when attachments exist, but the gateway rejects ordinary sends with blank content even with images (`crates/anima-daemon/src/gateway.rs` `chat.send`: `content.trim().is_empty() && !trigger_only` -> `"empty content"`), so an image-only send acks nothing and `_fail` restores the draft.
+- Order: `_refreshActiveSelection()` then `_refreshPersona()` (both gated by `_ownsPreparation`), then commit: clear field (or clear pinned draft if session switched), fire `onMessageCommitted` only if generation unchanged, then `chatSend(sessionId, content: text, genUi: true, persona, attachments)`.
+- Failure (`_fail`): restores draft text and files it under the pinned key, never under the session now on screen; attachments stay queued. Successful ack binds `_activeTurnId` and `_flushEarlyFrames(mid)`; attachments clear only after ack.
+- Attachments: `_buildAttachmentPayload()` refuses (no truncation, draft intact) non-image/no-bytes, non-allowlisted MIME, >4 files, >128KiB each, >384KiB total, filename >256 UTF-8 bytes, URL >2048 UTF-8 bytes. Matches daemon bounds in `crates/anima-daemon/src/gateway.rs` (`CHAT_ATTACHMENT_MAX_COUNT`=4, `CHAT_ATTACHMENT_MAX_BYTES`=128KiB, `CHAT_ATTACHMENT_MAX_TOTAL_BYTES`=3x, `CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES`=256, `CHAT_ATTACHMENT_MAX_URL_BYTES`=2048, `validate_chat_attachments`). Composer always sends `url` (non-null `ChatComposerAttachment.url`); gateway treats `url`/`fileName` as optional (`is_some_and` length checks), so a missing URL passes daemon validation but is not producible from the composer. `fileName` is omitted from the payload when null.
+- Stop: `stopGeneration()` calls `chat.cancel` on `_activeSendSessionId` (pinned, survives session switch); during `_preparing` it just invalidates the send. Serial check after the await prevents a late cancel ack unlocking a newer turn. `finishTurn({turnId})` only releases the lock for the owning turn.
 
 ## Verification
 
-- Successful send clears draft; rejected send restores text and attachments.
-- Remove attachment, retry send, switch session, and reopen window; inspect draft and URL lifecycle.
-- Test empty initial conversation and the character-first trigger.
-- Stop while streaming, then send again; no duplicated partial reply or replayed speech.
-- Generate a suggestion, replace/refine it, select it, and verify it does not send without the intended action.
-- If touching shared input, test portrait and landscape separately.
+From `apps/flutter`: `flutter test test/chat_composer_context_test.dart` passes, covering context-settings load, persona cache/selection flip, image attachment wire within bounds, and audio/oversized refusal with draft intact.
 
-Read `docs/design-chatbox-magic-wand-flow.md` for flow rationale and `docs/arch-chat-stt-proactivity-pipelines.md` for routing context; source determines current behavior.
+Manual invariants: type draft, switch session and back (draft per session); toggle provider/card then send (persona on the `chat.send` payload reflects the new card; provider/model are daemon-resolved, never sent by the composer); image-only send (expect daemon `"empty content"` rejection and draft restore); fail a send (text restored under original session); Stop during preparation and during streaming, then resend (no stale lock, no duplicated bubble).

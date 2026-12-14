@@ -12,8 +12,8 @@
 
 **Authoritative References:**
 - [`.agents/skills/airi-provider-core-registry/`](../.agents/skills/airi-provider-core-registry/SKILL.md) — Provider definition, metadata, and local model cache contracts.
-- [`.agents/skills/airi-onboarding-v2/`](../.agents/skills/airi-onboarding-v2/SKILL.md) — First-run onboarding flow and store initialization.
-- [`.agents/skills/airi-artistry-comfyui-widgets/`](../.agents/skills/airi-artistry-comfyui-widgets/SKILL.md) — Artistry bridge and provider routing.
+- [Current first-run onboarding](../.agents/skills/airi-onboarding-v3/SKILL.md) — Flutter onboarding flow and draft initialization.
+- [Artistry bridge and provider routing (historical)](./project-specialized-skills.md#retired-topics)
 - [`docs/data-catalog.md`](./data-catalog.md) — Canonical persisted storage keys and settings catalog.
 - [`docs/rosetta-stone.md`](./rosetta-stone.md) — §6 Providers and §7 Module System.
 

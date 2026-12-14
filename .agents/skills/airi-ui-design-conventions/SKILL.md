@@ -1,186 +1,97 @@
 ---
 name: airi-ui-design-conventions
 description: >-
-  Apply AIRI UI design conventions, UnoCSS grouped array classes, @proj-anima/ui primitives (BasicButton, Button, GhostButton, IconButton, OverlayButton, FieldInput, BottomDrawer), Chromatic dynamic hue, theme switching surfaces, motion timings, and component audit rules.
+  Apply Flutter Material 3 theme conventions: AppTheme and AppThemeSettings
+  parsing of daemon theme settings, seedColor, dark/light, 24-swatch palette,
+  companion canvas/surface/subtle colors, shared ui/ widgets, and reduced-motion
+  rules. Stage layout uses airi-stage-ui-surfaces; theme persistence uses
+  airi-settings.
 ---
 
-# AIRI UI Design Conventions & System Guidelines
+# AIRI UI Design Conventions (Flutter)
 
-This skill defines the visual identity, component selection rules, UnoCSS class conventions, and theming practices across all AIRI user interfaces (`stage-tamagotchi`, `stage-web`).
+Flutter is the sole renderer; the Rust daemon owns theme settings. Never
+invent client-side defaults or hardcode a competing palette.
 
-Treat the stage as a space for the character, with compact floating controls around it. Treat settings as a readable sequence of labeled decisions. Use translucency and blur to relate floating controls to the character stage, and use stable neutral surfaces where users read descriptions, enter values, or compare options.
+## Theme pipeline
 
----
+- `apps/flutter/lib/theme/app_theme.dart`: `AppTheme.fromSettings(map)` →
+  `AppThemeSettings.fromSettings` → `AppTheme.fromParsed` → Material 3
+  `ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(...))`.
+- `AppThemeSettings.daemonDefaults` mirrors `ThemeSettings` serde defaults
+  in `crates/anima-core/src/settings.rs`: `hue 220.44`, `hueDynamic false`,
+  `chromaMultiplier 1.0`, `dark true`. Each field is validated separately:
+  an invalid field falls back to that field's daemon default while valid
+  fields in the same reply survive.
+- `AppTheme.seedColor(hue, chromaMultiplier)` converts the daemon's stored
+  hue/chroma to a Material seed. Call it; never reimplement its conversion
+  elsewhere. It is an approximation, not a second source of settings.
+- Dark scaffold uses `AppTheme.canvas`; light uses `scheme.surface`.
 
-## 1. Core Principles & Architecture
+## Startup and reconnect (`apps/flutter/lib/app.dart`)
 
-- **Build on `@proj-anima/ui`**: Always use `@proj-anima/ui` primitives (built on `reka-ui`) and Iconify icons (`carbon:*`, `solar:*`, `ph:*`). Never build bespoke raw DOM controls or inline custom SVGs.
-- **Dynamic Theming Over Static Hexes**: Never hardcode brand hex colors (e.g. `#3b82f6`). Color tokens (`primary`, `neutral`) dynamically adapt to the user's selected `--chromatic-hue` and dark/light mode settings.
-- **Readable Class Arrays**: Always format substantial UnoCSS utility lists as multi-line Vue class arrays. Never use long unwrapped class strings or UnoCSS attribute mode.
-- **Decoupled Desktop Surfaces**: Keep the Actor Stage (`windows/stage`, `RendererStage.vue`) pristine for rendering. Keep interactions on the Control Strip (`ControlStrip.vue`, `ControlStripHost.vue`), Desktop Chatbox (`pages/chat.vue`), or modal dialogs. Never resurrect deprecated `controls-island` components.
+- `_theme` is initialized to `AppTheme.fromParsed(AppThemeSettings.daemonDefaults)`,
+  so the first frame uses daemon defaults until the reply arrives.
+- `initState` calls `unawaited(_loadTheme())` and subscribes to
+  `client.statusStream`; on the disconnected→connected edge it calls
+  `_loadTheme()` again (reconnect reload).
+- `_loadTheme()` does `client.settingsGet('theme')`, then `setState` with
+  `AppTheme.fromSettings(settings)` if still mounted. On failure it keeps
+  the current `_theme` (startup: defaults; reconnect: last loaded theme)
+  and never writes a local fallback back to the daemon.
 
----
+## Companion colors (direct paint only)
 
-## 2. UnoCSS & Template Styling Rules
+`AppTheme.canvas` (`0xFF0E1117`), `surface` (`0xFF171B24`), `subtle`
+(`0xFF9AA4B2`) in `app_theme.dart` are for surfaces that paint directly
+(cards, chat bubbles). Theme-driven widgets use
+`Theme.of(context).colorScheme` instead.
 
-Follow these rules across every Vue template and styling file:
+## Swatch palette
 
-### 2.1 Readably Grouped Class Arrays
-Bind grouped class arrays for readability and maintainability:
+- `_themeHueGroups` in `apps/flutter/lib/features/settings/settings_screen.dart`:
+  24 swatches, 4 groups of 6 (`warm`, `flora`, `ocean`, `bloom`), each
+  `({key, label, hue})`. Keys are `theme-swatch-<group>-<key>`.
+- `_applyThemeHue` sets `hue` and `hueDynamic=false` together. `_resetTheme`
+  restores hue/hueDynamic/chromaMultiplier from `daemonDefaults` only;
+  it must not flip `dark`. Ocean `cyan` hue `220.44` is the daemon default.
+- Hue slider (`0..360`) is disabled while `hueDynamic`; Vibrancy slider
+  (`chromaMultiplier`, `0..2`) stays enabled. Persist via `Save theme`;
+  see `airi-settings`.
 
-```vue
-:class="[
-  'px-3 py-2',
-  'flex items-center gap-2',
-  'rounded-lg text-sm font-medium',
-  'bg-white/50 dark:bg-black/50 backdrop-blur-md',
-  'border border-neutral-200/50 dark:border-neutral-800/50',
-  'transition-all duration-200 ease-in-out',
-]"
+## Shared widgets (`apps/flutter/lib/ui/`)
+
+- `app_snackbar.dart` `showAppSnackbar`: hides the current SnackBar first
+  (replace, never queue); message capped at 2 lines with ellipsis.
+- `status_bits.dart` `ConnectionBadge`: `StreamBuilder` over
+  `client.statusStream` seeded with `client.snapshot`; color is paired
+  with a text label inside `Semantics(liveRegion: true, label: 'Connection …')`
+  wrapping `ExcludeSemantics` content.
+- `loading_placeholder.dart` `LoadingPlaceholder`: child defines skeleton
+  shape; pulses opacity `0.4→1.0` over 1200ms reversed. Honor
+  `MediaQuery.maybeDisableAnimationsOf`: static at `0.7` opacity, announce
+  only the label (`ExcludeSemantics` on the child).
+- `model_stage.dart` is the stage surface; layout ownership is
+  `airi-stage-ui-surfaces`, not this skill.
+
+## Pitfalls
+
+- Daemon `dark=false` or a new hue has no effect → check `_loadTheme` ran
+  and `AppTheme.fromSettings` got the reply; do not add a hardcoded theme.
+- Malformed field wipes valid siblings → per-field fallback belongs in
+  `AppThemeSettings.fromSettings`, not callers.
+- Swatch tap leaves dynamic hue on, or reset flips dark mode → broken
+  `_applyThemeHue`/`_resetTheme` contract above.
+
+## Verification
+
+```bash
+# cwd: apps/flutter
+flutter test test/app_theme_test.dart test/theme_swatch_palette_test.dart test/loading_placeholder_test.dart test/app_snackbar_test.dart
 ```
 
-- **Forbidden Syntax**:
-  - Long inline class strings: `class="px-3 py-2 flex items-center gap-2 rounded-lg text-sm bg-white/50 dark:bg-black/50 border border-neutral-200/50"` (violates readablity).
-  - UnoCSS Attributify mode: `px="3" py="2" flex="~ items-center" bg="white/50 dark:black/50"` (breaks type safety and consistency).
-- **Refactoring Requirement**: When modifying existing components that have legacy inline class strings or attributify groups, refactor those classes into grouped arrays in the same change.
-
-### 2.2 Reusing Project Styling Infrastructure
-- Check `uno.config.ts` for established shortcuts, rules, and font definitions (`sans`, `sans-rounded`, `cute`) before adding new utilities.
-- Search `apps/stage-web/src/styles/` and `packages/ui/src/components/animations/` for existing transitions before creating custom animations.
-- When creating transitions, avoid scoped `<style>` blocks inside Vue `<Transition>` components; Vue's style scoping hash can desync from runtime class compilation under UnoCSS, leaving elements stuck at `opacity: 0`. Use shared UnoCSS transition classes instead.
-
----
-
-## 3. Colors & Chromatic Dynamic Theming
-
-AIRI uses a dynamic OKLCH/Chromatic color system driven by a single hue angle:
-
-- **Root Configuration**: `uno.config.ts` configures Chromatic palettes, fonts, and animation shortcuts.
-- **CSS Fallback Variables**: `packages/ui/src/fallback.css` defines `--chromatic-hue` and shade-specific chroma variables.
-- **Theme Store**: `packages/stage-ui/src/stores/settings/theme.ts` (`useSettingsTheme()`) persists the user's selected hue angle (`hue`). Default: `220.44` (Sky Blue).
-- **Global Stylesheet**: `packages/ui/src/main.css` injects fallback variables, lamp glow animations, and core component styles.
-
-### Palette Roles
-- **`primary`**: Dynamically derives from `--chromatic-hue`. Automatically adjusts saturation and lightness for light/dark modes. Used for primary call-to-actions, active toggle states, and focus accents.
-- **`neutral`**: Stable slate/gray scale for backgrounds, surfaces, text, and borders (`neutral-50` to `neutral-950`).
-- **Semantic Accents**: Independent color scales (e.g. `red` for destructive actions, `orange`/`amber` for warnings, `green` for success/ready indicators).
-- **`Callout`**: Contextual message containers supporting `primary`, `violet`, `lime`, and `orange`. A color palette alone does not convey accessibility status; always pair colors with clear descriptive text or icons.
-
----
-
-## 4. Theme Switching Surfaces
-
-There are **4 canonical surfaces** where the user can view or alter the theme:
-
-```text
-┌────────────────────────────────────────────────────────────────────────┐
-│                      Theme Switching Surfaces                          │
-├────────────────────────────────┬───────────────────────────────────────┤
-│ 1. Onboarding V3 (Appearance)  │ Full 24-color spectrum + dark toggle  │
-│ 2. Settings > General          │ System dark/light mode toggle         │
-│ 3. Settings Header             │ SettingsThemeHeaderWidget quick-swatch│
-│ 4. Control Strip Action        │ 'theme-mode' quick-cycle button       │
-└────────────────────────────────┴───────────────────────────────────────┘
-```
-
-1. **Onboarding V3 Appearance Step** (`packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-appearance.vue`):
-   - First-run experience presenting a **24-color spectrum preset grid** grouped into 4 distinct aesthetic rows:
-     - *Warm & Fire* (Crimson `#E11D48`, Coral `#F43F5E`, Tangerine `#EA580C`, Marigold `#F59E0B`, Amber `#EAB308`, Lemon `#84CC16`)
-     - *Nature & Earth* (Emerald, Mint, Forest, Teal, Jade, Olive)
-     - *Ocean & Sky* (Cyan, Sky, Azure, Royal, Indigo, Periwinkle)
-     - *Cyber & Neon* (Purple, Violet, Magenta, Pink, Rose, Neon)
-   - Embeds `<SettingsThemeHeaderWidget shrink-0 />`, language selector, and dark/light toggle.
-2. **Settings > General** (`packages/stage-pages/src/pages/settings/system/general.vue`):
-   - Primary administrative toggle under System Settings.
-   - Binds `FieldCheckbox` directly to `const { isDark: dark } = useTheme()`.
-3. **Settings Master-Detail Header** (`packages/stage-layouts/src/components/Layouts/SettingsMasterDetail/SettingsBreadcrumbHeader.vue` and `packages/stage-ui/src/components/layouts/page-header.vue`):
-   - Header bar of the Settings window renders `<SettingsThemeHeaderWidget shrink-0 />`.
-   - Allows changing the theme and hue dynamically while browsing any settings sub-page.
-4. **Control Strip Quick Action** (`packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue`):
-   - Action ID `'theme-mode'` handled in `useControlStripAction()`.
-   - Enabled by default on mobile (`DEFAULT_MOBILE_BUTTONS`); configurable on desktop via the Customizer window (`apps/stage-tamagotchi/src/renderer/pages/customizer.vue`).
-   - Immediately cycles between light and dark mode directly from the floating stage ribbon without opening settings.
-
-> [!IMPORTANT]
-> **Theme Composable Rule**: Always use `const { isDark } = useTheme()` from `@proj-anima/ui`. If calling VueUse's `useDark()` directly, you MUST set `{ disableTransition: false }` to avoid breaking smooth theme transitions across UnoCSS variables.
-
----
-
-## 5. Component Hierarchy & Selection Matrix
-
-Always choose components from `@proj-anima/ui` according to their intended role:
-
-### 5.1 Buttons (`packages/ui/src/components/misc/`)
-
-| Component | Default Props & Characteristics | Primary Use Case |
-| :--- | :--- | :--- |
-| **`BasicButton`** | Headless base. Handles sizes (`sm`, `md`, `lg`), loading spinner, disabled state, and active press feedback. No default background or border. | Building custom compound button appearances or custom-styled action triggers. |
-| **`Button`** | Defaults: `color="neutral"`, `variant="secondary"`, `shape="rect"`, `size="md"`, `outline=true`. Solid/soft surface with focus outlines. | Primary & secondary actions in dialogs, forms, and settings pages. For primary CTA: `variant="primary"` `color="primary"`. |
-| **`GhostButton`** | Transparent at rest; subtle primary tint on hover/focus. Supports `active` prop for toggle state. | Low-emphasis toolbars, header utility actions, tabs, and optional secondary toggles. |
-| **`IconButton`** | Unpadded button container. Sized directly around the icon. | Compact icon-only actions (copy, retry, close, options dropdowns). |
-| **`OverlayButton`** | Translucent neutral surface, `backdrop-blur-md`, `rounded-xl`. | Floating stage overlay actions that sit on top of the avatar/background. |
-
-### 5.2 Form Inputs & Controls (`packages/ui/src/components/form/`)
-
-| Component | Characteristics | Usage |
-| :--- | :--- | :--- |
-| **`FieldInput`** | Combines label (`text-sm font-medium`), description (`text-xs text-neutral-500 dark:text-neutral-400`), and input slot with `gap-4`. | Standard settings form field row. |
-| **`Input`** | Neutral fill, 2px border, `rounded-lg`, `shadow-sm`. Transitions border and outline on focus. | Text input fields. *(Notice: template styles variants; avoid relying on unstyled `size` prop variations)*. |
-| **`FieldCheckbox`** | Label + description with an animated switch thumb (250ms transition). | Boolean settings toggles. |
-| **`Select` / `FieldSelect`** | Neutral surface trigger with `rounded-lg`; popup floating menu with `rounded-xl`. | Dropdown option pickers. |
-| **`FieldSlider` / `Range`** | Chromatic thumb tracking with numerical output and step indicators. | Sliders (audio volume, model scale, motion speed). |
-
-### 5.3 Drawers & Overlays (`packages/ui/src/components/overlays/`)
-- **`BottomDrawer`** (`packages/ui/src/components/overlays/bottom-drawer.vue`):
-  - Used for mobile whisper sheets, quick drawers, and stage action menus.
-  - **Geometry**: Top corner radius `rounded-t-[32px]`, `max-w-lg` horizontal cap, maximum height `max-h-[90dvh]`, internal content padding `px-5`.
-  - **Backdrop**: `bg-black/35 backdrop-blur-sm`.
-
----
-
-## 6. Shapes, Radii & Spacing Standards
-
-| Shape Type | Class / Dimension | Usage |
-| :--- | :--- | :--- |
-| **Standard Card / Control** | `rounded-lg` (8px) | Default inputs, standard buttons, settings section containers, select triggers. |
-| **Floating Popovers / Overlays** | `rounded-xl` (12px) | Select menus, stage overlay buttons, floating action menus, tooltips. |
-| **Pills & Circular Actions** | `rounded-full` | Control Strip pill, tag chips, circular icon buttons, status indicator dots. |
-| **Parallelogram Button** | `rounded-lg` with `-10°` skew | Stylized anime-aesthetic buttons. *Rule: Must counter-skew content by `10°` so text remains upright*. |
-| **Bottom Drawer Top** | `rounded-t-[32px]` | Bottom sheets and mobile drawer containers. |
-
-### Spacing Conventions
-- **Button Icon & Label**: `gap-2` (e.g. `<Button><Icon class="w-4 h-4" /> <span>Label</span></Button>`).
-- **Form Row (Label to Control)**: `gap-4` in `FieldInput`.
-- **Settings Card Padding**: `p-4` or `p-6` with `flex flex-col gap-4`.
-- **Drawer Bottom Margin**: At least `1rem` plus `env(safe-area-inset-bottom)`.
-
----
-
-## 7. Motion, Animations & Accessibility
-
-AIRI animations must feel snappy, lively, and lightweight.
-
-| Component / Utility | Duration & Curve | Behavior |
-| :--- | :--- | :--- |
-| **`BasicButton`, `Input`, `Textarea`** | `200ms ease-in-out` | Color, background, and border transitions on hover/focus. |
-| **`FieldCheckbox` switch thumb** | `250ms ease-in-out` | Horizontal translation across switch track. |
-| **`TransitionVertical`** | `250ms` (height + opacity) | Accordions, collapsible setting sections, expandable toolbars. |
-| **`TransitionHorizontal`** | `500ms` (width + opacity) | Horizontal slide-in panels, sidebar collapses. |
-| **`AnimatedContent`** | `220ms enter, 160ms exit` | Smooth content replacement with `6px` inner blur transition. |
-| **Shared UnoCSS Overlays** | `300ms overlay, 150ms content` | Modal dialog fade and scale entrances. |
-
-### Accessibility & Reduced Motion
-- **Reduced Motion**: `AnimatedContent` and `BottomDrawer` explicitly check `prefers-reduced-motion`. When adding custom animations, wrap them in `@media (prefers-reduced-motion: no-preference)` or ensure fallback transitions are instantaneous.
-- **Focus Rings**: Never strip focus outlines with `outline-none` unless replacing them with an equivalent visible `focus-visible:ring-2 focus-visible:ring-primary-500` ring.
-
----
-
-## 8. Known Quirks & Component Discrepancy Audit
-
-Keep these real source findings in mind when writing or reviewing UI:
-
-1. **`Input.vue` Sizing Limitation**: In `packages/ui/src/components/form/input/input.vue`, a `size` prop is declared in TypeScript, but template styling only branches on `variant`. Do not rely on `size="sm"` or `size="lg"` changing input dimensions without providing explicit sizing classes.
-2. **`Input.vue` Variants**: `variant="primary"` and `variant="secondary"` currently share identical style arrays.
-3. **Focus Outline Disparity**: `Button` and `GhostButton` have built-in focus outlines, but `IconButton` and `OverlayButton` do not define default focus rings. When adding keyboard-navigable icon buttons, explicitly specify focus ring classes.
-4. **Vue Transition Class Hashing**: Do not use scoped `<style>` for `<Transition>` enter/leave classes when building under Vite + UnoCSS. Scoped CSS hashes can desync from runtime element classes, leaving elements at `opacity: 0`. Use UnoCSS classes directly on the container.
-5. **Histoire Component Previews**: Run `cargo test --workspace --locked` to preview and test components in Histoire stories (`packages/stage-ui/src/components/**/*.story.vue`).
+Expected: invalid fields fall back per-field while valid ones survive,
+hue/chroma drive `seedColor`, reconnect reloads theme, failure keeps the
+current theme, all 24 swatches write their exact hue with
+`hueDynamic=false`, reset leaves dark mode alone, placeholder is static
+under reduced motion.

@@ -40,15 +40,24 @@ String _sessionSubtitle(Map<String, dynamic> session) {
   ].join('\n');
 }
 
-class SessionsScreen extends StatefulWidget {
+class SessionsScreen extends StatelessWidget {
   const SessionsScreen({super.key, required this.client});
   final DaemonClient client;
 
   @override
-  State<SessionsScreen> createState() => _SessionsScreenState();
+  Widget build(BuildContext context) =>
+      _SessionsBody(key: ObjectKey(client), client: client);
 }
 
-class _SessionsScreenState extends State<SessionsScreen> {
+class _SessionsBody extends StatefulWidget {
+  const _SessionsBody({required super.key, required this.client});
+  final DaemonClient client;
+
+  @override
+  State<_SessionsBody> createState() => _SessionsScreenState();
+}
+
+class _SessionsScreenState extends State<_SessionsBody> {
   final TextEditingController _importController = TextEditingController();
   final TextEditingController _filterController = TextEditingController();
   VaultFilePorts get _files => vaultFilePorts;
@@ -57,6 +66,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
   Object? _sessionCursor;
   bool _sessionsTruncated = false;
+  bool _loading = false;
   bool _loadingMore = false;
   int _loadGeneration = 0;
   bool _busy = false;
@@ -80,12 +90,14 @@ class _SessionsScreenState extends State<SessionsScreen> {
     final generation = ++_loadGeneration;
     setState(() {
       _loadingMore = false;
-      _busy = true;
+      _loading = true;
       _error = null;
     });
     try {
       final core = await widget.client.probeCoreStatus();
+      if (!mounted || generation != _loadGeneration) return;
       final vault = await widget.client.vaultStatus();
+      if (!mounted || generation != _loadGeneration) return;
       final page = await widget.client.sessionsListPage();
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -101,7 +113,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
       }
     } finally {
       if (mounted && generation == _loadGeneration) {
-        setState(() => _busy = false);
+        setState(() => _loading = false);
       }
     }
   }
@@ -109,8 +121,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
   Future<void> _loadMore() async {
     final cursor = _sessionCursor;
     final generation = _loadGeneration;
-    if (cursor == null || _busy || _loadingMore) return;
-    setState(() => _loadingMore = true);
+    if (cursor == null || _busy || _loading || _loadingMore) return;
+    setState(() {
+      _loadingMore = true;
+      _error = null;
+    });
     try {
       final page = await widget.client.sessionsListPage(cursor: cursor);
       if (!mounted || generation != _loadGeneration) return;
@@ -188,7 +203,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     setState(() {
       _busy = true;
@@ -200,11 +215,12 @@ class _SessionsScreenState extends State<SessionsScreen> {
       if (!mounted) return;
       // A missing session reports `false`; that is still success, so the row
       // goes away either way instead of leaving a stale entry on screen.
-      setState(
-        () => _status = deleted
+      setState(() {
+        _sessions.removeWhere((session) => session['id'] == id);
+        _status = deleted
             ? 'Deleted session $id'
-            : 'Session $id was already gone',
-      );
+            : 'Session $id was already gone';
+      });
       await _load();
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -289,9 +305,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
         ],
       ),
     );
-    if (universeId == null) {
-      return;
-    }
+    if (!mounted || universeId == null) return;
 
     setState(() {
       _busy = true;
@@ -351,12 +365,17 @@ class _SessionsScreenState extends State<SessionsScreen> {
             )
             .toList(growable: false);
 
-  Future<void> _newChat() async {
+  Future<void> _openChat({String? initialSessionId}) async {
+    final client = widget.client;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => ChatScreen(client: widget.client),
+        builder: (_) => ChatScreen(
+          client: client,
+          initialSessionId: initialSessionId,
+        ),
       ),
     );
+    if (mounted) await _load();
   }
 
   @override
@@ -372,11 +391,11 @@ class _SessionsScreenState extends State<SessionsScreen> {
             key: const Key('sessions-new-chat'),
             icon: const Icon(Icons.add_comment),
             tooltip: 'Start new chat',
-            onPressed: _newChat,
+            onPressed: _busy ? null : _openChat,
           ),
         ],
       ),
-      body: _busy
+      body: _busy || _loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
               onRefresh: _load,
@@ -452,13 +471,8 @@ class _SessionsScreenState extends State<SessionsScreen> {
                         subtitle: Text(_sessionSubtitle(s)),
                         // Opening a session replays its persisted turns via
                         // chat.history on the chat screen.
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => ChatScreen(
-                              client: widget.client,
-                              initialSessionId: (s['id'] as String?) ?? '',
-                            ),
-                          ),
+                        onTap: () => _openChat(
+                          initialSessionId: (s['id'] as String?) ?? '',
                         ),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,

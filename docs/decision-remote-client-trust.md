@@ -236,8 +236,9 @@ must remain green; new tests are additive.
   under `crates/anima-channel/fixtures/golden/`, registered in
   `crates/anima-channel/tests/golden_fixtures.rs` and checked by
   `crates/anima-channel/examples/export-golden-fixtures.rs`.
-- `apps/flutter` wire-type regeneration (godot/vue historical only)
-  (`export-wire-types`) stays drift-free; no protocol version bump.
+- Check shared golden JSON with `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`.
+  Run `flutter test test/golden_fixtures_test.dart` from `apps/flutter` for Dart conformance.
+  Keep the protocol version unchanged.
 
 **Regression:**
 - Existing shared-token auth tests and `RegenerateGatewayToken` tests still pass.

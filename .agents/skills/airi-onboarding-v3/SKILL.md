@@ -1,111 +1,58 @@
 ---
 name: airi-onboarding-v3
 description: >-
-  Build/debug canonical first-run Onboarding V3: 18 semantic steps, Quick Start (60s), 5-item sliding stepper, archetype presets, dynamic module pruning, draft store, starter card atomic commit, and Desktop/Electrobun/Web window routing. Deprecates legacy V2.
+  Build/debug first-run onboarding V3: trace step rules, archetype module pruning, draft store, quick-start provider/voice/pacing selection, and starter card atomic commit; card format uses airi-card-schema.
 ---
 
-# AIRI Onboarding (Canonical V3 Architecture)
+# AIRI Onboarding V3
 
-The V3 onboarding flow is the **single canonical, fully shipped first-run wizard** across all platforms (Desktop/Electrobun `/onboarding-v3` and Web).
+Rust daemon owns rules and persistence; Flutter is the sole UI. Keep step order and commit ordering in sync across both sides.
 
-> [!IMPORTANT]
-> **V2 is Deprecated / Legacy Reference Only**: Legacy V2 files under `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/` are preserved strictly for historical/reference purposes. All active development, routing, and first-run experiences run on **V3** (`v3/`). Do NOT route to, mount, or rebuild V2.
+## Owners
 
----
+- `crates/anima-core/src/onboarding_rules.rs`: frozen pure quick-start rules: `STARTER_COMPANIONS`, `starter_companion`, `normalize_speech_provider_id`, `companion_voice`, `initial_llm_provider`, `pacing_for_ttft_ms`. Owns no store, daemon verb, wire type, or UI state.
+- `crates/anima-core/src/settings.rs`: `onboarding_module_preset` archetype bundles the Flutter preset mirrors.
+- `apps/flutter/lib/features/onboarding/step_defs.dart`: `OnboardingStepId`, `onboardingStepDefs`, `activeOnboardingSteps`. Canonical order: `welcome, triage, appearance, experience, profile, vessel, consciousness, persona, hearing, speech, thinking, emotions, vision, screen, proactivity, artistry, memory, tools, finale` (19 ids).
+- `apps/flutter/lib/features/onboarding/draft_store.dart`: `OnboardingDraft`, `OnboardingDraftStore`, `onboardingModulePreset`, `onboardingModuleKeys`.
+- `apps/flutter/lib/features/onboarding/onboarding_flow.dart` and `first_run_gate.dart`: wizard shell and whether first-run still shows.
+- `apps/flutter/lib/features/onboarding/use_starter_card_commit.dart`: `StarterCardCommit`, `buildDocument`, `commit`.
+- `apps/flutter/lib/features/onboarding/starter_cards.dart`: starter catalog and `buildStarterCardDocument`. `onboarding_rules.dart` mirrors the Rust rules in Dart.
+- `apps/flutter/lib/features/onboarding/steps/onboarding_step_view.dart`: step rendering.
 
-## 1. Authoritative Specification & Documentation
+## Step rules
 
-- **`docs/design-onboarding-v3.md`**: The canonical technical architecture specification, design decision record, and live implementation progress journal for Onboarding V3. Consult this for comprehensive field-by-field and step-by-step specifications.
-- **`docs/design-onboarding-v3-emotions.md`**: Deep specification for Step 11 (Emotions & 2-Pass ACT Expression Bridge).
+1. Never hardcode numeric step indices. Traverse `activeOnboardingSteps(modules, hasNoVessel: ...)`: drop a step when its `moduleKey` is off in the draft, and drop `vessel` when the archetype binds no body. Always-show steps have a null `moduleKey`.
+2. `onboardingModuleKeys` covers `hearing, speech, thinking, emotions, memory, vision, screen, proactivity, artistry, tools`; note `screen` is separate from `vision` and from `proactivity`.
+3. Archetype presets (`casual` default for unknown ids, plus `quiet`, `muse`, `copilot`, `roommate`, `swiss-army`/`performer`): seed `OnboardingDraft.modules` from `onboardingModulePreset`, then overlay any persisted `modules`. A stale persisted bundle can hide the preset change; check both layers.
+4. Starter lookup: unknown `personaCardId` falls back to the catalog head (`starterCompanions.first` / `STARTER_COMPANIONS[0]`, ReLU). Do not invent a default companion elsewhere.
+5. Provider choice (`initial_llm_provider` in `crates/anima-core/src/onboarding_rules.rs`): explicit non-empty draft provider wins; otherwise native platforms take `apple-core-ai`; then any registered `web-llm`/`webllm` returns `web-llm`; then registered `kilo` returns `kilo`; then `available_providers[0]` only when non-empty; otherwise (missing list or empty first entry) `openai`. An empty first entry does not fall through to entry 1 — it goes straight to `openai`.
+6. Voice choice (`companion_voice`): normalize the engine first (`normalize_speech_provider_id`, Kokoro then Pocket then Moss, unknown ids unchanged). Pocket uses `pocket_tts_voice`; Moss uses `moss_nano_voice` falling back to `pocket_tts_voice`; everything else uses `kokoro_voice`.
+7. Pacing (`pacing_for_ttft_ms`): `<800` ms snappy, `800..=2500` balanced, `>2500` deep. Boundary values 800 and 2500 are balanced.
 
----
+## Draft vs committed state
 
-## 2. Key Files & Locations
+- The draft is a persisted settings blob: `OnboardingDraftStore.save` PATCHes `onboarding/v3-draft` inside the daemon `onboarding` settings section (`crates/anima-daemon/src/core.rs` recursive merge), sending only the draft key so sibling flags survive. Treat it as wizard input data; do not infer committed card/session state from its presence.
+- `OnboardingDraftStore.load` returns a factory `OnboardingDraft` when `settingsGet` throws (unreachable/unreadable section) and writes nothing back; `save`/`markCompleted` propagate RPC errors to the caller.
 
-### 2.1 Platform Mounting & Routing
+## Starter card commit (sequential, not transactional)
 
-1. **Desktop**:
-   - Window Manager: `apps/stage-tamagotchi/src/main/windows/onboarding/index.ts` loads `/onboarding-v3`.
-   - Page Route: `apps/stage-tamagotchi/src/renderer/pages/onboarding-v3.vue` mounts `<OnboardingV3 @close="handleCloseV3" @finish="handleCloseV3" />`.
-   - Tray Launch: "Start Companion Wizard" invokes `onboardingWindow.openWindow('/onboarding-v3')`.
-2. **Web Stage**:
-   - `apps/stage-web/src/App.vue` imports and mounts `<OnboardingV3 />`.
+`StarterCardCommit.commit()` is the invariant, in this order:
 
----
+1. Resolve `starter` (catalog fallback) and `companionName` (trimmed draft name, else starter name).
+2. `buildDocument()` calls `buildStarterCardDocument` with draft `llmProvider ?? 'openai'` and `llmModel ?? 'default'`.
+3. `DaemonClient.cardsCreate` (`cards.create`) creates the persona, vessel binding, and Turn 0 greeting document first.
+4. Only on success, `OnboardingDraftStore.markCompleted()` writes `onboarding/v3-completed` (and `onboarding/v3-skipped: false`) in a second, flags-only `settings.set`.
 
-### 2.2 Core Orchestrator & State Components
+There is no transaction or rollback across the two RPCs. If `cards.create` fails, no completion flag is written and the wizard reopens next launch. If `cards.create` succeeds but the second `settings.set` in `markCompleted` fails, the real created card stays in the daemon while `onboarding/v3-completed` remains unset — the wizard reopens over an already-created companion, and a retry creates another card. `onboarding/v3-skipped` is the explicit setup-later dismissal and is not completion. Card document/format bugs belong to [`airi-card-schema`](../airi-card-schema/SKILL.md) (`.agents/skills/airi-card-schema/SKILL.md`); library/import UI belongs to [`airi-card-manager-hub`](../airi-card-manager-hub/SKILL.md) (`.agents/skills/airi-card-manager-hub/SKILL.md`).
 
-Directory: `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/`
+## Symptom map
 
-| Component / Utility | File Path | Responsibility |
-|---|---|---|
-| **Orchestrator** | `onboarding-v3.vue` | Master stepper container, dynamic step filtering, responsive sliding navigation bar, next/back state. |
-| **Quick Start (60s)** | `quick-start.vue` | Rapid 60-second setup path offering instant zero-friction companion onboarding. |
-| **Sliding Stepper** | `components/sliding-stepper.vue` | 5-item centered sliding-window breadcrumb stepper with chevron anchors (`<` / `>`) and popover jump menu. |
-| **Draft Store** | `stores/useOnboardingV3Draft.ts` | Transient composition draft (`onboarding/v3-draft`) holding in-flight selections without writing to production stores until finale. |
-| **Atomic Card Commit** | `composables/useStarterCardCommit.ts` | Atomic synthesis of character card, display model bindings, and initial chat session Turn 0 greeting into `cardsRepo`. |
-| **Step Definitions & Types** | `types.ts` | Canonical `ONBOARDING_V3_STEPS` registry, module keys, and type contracts. |
-| **Barrel Export** | `index.ts` | Exports `OnboardingV3`, `QuickStart`, and types. |
+- Wizard reopens after finishing: check which RPC failed — `cards.create` failure leaves flags untouched (no card); `markCompleted` `settings.set` failure after a successful `cards.create` leaves the created card behind with completion unset (no rollback; retry duplicates). Also confirm `save` did not overwrite flags: it sends only `onboarding/v3-draft`.
+- A step appears/disappears unexpectedly: compare `OnboardingStepDef.moduleKey`, the archetype preset, and any persisted `modules` overlay; check `hasNoVessel` for `vessel`.
+- Wrong voice after engine switch: normalization order or the Moss-to-Pocket fallback was bypassed.
+- Wrong initial provider: precedence above was reordered, or an empty `available_providers[0]` was treated as a provider id / skipped to a later entry instead of falling back to `openai`.
+- Pacing preset off by one step: TTFT boundary treated as exclusive; 800/2500 ms are balanced.
 
----
+## Verify
 
-## 3. The 18-Step Journey Topology
-
-```text
-[ 0. Welcome ] ──▶ [ 1. Triage ] ──▶ [ 2. Appearance ] ──▶ [ 3. Experience Archetypes ]
-                                                                        │
-   ┌────────────────────────────────────────────────────────────────────┘
-   ▼
-[ 4. User Profile ] ──▶ [ 5. Physical Vessel ] ──▶ [ 6. Consciousness (LLM) ]
-                                                               │
-   ┌───────────────────────────────────────────────────────────┘
-   ▼
-[ 7. Soul & Persona ] ──▶ [ 8. Hearing (STT)* ] ──▶ [ 9. Speech (TTS)* ]
-                                                                    │
-   ┌───────────────────────────────────────────────────────────────┘
-   ▼
-[ 10. Thinking (Pacing)* ] ──▶ [ 11. Emotions (ACT Bridge)* ] ──▶ [ 12. Vision (Chat VLM)* ]
-                                                                             │
-   ┌────────────────────────────────────────────────────────────────────────┘
-   ▼
-[ 13. Proactivity & Screen* ] ──▶ [ 14. Artistry (Visuals)* ] ──▶ [ 15. Memory Hierarchy* ]
-                                                                             │
-   ┌─────────────────────────────────────────────────────────────────────────┘
-   ▼
-[ 16. Automation & Tools* ] ──▶ [ 17. Stage Finale & Launch ]
-```
-*\* Denotes optional modular steps dynamically governed by the selected Experience Archetype.*
-
----
-
-### Step Catalog (`v3/steps/`)
-
-| # | Step ID | Component | Domain & Responsibility |
-|---|---|---|---|
-| 0 | `welcome` | `step-welcome.vue` | Welcome quote, brand visual, `Quick Start (60s)` vs `Guided Setup` toggle, and tray dismissal. |
-| 1 | `triage` | `step-triage.vue` | Account Sign-In (Cloudflare Zero-Trust PKCE) vs Local Air-Gapped Companion; cloud companion restore. |
-| 2 | `appearance` | `step-appearance.vue` | Display language (8 locales), Dark/Light theme mode, 24-color accent palette. |
-| 3 | `experience` | `step-experience.vue` | 6 Archetype Presets (*Casual Companion*, *Quiet Observer*, *Creative Muse*, *Executive Copilot*, *Ambient Roommate*, *Swiss Army*) & 9-module pruning. |
-| 4 | `profile` | `step-profile.vue` | User persona, callout name, user preferences. |
-| 5 | `vessel` | `step-vessel.vue` | Unified 3D Vessel Coverflow (Live2D, VRM, MMD, Spine) with instant preview. |
-| 6 | `consciousness` | `step-consciousness.vue` | LLM mind (WebLLM WebGPU or 77+ Cloud providers). |
-| 7 | `persona` | `step-persona.vue` | Character card & soul selection (`STARTER_CHARACTERS`, SillyTavern imports). |
-| 8 | `hearing` | `step-hearing.vue` | Microphone capture, VAD threshold, STT engine (Whisper WebGPU / Web Speech). |
-| 9 | `speech` | `step-speech.vue` | Neural TTS (Kokoro WebGPU, Cloud TTS, ElevenLabs) with pitch/rate controls. |
-| 10 | `thinking` | `step-thinking.vue` | Conversational pacing presets (*Snappy*, *Balanced*, *Deep CoT*) & subconscious asides. |
-| 11 | `emotions` | `step-emotions.vue` | 2-pass ACT Expression Bridge (normalizing morphs to `<\|ACT:*\|>` tokens). |
-| 12 | `vision` | `step-vision.vue` | Chat photo & VLM 2-hop visual test. |
-| 13 | `proactivity` | `step-proactivity.vue` | Schedule, ambient heartbeats, quiet hours, and desktop display perception. |
-| 14 | `artistry` | `step-artistry.vue` | Visual generation (Pollinations AI free tier or ComfyUI Bring-Your-Own-Workflow). |
-| 15 | `memory` | `step-memory.vue` | 4 Temporal Memory Quadrants (STMM daily summaries, Sacred Journal LTMM, Lifetime Thread, Echo Chips). |
-| 16 | `tools` | `step-tools.vue` | External tools (0-Key Web Search, Desktop Filesystem MCP, 3D Motion Generator). |
-| 17 | `finale` | `step-finale.vue` | Pre-Flight Honesty Matrix & seamless Turn 0 greeting launch into Stage. |
-
----
-
-## 4. Architectural Rules
-
-1. **Draft Isolation**: Steps write strictly into `useOnboardingV3Draft`. No production stores (`airi-card`, `consciousness`, `hearing`, `speech`) are mutated until the finale step (`step-finale.vue`) executes atomic synthesis.
-2. **Dynamic Step Pruning**: Never hardcode numeric step indices. Step traversal is computed reactively from `activeSteps` based on `draftStore.state.modules`.
-3. **Sliding Breadcrumb Stepper**: Header navigation displays a maximum 5-item sliding window around the active step, preventing horizontal scrollbars and layout shifts.
-4. **Quick Start (60s)**: Always maintain the fast path in `quick-start.vue` so users who desire instant setup can start talking to an avatar immediately without navigating all 18 modular chapters.
+From repo root: `cargo test -p anima-core onboarding_rules` passes the frozen Rust rules. From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` passes Dart/Rust parity for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. These are pure-rule tests: they do not prove daemon commit ordering or wizard rendering.

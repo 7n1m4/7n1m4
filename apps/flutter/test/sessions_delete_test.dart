@@ -17,6 +17,7 @@ class _RecordingDeleteClient extends FakeChatClient {
   final List<String> deleted = <String>[];
   bool alreadyGone = false;
   bool deleteFails = false;
+  bool listRefreshFails = false;
   List<String> sessionList = <String>['s1'];
 
   @override
@@ -38,6 +39,16 @@ class _RecordingDeleteClient extends FakeChatClient {
       );
     }
     if (action == 'sessions.list') {
+      if (listRefreshFails && deleted.isNotEmpty) {
+        return const RpcReply(
+          action: 'sessions.list',
+          ok: false,
+          error: RpcError(
+            code: 'list_refresh_failed',
+            message: 'sessions list refresh failed',
+          ),
+        );
+      }
       return RpcReply(
         action: action,
         ok: true,
@@ -56,7 +67,10 @@ class _RecordingDeleteClient extends FakeChatClient {
   }
 }
 
-Future<_RecordingDeleteClient> _pump(tester, {List<String>? sessionList}) async {
+Future<_RecordingDeleteClient> _pump(
+  tester, {
+  List<String>? sessionList,
+}) async {
   final client = _RecordingDeleteClient();
   if (sessionList != null) client.sessionList = sessionList;
   addTearDown(client.dispose);
@@ -67,6 +81,15 @@ Future<_RecordingDeleteClient> _pump(tester, {List<String>? sessionList}) async 
   );
   await tester.pump();
   return client;
+}
+
+Future<void> _confirmDeleteFirstSession(WidgetTester tester) async {
+  await tester.tap(find.byTooltip('Delete session').first);
+  await tester.pumpAndSettle();
+  await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+  await tester.pump();
+  await tester.pump();
+  await tester.pump();
 }
 
 void main() {
@@ -141,6 +164,38 @@ void main() {
     expect(find.textContaining('Deleted session'), findsNothing);
   });
 
+  testWidgets('a confirmed delete removes the row when the refresh fails', (
+    tester,
+  ) async {
+    final client = await _pump(tester, sessionList: <String>['s1', 's2']);
+    client.listRefreshFails = true;
+
+    await _confirmDeleteFirstSession(tester);
+
+    expect(client.deleted, <String>['s1']);
+    expect(find.text('first'), findsNothing);
+    expect(find.text('second'), findsOneWidget);
+    expect(find.text('Deleted session s1'), findsOneWidget);
+    expect(find.text('sessions list refresh failed'), findsOneWidget);
+  });
+
+  testWidgets('an already-gone delete removes the row when the refresh fails', (
+    tester,
+  ) async {
+    final client = await _pump(tester, sessionList: <String>['s1', 's2']);
+    client.alreadyGone = true;
+    client.listRefreshFails = true;
+
+    await _confirmDeleteFirstSession(tester);
+
+    expect(client.deleted, <String>['s1']);
+    expect(find.text('first'), findsNothing);
+    expect(find.text('second'), findsOneWidget);
+    expect(find.text('Session s1 was already gone'), findsOneWidget);
+    expect(find.textContaining('Deleted session'), findsNothing);
+    expect(find.text('sessions list refresh failed'), findsOneWidget);
+  });
+
   testWidgets('a failed delete surfaces the daemon error', (tester) async {
     final client = await _pump(tester);
     client.deleteFails = true;
@@ -151,7 +206,9 @@ void main() {
     await tester.pump();
     await tester.pump();
 
+    expect(client.deleted, <String>['s1']);
     expect(find.text('actions off'), findsOneWidget);
+    expect(find.text('first'), findsOneWidget);
     expect(find.textContaining('Deleted session'), findsNothing);
   });
 }

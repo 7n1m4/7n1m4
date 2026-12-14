@@ -1,129 +1,56 @@
 ---
 name: airi-tool-registry-builtin-tools
 description: >-
-  Author/register/debug built-in tools, toolsResolver, allowedTools gates, per-surface availability, missing tool registration. MCP discovery uses airi-mcp-integration; model tool-compatibility failures use airi-llm-dispatch-gateway; tool-card UI uses airi-desktop-chatbox.
+  Trace/debug daemon tool availability, built-in tool registration, MCP server
+  tools in a chat turn, allowedTools gates, missing tools, tool-call loops.
+  MCP config/transports use airi-mcp-integration; daemon verbs use
+  airi-daemon-rpc; LLM dispatch use airi-llm-dispatch-gateway.
 ---
 
 # AIRI Tool Registry & Builtin Tools
 
-Everything the model can *do* flows through two registries that are, today, fed the same way but wired differently per surface. This skill is the map of which surface gets which tools and why.
+Rust daemon owns tool collection/execution; Flutter is sole renderer, sends no tool specs.
 
-## 1. The Two Registries (one of them lives in the wrong store — by history)
+## Registered surfaces
 
-### 1.1 Chat orchestrator `toolsResolver` (`packages/stage-ui/src/stores/chat.ts`)
+- MCP chat tools: `collect_tool_specs` in `crates/anima-core/src/chat.rs` — enabled `settings/mcp` servers, `initialize_and_list`, qualified `server::tool` by `tool_spec_for` (`anima_mcp::TOOL_NAME_SEPARATOR`). Daemon-side only.
+- Hosted search: `OPENROUTER_WEB_SEARCH_TOOL`/`openrouter_web_search_spec()` in `crates/anima-core/src/chat.rs` — provider-executed spec.
+- `crates/anima-core/src/tool_bridge.rs` (`recognize_tool_marker`, `parse_bridge_arguments`, `try_parse_lenient_json`, `MarkerRecognition`): parsing seam only, no registry/caller. Live recovery is `drain_tool_calls` in `chat.rs` (JSON-object calls when finish=`tool_calls` but no structured calls).
+- Card-name strings are not tools: `text_journal`/`image_journal` appear in Flutter `allows()` instructions (`apps/flutter/lib/features/chat/chat_composer_controller.dart`) and a `chat.rs` test ACL; neither registers a callable spec.
 
-- `toolsResolver` ref (:144) + `setToolsResolver(resolver)` (:146).
-- Only one setter in the entire codebase: **desktop main window** `apps/stage-tamagotchi/src/renderer/pages/index.vue:764` → `chatStore.setToolsResolver(builtinTools)`.
-- `performSend` uses it as fallback: `effectiveTools = options.tools || toolsResolver.value` (:470). A secondary-window `ingest` relays over `airi-chat-input-bridge`; the main-window receiver **injects** `tools: toolsResolver.value` into the relayed options (:162-167) — so secondary windows do not need tools of their own.
-- VLM turns force `effectiveTools = undefined` (:484).
+## Turn flow and gates
 
-### 1.2 ProactivityStore registry (`packages/stage-ui/src/stores/proactivity.ts`)
+1. `DaemonClient.chatSend` (`apps/flutter/lib/daemon_client/daemon_client.dart`) sends `sessionId/content/genUi/persona/attachments` only — never `toolsEnabled`.
+2. `chat.send` (`crates/anima-daemon/src/gateway.rs`) reads `ChatSendRequest.tools_enabled` (`crates/anima-channel/src/wire.rs`), default `false`.
+3. `TurnOptions.tools_enabled`: enabled+no override → `collect_tool_specs()`; disabled → empty specs. Internal `tools_override` is not a Flutter surface.
+4. Loop: `WaitingOnTool`; `run_tool_call` matches advertised spec (unknown → `"tool error: unknown tool ..."` tool-text reply, never reaches a server); `split_tool_name` unqualifies; `MAX_TOOL_ROUNDS = 8`; cancel honoured.
+5. Hosted search is independent of `toolsEnabled` (comment+code: advertised "even on a tools-disabled turn"): gates are `server_web_search_enabled` (`settings/model-favorites`), `is_openrouter_provider`, `web_search_tool_allowed()`. Returned hosted calls are stripped before `run_tool_call`.
 
-- `registeredTools` ref (:69) holds tool objects, arrays, and async factory functions.
-- `registerTools(tools)` (:71) appends. Sole caller: **desktop main window** `App.vue:198` `proactivityStore.registerTools(builtinTools)` (guarded by `isMainWindow`, alongside `startHeartbeatLoop()`).
-- `resolveRegisteredTools()` (:901) flattens static entries + awaits factories into one `Tool[]`. Consumers:
-  - Proactivity heartbeat — `llmStore.generate(..., { tools: resolveRegisteredTools, supportsTools: true })` (:707-711).
-  - Gemini Live Bidi — `live-session.ts:234` (in-call function-call execution lookup) and `:482` (session tool declarations at `start()`).
+## Card ACL
 
-**Structural oddity worth knowing**: the general tool registry physically lives in the proactivity store, so stage-web, which never imports desktop builtinTools, gets *no* tools on any path. Moving registry ownership into the chat orchestrator (or a shared package layer) is the pre-identified fix if you ever want stage-web tools.
+- Field: `extensions.airi.generation.known.allowedTools` (`allowed_tools`, `crates/anima-core/src/cards.rs`).
+- Daemon: `web_search_tool_allowed()` requires `web_search` or `mcp_web_search`; absent/no allowlist → hosted search off. No per-tool filtering of MCP specs.
+- Flutter: `allows()` in `chat_composer_controller.dart` gates `image_journal`/`text_journal` persona instructions (no allowlist or listed) and `bash` sandbox instruction (listed only). Instructions, not tools.
 
-## 2. The `builtinTools` Factory (`apps/stage-tamagotchi/src/renderer/stores/tools/builtin/index.ts`, 63 lines)
+## MCP verbs (gates explicit)
 
-`async function builtinTools(): Promise<Tool[]>` — resolved lazily per request (chat) or once per resolve (proactivity/live). Composition:
+Gateway `crates/anima-daemon/src/gateway.rs` registers `mcp.list_servers`, `mcp.tools_list`, `mcp.tools_call`, `mcp.config.get`, `mcp.config.set`, `mcp.status`, `mcp.test`.
+`gated()` wraps mutating/executing verbs with per-call `require_actions()`: literal `true` for `"allowActions"` in `config.json` (fail-closed; missing/wrong type/invalid JSON refused), plus literal `true` for `"allowRemoteActions"` on non-loopback binds. `authToken` still gates the connection separately. `tools_list/tools_call/list_servers/test/config.set` are gated; `config.get`/`status` are plain `handler()`. Replies secret-free; `config.set` never echoes config.
+Consumer: `apps/flutter/lib/features/modules/mcp_config_screen.dart`. `crates/anima-mcp/src/lib.rs`: one server per client, bare wire names; qualification lives in `chat.rs`.
 
-| Tool family | File | Registered when | Card gate family |
-| --- | --- | --- | --- |
-| Text journal (`text_journal`) | `text-journal.ts` | always | `text_journal` |
-| Motion (`generate_motion`) | `generate-motion.ts` | always (filtered at gateway by default — see §3) | `generate_motion` |
-| Image journal (`image_journal`) | `image-journal.ts` | only if `artistry.configured` (per index.ts comment, replaces deprecated `widgets`/`stage_widgets` tools) | `image_journal` |
-| Stickers | `stickers.ts` | only if a stickers library has content | pass-through |
-| MCP meta-tools (`mcp_list_tools`, `mcp_call_tool`) | `mcp.ts` | only if the MCP bridge exists and ≥1 server is connected; qualified names are `server::tool` | `mcp` |
+## Pitfalls
 
-**Not wired** (exported but not pushed into the factory): `datingSimTools()` (`dating-sim.ts`) and `widgetsTools()` (`widgets.ts`, deprecated after image-journal adoption). If a card expects `update_dating_sim_variables`, its tool was never registered — wire it in index.ts first.
+- Configured MCP server advertises nothing until a caller sends `toolsEnabled: true`; Flutter does not, so no-tools-in-chat is expected. Do not "fix" by expecting text-emitted recovery to advertise specs.
+- Hosted search works with `toolsEnabled` absent; do not gate it behind the MCP loop.
+- Unknown/failed tool results are tool-text replies for model self-correction, not stream errors.
+- MCP ≠ ACP: `crates/anima-acp/` agents register no MCP tools and vice versa.
 
-Tool authoring conventions in repo: `tool({ name, description, parameters: zod schema, execute })` from `@xsai/tool` (dating-sim/generate-motion pattern) or raw `{ type: 'function', function: {...} }` objects (stickers pattern). Arguments may arrive slightly malformed — chat.ts lenient-parses bridged call args (`tryParseLenientJson`).
+## Verification
 
-### 2.1 ACT-Marker Tool Bridging (legacy-models path)
+- Cwd repo root: `cargo test -p anima-core --lib tools_enabled_flag_controls_tool_advertisement` — opt-in advertisement (single filter; other chat tests: `tools_are_not_advertised_by_default`, `tool_loop_stops_at_the_round_cap`, `hosted_call_is_not_routed_to_tool_executor`).
+- Cwd repo root, both sides for wire changes: `cargo test -p anima-channel --test golden_fixtures` and cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart`.
+- Cwd `apps/flutter`: `flutter test test/mcp_config_edit_test.dart test/e2e_mcp_tools_list_test.dart`.
 
-Syntax parsing is isolated in `packages/stage-ui/src/stores/chat/tool-bridge.ts`. `chat.ts`'s `tryBridgeMarker` converts text-emitted pseudo-tool-call markers into first-class slices when the model does not natively tool-call:
-- **`recognizeToolMarker(input)`**: Recognizes 5 marker dialects (`<|tool:args|>`, `[call_tool:tool, args]`, `<tool_call>name(args)</tool_call>`, `<tool_call>{json}</tool_call>`, and unclosed variations), returning `{ kind: 'candidate', toolName, argumentsText, matchedText }` on valid candidates, `{ kind: 'malformed' }` on corrupted syntax, or `{ kind: 'none' }`.
-- **Malformed Marker Non-Consumption**: When `candidate.kind !== 'candidate'`, `tryBridgeMarker` returns `{ matchedText: '', bridged: false }` so outer streaming loops do not prematurely consume or strip corrupted text from the buffer.
-- **`parseBridgeArguments(argumentsText)` & `tryParseLenientJson`**: Handles key-value pairs (`foo="bar"`), unclosed quote repair, and delimiter balancing.
-- **Bridged Dispatch**: Looks up the tool in `options.tools`/`toolsResolver`, allocates a synthetic ID (`id: bridge-${nanoid()}` with strict `index: 0`), and **enqueues a `tool-call` slice into `toolCallQueue`** identical to a native call. Bridged calls are therefore subject to the same execution, result handling, and stop/cancel semantics as native tool calls — treat the two as one mechanism when tracing.
+## Peers
 
-## 3. Card-Level Gating & Progressive Capability Packs
-
-Card gating happens in two stages: at the **LLM dispatch gateway** (`llmStore.filterToolsByAllowedTools` in `packages/stage-ui/src/stores/llm.ts`) and at the **MCP executor** (`filterToolsForCard` in `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/mcp.ts`), both reading `activeCard.extensions.airi.generation.known.allowedTools`:
-
-- **Default (no allowlist)**: Only baseline memory and artistry tools (`['text_journal', 'image_journal']`) are enabled. Advanced/heavy tools (`generate_motion`, `mcp`, `web_search`, `filesystem`) are **strictly opt-in by default** to avoid polluting smaller local models' context windows with tool specifications.
-- **5 Progressive Capability Packs** in Card Creator (`CardCreationTabTools.vue`):
-  1. 🌐 **Web & Research Pack** (`web_search` / `mcp_web_search`): Exposes `open-websearch` multi-engine search & markdown reader.
-  2. 📁 **Local Workspace Pack** (`filesystem` / `mcp_filesystem`): Exposes `@modelcontextprotocol/server-filesystem` folder reading/search.
-  3. 🎨 **Visual Artistry Pack** (`image_journal`): Autonomous image creation & scene backdrop setting.
-  4. 🧠 **Sacred Memory Pack** (`text_journal`): Append-only LTMM journal & STMM daily continuity blocks.
-  5. 💃 **Kinetic Motion Generator Pack** (`generate_motion`): Text-to-VRMA motion diffusion and procedural keyframing.
-- **Allowlist present**:
-  - `text_journal`, `image_journal`, `generate_motion` are gated by their direct name.
-  - MCP meta-tools (`mcp_list_tools`, `mcp_call_tool`) pass if `mcp`, `web_search`, or `filesystem` is present.
-  - Inside `builtin/mcp.ts`, `filterToolsForCard` dynamically filters the discovered tools list and blocks invocations to unpermitted servers (e.g. only web search tools are returned if only `web_search` is checked).
-
-See `airi-llm-dispatch-gateway` §2/§4 and `airi-card-editor-wizard` for authoring in the card schema.
-
-## 4. Availability Matrix (audited 2026-08)
-
-| Surface | Tool calls? | Mechanism | Representation |
-| --- | --- | --- | --- |
-| Desktop main chatbox (`InteractiveArea.vue`) | **Yes** | `options.tools` absent → `toolsResolver` fallback (chat.ts:470; resolver set index.vue:764) | Chat slice trace (tool-call/tool-result bubbles) |
-| Desktop secondary windows (actor WhisperDock, chat window) | **Yes** | Relay via `airi-chat-input-bridge`; main window injects `toolsResolver` (chat.ts:162-167). Note: actor.vue passes an intentionally empty `tools` prop stub (:147-148) — it is cosmetic, the relay overrides it | Same as main |
-| Proactivity heartbeat | **Yes** | Registry → `supportsTools: true` (proactivity.ts:707-711) | Inscripted turn; visible if session active |
-| Discord text messages | **Yes** | Ingest (:760) lands in stage window → resolver fallback | **Reformatted into the outbound Discord reply** (see §5) |
-| Discord classic voice → STT | **Yes** | `ingest` at discord.ts:2227, same path as typed text | Same |
-| Discord steer interruption | **Yes** | Steer ingest (:760 style, with partial-text rollup per `airi-interaction-pipelines` §7.1) | Same |
-| Gemini Live Bidi | **Yes (native)** | Registry resolved for session declarations (:482) and per-call execution lookup (:234); native mid-turn function calls, `_geminiLiteralHandled` suppression per outputMode | Transcript only — no slice trace |
-| Web stage (landscape ChatArea) | **No** | No `setToolsResolver`, no `registerTools`, no `tools` prop passed anywhere in `apps/stage-web`. `useChatComposer` plumbing accepts `tools` (ChatArea.vue:59) but nothing supplies it | n/a |
-| VLM image turns | **No (forced)** | `effectiveTools = undefined` (chat.ts:484) | n/a |
-
-**Fix path for stage-web**, should it ever be wanted: the components already plumb `tools` end-to-end (`WhisperComposerBar` → `useChatComposer` → `ingest` → gateway); the gap is purely "nothing calls `setToolsResolver` / `registerTools` / passes `:tools` in stage-web". stage-web runs in the browser, so any resolver must avoid desktop-only `builtinTools` (native IPC, MCP bridge, artistry widgets) or provide web-safe subsets.
-
-## 5. Tool-Call Rendering per Surface
-
-- **Chat UI**: `performSend` records `tool-call`/`tool-result` slices into `streamingMessage` via `toolCallQueue` (chat.ts:917+) — displayed as tool blocks by the chatbox components (see `airi-desktop-chatbox`).
-- **Discord outbound** (stage window only, leadership election `isStage`): `onChatTurnComplete` filters `chat.output.slices` for `type === 'tool-call'` (discord.ts:857-910) and formats human-readable lines into the reply:
-  - `text_journal create` → `### New Journal Entry: {title}` + quoted content; `search` → `🔍 Searching Journal: "{query}"`
-  - `image_journal create` → `🎨 Generating Image: "{prompt}"`; `apply`/`set_as_background` → `🖼️ Applying Background: "{query}"`
-  - Fallback → `🔧 \`name\` | \`{json args}\``
-  So yes — Discord users see tool activity inline in AIRI's replies, and tool *results* ride the relayed turn.
-- **Gemini Live**: native Bidi function calls (`toolCall`/`toolResponse` websocket messages) are executed against the registry; results are returned over the socket, not traced as chat slices.
-- **Authoritative relay rule**: metadata like `_discordSource` is stripped by `sanitizeMessages` before dispatch (`airi-llm-dispatch-gateway` §4) — Discord formatting re-reads it from the stream context on `onChatTurnComplete`, never from the provider response.
-
-## 6. Authoring a New Builtin Tool (desktop)
-
-1. Add `your-tool.ts` under `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/`, exporting an async factory or static `Tool[]` (zod `tool()` pattern preferred).
-2. Gate registration in `builtin/index.ts` (config/store preconditions like `artistry.configured`) and push into `toolPromises`.
-3. If it should be card-gateable, extend the known families in `llm.ts` `filterToolsByAllowedTools` (unknown names pass through by default — deliberate for custom tools).
-4. Registration is centralized in `App.vue:198` / `index.vue:764` — nothing else to wire for desktop, main window, relayed secondary windows, credit text, Classic voice, or Live Bidi.
-5. If the tool is long-running, respect that execution happens inline in the turn (chat waits on `toolCallQueue` drain, chat.ts:1541) and `maxSteps: 10` caps total steps (`airi-llm-dispatch-gateway` §3.1).
-
-## 7. Pitfalls
-
-- **Registry ≠ availability**: stage-web silently runs toolless until someone wires resolvers there (§4).
-- **`generate_motion` is off by default** unless the card allowlists it.
-- **Unwired exports** (`datingSimTools`, `widgetsTools`) look registered but are not.
-- Tool errors bubble as stream `error` events, not tool-result errors (gateway §3).
-- Generation bumps (stop/cancel) can race the `toolCallQueue` drain — see `airi-interaction-pipelines` §7.3 step 4 before implementing stop.
-
-## 8. Verification
-
-- Tool additions: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
-- Runtime: one tool-bearing chat turn on desktop, one heartbeat (or `/heartbeat`-style trigger) where relevant, and a Discord turn if relay formatting changed.
-
-## 9. Sources & Peer Skills
-
-- Ground truth: `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/index.ts`, `packages/stage-ui/src/stores/proactivity.ts` (registry), `packages/stage-ui/src/stores/chat.ts` (resolver/loop), `packages/stage-ui/src/stores/llm.ts` (gating).
-- `docs/arch-chat-stt-proactivity-pipelines.md`, `docs/rosetta-stone.md`.
-- Peer skills: `airi-mcp-integration`, `airi-interaction-pipelines`, `airi-llm-dispatch-gateway`, `airi-discord-integration`, `airi-gemini-live-api`, `airi-artistry-comfyui-widgets`, `airi-generative-motion-vrma`, `airi-dating-sim-engine`, `airi-desktop-chatbox`.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-artistry-comfyui-widgets]], [[airi-card-editor-wizard]], [[airi-dating-sim-engine]], [[airi-desktop-chatbox]], [[airi-discord-integration]], [[airi-gemini-live-api]], [[airi-generative-motion-vrma]], [[airi-interaction-pipelines]], [[airi-llm-dispatch-gateway]], [[airi-mcp-integration]]
-- **Key Documents**: [[rosetta-stone]], [[arch-chat-stt-proactivity-pipelines]]
+`airi-mcp-integration`, `airi-daemon-rpc`, `airi-llm-dispatch-gateway`, `airi-interaction-pipelines`, `airi-acp-integration`.

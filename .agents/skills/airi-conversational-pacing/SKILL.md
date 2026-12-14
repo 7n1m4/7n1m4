@@ -1,48 +1,79 @@
 ---
 name: airi-conversational-pacing
 description: >-
-  Implement/debug thinking fillers and dynamic spoken asides: turn/attempt lifecycle, category selection, audio cache, prewarming, synthesis budgets, cancellation, answer handoff, pacing diagnostics. Ordinary speech intents use airi-speech-runtime.
+  Implement/debug thinking fillers during inference waits: TTFT deadline,
+  arm/fire/disarm/cancel, reasoning-category classifier, synthesis budgets,
+  answer handoff, stale-generation playback. Ordinary speech intents use
+  airi-speech-runtime; synthesis/playback transport uses airi-audio-pipeline.
 ---
 
 # Conversational Pacing
 
-Own filler eligibility and handoff while inference runs. Ordinary TTS transport belongs to [speech runtime](../airi-speech-runtime/SKILL.md); input routing belongs to [interaction pipelines](../airi-interaction-pipelines/SKILL.md).
+Own filler eligibility while a chat turn waits for its first answer token.
+Pure decision core plus one Flutter turn controller; no audio cache,
+prewarm, or reasoning channel exists on the live client yet.
 
 ## Source map
 
-Paths are repository-relative. Read the relevant implementation before changing policy.
+- Rust pure core (decision-only, no consumer/wire/timers yet):
+  `crates/anima-core/src/pacing.rs` — `TtftWindow`,
+  `calculate_initial_deadline`, `CategoryClassifier`, `TurnPacing`.
+- Rust card policy: `crates/anima-core/src/cards.rs` — `AiriPacing`,
+  `AiriThinkingFiller` under `extensions.airi.acting.pacing`.
+- Flutter pure core (Rust mirror, must stay value-identical):
+  `apps/flutter/lib/features/speech/pacing_decisions.dart` — `TtftWindow`,
+  `PacingPolicy`, `CategoryClassifier`, `TurnPacing`, `FillerSelection`.
+- Flutter live wiring: `apps/flutter/lib/features/speech/turn_pacing_controller.dart`
+  — `TurnPacingController`, `parsePacingConfig`, `daemonFillerSynthesizer`,
+  `pcmFillerPlayer`.
+- Chat binding/TTFT feed: `apps/flutter/lib/features/chat/chat_screen.dart`
+  — `_pacing`, `_bindPacing`, `_ttftRing`, `recordTtft`, `onAnswer`.
+- Onboarding preset: `crates/anima-core/src/onboarding_rules.rs`
+  — `pacing_for_ttft_ms`.
 
-| Responsibility | Source and anchor |
-| --- | --- |
-| Turn eligibility, counters, retry timers | `packages/stage-ui/src/libs/pacing/turn-pacing-coordinator.ts` — `TurnPacingCoordinator` |
-| Cache lookup, synthesis, decode, playback admission | `packages/stage-ui/src/libs/pacing/pacing-playback-bridge.ts` — `PacingPlaybackBridge` |
-| Voice fingerprints and stored audio | `packages/stage-ui/src/libs/pacing/pacing-cache.ts` |
-| Idle preparation | `packages/stage-ui/src/libs/pacing/pacing-prewarm.ts` |
-| Reasoning categories | `packages/stage-ui/src/libs/pacing/category-classifier.ts` |
-| Hook integration | `packages/stage-ui/src/composables/use-turn-pacing.ts` — `useTurnPacing` |
-| Physical synthesis and audio scheduling | `packages/stage-ui/src/components/scenes/ControlStripHost.vue` — `synthesizePacingAudio`, `playFunction` |
-| Settings, states, metrics | `packages/stage-ui/src/types/pacing.ts`, `packages/stage-ui/src/types/card.schema.ts` |
+## Invariants
 
-## Contracts to preserve
+- `startTurn` supersedes any prior turn (generation bump + abort). Timers
+  and async completions recheck generation/disposal/abort after every await.
+- TTFT ring: default 32 samples, rejects non-finite/negative; percentile is
+  nearest-rank on a sorted copy, ring stays chronological. No samples →
+  1800 ms deadline; p90 ≤ 700 ms disables the initial opportunity; arm
+  delay clamps to 900–3500 ms.
+- First answer closes filler opportunity: armed-unplayed filler yields;
+  already-playing filler finishes unless cancelled, and answer release
+  waits for device completion. Never queue filler behind/over answer
+  speech. `onAssistantEnd` is not first-answer time.
+- Every opportunity is uncached synthesis bounded by `maxPrepareMs`
+  (from `maxFillerSynthesisBudgetMs`); zero budget skips it. Failed/null/
+  timed-out preparation settles the turn — the core has no cache-miss
+  rollback, so do not invent retry accounting.
+- Caps: committed fillers clamp 1..8, attempts 2× that. Selection prefers
+  strongest unused category; generic is fallback only. Fillers must be
+  enabled with non-blank trimmed text.
+- Classifier: bounded 1024-char reasoning buffer, chunk-invariant,
+  trailing word only on flush, negation suppresses the next term.
+  Category evidence must never leak into ordinary TTS.
+- `parsePacingConfig` reads `data.extensions.airi.acting.pacing`
+  (camelCase) plus speech `activeProvider`/`voice`/`activeModel`;
+  malformed/missing fields degrade to defaults, unknown categories map to
+  generic, disabled/filler-less policies gate the controller off.
+- Synthesis uses daemon `speech.synthesize` (`daemonFillerSynthesizer`,
+  empty audio → null). `pcmFillerPlayer` polls `AbortHandle` every 50 ms;
+  cancel its watcher in `finally` or it stops later clips.
+- Keep phase, `fillerPlaying`, and diagnostics distinct: a closed pacing
+  window does not mean answer playback finished.
 
-- Keep turn phase, clip preparation/playback state, and diagnostic display state distinct. A closed pacing window does not imply ordinary answer playback has finished.
-- Reject stale generation/cue completions after asynchronous work. New turns cancel prior pacing. Recheck admission after cache lookup, synthesis, and decode, not only before starting a job.
-- First answer literal closes further filler opportunities. An armed but unstarted filler yields; an already playing filler finishes before normal answer playback. Explicit cancellation/barge-in can stop playback immediately.
-- `onAssistantEnd` is not the first-answer-audio timestamp. Preserve the coordinator long enough to record actual scheduling and `handoffGapMs`.
-- Recoverable cache/synthesis/decode failures use `cacheMissReason`/`cacheMissError`. Do not populate terminal `cutoffReason` for a retryable miss: bridge admission checks it.
-- Preserve bounded attempts, committed/spoken counters, category/phrase deduplication, and timer re-arming. Inspect current `notifyCacheMiss` rollback and retry conditions before changing accounting.
-- Coordinator `onCancelFiller` calls bridge `cancelFiller`, not bridge `cancel`: the latter calls the coordinator and would recurse.
-- `maxFillerSynthesisBudgetMs` budgets uncached filler preparation; `maxSynthesisBudgetMs` budgets dynamic asides. Keep defaults/bounds aligned across runtime types, card schema, and editor controls.
-- Cache identity must reflect voice/provider/model and output settings. Persist fallback bytes only after successful decode and finite, positive, permitted duration.
-- Resolve virtual voice profiles to physical provider/model/voice before synthesis. Preserve card-profile recovery and fail-fast handling for unresolved profiles. Never cache empty or invalid audio as a successful phrase.
-- Reuse normalized reasoning events from the categorizer/chat hooks. Category evidence is not answer text and must not leak directly into ordinary TTS.
+## Checks
 
-## Source versus proposal
-
-Read `docs/proposal-conversational-pacing-thinking-fillers.md` for design rationale, identity, clocks, and intended invariants; read `docs/rosetta-stone.md` §8 for recovery lessons. The proposal contains future/experimental behavior and is not proof of implementation. For example, it describes a cached-only initial opportunity, while the current bridge supports bounded synthesis on cache miss. Do not remove that fallback merely to match the proposal. Inspect executable policy and tests for each discrepancy.
-
-## Verification
-
-For pacing logic, run the relevant existing tests under `packages/stage-ui/src/libs/pacing/` with `cargo test --workspace --locked` for the touched Rust crates; there is no TS test runner anymore; the six suites cover coordinator, bridge, classifier, cache, prewarm, and policy. Typecheck affected Rust crates with `cargo test --workspace --locked`; Dart in `apps/flutter` with `flutter analyze`.
-
-Exercise cache hit, recoverable miss followed by another opportunity, decode failure, answer during preparation, answer during playback, cancellation during decode, and a late old-generation completion. Check diagnostics against audible behavior. Include an unresolved virtual profile and a long reasoning turn. Timing claims require runtime measurements; passing structural checks is not a latency benchmark.
+- Rust inline tests in `crates/anima-core/src/pacing.rs`: ring eviction,
+  EMA/deadline bounds, classifier, arm/fire/disarm/cancel, caps, saturation.
+- `apps/flutter/test/pacing_decisions_test.dart`: invalid-sample rejection,
+  pinned EMA, preset boundaries, chunk-invariant classification, both
+  opportunity kinds, skipped-initial rearm, u64 saturation, zero-budget skip.
+- `apps/flutter/test/turn_pacing_controller_test.dart`: answer during a
+  playing clip waits for completion; late completion cannot revive a
+  cancelled turn. Verify from `apps/flutter` with:
+  `flutter test test/pacing_decisions_test.dart test/turn_pacing_controller_test.dart`
+  and expect all tests above to pass.
+- Manually: slow turn (filler fires, answer waits), fast turn (no filler),
+  cancel during synthesis and playback, second send superseding the first.

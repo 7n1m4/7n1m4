@@ -65,7 +65,7 @@ Fingerprint = SHA-256 of DER of CA cert, lowercase hex, grouped. Shown as text +
 
 ## 6. Implementation checklist (follow-up, not this bead)
 
-- Add `caCertFingerprint` to `GetGatewayConfig` reply (Rust + specta TS).
+- Add `caCertFingerprint` to the Rust `GetGatewayConfig` reply and cover it in Flutter's D-Bus reply parsing tests.
 - Add `RotateCa` D-Bus method + audit.
 - Host UI: fingerprint + QR + export + rotate.
 - Client trust wizard + wrong-CA screen.

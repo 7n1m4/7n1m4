@@ -1,188 +1,94 @@
 ---
 name: airi-provider-core-registry
 description: >-
-  Define/register provider backends: defineProvider metadata, capabilities, model/voice discovery, config validators, registry wiring, model-cache contracts. Runtime accounts use airi-provider-store-instances; settings forms use airi-provider-ui-pages; inference workers use airi-local-inference-engines.
+  Define/edit Rust provider backend catalogs: LLM ProviderDef rows, credential
+  schemas, CompatFlags, build_client dispatch, TTS defs, STT clients, daemon
+  providers_validate/catalog. Accounts use airi-provider-store-instances;
+  settings forms use airi-provider-ui-pages.
 ---
 
-# AIRI Provider Core Registry & Local Model Cache Architecture
+# AIRI Provider Core Registry
 
-This skill provides step-by-step instructions for implementing, extending, and maintaining AIRI's provider architecture and on-device model cache oversight system. A "provider" is a backend service for AI capabilities such as LLMs (chat), TTS (speech), STT (transcription), or generative artistry.
+Owns backend *definitions*: static catalog rows, kinds, credential requirements,
+capability flags, client construction. Daemon owns runtime instances/validation
+state; Flutter only renders forms.
 
----
+## Sources
 
-## 1. Overview & Surface Map
+- LLM catalog: `crates/anima-llm/src/registry.rs` — `PROVIDER_DEFS` (45 rows),
+  `ProviderDef`, `LlmProviderKind`, `CredentialSchema`/`CredentialField`, `CompatFlags`
+  (incl. `LOCAL_CPP_LOCAL`), `ProviderRegistry::{all,len,get,ids}`, `ProviderConfig`.
+- LLM dispatch/clients: `crates/anima-llm/src/lib.rs` (`ChatProvider`, `build_client`),
+  `crates/anima-llm/src/client_openai.rs`, `client_anthropic.rs`, `client_gemini.rs`,
+  `client_stub.rs` (`UnsupportedChatClient`), all under `crates/anima-llm/src/`.
+- TTS catalog: `crates/anima-speech/src/config.rs` — `TTS_PROVIDER_DEFS`, `TtsProviderDef`,
+  `find_tts_provider`, `tts_provider_ids/map`, `build_tts_client[_with_voice]`.
+- STT (no static catalog): trait `SttClient`/`SttStream` in `crates/anima-stt/src/stt.rs`;
+  clients `crates/anima-stt/src/stt/openai.rs` (`OpenAiTranscribeClient`, also Groq),
+  `deepgram.rs`, `aliyun.rs`, `whisper_local.rs` (same dir), re-exported by `crates/anima-stt/src/lib.rs`.
+- Resolution: `crates/anima-core/src/providers.rs` (`resolve_provider`, `resolve_provider_selection`,
+  `clean_instance_infix`, secret-key policy/strip/merge) and `crates/anima-core/src/chat.rs`
+  (`resolve_provider` intercepts `llama-cpp-local` before the registry fallback, building
+  `crates/anima-local-llm/src/lib.rs` `LlamaChatProvider`).
+- Daemon/wire: `crates/anima-daemon/src/core.rs` (`providers_list/models/validate`),
+  `crates/anima-daemon/src/provider_validation.rs` (`config_hash`, `ProviderValidationState`,
+  `record_validation`), DTOs in `crates/anima-channel/src/wire.rs` + `crates/anima-channel/src/provider.rs`.
 
-### Core Concepts & Key Paths
+## Invariants
 
-- **Provider Interfaces:** Defining the expected config (using Zod schemas) and initializing the provider backend (e.g. `createOpenAI`, `createWebRwkvChatProvider`).
-- **Capabilities & Metadata:** Specifying what the provider can do (`tasks: ['chat', 'vision', 'text-generation']`) and defining localized strings for the UI.
-- **Registration:** All providers are defined in dedicated directories and registered in the provider store registry (`local-engines.ts`, `transcription.ts`, `registry.ts`).
-- **Local Model Cache Oversight:** Transparent tracking of on-device model downloads across OPFS and Cache Storage with per-model eviction and telemetry.
+1. OpenAI-compatible provider = config row, not new code:
+   `def(id, label, LlmProviderKind::OpenAiCompatible, base_url, CredentialSchema::openai_standard(), OPENAI_WIRE)`
+   in `PROVIDER_DEFS`. `build_client` sends `OpenAiCompatible`/`LocalServer` to
+   `OpenAiCompatibleClient`; only Anthropic/Gemini need dedicated clients.
+2. `CompatFlags.chat=false` rows (Bedrock, `laya-local`, `openjev-local`, `typesafe-ai`,
+   `llama-cpp-local`) yield `UnsupportedChatClient` failing `models()`/`stream()` with
+   `LlmError::UnsupportedProvider` — never fake a client. `LOCAL_CPP_LOCAL` = chat:false,
+   streaming:true, tools:false, models_endpoint:false; its real client is built in
+   `crates/anima-core/src/chat.rs`, not `build_client`.
+3. Vision is per-model, not per-provider; add no provider-level vision flag.
+4. Alias rows (`alias_of`) keep stored configs valid and carry no behavior.
+5. `ProviderConfig.extra_json` holds provider-specific options (`extra_str` reads them);
+   new typed fields need a serde-alias decision in `crates/anima-llm/src/registry.rs`.
+6. Validation cache key is whole-config SHA-256 (`config_hash`, `sha256-v1` in
+   `crates/anima-daemon/src/provider_validation.rs`): any config change invalidates the
+   cached verdict; persisted state is digest + presence metadata only, never secrets.
+7. STT has no registry: new backend = module under `crates/anima-stt/src/stt/` implementing
+   `SttClient`, exported from `crates/anima-stt/src/lib.rs`. TTS extends `TTS_PROVIDER_DEFS`.
 
-### Crucial File Paths
+## Workflow
 
-- [`packages/stage-ui/src/libs/providers/types.ts`](../../../packages/stage-ui/src/libs/providers/types.ts) — Source of truth for `ProviderDefinition`, `ProviderInstance`, `ModelInfo`, and framework-agnostic `ProviderTranslationFn`.
-- [`packages/stage-ui/src/libs/providers/providers/registry.ts`](../../../packages/stage-ui/src/libs/providers/providers/registry.ts) — Central registry mapping IDs to ProviderDefinitions.
-- [`packages/stage-ui/src/stores/providers/registry/local-engines.ts`](../../../packages/stage-ui/src/stores/providers/registry/local-engines.ts) — Local in-browser ML engine metadata (Web-RWKV, WebLLM, Local Vision).
-- [`packages/stage-ui/src/libs/inference/cache-utils.ts`](../../../packages/stage-ui/src/libs/inference/cache-utils.ts) — Multi-backend storage inspection, formatting, and cache eviction.
-- [`packages/stage-ui/src/components/scenarios/settings/ModelCacheManager.vue`](../../../packages/stage-ui/src/components/scenarios/settings/ModelCacheManager.vue) — Global model cache manager UI.
+1. LLM row: patch `PROVIDER_DEFS` in `crates/anima-llm/src/registry.rs` (kind, credential
+   schema, compat flags); new id also goes into `registry_manifest_ids_present`.
+2. Different wire: add `client_*.rs` implementing `ChatProvider`, branch in `build_client`
+   by `LlmProviderKind` — never special-case ids (except pre-existing `llama-cpp-local`).
+3. TTS row: patch `TTS_PROVIDER_DEFS` + dispatch in `crates/anima-speech/src/config.rs`.
+4. Daemon picks it up unchanged: `providers_validate` checks `find_tts_provider` then
+   `ProviderRegistry::get`; `providers_models` covers saved rows and unsaved inline config.
 
----
+## Symptoms
 
-## 2. Local In-Browser Model Cache & Storage Oversight
+- Unknown/missing provider, "unknown definitionId": id absent from `PROVIDER_DEFS` /
+  `TTS_PROVIDER_DEFS`; check count pins (45) in `crates/anima-llm/src/lib.rs` tests.
+- `unsupported provider:`: `chat:false` stub row by design, or `llama-cpp-local`
+  reaching `build_client` instead of the `crates/anima-core/src/chat.rs` intercept.
+- `invalid config:` from `build_client`: required `api_key`/`base_url` missing in stored
+  config; compare credential-schema required flags (see stored-row owner skill below).
+- Empty/failing models list: `models_endpoint:false` compat flag, missing base-URL
+  default with none stored, or a stubbed row (fails by design).
+- Validation verdict vs live behavior mismatch: stale `settings/provider-validation`
+  entry; revalidate with `providers_validate` `force:true` (re-hashes whole config).
+- Secret in a reply/log: `strip_secret_config_keys` bypassed on a projection path in
+  `crates/anima-core/src/providers.rs`; `ProviderInfo` is secret-free by type.
 
-To ensure transparency and prevent silent multi-gigabyte disk usage, AIRI adheres to a strict **Storage Oversight Protocol** for all on-device inference weights.
+## Boundaries
 
-### 2.1 The Four On-Device Storage Scopes
+Accounts/instances: `airi-provider-store-instances`. Settings forms: `airi-provider-ui-pages`.
+Chat dispatch/tool loops: `airi-llm-dispatch-gateway`. On-device engines: `airi-local-inference-engines`.
 
-In [`cache-utils.ts`](../../../packages/stage-ui/src/libs/inference/cache-utils.ts) and native bridges, local models are routed to their optimal storage engine:
+## Verify
 
-| Storage Backend | Directory / Scope | Used By Engine | Model Types |
-| :--- | :--- | :--- | :--- |
-| **Native App Sandbox** | CoreML Model Storage | **Apple Core AI / Native ANE** | Gemma 4 E2B IT, Kokoro CoreML iOS, Pocket-TTS CoreML, CoreML Stable Diffusion 1.5 |
-| **OPFS** (Origin Private File System) | `web-rwkv/` | **Web-RWKV** | `rwkv7-g1d-*.safetensors`, `.state` cartridges |
-| **OPFS** | `nano-reader-browser-model-store` | **MOSS TTS** | `moss-tts-nano-100m` weights |
-| **Cache Storage API** | `transformers-cache` | **Transformers.js / ONNX Runtime** | Kokoro TTS, Whisper STT, FlowMDM, BLIP Vision, WD14, Moondream2, MODNet, CLIP |
-| **Cache Storage API** | `webllm/model`, `webllm/wasm`, `webllm/config` | **WebLLM** (`@mlc-ai/web-llm`) | Qwen 3.5 (0.8B/4B), Gemma 3 (1B), Ministral 3 Reasoning (3B), Phi 4 Mini (3.8B) |
-| **Cache Storage API** | `needle-cache` | **Needle 2 (WASM/CPU)** | 14 MB Cactus SAN 45M aside generator for conversational pacing |
-
-### 2.2 Global Model Cache Manager (`ModelCacheManager.vue`)
-
-Mounted at the bottom of **`Settings > Providers`** (`providers/index.vue`). It manages the 18 known on-device models across four modalities:
-
-```typescript
-const knownModels = [
-  // 1. LLMs
-  { id: 'okayuji/Gemma-4-E2B-it-coreml-speculative', name: 'Gemma 4 E2B IT (Speculative CoreML)', runtime: 'CoreML / ANE' },
-  { id: DEFAULT_WEB_RWKV_MODEL, name: 'RWKV-7 "Goose" (Web-RWKV)', runtime: 'Browser OPFS' },
-  { id: 'web-llm', name: 'WebLLM (Ministral 3 / Qwen 2.5 / Llama 3.2)', runtime: 'WebGPU (Cache API)' },
-  { id: 'needle-2', name: 'Needle 2 (Cactus SAN 45M)', runtime: 'WASM / CPU' },
-
-  // 2. Audio & Speech
-  { id: 'aoiandroid/kokoro-82m-coreml-ios', name: 'Kokoro 82M TTS (CoreML iOS)', runtime: 'CoreML / ANE' },
-  { id: 'theoracleguy/pocket-tts-coreml', name: 'Pocket-TTS (CoreML)', runtime: 'CoreML / ANE' },
-  { id: 'onnx-community/Kokoro-82M-v1.0-ONNX', name: 'Kokoro 82M TTS (ONNX Web)', runtime: 'Transformers.js' },
-  { id: 'whisper', name: 'Whisper ASR (Hearing & Transcription)', runtime: 'Transformers.js' },
-  { id: 'moss-tts-nano', name: 'MOSS TTS (Nano)', runtime: 'Browser OPFS' },
-
-  // 3. Vision & Artistry
-  { id: 'apple/coreml-stable-diffusion-v1-5', name: 'Stable Diffusion 1.5 (CoreML ANE)', runtime: 'CoreML / ANE' },
-  { id: 'SmilingWolf/wd-v1-4-swinv2-tagger-v2', name: 'WD14 SwinV2 Anime Tagger', runtime: 'Transformers.js' },
-  { id: 'SmilingWolf/wd-v1-4-vit-tagger-v2', name: 'WD14 ViT Anime Tagger', runtime: 'Transformers.js' },
-  { id: 'onnx-community/blip-image-captioning-base', name: 'BLIP Vision Scene Captioner', runtime: 'Transformers.js' },
-  { id: 'onnx-community/blip2-opt-2.7b', name: 'BLIP-2 Vision', runtime: 'Transformers.js' },
-  { id: 'Xenova/moondream2', name: 'Moondream2 Scene VLM', runtime: 'Transformers.js' },
-  { id: 'Xenova/modnet', name: 'Background Removal (MODNet)', runtime: 'ONNX Web' },
-
-  // 4. Motion & Kinetics
-  { id: 'dasilva333/flowmdm-onnx', name: 'FlowMDM Motion Denoiser', runtime: 'WebGPU' },
-  { id: 'Xenova/clip-vit-base-patch32', name: 'CLIP Motion & Text Encoder', runtime: 'Transformers.js' },
-]
-```
-
-### 2.3 Per-Model Eviction & Telemetry Contract
-
-- `getModelCacheSize(): Promise<number>` — Computes total disk usage across all 3 storage backends.
-- `isModelCached(modelId: string): Promise<boolean>` — Checks if a model's weights exist locally.
-- `clearSingleModelCache(modelId: string): Promise<void>` — Evicts **only** that specific model without affecting other downloaded weights.
-- `clearModelCache(): Promise<void>` — Purges all local model storage scopes.
-
-### 2.4 Inline Provider UI Pattern
-
-Every local provider page (e.g. `web-llm.vue`, `flowmdm.vue`, `whisper-local.vue`) must embed the standard **Weight Cache Management** panel:
-1. **Live Storage Badge**: `formatBytes(cacheSize)` (e.g., `2.8 GB` or `Not Cached`).
-2. **Download Progress**: Real-time progress bar binding `downloadProgress` during fetch.
-3. **Explicit Trigger**: "Download & Cache" button (never trigger silent multi-gigabyte downloads on page load).
-4. **Instant Reclaim**: "Clear Cache" button calling `clearSingleModelCache(modelId)`.
-
----
-
-## 3. Core SOPs for Adding Providers
-
-### 1. Scaffold a New Provider Directory
-
-1. Create a new directory under `packages/stage-ui/src/libs/providers/providers/` named after the provider (e.g. `anthropic`).
-2. Create an `index.ts` file inside it.
-
-### 2. Define the Zod Config Schema
-
-Define the configuration schema with localized labels via `.meta()`:
-
-```typescript
-import z from 'zod'
-
-const providerConfigSchema = z.object({
-  apiKey: z.string('API Key'),
-  baseUrl: z.string('Base URL').optional(),
-})
-
-type ProviderConfig = z.input<typeof providerConfigSchema>
-```
-
-### 3. Implement `defineProvider`
-
-```typescript
-import { defineProvider } from '../registry'
-
-export const providerMyAi = defineProvider<ProviderConfig>({
-  id: 'my-ai',
-  order: 10,
-  name: 'My AI Provider',
-  nameLocalize: ({ t }) => t('settings.pages.providers.provider.my-ai.title'),
-  description: 'A description',
-  descriptionLocalize: ({ t }) => t('settings.pages.providers.provider.my-ai.description'),
-  tasks: ['chat'],
-  icon: 'i-lobe-icons:my-ai',
-
-  createProviderConfig: ({ t }) => providerConfigSchema.extend({
-    apiKey: providerConfigSchema.shape.apiKey.meta({
-      labelLocalized: t('...label'),
-      descriptionLocalized: t('...description'),
-      placeholderLocalized: t('...placeholder'),
-      type: 'password',
-    }),
-  }),
-  createProvider(config) {
-    return createMyAi(config.apiKey)
-  },
-  validationRequiredWhen(config) {
-    return !!config.apiKey?.trim()
-  },
-})
-```
-
-### 4. Register in `registry.ts` & `local-engines.ts`
-
-- For cloud/API providers: Add to `packages/stage-ui/src/libs/providers/providers/registry.ts`.
-- For local browser ML models: Add to `packages/stage-ui/src/stores/providers/registry/local-engines.ts` and register in `ModelCacheManager.vue`.
-
----
-
-## 4. Known Pitfalls & Failure Modes
-
-- **Silent Downloads**: Never start downloading multi-hundred-megabyte weights without user confirmation or explicit UI state indication.
-- **OPFS vs CacheStorage Routing**: Web-RWKV safetensors must go to OPFS (for memory-efficient chunked streaming); ONNX models must go to CacheStorage (for Transformers.js compatibility).
-- **Zod Localization**: Do not use raw strings for user-facing UI labels in Zod. Always map them using `.meta()` with `t()`.
-- **Single Model Deletion**: When implementing cache eviction, always test that `clearSingleModelCache` does not inadvertently purge sibling models in the same cache namespace.
-
----
-
-## 5. Verification Workflows
-
-1. **Typechecking**: Run `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
-2. **Cache Verification**: In the browser or desktop DevTools, inspect `Storage > Origin Private File System` and `Storage > Cache Storage` to confirm files are stored in the correct directory.
-3. **UI Preview**: Open `Settings > Providers` and verify the model appears in `ModelCacheManager` with accurate size telemetry.
-
----
-
-## Related Skills & References
-
-- **Key Documents**: [[settings-yaml]], [[provider-catalog]], [[project-provider-metadata-catalog]], [[design-multi-instance-provider-studio]], [[proposal-generative-code-painting-rwkv-webllm]]
-
-### Authoritative Design & Architecture Documents
-
-- [docs/settings-yaml.md](../../../docs/settings-yaml.md) — Canonical key→file map and yaml-manager guide (provider i18n keys).
-- [docs/provider-catalog.md](../../../docs/provider-catalog.md) — Provider catalog reference.
-- [docs/project-provider-metadata-catalog.md](../../../docs/project-provider-metadata-catalog.md) — Provider metadata catalog project.
-- [docs/design-multi-instance-provider-studio.md](../../../docs/design-multi-instance-provider-studio.md) — Multi-instance provider studio design.
-- [docs/proposal-web-cors-proxy-bypass.md](../../../docs/proposal-web-cors-proxy-bypass.md) — Web CORS proxy bypass proposal.
+From repo root: `cargo test -p anima-llm --lib registry_`
+Expected: `registry_has_exactly_45_unique_providers` and `registry_manifest_ids_present`
+(`crates/anima-llm/src/lib.rs`) pass. Wire/validation changes:
+`cargo test -p anima-channel --test golden_fixtures provider_validation_state_fixture_is_secret_free`
+(secret-free `crates/anima-channel/fixtures/golden/provider.validation.state.json`).

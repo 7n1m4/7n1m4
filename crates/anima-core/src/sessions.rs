@@ -111,17 +111,16 @@ fn snapshots_equal(
     }
     // Compare by message id: snapshot lines and the local `order by
     // created_at, rowid` query may order the same messages differently.
-    incoming.messages.iter().all(|incoming_message| {
-        existing_messages
-            .iter()
-            .find(|existing_message| existing_message.id == incoming_message.id)
-            .is_some_and(|existing_message| {
-                incoming_message.session_id == existing_message.session_id
-                    && incoming_message.role == existing_message.role
-                    && incoming_message.content == existing_message.content
-                    && incoming_message.created_at == existing_message.created_at
-                    && metadata_eq(&incoming_message.metadata, &existing_message.metadata)
-            })
+    existing_messages.iter().all(|existing_message| {
+        let Some(&idx) = incoming.index_by_id.get(&existing_message.id) else {
+            return false;
+        };
+        let incoming_message = &incoming.messages[idx];
+        incoming_message.session_id == existing_message.session_id
+            && incoming_message.role == existing_message.role
+            && incoming_message.content == existing_message.content
+            && incoming_message.created_at == existing_message.created_at
+            && metadata_eq(&incoming_message.metadata, &existing_message.metadata)
     })
 }
 
@@ -270,10 +269,11 @@ pub struct ImportOutcome {
 }
 
 /// Parsed JSONL snapshot with deterministic message-ID dedupe.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Snapshot {
     session: StoredSession,
     messages: Vec<StoredMessage>,
+    index_by_id: HashMap<String, usize>,
 }
 
 /// Import a JSONL snapshot produced by [`export_jsonl`].
@@ -333,12 +333,15 @@ fn parse_snapshot(jsonl: &str) -> Result<Snapshot> {
         }
     }
 
-    Ok(Snapshot { session, messages })
+    Ok(Snapshot {
+        session,
+        messages,
+        index_by_id,
+    })
 }
 
 fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
-    let session = snapshot.session;
-    let messages = snapshot.messages;
+    let session = &snapshot.session;
 
     db.with_connection(|conn| {
         let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
@@ -372,7 +375,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
                     serde_json::to_string(&session.metadata)?,
                 ],
             )?;
-            insert_messages(&tx, &messages)?;
+            insert_messages(&tx, &snapshot.messages)?;
             tx.commit()?;
             return Ok(ImportOutcome {
                 status: ImportStatus::Applied,
@@ -391,11 +394,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
             // Content equality ignores JSON object key order: semantically
             // identical metadata must not be reported as a conflict.
             let existing_messages = load_messages(&tx, &session.id)?;
-            let incoming = Snapshot {
-                session: session.clone(),
-                messages: messages.clone(),
-            };
-            if snapshots_equal(&incoming, &existing, &existing_messages) {
+            if snapshots_equal(&snapshot, &existing, &existing_messages) {
                 return Ok(ImportOutcome {
                     status: ImportStatus::Duplicate,
                     revision: existing.updated_at,
@@ -428,7 +427,7 @@ fn import_inner(db: &Database, snapshot: Snapshot) -> Result<ImportOutcome> {
             "delete from messages where session_id = ?1",
             params![session.id],
         )?;
-        insert_messages(&tx, &messages)?;
+        insert_messages(&tx, &snapshot.messages)?;
         tx.commit()?;
 
         Ok(ImportOutcome {
@@ -659,6 +658,108 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["new content"]
         );
+    }
+
+    fn session_jsonl(session_id: &str, revision: i64, ids: &[&str]) -> String {
+        let header = serde_json::json!({
+            "type": "session",
+            "session": {
+                "id": session_id, "title": format!("Revision {revision}"),
+                "created_at": 1, "updated_at": revision, "metadata": {"revision": revision},
+            },
+        });
+        let mut jsonl = format!("{header}\n");
+        for id in ids {
+            let line = serde_json::json!({
+                "type": "message",
+                "message": {
+                    "id": id, "session_id": session_id, "role": "user", "content": id,
+                    "created_at": 1, "metadata": {"source": session_id},
+                },
+            });
+            jsonl.push_str(&line.to_string());
+            jsonl.push('\n');
+        }
+        jsonl
+    }
+
+    fn assert_collision_and_retry(db: &Database, original: Option<&str>) {
+        import_jsonl(db, &session_jsonl("owner", 10, &["taken"])).unwrap();
+        let owner = export_jsonl(db, "owner").unwrap();
+        let collision = session_jsonl("target", 20, &["first", "second", "taken"]);
+        let err = import_jsonl(db, &collision).expect_err("message ID belongs to owner");
+        assert_eq!(
+            err.downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+        assert_eq!(export_jsonl(db, "owner").unwrap(), owner);
+        if let Some(before) = original {
+            assert_eq!(export_jsonl(db, "target").unwrap(), before);
+        } else {
+            assert!(SessionRepo::new(db.clone()).get("target").unwrap().is_none());
+            assert!(MessageRepo::new(db.clone())
+                .list("target")
+                .unwrap()
+                .is_empty());
+        }
+
+        let retry = session_jsonl("target", 20, &["first", "second", "third"]);
+        let result = import_jsonl(db, &retry).expect("retry with available ID");
+        assert_eq!(result.status, ImportStatus::Applied);
+        assert_eq!(result.revision, 20);
+        let messages = MessageRepo::new(db.clone()).list("target").unwrap();
+        assert!(messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .eq(["first", "second", "third"]));
+        assert_eq!(
+            import_jsonl(db, &retry).unwrap().status,
+            ImportStatus::Duplicate
+        );
+        assert_eq!(export_jsonl(db, "owner").unwrap(), owner);
+    }
+
+    #[test]
+    fn import_jsonl_newer_collision_rolls_back_update_delete_and_inserts() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("replace.sqlite")).unwrap();
+        import_jsonl(&db, &session_jsonl("target", 10, &["old1", "old2"])).unwrap();
+        let original = export_jsonl(&db, "target").unwrap();
+        assert_collision_and_retry(&db, Some(&original));
+    }
+
+    #[test]
+    fn import_jsonl_new_session_collision_rolls_back_header_and_inserts() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("create.sqlite")).unwrap();
+        assert_collision_and_retry(&db, None);
+    }
+
+    #[test]
+    fn import_jsonl_reversed_equal_revision_detects_late_metadata_conflict() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("reversed.sqlite")).unwrap();
+        let seed = session_jsonl("s1", 10, &["a", "b", "c", "d", "e"]);
+        import_jsonl(&db, &seed).unwrap();
+        let original = export_jsonl(&db, "s1").unwrap();
+        let mut lines: Vec<_> = original.lines().collect();
+        lines[1..].reverse();
+        let reversed = lines.join("\n");
+        assert_eq!(
+            import_jsonl(&db, &reversed).unwrap().status,
+            ImportStatus::Duplicate
+        );
+        assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
+
+        let mut late: serde_json::Value = serde_json::from_str(lines[4]).unwrap();
+        late["message"]["metadata"]["source"] = serde_json::json!("changed");
+        let changed = late.to_string();
+        lines[4] = &changed;
+        let conflict = import_jsonl(&db, &lines.join("\n")).unwrap();
+        assert_eq!(conflict.status, ImportStatus::Conflict);
+        assert_eq!(conflict.revision, 10);
+        assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
     }
 
     #[test]

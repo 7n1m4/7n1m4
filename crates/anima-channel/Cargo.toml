@@ -13,8 +13,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 dirs = { workspace = true }
 tracing = { workspace = true }
-specta = { workspace = true }
-specta-typescript = { workspace = true }
 rcgen = { workspace = true }
 time = { workspace = true }
 rustls = { workspace = true }
@@ -23,4 +21,3 @@ local-ip-address = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-specta-serde = { workspace = true }

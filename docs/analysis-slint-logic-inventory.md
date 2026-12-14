@@ -181,7 +181,8 @@ It belongs in M9, not in a mechanical bridge port.
 4. **Secret-leak assertions.** For every new DTO: no token, api key, bearer token, prompt, or absolute
    path (extend the `core.status` test pattern). MCP `REDACTED` sentinel must never persist.
 5. **Commands.** `cargo test --workspace --locked` (after removing the Slint dev-dep);
-   `cargo run -p anima-channel --example export-wire-types --locked -- --check` for the generated schema.
+   `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` for shared JSON drift
+   and `(cd apps/flutter && flutter test test/golden_fixtures_test.dart)` for Dart codec conformance.
 6. **Deletion exit checks.** `find crates/anima-slint` empty; no workspace member or manifest reference
    to it; 1,728 `.slint` lines gone; archive files untouched (§9); no doc describes Slint as shipping.
 

@@ -1,52 +1,84 @@
 ---
 name: airi-memory-chat-sessions
 description: >-
-  Implement/debug chat-session lifecycle: message persistence, character session index, create/fork/switch, universe metadata, generation checkpoints. Prompt assembly uses airi-prompt-builder-engine; daily memory summaries use airi-memory-short-term.
+  Implement/debug chat-session lifecycle: create/list/fork/activate/delete,
+  JSONL export and import, universe/character retagging, auto-title, active
+  session persistence. Prompt/greeting composition uses
+  airi-prompt-builder-engine; wire transport uses airi-daemon-rpc.
 ---
 
-# Memory Pillar 1 — Chat Sessions
+# Chat Sessions — Rust Daemon + Flutter UI
 
-In-memory turn history + durable session metadata/index. The session store is both a memory pillar and the injection spine other pillars plug into (see the hub skill `airi-memory-systems`).
+Daemon owns sessions/messages in SQLite. Flutter (`SessionsScreen`) is
+consumption/UI only: list, fork, activate, retag, import/export, delete.
 
-## Store & Repo
+## Owners
 
-| Attribute | Value |
-| :--- | :--- |
-| Store | `packages/stage-ui/src/stores/chat/session-store.ts` (1529 ln), `defineStore('chat-session')` :32 |
-| Repo | `packages/stage-ui/src/database/repos/chat-sessions.repo.ts` — index under `local:chat/index/{characterId}`; per-session messages `local:chat/sessions/{sessionId}` |
-| Data catalog | `docs/data-catalog.md` §1.4 (sessions index) & §1.5 (session records) |
+- Storage: `SessionRepo`, `StoredSession`, `StoredMessage` in
+  `crates/anima-store/src/lib.rs`. Row: `id`, `title`, `created_at`,
+  `updated_at`, JSON `metadata` (holds `universeId`/`characterId`).
+- Turns: `ChatService` in `crates/anima-core/src/chat.rs` (`new_session`,
+  `ensure_session`, `send_message`, `persist_assistant`, `register_cancel`).
+  User turn persists immediately; assistant once on stream finish; stopped
+  turns persist non-empty partial text, cancelled turns none.
+- Snapshots: `export_bounded`, `export_jsonl`, `import_jsonl`,
+  `ExportOutcome`, `ImportOutcome`, `ImportStatus`, `EXPORT_MAX_BYTES` in
+  `crates/anima-core/src/sessions.rs`. Pure SQLite; callers transport payload.
+- Daemon verbs in `crates/anima-daemon/src/gateway.rs`: `sessions.create`,
+  `sessions.list`, `sessions.export`, `sessions.import`, `sessions.delete`,
+  `sessions.fork`, `sessions.activate`, `sessions.universe.set`,
+  `sessions.character.set`, `sessions.auto_title`.
+- Flutter: `apps/flutter/lib/features/sessions/sessions_screen.dart`
+  (`_load`, `_loadMore`, `_export`, `_delete`, `_fork`, `_activate`,
+  `_autoTitle`, `_setUniverse`, `_import`, `_openChat`); client calls in
+  `apps/flutter/lib/daemon_client/daemon_client.dart` (`sessionsListPage`,
+  `sessionsExport`, `sessionsDelete`, `sessionsFork`, `sessionsActivate`,
+  `sessionsUniverseSet`, `sessionsImport`).
 
-## Key State & Mechanisms
+## Invariants / pitfalls
 
-- **Three-part state** (:46-49): `activeSessionId`, `sessionMessages` (Record of HistoryItem[]), `sessionMetas` (Record of `ChatSessionMeta`, carries `universeId`, title, timestamps), `sessionGenerations` (counter map).
-- **Generation checkpoints** — `ensureGeneration()` (:261) + `sessionGenerations` give `performSend` its stop/cancel invalidation lever (`airi-interaction-pipelines` §2.2 / §7).
-- **Lifecycle**: `initialize()` (:698) loads index → `ensureActiveSessionForCharacter()` (:589) auto-creates one per character → `loadSession()` (:494) lazy-loads messages → `inscribeTurn()` (:473) appends assistant/user turns → `persistSession()` (:363) writes.
-- **Universe wiring** — `getSessionMeta(sessionId).universeId` is the single source of truth for *all* other pillars' universe filtering (pillar 2/3/5/6 read it); falls back `'global'` everywhere.
-- **Fork/rename/delete** flows live in `chat/maintenance.ts` and the parallel-timelines UI (`ChatSessionModal.vue`); fork copies compiled messages + keeps/retargets `universeId`.
-- **Bymid turn reconstruction** — initial greeting comes from `generateInitialMessageFromPrompt()` (:240) via `buildShortTermMemoryContext`+`buildLifetimeMemoryContext`.
+- Import (`ImportStatus::as_str`): `applied` (new/newer revision, replaces
+  atomically), `duplicate` (same revision+content, no-op), `older` (incoming
+  older; local canonical), `conflict` (same revision, divergent; local
+  canonical). Only `applied` is success — Flutter refreshes list only then.
+- Delete replies `SessionDeleteReply { deleted }`: `deleted: false` (missing
+  session) is still success — row removed + list refresh. Missing/misspelled
+  `session_id` → typed `invalid request`, not empty-string delete.
+- Activate: explicit id validated via `SessionRepo::get` before any write;
+  unknown id errors (`unknown session: <id>`) without clobbering stored
+  choice. No id: keep valid stored choice, else heal to busiest session.
+  Reply `{ok, session_id}`. Fork: optional `at_index` (snake/camel), absent
+  forks whole history; activating fork isolates its history from source.
+- `.universe.set`/`.character.set` rewrite only that metadata key; malformed
+  metadata is rejected (`parse_metadata`), never reset to `{}`.
+- Export reads `session_id` only; bounded 8 MiB → `EXPORT_TOO_LARGE`, never
+  truncated. Missing/empty session on send auto-creates (`ensure_session`).
+  Do not start remote/BYOS sync from this layer.
 
-## The Injection Spine (owner lives here)
+## Symptoms → first check
 
-- `buildShortTermMemoryContext(characterId)` (:210) — top `windowSize` (default 3) STMM blocks → `[Short-Term Memory]` block.
-- `buildLifetimeMemoryContext(characterId)` (:226) — the distilled lifetime artifact → `[Lifetime Artifact]` block.
-- These are the only sanctioned paths from memory pillars into the prompt — new injections belong here or in the retrieval layer, not ad-hoc.
+- "Import succeeded, session unchanged" — `duplicate`/`older`/`conflict`
+  treated as success, or list refresh skipped.
+- "Activate clobbered previous session" — write before existence check, or
+  stale id passed to `_openChat(initialSessionId:)`.
+- "Lost universe/character after retag" — metadata rewritten wholesale.
+- "Delete left stale row" — `deleted: false` treated as failure.
 
-## Pitfalls
+## Verification (unexecuted)
 
-- Do not mutate `sessionMessages` directly; go through `setSessionMessages`/`inscribeTurn` so persistence and id-assurance (`ensureSessionMessageIds` :102) run.
-- Session store is hot-path — expensive per-turn work here slows every surface.
-- Generation bumps race with the tool-call queue (see `airi-interaction-pipelines` §7.3 step 4).
-- `airi-search-index` IndexedDB has no session index — semantic recall of raw turns uses the layered search (retrieval skill).
+- From repo root: `cargo test -p anima-daemon session_execution_tests` —
+  expect `sessions_golden_execution_drives_real_handlers_and_store` and
+  `activated_fork_isolates_source_history` green, 0 failures
+  (`crates/anima-daemon/src/session_execution_tests.rs`).
+- Flutter: `apps/flutter/test/sessions_ui_test.dart`,
+  `apps/flutter/test/sessions_delete_test.dart`,
+  `apps/flutter/test/sessions_import_test.dart`,
+  `apps/flutter/test/sessions_golden_execution_test.dart` — expect green;
+  UI tests assert RPC counts and list refresh after delete/import.
 
-## Verification
+## Boundaries
 
-`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`); runtime: create/fork/switch sessions in Settings → Parallel Timelines and confirm `local:chat/*` writes in DevTools.
-
-## Sources
-
-`docs/data-catalog.md` §1.4/§1.5; `docs/design-timeline-flat.md`; peer: `airi-memory-systems` (hub), `airi-interaction-pipelines`, `airi-data-persistence`.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-data-persistence]], [[airi-interaction-pipelines]], [[airi-memory-systems]]
-- **Key Documents**: [[data-catalog]], [[design-timeline-flat]]
+Prompt/greeting: [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
+Wire: [airi-daemon-rpc](../airi-daemon-rpc/SKILL.md). Settings:
+[airi-settings](../airi-settings/SKILL.md). Consuming pillars:
+[airi-memory-systems](../airi-memory-systems/SKILL.md).

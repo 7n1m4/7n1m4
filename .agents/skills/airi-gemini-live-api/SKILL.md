@@ -1,76 +1,47 @@
 ---
 name: airi-gemini-live-api
 description: >-
-  Implement/debug Gemini Live bidirectional sessions: google-genai/Bidi WebSocket, PCM audio, AUDIO response modality, live markers, native tool calls, Search Grounding, duplicate TTS suppression. Conventional TTS/STT uses airi-audio-pipeline.
+  Implement/debug daemon Gemini Live Bidi relay sessions: live_session connect/send/close, Flutter LiveSessionRelayClient and LiveSessionController, AUDIO setup, grounding, PCM playback, transcripts and unavailable states. Conventional TTS/STT uses airi-audio-pipeline; speech queues use airi-speech-runtime.
 ---
 
-# AIRI Gemini Live API Integration
+# AIRI Gemini Live API
 
-Real-time, sub-second bidirectional multimodal streaming over a Bidi WebSocket using the
-`google-genai` client. Replaces/augments the turn-based STT → LLM → TTS pipeline.
+Rust daemon owns the upstream Bidi WebSocket and Google key. Flutter is the sole UI and client leg; it never sends a key.
 
-## Key Files/Locations
+## Owners
 
-- `docs/design-gemini-live-api-integration.md` —
-  canonical design doc: Mandatory AUDIO rule, verified wire formats, `google_search` tool
-  key, OAuth-vs-API-key auth caveats, tool schema bridge, 5-call rate cap.
-- `packages/stage-ui/src/stores/modules/live-session.ts` — `LiveSessionStore` Pinia store.
-  Owns the WebSocket/`google-genai` session, `isActive`, `connect`/`sendMediaChunk`/
-  `handleResponse`, the live `useLlmmarkerParser` wiring, `tryBridgeMarker` (line 355),
-  tool bridging, and `isGroundingEnabled` (line 164).
-- `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` — the notice/settings surface
-  for the Gemini Live integration.
-- Ground-truth verification POCs live in `scripts/gemini-live-pocs/`
-  (`01-inference-rick.ts`, `02-grounding-search.ts`, `03-function-calling.ts`).
+- `crates/anima-daemon/src/live_relay.rs` — `LiveRelayRegistry::connect/send/close`, `LIVE_WS_BASE`, `MAX_LIVE_SESSIONS=8`, `SESSION_TTL=15m`, `CONNECT_TIMEOUT=15s`. Reader forwards upstream text verbatim as `live_session.frame`; errors become scrubbed JSON frames.
+- Gateway verbs in `crates/anima-daemon/src/gateway.rs`, wire shapes in `crates/anima-channel/src/wire.rs` (`LiveSessionConnectRequest`/`LiveSessionConnectReply`, `LiveSessionSendRequest`/`LiveSessionSendReply`, `LiveSessionCloseRequest`/`LiveSessionCloseReply`, `LiveSessionFrameData`), publisher in `crates/anima-daemon/src/events.rs` (`live_session_frame`). `live_relay` is declared in the binary crate (`crates/anima-daemon/src/main.rs: mod live_relay`), not exported from `lib.rs`.
+- `apps/flutter/lib/daemon_client/live_session_client.dart` — `LiveSessionRelayClient`, `LiveSessionState`, `LiveSessionFrame`, `LivePcmChunk`, `buildLiveSetupMessage`, `kGeminiLiveModel`, `kGeminiLiveSampleRate`.
+- `apps/flutter/lib/features/speech/live_session_controller.dart` — `LiveSessionController`, `buildTextPayload`, `buildAudioPayload`, `buildAudioStreamEndPayload`, `parseLiveFrame`, `LiveTranscriptLine`.
+- Settings/playground surface wired via `apps/flutter/lib/features/speech/speech_playground_screen.dart` live section (covered by `live_session_section_test.dart`).
 
-## When to Use
+## Invariants
 
-- Working on the live WebSocket connection lifecycle, audio I/O, or transcription handling.
-- Debugging Error 1007 / 1011 disconnects — almost always a `responseModalities` violation.
-- Touching Google Search Grounding, grounding metadata, or the `google_search` tool key.
-- Wiring native `functionCall` / `toolResponse` mid-turn over the Bidi stream.
-- Bridging pseudo-token tool markers (`<|tool|>`, `[call_tool:...]`, `<tool_call>...`) in live mode.
-- Fixing "double playback" or markers bleeding into speech.
+1. Setup must keep `generationConfig.responseModalities: ['AUDIO']` in `buildLiveSetupMessage`; dropping it causes upstream 1007/1011 disconnects. Voice defaults to `Puck`, model to `models/gemini-3.1-flash-live-preview`.
+2. Grounding is opt-in: only add tool `{'google_search': {}}` when `isGroundingEnabled` is true. Never use `google_search_retrieval`.
+3. Daemon reads key from saved `google-generative-ai` provider (`providers.save` with `apiKey`); blank key fails `connect` with `no Google API key` and creates no session. Scrub `key=`/`apikey=`/`api_key=`/`token=`/`access_token=` from errors via `scrub_key`.
+4. Client mints `sessionId` (`_mintSessionId`, fresh per `connect` unless injected) and subscribes to `live_session.frame` before `live_session.connect`; daemon only keys state by that client-chosen id (rejects blank, rejects client `apiKey`/`api_key`, requires `setup` be a JSON object), echoes it in `LiveSessionConnectReply`, and stamps it on every `LiveSessionFrameData`. Client filters frames by it and fails soft to `LiveSessionState.unavailable` with `unavailableReason` instead of throwing.
+5. Setup placement: optional `setup` (from `LiveSessionConnectRequest.setup`, serialized verbatim) is sent by daemon as first upstream text frame before the session is inserted into the registry, so a failed setup leaves no half-open session. `send` before connect is rejected daemon-side (`unknown session`); reconnecting same id removes/replaces old session then closes its writer/reader via `Notify` inlet (restored only if cap `MAX_LIVE_SESSIONS` then rejects). `close` is idempotent (`LiveSessionCloseReply.existed`).
+6. PCM rates: input `audio/pcm;rate=16000` base64 (`buildAudioPayload`); output `inlineData` decoded on `pcmChunks` at 24 kHz unless mime says otherwise. Controller enqueues PCM in order; turn completion must not reorder interleaved audio.
+7. Generation guards: client and controller bump `_generation` on start/stop/unavailable so stale frames, queued PCM, and mic chunks from a dead session are discarded; restart after stop is awaited, not raced.
+8. Mic lifecycle: capture starts only on `connected` when a `MicInput` is injected; `stop()` sends `audioStreamEnd` first, then stops capture, clears player, closes client. Denied permission surfaces `micUnavailableReason`, never fake capture.
+9. Transcripts come only from `parseLiveFrame`: `serverContent.outputTranscription.text` (assistant), `inputTranscription.text` (user), `turnComplete`. Malformed/audio-only frames parse empty.
 
-## Common Pitfalls
+## Symptoms
 
-- **NEVER remove `'AUDIO'` from `responseModalities`** (design doc §"Mandatory AUDIO";
-  enforced at live-session.ts line 506). Setting `['TEXT']` kills reasoning/tooling with
-  Error 1011 or disconnects with 1007. Even in "Custom TTS" mode you MUST keep requesting
-  `['AUDIO']` and ignore the incoming PCM bytes.
-- **Zero-length TTS suppress hack.** In `gemini` output mode, the store MUST emit at least
-  one zero-length literal to the orchestrator (`_geminiLiteralHandled`, lines 650-658) so
-  `Stage.vue` sets `currentChatIntentReceivedLiteral = true`. Omitting it makes Stage.vue
-  assume a non-streaming failure and run a full-text TTS fallback (the "double playback" bug).
-- **Marker parsing MUST run before the categorizer/TTS.** The pipeline is raw text →
-  `useLlmmarkerParser` → categorizer → TTS hooks (NOTICE lines 621-624); `onLiteral` feeds
-  speech, `onSpecial` fires expressions/tools. Skipping it bleeds `<|ACT:...|>` into audio.
-- **Tool key is `google_search: {}`, not `google_search_retrieval`** — the wrong key gives
-  1011 or silent grounding failure (design doc Phase 2 §3).
-- **Grounding is opt-in per cost.** `google_search` is only pushed when
-  `isGroundingEnabled.value` is true (lines 496-498).
-- **Tool calls arrive inside `serverContent.modelTurn.parts[]`** and may use camelCase
-  `functionCall` OR snake_case `function_call` — scan both (NOTICE lines 711-719).
-- **Auth:** the OpenAI-compatible HTTP endpoint needs an OAuth2 token (`AQ...`), but the Bidi
-  WebSocket endpoint accepts a standard `AIza...` API key (design doc Phase 2 §4).
+- 1007/1011 on connect: check `responseModalities`, model string, and setup sent before session is visible in daemon registry.
+- `unavailable` immediately: missing/gated `live_session.*` verb, no saved Google provider key, subscribe failure, or daemon absent. Read `unavailableReason`, not just state.
+- Silence with connected state: frames filtered by wrong `sessionId`, PCM not reaching `pcmChunks`, or controller generation mismatch dropping chunks.
+- Double/cut playback: do not route streamed chunks through stop-on-play paths in `apps/flutter/lib/speech/pcm_player.dart`; controller uses queue-mode `enqueue`.
+- Session leaks: rely on explicit `live_session.close`; disconnected clients die only by 15-min TTL sweep on next mutating call, and cap is 8 sessions.
 
+## Verify
 
-### Authoritative Design & Architecture Documents
+- From repo root: `cargo test -p anima-daemon --bin anima-daemon live_relay::tests` — expect blank-key connect fails with no session, send-before-connect rejected, close idempotent, `scrub_key_hides_url_query_credentials` passes.
+- From `apps/flutter`: `flutter test test/live_session_client_test.dart test/live_session_controller_test.dart test/live_session_section_test.dart` — expect AUDIO setup shape, grounding tool only when enabled, sessionId filtering, 24 kHz PCM decode, ordered turn playback, restart discarding old events, and playground start/send/stop widget flow.
 
-- [docs/design-gemini-live-api-integration.md](../../../docs/design-gemini-live-api-integration.md) — Canonical Gemini Live API integration design.
-- [docs/project-multimodal-audio-transport.md](../../../docs/project-multimodal-audio-transport.md) — Multimodal audio transport project.
-- [docs/arch-chat-stt-proactivity-pipelines.md](../../../docs/arch-chat-stt-proactivity-pipelines.md) — Chat/STT/proactivity pipelines architecture.
+## Boundaries
 
-## Verification
-
-- `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for any live-session change.
-- Confirm `responseModalities: ['AUDIO']` survives a real Bidi connect without 1007/1011.
-- Use the `scripts/gemini-live-pocs/` scripts as ground truth for any wire-format change.
-- Toggle `isGroundingEnabled` and confirm `google_search: {}` appears only when enabled and
-  that `groundingMetadata` citations are captured (line 805).
-- In gemini output mode, verify exactly one zero-length literal fires per turn and no
-  secondary full-text TTS pass runs.
-
-## Related Skills & References
-
-- **Key Documents**: [[design-gemini-live-api-integration]], [[project-multimodal-audio-transport]], [[arch-chat-stt-proactivity-pipelines]]
+- Conventional synthesis/transcription: `airi-audio-pipeline`. Queue/interrupt/playback ordering: `airi-speech-runtime`.
+- Daemon RPC/wire contracts: `airi-daemon-rpc`; gateway transport: `airi-gateway-websocket-protocol`.

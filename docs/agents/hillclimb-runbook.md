@@ -90,8 +90,8 @@ cargo clippy -p <touched_crate> --locked -- -D warnings
 (cd apps/flutter && flutter analyze lib/<touched>.dart)                 # skip if no lib/**.dart touched
 (cd apps/flutter && flutter test test/<touched>_test.dart)              # skip if no .dart touched
 cargo test -p <touched_crate> --locked                                  # workspace-wide tests belong in §7
-cargo run -p anima-channel --example export-wire-types --locked -- --check
-cargo run -p anima-channel --example export-golden-fixtures -- --check
+cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
+(cd apps/flutter && flutter test test/golden_fixtures_test.dart)
 
 # Tier 2: Repo-Wide Health Audits — compare to prior-wave count; record this wave's count; block only on increase
 cargo test --workspace --locked

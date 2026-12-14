@@ -1,92 +1,43 @@
 ---
 name: airi-proactivity-sensory-telemetry
 description: >-
-  Implement/debug proactive heartbeats: OS sensors, idle/AFK detection, active-window history, environmental telemetry, attention gates, NO_REPLY decisions, sensor compilation. Continuous screen perception uses airi-attention-ecology-vision.
+  Configure/debug daemon awareness observers, screen-focus metadata, wake facts, ring and a11y exclusions; Flutter presence_* consumption. Vision uses airi-attention-ecology-vision; sleep/lock lifecycle uses airi-desktop-lifecycle-power-throttling.
 ---
 
-# AIRI Proactivity — Sensory Telemetry & Heartbeats
+# AIRI Proactivity — Sensory Telemetry
 
-Turns the agent from reactive into proactive: a timer polls OS sensors, runs heuristic
-gates, builds a hidden telemetry prompt, and asks the LLM to either speak or emit the
-`NO_REPLY` sentinel. This is the "attention ecology" gate — decide whether interrupting
-the user is appropriate before any TTS/LLM output is produced.
+Rust daemon owns observe/control/state. Flutter is sole UI, displays daemon-published presence only.
 
-## Key Files/Locations
+## Daemon Sources
 
-- `docs/design-proactivity-heartbeats-engine.md` —
-  design doc: 5-phase pipeline (Timer/Hard Gates → Sensor Polling → Heuristic Gates →
-  Prompt Formulation → LLM Execution/TTS), HeartbeatConfig model, NO_REPLY contract.
-- `packages/stage-ui/src/stores/proactivity.ts` — `ProactivityStore`. Contains:
-  - **Sensor probes** via desktop invoke (lines 79-85): `sensorsGetIdleTime`,
-    `sensorsGetActiveWindow`, `sensorsGetActiveWindowHistory`, `sensorsGetSystemLoad`,
-    `sensorsGetLocalTime`, `sensorsGetVolumeLevel`, `sensorsSetTrackingEnabled`.
-  - **Reactive sensor state:** `idleTimeSec` (line 87), `activeWinStr`, `winHistory`
-    (line 89, `ActiveWindowEntry[]`), `sysLoad`, `locTime` (`Current Local Time`, line 91), `volLevel` (line 92).
-  - **`updateSensors()`** (line 116) — parallelizes all probes (`Promise.allSettled`)
-    to bound latency by the slowest single call. Captures `locTime` from `sensorsGetLocalTime` or browser `toLocaleTimeString`.
-  - **Polling loop:** `useIntervalFn(updateSensors, 10000)` (line 247), paused/resumed by
-    `isProactivityLoopNeeded` (line 241).
-  - **`sensorPayload` computed** (line 266) — compiles the environmental telemetry block (`Current Local Time: HH:MM`, `User Idle: Ns`, active program/window, CPU/GPU load, volume).
-  - **Prompt Grounding Integration (`packages/stage-ui/src/stores/chat.ts` & `grounding-assembler.ts`):** When `groundingEnabled` is active, `chat.ts` calls `updateSensors()` and passes `sensorPayload` to `formatEnvironmentalBlock(sensorPayload)` from `grounding-assembler.ts` to inject the `[ENVIRONMENTAL AWARENESS]` system message on user chat turns, allowing the companion to know the current time, active app, and idle state in real time.
-  - **`resolveRegisteredTools()`** (line 850) — flattens static + async-factory tools.
-  - **`registerTools()`** (line 60) and `registeredTools` (line 58).
-  - **`NO_REPLY` handling** (lines 698-702).
+- `crates/anima-daemon/src/observe/mod.rs` — `MATCH_RULES`, `parse_signal`, `Bus::{Session,System}`, `Observed`, `LockdownChange`. Parsers: `observe/mpris.rs`, `observe/screensaver.rs`, `observe/logind.rs`, `observe/network.rs`, `observe/upower.rs`, `observe/systemd1.rs` (`JobRemoved` handled specially in `main.rs`, not generic dispatch).
+- `crates/anima-daemon/src/main.rs` — installs match rules, emits `presence_changed("session_bus"|"system_bus","online"|"offline")`, gates ringing on `effective_armed(source)`.
+- `crates/anima-daemon/src/state.rs` — `Awareness`, `Source::{Sleep,Lock,Media,Network,Power,Screen,Units}`, `LockdownReason`. `effective_armed = armed && !user_paused && no lockdown`. Unlock/wake re-arms only when not user-paused.
+- `crates/anima-daemon/src/control.rs` — D-Bus `org.moeru.airi.Daemon1` (`/org/moeru/airi/Daemon1`): `GetStatus`, `SetSource`, `Pause`, `GetFocusDigest`, `SetExcludedApps`. `Pause(true)` sets `user_paused` only (per-source `armed` untouched) + `Ring::clear()` + audit; emits `presence.changed` for `source.<name>` and `awareness`.
+- `crates/anima-daemon/src/ring.rs` — `Ring`, `RING_CAP=200`, `RingEvent{ts_ms,source,event}`. Memory-only metadata verbs, oldest evicted, never persisted.
+- `crates/anima-daemon/src/wake_facts.rs` — `WakeFacts{last_suspend_ms,last_wake_ms,units_failed_since_wake,recent_failed_units}`. `on_wake` resets failure window; `on_suspend` does not. Raw counter; list consecutive-deduped, cap 3, newest first. In-memory, restart-zeroed, in `GetStatus` JSON. Briefing facts only — not presence diagnosis.
+- `crates/anima-daemon/src/screen.rs` — AT-SPI focus metadata via `crates/anima-a11y/` (`client`,`discover`,`focus`,`digest`,`redact`). `resolve_focus_event`/`record_focus_event`: app + title only, never content; `None` fail-closed when unresolvable/excluded. `BUILTIN_EXCLUSIONS` (keepass, 1password, bitwarden, secret-service) always on. User exclusions max 256×128, persisted to `<data_dir>/airi-slint/awareness-exclusions.json`. `digest_json`: on-demand, rails before return, never cached.
+- Screen caveat: comments call screen “strictly opt-in”, but `Awareness::new()` sets `armed:[true;7]` for all sources. Actual availability is separate: `main.rs:init_screen_awareness(&session)` probes the session/a11y bus at startup, records `availability[Screen]=client.is_some()`, and yields no client/events when probe/connect/match-rules fail — even though the armed flag stays true. Diagnose silent screen via `availability`/probe log, not `armed` alone.
 
-## When to Use
+## Boundaries and Pitfalls
 
-- Touching OS sensor capture, local clock/time awareness, cognitive idle/AFK detection, active-window or volume telemetry (hardware sleep/lock stage pausing belongs in `airi-desktop-lifecycle-power-throttling`).
-- Adjusting the environmental telemetry injected into proactive prompts or standard chat turn grounding (`[ENVIRONMENTAL AWARENESS]`).
-- Working on the heartbeat timer, schedule window, or idle-stretch dedup logic.
-- Debugging why a heartbeat aborted, fired late, or stayed silent.
-- Registering/resolving proactive or MCP tools available to the heartbeat (and Live API).
+- Vision separate: `crates/anima-daemon/src/gateway.rs` `vision.describe` (one-shot, bounded, daemon-held config). See `airi-attention-ecology-vision`.
+- Sleep/lock lifecycle: `airi-desktop-lifecycle-power-throttling`; this skill owns sensor facts/gating only.
+- Unknown/malformed D-Bus payloads return `None`; daemon drops, never guesses. Re-verify interface/member/arg0.
+- Excluded apps must leak neither ring lines nor digest. If focus appears for excluded app, find skipped rail before `ring.push`.
+- Observer silent: check `effective_armed` (disarmed / `user_paused` / lockdown), not parser. `crates/anima-daemon/src/audit.rs` records arm/disarm/pause.
+- Presence stale after wake: check `presence.changed` seq/framing first, not `WakeFacts`.
 
-## Common Pitfalls
+## Flutter Presence Consumer
 
-- **`NO_REPLY` is a control sentinel, not content** (NOTICE line 698). It is matched by an
-  exact `trim() === 'NO_REPLY'`; if you add formatting or punctuation the gate misses it and
-  the agent "speaks" the sentinel. Never render it into TTS/history.
-- **Sensors only exist on desktop.** All invokes are gated on `isElectron` (the desktop runtime flag) (line 78);
-  under Electrobun the sensors service is best-effort with `powerMonitor.getSystemIdleTime` raising a port error, so every probe must tolerate `undefined`. Guard every probe.
-- **Probes are parallelized for a reason** — do not serialize them or you'll add latency
-  up to the sum of all probes instead of the max.
-- **Rolling window history, not clipboard.** `sensorPayload` uses
-  `winHistory.value.slice(-6)` (line 279) as the recent-activity buffer, emitting the active
-  program name (`processName`, line 284) and window title (line 286). There is no clipboard
-  sensor or 5-event clipboard buffer in the current source — do not invent one.
-- **Invisible emotion meters (Trust/Patience/Playfulness) are NOT implemented.** No such
-  refs exist in `proactivity.ts`; "attention ecology" gating here is heuristic (AFK
-  threshold, schedule window, idle-stretch dedup via `firedForIdleSession`, line 75) plus
-  history-derived usage metrics — not affective meters. Don't reference meters that don't exist.
-- **CRITICAL INVARIANT: Heartbeats vs. Dream State Gating (DO NOT CONFLATE):**
-  - **Heartbeats (Active Desk Companion):** Heartbeats run on a wall-clock elapsed timer (`now - lastHeartbeatTime >= intervalMs`) to interact with a user who is **active at their desk** (e.g. co-working, gaming, coding).
-    - *Presence Gate (`pauseWhenAfk`)*: If the user has stepped away (`idleTimeSec >= afkThresholdMinutes`, default 5m), heartbeats **pause** so the companion does not talk to an empty room or burn tokens.
-    - *BANNED ANTI-PATTERN*: Never require the user to be idle/inactive to trigger a heartbeat. Requiring continuous idle time completely breaks the companion experience while using the PC and mathematically deadlocks with `pauseWhenAfk` whenever `intervalMinutes > afkThresholdMinutes`.
-  - **Dream State (Background Memory Consolidation):** The strict *inverse* of heartbeats. Dream State (`strictAfkGating`) runs **only** when the user IS away from the computer (`idleTimeSec >= afkThresholdMinutes`) during quiet hours/breaks. Never bleed this requirement into Heartbeats.
-- **Never fire during a session switch** — if session data hasn't resolved, the heartbeat
-  defers ("Session switch in progress", line 496).
-- **`resolveRegisteredTools` is shared** with `LiveSessionStore` (uses the top-level
-  function, NOTICE line 681) — changing its contract affects both proactivity and Gemini Live.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-proactivity-heartbeats-engine.md](../../../docs/design-proactivity-heartbeats-engine.md) — Proactivity heartbeats engine design (5-phase pipeline).
-- [docs/arch-chat-stt-proactivity-pipelines.md](../../../docs/arch-chat-stt-proactivity-pipelines.md) — Chat/STT/proactivity pipelines architecture.
-- [docs/project-proactivity-enrichment-roadmap.md](../../../docs/project-proactivity-enrichment-roadmap.md) — Proactivity enrichment roadmap.
-- [docs/proposal-proactivity-vision.md](../../../docs/proposal-proactivity-vision.md) — Proactivity vision proposal.
-- [docs/design-director-producer-roles.md](../../../docs/design-director-producer-roles.md) — Director/producer roles document.
-- [docs/content/en/docs/showcase/07-producer-subsystem.md](../../../docs/content/en/docs/showcase/07-producer-subsystem.md) — Producer subsystem showcase.
+- `apps/flutter/lib/features/stage/presence_event_state.dart` — `PresenceEventState`, `PresenceEventStateBinding`, `PresenceEntry`, `CoreHealthEntry`, `PresenceEventSnapshot`. Starts empty; null = no frame yet, never infer offline/unhealthy. Drops older `seq`.
+- `apps/flutter/lib/features/stage/presence_status_chip.dart` — stage readout widget.
+- `apps/flutter/lib/features/stage/resource_status_island.dart` — separate model-load pill (`ModelLoadProgress` rows, 5s/10s delays); not presence.
+- Producers split in `crates/anima-daemon/src/events.rs`: `presence_changed` → `presence.changed` (subject/state); `status_changed` → `status.changed` (core/store health, deduped until snapshot changes). See `airi-daemon-events`.
 
 ## Verification
 
-- `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for any store change.
-- Watch `[Proactivity] Sensor tick -> Idle: Ns` debug output to confirm the 10s poll loop.
-- Confirm the loop pauses when `isProactivityLoopNeeded` is false and resumes when true.
-- Drive a heartbeat and assert silence logs `AI decided to remain silent via NO_REPLY
-  sentinel` with nothing added to history/TTS.
-- Confirm `sensorPayload` includes `User Idle`, `Active Program`, `Active Window Title`,
-  `Volume Level`, and the trailing window-history entries as expected.
-
-## Related Skills & References
-
-- **Key Documents**: [[design-proactivity-heartbeats-engine]], [[arch-chat-stt-proactivity-pipelines]], [[project-proactivity-enrichment-roadmap]], [[proposal-proactivity-vision]], [[design-director-producer-roles]], [[07-producer-subsystem]]
+1. `cargo test -p anima-daemon wake_facts --locked` — `synthesized_sleep_wake_sequence_resets_on_wake`, `counter_is_raw_even_when_list_dedups`, `list_is_newest_first_capped_at_three` pass.
+2. Repo root: `cargo test -p anima-daemon --locked get_focus_digest_roundtrip_via_dispatch` — `control.rs` dispatch roundtrip passes; also `--locked screen` / `control` for exclusion/digest and `get_status_json_reports_wake_facts_verbatim`.
+3. Cwd `apps/flutter`: `flutter test test/presence_ui_consumer_test.dart test/presence_event_state_test.dart` — real frames only, empty until first frame, stale seq dropped. Separate: `resource_status_island_test.dart`.
+4. Manual: `SetSource(screen,false)`, focus window — no new `Ring` entry, audit disarmed.

@@ -1,161 +1,52 @@
 ---
 name: airi-character-rendering
 description: >-
-  Load/render/debug VRM, Live2D, Spine, MMD avatars: display-model schemas, binary loading, Three.js pipelines, runtime expressions and motions. Mapping editor uses airi-model-customizer; thumbnail generation uses airi-model-preview-caching.
+  Load/render/debug VRM, Spine, MMD, Live2D stage playback: Linux-only native renderer availability, frozen texture contract, asset resolution, expression/lip-sync cues, runtime-unavailable failures. Live2D rendering is license-gated; mapping editor uses airi-model-customizer, DSL VM uses airi-live2d-dsl-interpreter.
 ---
 
-# AIRI Character Rendering & Avatar Capabilities Engine
+# Character Rendering: Rust Native Backend + Flutter Sole UI
 
-This skill provides comprehensive guidelines, architectural mental models, exact code paths, and debugging procedures for rendering, configuring, and interactively or programmatically activating 2D and 3D avatar capabilities (expressions, blend shapes, motions, and skeletal animations) across AIRI's modular packages.
+## Platform and format support (source wins)
 
----
+| Kind (`ModelKind` in `apps/flutter/lib/ui/model_stage.dart`) | Linux native host | Other platforms | Status |
+|---|---|---|---|
+| VRM (`ModelKind.vrm`) | `org.moeru.airi/anima/model/vrm` | none | Frame output proven; see tests below |
+| Spine (`ModelKind.spine`) | `org.moeru.airi/anima/model/spine` | none | Channel registered; end-to-end frame coverage lacking |
+| MMD (`ModelKind.mmd`, PMX/VMD) | `org.moeru.airi/anima/model/mmd` | none | Channel registered; end-to-end frame coverage lacking |
+| Live2D (`ModelKind.live2d`) | none | none | Hard-blocked: `ModelRuntimeBlocker.cubismLicense` in `apps/flutter/lib/features/stage/model_runtime.dart` (`kModelRuntimes`, `kLive2DLegalGateNote`); never bundle/commit Cubism Core |
 
-## 1. Required Reading & Canonical Architecture Documents
+- `packages/flutter_anima_render/pubspec.yaml` declares only the `linux` platform (`FlutterAnimaRenderPlugin`); `packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc` registers the three channels against `AIRI_RENDER_KIND_{VRM,SPINE,MMD}` in `crates/anima-render` (`BackendKind` in `crates/anima-render/src/contract/mod.rs`).
+- `supportedModelKinds(TargetPlatform.linux)` returns `{vrm, spine, mmd}`; every other platform returns `{}`. Unsupported kinds are hidden from choices, not offered then failed. Tests/hosts may pass `registeredKinds:` override.
 
-Before modifying expression systems, rendering loops, or model customization UI, read these foundational documents:
+## Owns vs neighbors
 
-- **[`docs/design-model-customizer.md`](../../../docs/design-model-customizer.md)** — **Canonical design for interactive model capability exploration**:
-  - Defines the strict boundary between **`ModelCustomizer.vue`** (zero-side-effects capabilities explorer, transient click-to-preview, rename/visibility/favorite/cycle toggles) and parent containers like **`chat_rehearsal.vue`** (sandbox dialogue, LLM generation, backup file download, prompt injection) and settings panels (`vrm.vue`, `live2d.vue`, `mmd.vue`, `spine.vue`).
-- **[`docs/design-act-token-expression-system.md`](../../../docs/design-act-token-expression-system.md)** — **3-Layer Expression Architecture**:
-  - *Layer 1 (Raw Geometry/Mesh)*: Underlying morph targets / Live2D parameter IDs.
-  - *Layer 2 (Preset Transition Engine)*: `useVRMEmote` / `Live2DStageManager` cubic easing, duration blending, and non-destructive additive layering.
-  - *Layer 3 (Semantic ACT Mapping)*: User-configurable VRM expression $\to$ ACT emotion slot bindings (`emotionMappings`) and LLM `<|ACT:emotion="..."|>` cue tokens.
-- **[`docs/design-vrm-animation-ecosystem.md`](../../../docs/design-vrm-animation-ecosystem.md)** — VRM animation mixer, MToon shader injection, bone retargeting, and runtime hooks.
-- **[`docs/rosetta-stone.md`](../../../docs/rosetta-stone.md)** — Canonical concept-to-path index (§13 BroadcastChannel registry, §16 binary-proxy safety).
-- **[`docs/research-vrm-cloth-interaction.md`](../../../docs/research-vrm-cloth-interaction.md)** — VRM cloth tugging, spring bones, and tactile interaction expressions.
+- This skill: native playback — resolve asset, load once, drive lip-sync/emotion/ambient, dispose — via `apps/flutter/lib/features/stage/model_stage_runtime.dart` (`ModelStageRuntime.load/lipSync/emotion/ambient/clear`), `apps/flutter/lib/features/stage/model_backend.dart` (`ModelBackend`, `ModelBackendRegistry`, `UnavailableModelBackend`), and `packages/flutter_anima_render/lib/flutter_anima_render.dart` (`FlutterAnimaRender`, `NativeRenderTexture`, `kAnimaRenderChannelPrefix`).
+- `airi-model-customizer`: expression/motion mapping editor and saved metadata. `airi-live2d-dsl-interpreter`: `crates/anima-core/src/live2d_dsl/` VM only — a ported DSL is not Live2D rendering. `airi-stage-ui-surfaces`: stage shell/layout. `airi-binary-safety`: asset byte boundaries. `airi-acting-cue-act-tokens`: ACT marker parsing upstream of `emotion.tag` cues.
 
----
+## Saved metadata vs active playback (do not conflate)
 
-## 2. Overview & Surface Map
+1. Saved metadata: card descriptor (`DisplayModel`/`ModelAssetRef` from `cards.get`, schema in `airi-card-schema`) names kind + `file`/`url` asset or model id. It renders nothing by itself.
+2. Resolution: `apps/flutter/lib/features/stage/model_asset_resolver.dart` (`ModelAssetResolver`, `ResolvedModelAsset`) turns it into a local path; remote bytes go to a content-named app-cache dir (`modelCacheDirectory`, atomic rename), never `Directory.systemTemp`. Failure = loud `ModelAssetException` with stable code.
+3. Active playback: `ModelStage` (`apps/flutter/lib/ui/model_stage.dart`) routes kind → presence → render. `NativeModelSurface` (`apps/flutter/lib/features/stage/native_model_surface.dart`) drives `ModelStageRuntime` and paints only when the native handle is ready. Handle lifecycle is owned by the production `MethodChannelModelBackend` (`apps/flutter/lib/features/stage/method_channel_backend.dart`): `load(asset)` mints a `NativeModelHandle(id, textureId:)` (`model_backend.dart`), sink calls pass `handle.id` over `org.moeru.airi/anima/model/<kind>`, and `dispose(handle)` releases it. No model = placeholder; unresolvable/unsupported = loud error, never a fabricated fallback model.
+4. Cues: actor filtering is split. `parseExpressionCue` in `apps/flutter/lib/features/stage/model_expression.dart` drops `emotion.tag` frames whose `actor_id` != expected `actorId`, rejects nonfinite `intensity`, and clamps finite intensity to `[0, 1]` (plus malformed tag/kind/seq/ts). `ModelStageRuntime.lipSync(frame, actorId:)` in `model_stage_runtime.dart` drops RMS frames for other actors; its `emotion(cue)` path does **not** re-check `cue.actorId` — it relies on the parser having filtered. Both runtime paths drop non-monotonic seq (`_lastFrameSeq`/`_lastCueSeq`); stale loads drop via `_generation`. Dart sends only `setLipSync`/`setEmotion`/`setAmbientPhase` weights; vertices/draws never cross the channel.
 
-AIRI supports 4 primary display model formats across dedicated packages under `packages/`:
-- **VRM (3D)**: Three.js rendering pipeline via `@pixiv/three-vrm` in `@proj-anima/stage-ui-three`.
-- **Live2D (2D)**: Canvas & WebGL Cubism pipeline via `pixi-live2d-display` and the Live2D Scripting DSL VM adapter in `@proj-anima/stage-ui-live2d`.
-- **Spine (2D)**: 2D skeletal animation rendering via Spine WebGL runtime in `@proj-anima/stage-ui-spine`.
-- **MMD (3D)**: MikuMikuDance model/motion pipeline via Three.js MMDLoader in `@proj-anima/stage-ui-mmd`.
+## Symptoms → actions
 
-Model binary assets (GLB/VRM, moc3 ZIP, Spine json/atlas, PMX/VMD) are cached and indexed via `displayModelsStore` in `packages/stage-ui/src/stores/display-models.ts`.
+- `runtime-unavailable` / kind missing from picker: check `supportedModelKinds(Theme.of(context).platform)` — expected on macOS/Windows/Android/iOS and for Live2D everywhere. Do not add a fallback renderer.
+- Blank/broken texture but load succeeded: inspect `packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc` `KindEntry`/`PlatformTexture` and the verified Rust backend dirs `crates/anima-render/src/vrm_native/` (`mod.rs`, `raster.rs`), `crates/anima-render/src/spine_native/` (`mod.rs`, composes `crate::spine::SpineSession`), `crates/anima-render/src/mmd_native/` (`mod.rs`, `raster.rs`); Dart side is opaque-id only.
+- Emotion/lip-sync frozen: verify upstream seq monotonicity in `ModelStageRuntime`; a replayed cue is intentionally ignored, not a backend bug.
+- Asset re-downloads every launch: remote cache dir changed or temp dir used; production must use path_provider app cache via `modelCacheDirectory`.
 
----
+## Invariants
 
-## 3. Key Code Paths
+- One loaded model at a time per surface; `load` replaces and disposes the previous handle; `dispose` is idempotent (`NativeRenderTexture.isDisposed`).
+- Backend decides expression blending; unmanaged blink/lip-sync morphs must survive an emotion switch — never zero all morphs.
+- User models are supplied at runtime via the card descriptor; the license notes in `kModelRuntimes` state no model is bundled and Cubism Core is never committed. (A test fixture VRM exists — see Verification — it is not runtime content.)
+- Native archive: build in repo root with `cargo build --locked -p anima-render --lib` (add `--release` for release) before linking the Linux plugin.
 
-### A. Rendering Surfaces (The Stage)
-- `packages/stage-ui-three/src/components/Model/VRMModel.vue` — Main 3D VRM rendering surface (Three.js scene, camera, MToon material bindings, bone transforms, expressions, emotion watch sync).
-- `packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue` — Main Live2D rendering surface (PixiJS canvas, Cubism motion/expression controllers, DSL VM integration).
-- `packages/stage-ui-spine/src/components/scenes/spine/Model.vue` — Main 2D Spine rendering surface.
-- `packages/stage-ui-mmd/src/components/scenes/MMD.vue` — Main 3D MMD rendering surface.
-- `packages/stage-ui/src/components/scenes/RendererStage.vue` — Unified stage component that mounts the appropriate model component based on active card `displayModelId`.
+## Verification (scoped)
 
-### B. Interactive Activation & Capabilities Customizer
-- `packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue` — Universal model capabilities explorer component used across settings panels and rehearsal sandboxes:
-  - Lists raw model blend shapes / expressions and animations / motions directly from indexed metadata (`displayModelsStore`).
-  - Triggers transient previews on row clicks (`triggerExpressionEffect`, `triggerMotionEffect`).
-  - Emits `@insertToken` when `showInsertActions=true` (for appending `<|ACT:...|>` or motion tokens to textareas).
-  - Toggles favorites, visibility, and idle animation cycle inclusion.
-- `packages/stage-ui/src/components/scenarios/settings/model-settings/`
-  - `index.vue` — Main Model Settings container. Hosts the stage preview viewport and mounts the format settings panel for `stageModelSelected` (the previewed model). Passes `:model-id="stageModelSelected"` down to child panels.
-  - `vrm.vue` & `vrm-expressions.vue` — VRM settings panel delegating expressions to `ModelCustomizer.vue`. Accepts `props.modelId` (previewed model) and falls back to `activeCard.displayModelId` only when unassigned.
-  - `live2d.vue` & `live2d-customization.vue` — Live2D settings panel delegating to `ModelCustomizer.vue`.
-  - `mmd.vue` — MMD settings panel delegating to `ModelCustomizer.vue`.
-  - `spine.vue` — Spine settings panel delegating to `ModelCustomizer.vue`.
-- `apps/stage-tamagotchi/src/renderer/components/chat/chat_rehearsal.vue` — Rehearsal Room acting sandbox embedding `ModelCustomizer.vue` with token insertion.
-
-> [!IMPORTANT]
-> **Previewed Model vs Active Character Card Model**:
-> When a user browses models in Settings (`index.vue`), `stageModelSelected` contains the *previewed* model ID. Settings panels and `ModelCustomizer` MUST receive and use `props.modelId || stageModelSelected` so capability lists reflect the model currently rendered on screen, rather than locking to the unapplied `activeCard.displayModelId`.
-
-### C. Services, Stores & Expression Engines
-- `packages/stage-ui-three/src/composables/vrm/expression.ts` — `useVRMEmote`: Easing curves (`easeInOutCubic`), additive transitions, previous emotion fade-out tracking, intensity multipliers, and dynamic `addEmotionState`.
-- `packages/stage-ui-three/src/stores/model-store.ts` — VRM state store (`useModelStore`), managing `activeExpressions` (manual weights), `emotionMappings` (VRM $\to$ ACT), and cross-window trigger dispatchers (`triggerEmotion`, `triggerMotion`) over `useBroadcastChannel({ name: 'airi-stores-live2d' })`.
-- `packages/stage-ui/src/stores/display-models.ts` — Binary model catalog, IndexedDB persistence, and capability reflection.
-
----
-
-## 4. Expression Activation Architecture & Data Flow
-
-Expressions can be activated via three distinct pathways:
-
-```text
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           1. Interactive UI Preview                         │
-│  ModelCustomizer.vue (Row Click)                                            │
-│    └─► triggerExpressionEffect(key)                                         │
-│          └─► modelStore.triggerEmotion(key, 1.0) [BroadcastChannel]         │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-┌──────────────────────────────────────▼──────────────────────────────────────┐
-│                           2. Chat / Acting Engine                           │
-│  llm-marker-parser.ts / chat-session-store.ts                               │
-│    └─► parsed <|ACT:emotion="happy"|>                                       │
-│          └─► VRMModel.vue -> setExpression("happy", intensity)              │
-└──────────────────────────────────────┬──────────────────────────────────────┘
-                                       │
-                                       ▼
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                           3. VRM Execution Core                             │
-│  VRMModel.vue                                                               │
-│    ├── useVRMEmote (expression.ts)                                          │
-│    │     ├─► Computes easeInOutCubic blend over blendDuration               │
-│    │     ├─► Fades out previously managed expressions (additive safety)     │
-│    │     └─► Updates vrm.expressionManager.setValue(name, weight)           │
-│    └── watch(modelStore.activeExpressions)                                  │
-│          └─► Manual persistent slider overrides from Settings UI            │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 5. Core SOPs & Guidelines
-
-### 1. Adding Support for a New Display Model
-1. Upload/register model metadata via `displayModelsStore.registerModel(model)`.
-2. Save raw binary asset buffer to `displayModelsRepo` IndexedDB (`local:display-models`).
-3. Bind the model's `id` to the character card's `displayModelId` in `airi-card.ts` or `AiriExtension`.
-
-### 2. Triggering Expressions & Motions
-- **Interactive UI Activation (`ModelCustomizer.vue`)**:
-  - Expressions: invokes `triggerExpressionEffect(key)`:
-    - **VRM**: dispatches `modelStore.triggerEmotion(key, 1.0)`.
-    - **Live2D**: dispatches `live2dStore.triggerEmotion(key, 1.0)`.
-    - **MMD**: sets `mmdStore.previewExpression`.
-    - **Spine**: invokes `spineStore.selectVariantAndSkin`.
-  - Motions: invokes `triggerMotionEffect(key)`:
-    - **VRM**: dispatches `modelStore.triggerMotion(key)`.
-    - **Live2D**: invokes `live2dStore.triggerMotion(key)`.
-    - **MMD**: sets `mmdStore.previewMotion`.
-    - **Spine**: invokes `spineStore.playAnimation`.
-- **Programmatic / ACT Token Triggers**:
-  - **VRM**: Call `VRMModel.vue` exposed `setExpression(name, intensity, resetMs)` or push expression presets via `expression.ts`.
-  - **Live2D**: Call `dispatchDsl` or `selectDslChoice` exposed by `live2d/Model.vue` or trigger Cubism motions (`start_mtn`).
-
----
-
-## 6. Known Pitfalls & Failure Modes
-
-- **Vue 3 Binary Proxy Destruction**: NEVER wrap raw `ArrayBuffer`, `Blob`, or `VRM` instance objects in Vue `ref()` or `reactive()`. Passing Three.js scene graphs through Vue reactivity proxies will break WebGL buffer bindings. Store raw instances in plain JS variables or use `toRaw()`.
-- **Three.js VRM Decoupling from Vue DOM Remounts**: Calling `VRMUtils.deepDispose(vrm.value.scene)` on transient unmount (e.g. during Vue HMR, CSS updates, or temporary component re-renders) destroys WebGL buffers and forces an expensive re-download and re-parse. To prevent reload flickering, `modelStore` caches `activeVrmGroup` and `activeVrmInfo`, and `VRMModel.vue` distinguishes between shallow cleanup (`componentCleanUp(deepClean = false)`, which merely detaches the group from the scene and pauses render hooks/mixers) and deep disposal (`componentCleanUp(deepClean = true)`, executed only when switching to a different model identity or explicitly clearing the model).
-- **BroadcastChannel Mismatch**: `useModelStore` (VRM) and `useLive2d` communicate stage events over the channel configured in the store (`airi-stores-live2d`). If a window does not listen on the matching channel name, click-to-preview will fail silently across windows.
-- **Additive Expression Collisions**: Never zero out all unmanaged expressions when activating a new emotion; doing so kills blink and lip-sync loops. Only fade out expressions in `previouslyManagedExpressions`.
-- **WebGL Context Loss**: Destroying and re-mounting stage overlay windows can drop WebGL contexts. Always dispose Three.js geometries, textures, and PixiJS apps cleanly in `onUnmounted()`.
-
----
-
-## 7. Verification Workflows
-
-- **Typecheck**:
-  - `cargo test --workspace --locked` for touched Rust crates and `flutter analyze`/`flutter test` in `apps/flutter` for Dart changes (the stage-ui workspace was deleted 2026-12-13)
-      
-## Related Skills & References
-
-- **Key Documents**: [[design-model-customizer]], [[design-act-token-expression-system]], [[design-vrm-animation-ecosystem]], [[rosetta-stone]], [[research-vrm-cloth-interaction]]
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-vrm-animation-ecosystem.md](../../../docs/design-vrm-animation-ecosystem.md) — VRM animation ecosystem design.
-- [docs/arch-live2d-wasm-optimization.md](../../../docs/arch-live2d-wasm-optimization.md) — Live2D WASM optimization architecture.
-- [docs/design-act-token-expression-system.md](../../../docs/design-act-token-expression-system.md) — ACT token expression system design.
-- [docs/research-vrm-cloth-interaction.md](../../../docs/research-vrm-cloth-interaction.md) — VRM cloth interaction deep dive.
-- [docs/research-mmd-issues-and-regressions.md](../../../docs/research-mmd-issues-and-regressions.md) — MMD issues and regressions.
-- [docs/design-spine-model.md](../../../docs/design-spine-model.md) — Spine model design.
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §16 binary-proxy lesson.
+- VRM client gate (Flutter, mock platform channel — no GPU claimed): cwd `apps/flutter`, `flutter test test/vrm_desktop_integration_test.dart` — prerequisite: fixture `apps/flutter/test/fixtures/AvatarSample_A.vrm` present (path built from `Directory.current.parent.parent` in the test); drives `StageScreen → ModelStage → NativeModelSurface → ModelStageRuntime → MethodChannelModelBackend` over `org.moeru.airi/anima/model/vrm` and asserts the no-renderer platform fails loudly. Expect pass.
+- VRM Rust gate (frozen C ABI, texture-registry double): cwd repo root, `cargo test --locked -p anima-render --test vrm_desktop_integration` — prerequisite: same fixture via `CARGO_MANIFEST_DIR/../../apps/flutter/test/fixtures/AvatarSample_A.vrm`; proves real RGBA8 pages/posed mesh/MToon/spring bones and sink round-trips, not platform paint.
+- Support matrix/routing: cwd `apps/flutter`, `flutter test test/model_runtime_test.dart test/vrm_platform_backend_test.dart test/model_stage_router_test.dart test/stage_native_surface_test.dart` — expect pass.
+- GPU/`Texture` paint cannot be proven headless; the human check is `flutter run -d linux` with a real VRM. State that limit instead of claiming visual verification from tests.

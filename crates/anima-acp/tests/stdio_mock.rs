@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Integration tests against a mock ACP agent implemented as a `python3 -c`
-//! subprocess. The mock speaks newline-delimited JSON-RPC 2.0 on stdio.
-//!
-//! Every test skips silently (with an `eprintln!` note) when `python3` is not
-//! available, so the suite stays green on minimal systems.
+//! The test executable doubles as a newline-delimited JSON-RPC mock ACP agent.
 
-use std::process::Command;
+use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,206 +12,173 @@ use anima_acp::{
     StopReason,
 };
 
-/// Modes the mock agent understands (passed as argv[1]):
-///
-/// * `basic` — initialize echoes capabilities; `session/new` returns
-///   `sess-mock-1`; `session/prompt` streams two `agent_message_chunk`
-///   notifications ("Hello ", "world") then answers with
-///   `{"stopReason": "end_turn"}`; `session/close` answers `{}`.
-/// * `perm_read` — like `basic`, but the prompt turn begins with a
-///   `session/request_permission` whose tool call is a read-like tool
-///   (`kind: "read"`, title "Read file"). The option id the client selects
-///   is echoed back as the agent message so the test can assert it.
-/// * `perm_write` — like `perm_read`, but the tool call is write-like
-///   (`kind: "edit"`, title "Edit file").
-/// * `sessions` — implements the session-management RPCs: `session/load`
-///   replays two `agent_message_chunk` notifications ("Loaded ", "history")
-///   then answers with modes + config options (`sess-missing` gets `-32002`);
-///   `session/resume` answers with modes + config options, no replay;
-///   `session/list` paginates two canned sessions (`nextCursor: "page2"`,
-///   then `sess-mock-2`); `session/delete` answers `{}` (`sess-missing` gets
-///   `-32002`); `session/set_mode` answers `{}`; `session/set_config_option`
-///   answers with one updated config option. `basic` doubles as the
-///   "capability not advertised" agent — its catch-all answers `-32601`.
-const MOCK_AGENT: &str = r#"
-import sys
-import json
+use serde_json::{json, Value};
 
-mode = sys.argv[1]
-# Optional argv[2] overrides the session id suffix (registry collision
-# test needs distinct sessions per agent); default unchanged.
-SESSION_ID = "sess-mock-" + (sys.argv[2] if len(sys.argv) > 2 else "1")
+const MODE: &str = "ANIMA_ACP_STDIO_MOCK_MODE";
+const SUFFIX: &str = "ANIMA_ACP_STDIO_MOCK_SUFFIX";
 
-def send(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
+fn send(message: Value) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{message}").unwrap();
+    out.flush().unwrap();
+}
 
-def recv():
-    line = sys.stdin.readline()
-    if not line:
-        sys.exit(0)
-    return json.loads(line)
+fn chunk(session: &Value, text: &str) {
+    send(json!({
+        "jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": session, "update": {
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        }},
+    }));
+}
 
-def tool_call():
-    if mode == "perm_read":
-        return {"toolCallId": "tc-1", "title": "Read file", "kind": "read", "status": "pending"}
-    return {"toolCallId": "tc-2", "title": "Edit file", "kind": "edit", "status": "pending"}
-
-while True:
-    msg = recv()
-    method = msg.get("method")
-    mid = msg.get("id")
-
-    if method == "initialize":
-        session_caps = {"close": {}}
-        if mode == "sessions":
-            session_caps = {"list": {}, "delete": {}, "resume": {}, "close": {}, "additionalDirectories": {}}
-        send({
-            "jsonrpc": "2.0",
-            "id": mid,
-            "result": {
-                "protocolVersion": 1,
-                "agentCapabilities": {
-                    "loadSession": True,
-                    "promptCapabilities": {"image": False, "audio": False, "embeddedContext": False},
-                    "mcpCapabilities": {"http": True, "sse": False},
-                    "sessionCapabilities": session_caps,
-                },
-                "authMethods": [],
-                "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
-            },
-        })
-    elif method == "session/new":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": SESSION_ID}})
-    elif method == "session/prompt":
-        sid = msg["params"]["sessionId"]
-        if mode.startswith("perm_"):
-            send({
-                "jsonrpc": "2.0",
-                "id": 9001,
-                "method": "session/request_permission",
-                "params": {
-                    "sessionId": sid,
-                    "toolCall": tool_call(),
-                    "options": [
-                        {"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
-                        {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
-                    ],
-                },
-            })
-            resp = recv()
-            outcome = (resp.get("result") or {}).get("outcome") or {}
-            chosen = outcome.get("optionId", "cancelled")
-            send({
-                "jsonrpc": "2.0",
-                "method": "session/update",
-                "params": {"sessionId": sid, "update": {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": chosen},
-                }},
-            })
-        else:
-            for chunk in ["Hello ", "world"]:
-                send({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {"sessionId": sid, "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": chunk},
-                    }},
+fn mock_agent(mode: &str) {
+    // Separate libtest's preamble from the first JSON record.
+    println!();
+    let session_id = format!("sess-mock-{}", std::env::var(SUFFIX).unwrap());
+    let sessions = mode == "sessions";
+    let mut messages = io::stdin()
+        .lock()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap());
+    while let Some(msg) = messages.next() {
+        let id = &msg["id"];
+        let sid = &msg["params"]["sessionId"];
+        let result = match msg["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let caps = if sessions {
+                    json!({"list": {}, "delete": {}, "resume": {}, "close": {}, "additionalDirectories": {}})
+                } else {
+                    json!({"close": {}})
+                };
+                json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": true,
+                        "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false},
+                        "mcpCapabilities": {"http": true, "sse": false},
+                        "sessionCapabilities": caps,
+                    },
+                    "authMethods": [],
+                    "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
                 })
-        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
-    elif method == "session/cancel":
-        pass  # notification: no response
-    elif method == "session/close":
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/load" and mode == "sessions":
-        sid = msg["params"]["sessionId"]
-        if sid == "sess-missing":
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "Resource not found: sess-missing"}})
-        else:
-            for chunk in ["Loaded ", "history"]:
-                send({
-                    "jsonrpc": "2.0",
-                    "method": "session/update",
-                    "params": {"sessionId": sid, "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": chunk},
-                    }},
+            }
+            "session/new" => json!({"sessionId": session_id}),
+            "session/prompt" => {
+                if mode.starts_with("perm_") {
+                    let (tool_id, title, kind) = if mode == "perm_read" {
+                        ("tc-1", "Read file", "read")
+                    } else {
+                        ("tc-2", "Edit file", "edit")
+                    };
+                    send(json!({
+                        "jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
+                        "params": {
+                            "sessionId": sid,
+                            "toolCall": {"toolCallId": tool_id, "title": title, "kind": kind, "status": "pending"},
+                            "options": [
+                                {"optionId": "allow-1", "name": "Allow once", "kind": "allow_once"},
+                                {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
+                            ],
+                        },
+                    }));
+                    let Some(reply) = messages.next() else {
+                        return;
+                    };
+                    let choice = reply["result"]["outcome"]["optionId"].as_str();
+                    chunk(sid, choice.unwrap_or("cancelled"));
+                } else {
+                    chunk(sid, "Hello ");
+                    chunk(sid, "world");
+                }
+                json!({"stopReason": "end_turn"})
+            }
+            "session/cancel" => continue,
+            "session/close" => json!({}),
+            "session/load" | "session/resume" | "session/delete"
+                if sessions && sid == "sess-missing" =>
+            {
+                send(json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32002, "message": "Resource not found: sess-missing",
+                }}));
+                continue;
+            }
+            "session/load" if sessions => {
+                chunk(sid, "Loaded ");
+                chunk(sid, "history");
+                json!({
+                    "modes": {"currentModeId": "default", "availableModes": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "plan", "name": "Plan", "description": "Planning mode"},
+                    ]},
+                    "configOptions": [{
+                        "id": "model", "name": "Model", "type": "select", "currentValue": "fast",
+                        "options": [{"value": "fast", "name": "Fast"}],
+                    }],
                 })
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "modes": {"currentModeId": "default", "availableModes": [
-                    {"id": "default", "name": "Default"},
-                    {"id": "plan", "name": "Plan", "description": "Planning mode"},
-                ]},
-                "configOptions": [
-                    {"id": "model", "name": "Model", "type": "select", "currentValue": "fast",
-                     "options": [{"value": "fast", "name": "Fast"}]},
-                ],
-            }})
-    elif method == "session/resume" and mode == "sessions":
-        sid = msg["params"]["sessionId"]
-        if sid == "sess-missing":
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "Resource not found: sess-missing"}})
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "result": {
+            }
+            "session/resume" if sessions => json!({
                 "modes": {"currentModeId": "default", "availableModes": [
                     {"id": "default", "name": "Default"},
                 ]},
                 "configOptions": [],
-            }})
-    elif method == "session/list" and mode == "sessions":
-        cursor = (msg.get("params") or {}).get("cursor")
-        if cursor == "page2":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [
-                {"sessionId": "sess-mock-2", "cwd": "/work",
-                 "additionalDirectories": ["/work/extra"]},
-            ]}})
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "result": {"nextCursor": "page2", "sessions": [
-                {"sessionId": "sess-mock-1", "cwd": "/tmp", "title": "Mock session one",
-                 "updatedAt": "2026-11-01T00:00:00Z"},
-            ]}})
-    elif method == "session/delete" and mode == "sessions":
-        sid = msg["params"]["sessionId"]
-        if sid == "sess-missing":
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "Resource not found: sess-missing"}})
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/set_mode" and mode == "sessions":
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
-    elif method == "session/set_config_option" and mode == "sessions":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": [
-            {"id": "model", "name": "Model", "type": "select", "currentValue": "thorough",
-             "options": [{"value": "thorough", "name": "Thorough"}]},
-        ]}})
-    elif mid is not None:
-        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "mock: unsupported method"}})
-"#;
-
-fn python3_available() -> bool {
-    Command::new("python3")
-        .arg("--version")
-        .output()
-        .map(|out| out.status.success())
-        .unwrap_or(false)
+            }),
+            "session/list" if sessions && msg["params"]["cursor"] == "page2" => json!({
+                "sessions": [{"sessionId": "sess-mock-2", "cwd": "/work",
+                              "additionalDirectories": ["/work/extra"]}],
+            }),
+            "session/list" if sessions => json!({
+                "nextCursor": "page2", "sessions": [{
+                    "sessionId": "sess-mock-1", "cwd": "/tmp", "title": "Mock session one",
+                    "updatedAt": "2026-11-01T00:00:00Z",
+                }],
+            }),
+            "session/delete" | "session/set_mode" if sessions => json!({}),
+            "session/set_config_option" if sessions => json!({"configOptions": [{
+                "id": "model", "name": "Model", "type": "select", "currentValue": "thorough",
+                "options": [{"value": "thorough", "name": "Thorough"}],
+            }]}),
+            _ => {
+                if !id.is_null() {
+                    send(json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32601, "message": "mock: unsupported method",
+                    }}));
+                }
+                continue;
+            }
+        };
+        send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
+    }
 }
 
-macro_rules! require_python3 {
-    () => {{
-        if !python3_available() {
-            eprintln!("skipping test: python3 is not available on this system");
-            return;
-        }
-    }};
+fn mock_spec(mode: &str, suffix: &str) -> AcpAgentSpec {
+    let mut spec = AcpAgentSpec::new(
+        std::env::current_exe().unwrap().to_str().unwrap(),
+        vec![
+            "--exact".into(),
+            "initialize_handshake_returns_agent_capabilities".into(),
+            "--quiet".into(),
+            "--nocapture".into(),
+        ],
+    );
+    spec.env = Some(vec![
+        (MODE.into(), mode.into()),
+        (SUFFIX.into(), suffix.into()),
+    ]);
+    spec.request_timeout = Duration::from_secs(5);
+    spec.prompt_timeout = Duration::from_secs(5);
+    spec
 }
 
 fn spawn_mock(mode: &str, policy: PermissionPolicy) -> AcpAgentClient {
-    let mut client = AcpAgentClient::spawn("python3", &["-c", MOCK_AGENT, mode], None)
+    let spec = mock_spec(mode, "1");
+    let args: Vec<_> = spec.args.iter().map(String::as_str).collect();
+    let mut client = AcpAgentClient::spawn(&spec.command, &args, spec.env.as_deref())
         .expect("failed to spawn mock ACP agent");
     client.set_permission_policy(policy);
-    client.set_timeout(Duration::from_secs(5));
-    client.set_prompt_timeout(Duration::from_secs(5));
+    client.set_timeout(spec.request_timeout);
+    client.set_prompt_timeout(spec.prompt_timeout);
     client
 }
 
@@ -227,7 +190,9 @@ fn initialize_and_session(client: &AcpAgentClient) -> anima_acp::SessionId {
 
 #[test]
 fn initialize_handshake_returns_agent_capabilities() {
-    require_python3!();
+    if let Ok(mode) = std::env::var(MODE) {
+        return mock_agent(&mode);
+    }
     let client = spawn_mock("basic", PermissionPolicy::Prompt);
     let init = client.initialize().expect("initialize failed");
     assert_eq!(init.protocol_version, 1);
@@ -248,7 +213,6 @@ fn initialize_handshake_returns_agent_capabilities() {
 
 #[test]
 fn new_session_returns_parseable_session_id() {
-    require_python3!();
     let client = spawn_mock("basic", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
     let session = client
@@ -259,7 +223,6 @@ fn new_session_returns_parseable_session_id() {
 
 #[test]
 fn prompt_accumulates_updates_and_reports_stop_reason() {
-    require_python3!();
     let client = spawn_mock("basic", PermissionPolicy::Prompt);
     let session = initialize_and_session(&client);
 
@@ -281,7 +244,6 @@ fn prompt_accumulates_updates_and_reports_stop_reason() {
 
 #[test]
 fn auto_read_policy_allows_read_tool() {
-    require_python3!();
     let client = spawn_mock("perm_read", PermissionPolicy::AutoRead);
     let session = initialize_and_session(&client);
 
@@ -297,7 +259,6 @@ fn auto_read_policy_allows_read_tool() {
 
 #[test]
 fn auto_read_policy_denies_write_tool() {
-    require_python3!();
     let client = spawn_mock("perm_write", PermissionPolicy::AutoRead);
     let session = initialize_and_session(&client);
 
@@ -334,7 +295,6 @@ fn answer_next_permission(
 
 #[test]
 fn prompt_policy_enqueues_permission_request_and_reject_is_delivered() {
-    require_python3!();
     let client = Arc::new(spawn_mock("perm_read", PermissionPolicy::Prompt));
     let session = initialize_and_session(&client);
 
@@ -360,7 +320,6 @@ fn prompt_policy_enqueues_permission_request_and_reject_is_delivered() {
 
 #[test]
 fn prompt_policy_allow_once_delivers_allow_option() {
-    require_python3!();
     let client = Arc::new(spawn_mock("perm_write", PermissionPolicy::Prompt));
     let session = initialize_and_session(&client);
 
@@ -375,7 +334,6 @@ fn prompt_policy_allow_once_delivers_allow_option() {
 
 #[test]
 fn prompt_policy_allow_session_auto_allows_subsequent_requests() {
-    require_python3!();
     let client = Arc::new(spawn_mock("perm_read", PermissionPolicy::Prompt));
     let session = initialize_and_session(&client);
 
@@ -400,14 +358,8 @@ fn prompt_policy_allow_session_auto_allows_subsequent_requests() {
 
 #[test]
 fn registry_reuses_spawned_client_and_answers_permissions() {
-    require_python3!();
     let registry = AcpClientRegistry::new();
-    let mut spec = AcpAgentSpec::new(
-        "python3",
-        vec!["-c".into(), MOCK_AGENT.into(), "perm_read".into()],
-    );
-    spec.request_timeout = Duration::from_secs(5);
-    spec.prompt_timeout = Duration::from_secs(5);
+    let spec = mock_spec("perm_read", "1");
     let session = registry
         .create_session(&spec, None)
         .expect("registry create_session failed");
@@ -454,23 +406,8 @@ fn registry_reuses_spawned_client_and_answers_permissions() {
 /// turn-1 id must fail unknown and not consume turn 2.
 #[test]
 fn registry_permission_ids_never_collide_or_replay() {
-    require_python3!();
     let registry = Arc::new(AcpClientRegistry::new());
-    let spec_for = |suffix: &str| {
-        let mut spec = AcpAgentSpec::new(
-            "python3",
-            vec![
-                "-c".into(),
-                MOCK_AGENT.into(),
-                "perm_read".into(),
-                suffix.into(),
-            ],
-        );
-        spec.permission_policy = PermissionPolicy::Prompt;
-        spec.request_timeout = Duration::from_secs(5);
-        spec.prompt_timeout = Duration::from_secs(5);
-        spec
-    };
+    let spec_for = |suffix: &str| mock_spec("perm_read", suffix);
     let events = registry
         .take_permission_events()
         .expect("eager receiver before spawn");
@@ -569,7 +506,6 @@ fn registry_permission_ids_never_collide_or_replay() {
 
 #[test]
 fn answer_permission_with_unknown_request_id_fails() {
-    require_python3!();
     let client = spawn_mock("basic", PermissionPolicy::Prompt);
     let error = client
         .answer_permission("no-such-request", PromptDecision::Reject)
@@ -582,7 +518,6 @@ fn answer_permission_with_unknown_request_id_fails() {
 
 #[test]
 fn prompt_stream_delivers_updates_incrementally_and_finishes() {
-    require_python3!();
     let client = Arc::new(spawn_mock("basic", PermissionPolicy::Prompt));
     let session = initialize_and_session(&client);
 
@@ -618,7 +553,6 @@ fn prompt_stream_delivers_updates_incrementally_and_finishes() {
 
 #[test]
 fn auto_all_policy_allows_write_tool() {
-    require_python3!();
     let client = spawn_mock("perm_write", PermissionPolicy::AutoAll);
     let session = initialize_and_session(&client);
 
@@ -633,7 +567,6 @@ fn auto_all_policy_allows_write_tool() {
 
 #[test]
 fn cancel_and_close_session_round_trip() {
-    require_python3!();
     let client = spawn_mock("basic", PermissionPolicy::Prompt);
     let session = initialize_and_session(&client);
 
@@ -661,7 +594,6 @@ fn prompt_after_same_session_cancel() {
 
 #[test]
 fn load_session_accumulates_replayed_updates() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -702,7 +634,6 @@ fn load_session_accumulates_replayed_updates() {
 
 #[test]
 fn load_session_reports_missing_session_as_typed_not_found() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -714,7 +645,6 @@ fn load_session_reports_missing_session_as_typed_not_found() {
 
 #[test]
 fn resume_session_returns_setup_state_without_replay() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -733,7 +663,6 @@ fn resume_session_returns_setup_state_without_replay() {
 
 #[test]
 fn list_sessions_parses_and_follows_pagination() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -756,7 +685,6 @@ fn list_sessions_parses_and_follows_pagination() {
 
 #[test]
 fn delete_session_acknowledges() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -768,7 +696,6 @@ fn delete_session_acknowledges() {
 
 #[test]
 fn delete_session_reports_missing_session_as_typed_not_found() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -780,7 +707,6 @@ fn delete_session_reports_missing_session_as_typed_not_found() {
 
 #[test]
 fn set_mode_and_set_config_option_round_trip() {
-    require_python3!();
     let client = spawn_mock("sessions", PermissionPolicy::Prompt);
     client.initialize().expect("initialize failed");
 
@@ -806,7 +732,6 @@ fn set_mode_and_set_config_option_round_trip() {
 
 #[test]
 fn unsupported_agent_fails_with_typed_error_no_hang() {
-    require_python3!();
     // The `basic` mock has a catch-all that answers -32601 for anything it
     // does not implement.
     let client = spawn_mock("basic", PermissionPolicy::Prompt);

@@ -7,7 +7,7 @@ part of the product and records the notices that must travel with a build.
 
 ## 1. Scope, and what is deliberately absent
 
-Covered here: the Spine Runtimes (C++ runtime vendored in-tree and the npm
+Covered here: the Spine Runtimes (vendored C++ runtime and former npm
 runtimes), user-supplied model/asset notices, plugin notices, GPL notices for
 the Rust workspace and the Flutter client, and bundled font notices.
 
@@ -27,19 +27,15 @@ Section 7 records the pointer only.
 | Rust workspace (`crates/anima-*`, `Cargo.toml`) | GPL-3.0-or-later | `LICENSES/GPL-3.0-or-later.txt` |
 | Flutter client (`apps/flutter/lib/**`, `apps/flutter/android`, `apps/flutter/ios`) | GPL-3.0-or-later | `LICENSES/GPL-3.0-or-later.txt` |
 | Flutter plugin `packages/flutter_anima_render` | GPL-3.0-or-later (links the GPL crates) | `packages/flutter_anima_render/LICENSE` |
-| TypeScript/JavaScript packages (`packages/**`, `apps/stage-*`, `apps/server`, `plugins/**`) and the repository root | MIT, Copyright (c) 2024-PRESENT Neko Ayaka | `LICENSES/MIT.txt` |
+| Repository root and former TypeScript/JavaScript packages (`packages/**`, `apps/stage-*`, `apps/server`, `plugins/**`) | MIT, Copyright (c) 2024-PRESENT Neko Ayaka | `LICENSES/MIT.txt` |
 | Bundled fonts | SIL Open Font License 1.1 | `LICENSES/OFL-1.1.txt` (per-font copyright in §6) |
-
-`packages/server-shared/src/types/generated/anima-channel.ts` is generated from
-the GPL Rust wire types and carries `SPDX-License-Identifier:
-GPL-3.0-or-later`; it stays under the GPL despite living in a MIT package.
 
 ## 3. Spine Runtimes
 
 Copyright (c) 2013-2025, Esoteric Software LLC. The Spine Runtimes are **not**
 covered by the MIT license above and may not be relicensed under it.
 
-What is shipped:
+Current and historical runtimes:
 
 - Vendored C++ runtime (`spine-cpp` only, no editor, no sample projects), pinned
   in [`third-party/spine-runtimes/VERSIONS.md`](third-party/spine-runtimes/VERSIONS.md):
@@ -48,10 +44,10 @@ What is shipped:
   `LICENSE`; those files are the license text for that line and are read-only.
   `crates/anima-render/build.rs` compiles exactly one line, selected by
   `AIRI_SPINE_RUNTIME` (default `4.2`).
-- npm runtimes in `node_modules` via pnpm: `@esotericsoftware/spine-webgl` and
-  `@esotericsoftware/spine-core` at `4.0.31`, `4.1.56` and `4.2.114`
-  (`packages/stage-ui-spine/src/utils/spine-runtime.ts` lazy-loads one line per
-  skeleton version).
+- The former web client used `@esotericsoftware/spine-webgl` and
+  `@esotericsoftware/spine-core` at `4.0.31`, `4.1.56` and `4.2.114`.
+  `packages/stage-ui-spine/src/utils/spine-runtime.ts` loaded one npm runtime
+  per skeleton version.
 
 License texts:
 
@@ -78,8 +74,8 @@ User editor-license notice, verbatim from the agreement:
 
 The practical consequence for a build: every user of a Product that embeds the
 Spine Runtimes must hold their own Spine Editor license, and any redistribution
-must carry the copyright notice and the full agreement text. The in-tree
-reference is `packages/stage-ui-spine/LICENSE.md` (MIT for the package's own
+must carry the copyright notice and the full agreement text. The former web
+package recorded this in `packages/stage-ui-spine/LICENSE.md` (MIT for its own
 code, Spine Runtimes excluded).
 
 Links: <https://esotericsoftware.com/spine-runtimes-license>,
@@ -102,11 +98,11 @@ never redistributes them and never guesses a license for them.
 - Live tests are env-gated on a user-supplied path (`AIRI_TEST_MMD_MODEL`,
   `AIRI_TEST_MMD_ZIP`); nothing is fetched.
 
-Bundled motions: the 14 `.vmd` files in
-`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/` (mirrored at
-`apps/stage-web/public/assets/mmd/animations/`) are in-tree AIRI assets, shipped
-with the repository under GPL-3.0-or-later and carrying no separate license
-file. Each file's VMD header model-name field names a third-party model that is
+Bundled motions: the 14 `.vmd` files formerly mirrored in
+`apps/stage-tamagotchi/src/renderer/public/assets/mmd/animations/` and
+`apps/stage-web/public/assets/mmd/animations/` (deleted web-death C1, `c331e8ed`)
+are in-tree AIRI assets in git history, shipped under GPL-3.0-or-later and
+carrying no separate license file. Each file's VMD header model-name field names a third-party model that is
 **not** distributed here — `Tonio 1.01`, `初音ミクver2 ちび`, `LOLA`,
 `Sweet Ann Yoi`, `Meme-chan`, `Bruno`, `Big-AL v1.00`, `LUKA v4x`, `Mermaid`,
 `Dex (Kemonomimi)`, `LEON`, `Luka base`, `hzeo式KAITOV3ver2.03`,
@@ -117,16 +113,16 @@ synthetic and in-tree.
 
 ## 5. Plugin, GPL and dependency notices
 
-Exact versions are governed by `pnpm-lock.yaml`, `Cargo.lock` and
-`apps/flutter/pubspec.lock`; the list below names the components and their
-license families, not a frozen version set.
+`Cargo.lock` and `apps/flutter/pubspec.lock` pin current versions. The former
+web workspace used `pnpm-lock.yaml`. The list below names the components and
+their license families.
 
-Browser extension (`plugins/anima-plugin-web-extension`, WXT + Vue + UnoCSS +
+Former browser extension (`plugins/anima-plugin-web-extension`, WXT + Vue + UnoCSS +
 `@iconify-json/*` + `nanoid` + `@proj-anima/server-sdk`): MIT. The extension
-talks to the GPL daemon over the gateway; it is a separate process and is not a
-derivative work of the GPL crates.
+communicated with the GPL daemon over the gateway in a separate process and
+was not a derivative work of the GPL crates.
 
-Web stage and renderer dependencies:
+Historical web stage and renderer dependencies:
 
 | Component | License | Text |
 | --- | --- | --- |
@@ -201,8 +197,8 @@ text is `LICENSES/GPL-3.0-or-later.txt` and covers the combined work.
 
 All bundled fonts are SIL Open Font License 1.1; the license body is
 `LICENSES/OFL-1.1.txt` (verbatim from `packages/font-cjkfonts-allseto/license.txt`,
-from the `---` separator onward). Copyright statements, which the OFL requires
-to travel with each copy:
+from the `---` separator onward). The paths below identify the original font
+sources. The OFL requires these copyright statements to travel with each copy:
 
 - **cjkFonts 全瀨體 / allseto** (`packages/font-cjkfonts-allseto`,
   `src/files/cjkFonts_allseto_v1.11.ttf`) — Copyright (c) 2020, redistributed by
@@ -211,10 +207,10 @@ to travel with each copy:
   `src/files/XiaolaiSC-Regular.ttf`) — Copyright 2020-2024 LXGW
   (<https://github.com/lxgw/kose-font>); Copyright 2014 Nozomi Seto
   (<https://ja.osdn.net/projects/setofont/>), whose Seto font lineage the
-  family derives from. The shipped LICENSE is OFL 1.1; the package metadata declares OFL-1.1.
+  family derives from. The former package's LICENSE and metadata specified OFL-1.1.
 - **Departure Mono** (`packages/font-departure-mono`) — Copyright 2022–2024
-  Helena Zhang (<https://helenazhang.com>). The shipped `LICENSE` is OFL 1.1;
-  the package metadata declares `OFL-1.1`.
+  Helena Zhang (<https://helenazhang.com>). The former package's `LICENSE` and
+  metadata specified `OFL-1.1`.
 - **Geist / Geist Mono** (`docs/content/public/fonts/Geist[wght].ttf`,
   `GeistMono[wght].ttf`) — Copyright 2024 The Geist Project Authors
   (<https://github.com/vercel/geist-font.git>), OFL 1.1.
@@ -222,8 +218,8 @@ to travel with each copy:
 ## 7. Live2D (gated, not shipped)
 
 No Live2D or Cubism notice, license text or binary is part of this notice set.
-`pixi-live2d-display` appears in §5 only because the package is present in the
-web lockfile; the Live2D model kind is unavailable at runtime
+`pixi-live2d-display` appears in §5 only because the former web lockfile
+listed it. The Live2D model kind is unavailable at runtime
 (`ModelRuntimeBlocker.cubismLicense` in
 `apps/flutter/lib/features/stage/model_runtime.dart`) and the Cubism Core is
 never committed. The gate, the consent flow and the release-approval requirement

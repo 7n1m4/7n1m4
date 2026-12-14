@@ -95,11 +95,23 @@ impl SpringChain {
         }
         // Head-sphere collider: push points out of the sphere surface.
         if let Some((center, radius)) = head_sphere {
-            for pt in self.points.iter_mut().skip(1) {
-                let d = sub(pt.pos, center);
+            for i in 1..self.points.len() {
+                let parent_pos = self.points[i - 1].pos;
+                let pos = self.points[i].pos;
+                let prev = self.points[i].prev;
+                let d = sub(pos, center);
                 let l = len(d);
-                if l < radius && l > 1e-6 {
-                    pt.pos = add(center, scale(d, radius / l));
+                if l < radius {
+                    // Radial direction is undefined at the center: fall back to
+                    // the pre-step position, then away-from-parent, then +X.
+                    self.points[i].pos = if l > 1e-6 {
+                        add(center, scale(d, radius / l))
+                    } else {
+                        let dir = normalized_or_none(sub(prev, center))
+                            .or_else(|| normalized_or_none(sub(pos, parent_pos)))
+                            .unwrap_or([1.0, 0.0, 0.0]);
+                        add(center, scale(dir, radius))
+                    };
                 }
             }
         }
@@ -148,6 +160,14 @@ fn len(a: [f32; 3]) -> f32 {
 }
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
     len(sub(b, a))
+}
+fn normalized_or_none(v: [f32; 3]) -> Option<[f32; 3]> {
+    let l = len(v);
+    if l > 1e-6 {
+        Some(scale(v, 1.0 / l))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -214,5 +234,72 @@ mod tests {
         }
         let tip = chain.points[2].pos;
         assert!(tip[1] < -0.05, "tip should hang below root after release: {tip:?}");
+    }
+
+    fn sim_with(rest: &[[f32; 3]]) -> SpringBoneSim {
+        let mut sim = SpringBoneSim::new();
+        let names = (0..rest.len()).map(|i| format!("j{i}")).collect();
+        sim.chains.push(SpringChain::new(names, rest, 0.0, 0.0, [0.0, 1.0, 0.0], 0.0));
+        sim
+    }
+
+    fn assert_on_surface(pos: [f32; 3], center: [f32; 3], radius: f32) {
+        assert!(pos.iter().all(|v| v.is_finite()), "{pos:?} not finite");
+        assert!((dist(pos, center) - radius).abs() < 1e-6, "{pos:?} off surface");
+    }
+
+    #[test]
+    fn exact_center_at_rest_is_pushed_to_surface_and_recovers() {
+        let rest = [[0.0, 0.0, 0.0], [0.0, -0.05, 0.0], [0.0, -0.1, 0.0]];
+        let center = [0.0, -0.05, 0.0];
+        let mut sim = sim_with(&rest);
+        let mut twin = sim_with(&rest);
+        sim.tick(1.0 / 60.0, Some((center, 0.02)));
+        twin.tick(1.0 / 60.0, Some((center, 0.02)));
+        // Root pinned; mid at the exact center (prev == pos) falls back away from parent.
+        assert_eq!(sim.chains[0].points[0].pos, rest[0]);
+        let mid = sim.chains[0].points[1].pos;
+        assert_on_surface(mid, center, 0.02);
+        assert!(mid[0].abs() < 1e-6 && mid[2].abs() < 1e-6 && mid[1] < center[1], "{mid:?}");
+        assert_eq!(mid, twin.chains[0].points[1].pos, "fallback must be deterministic");
+        sim.chains[0].gravity_power = 1.0;
+        sim.chains[0].drag = 0.1;
+        for _ in 0..60 {
+            sim.tick(1.0 / 60.0, None);
+        }
+        let chain = &sim.chains[0];
+        assert!(chain.points.iter().all(|p| p.pos.iter().all(|v| v.is_finite())));
+        assert!(dist(chain.points[1].pos, rest[1]) < 1e-4, "mid should recover to rest");
+        for (i, w) in chain.points.windows(2).enumerate() {
+            let seg = dist(w[0].pos, w[1].pos);
+            assert!((seg - chain.rest_lengths[i]).abs() < 1e-4, "segment {i} {seg}");
+        }
+    }
+
+    #[test]
+    fn near_center_uses_previous_position_direction() {
+        let mut sim = sim_with(&[[0.0, 0.05, 0.0], [0.0, 0.0, 0.0]]);
+        // Verlet lands mid at [5e-7, 0, 0] (degenerate radial offset, +X),
+        // while its pre-step position is offset in +Y from the center.
+        sim.chains[0].points[1].pos = [5e-7, 0.01, 0.0];
+        sim.chains[0].points[1].prev = [5e-7, 0.02, 0.0];
+        sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
+        let mid = sim.chains[0].points[1].pos;
+        assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
+        assert!(mid[1] > 0.029 && mid[0].abs() < 1e-4, "{mid:?}");
+    }
+
+    #[test]
+    fn coincident_parent_and_child_at_center_uses_fixed_axis() {
+        let rest = [[0.0, 0.0, 0.0]; 2];
+        let mut sim = sim_with(&rest);
+        let mut twin = sim_with(&rest);
+        sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
+        twin.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
+        assert_eq!(sim.chains[0].points[0].pos, rest[0]);
+        let mid = sim.chains[0].points[1].pos;
+        assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
+        assert!(mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6, "{mid:?}");
+        assert_eq!(mid, twin.chains[0].points[1].pos, "fallback must be deterministic");
     }
 }

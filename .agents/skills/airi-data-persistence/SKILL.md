@@ -1,87 +1,69 @@
 ---
 name: airi-data-persistence
 description: >-
-  Design/debug local database repositories, unstorage/localforage boundaries, IndexedDB writes, outbox records, storage reconciliation. Cloud transport uses airi-byos-cloud-sync; binary corruption uses airi-binary-safety.
+  Design/debug local SQLite persistence, typed repositories, vault archive,
+  settings and session storage in the Rust daemon. Archive/backup flows use
+  airi-vault-backup; binary corruption uses airi-binary-safety.
 ---
 
-# Overview & Architecture
+# AIRI Data Persistence
 
-AIRI's data persistence architecture is designed for local-first operations, utilizing multiple IndexedDB instances backed by memory buffers, blob storage, and robust outbox-based synchronization mechanisms. It consists of three primary storage domains:
+Boundary: the Rust daemon owns durable state (`crates/anima-daemon/`); Flutter
+is a client and never opens the database. Storage here is local SQLite only.
 
-1. **Structured Data (`unstorage`):** In-memory storage synced to IndexedDB (`airi-local`), monkey-patched for automatic outbox enqueuing on mutation.
-2. **Sync Outbox (`unstorage`):** A dedicated IndexedDB instance (`airi-sync-queue`) storing a queue of operations to be mirrored remotely (e.g., S3 or ElectronFS).
-3. **Blob / Binary Storage (`localforage`):** Used for heavy assets (images, VRM/Live2D models, audio, stickers). This bypasses the outbox and is synchronized via specialized reconciliation loops.
+## Surface map
 
-## Key Components and Code Paths
+- Store: `crates/anima-store/src/lib.rs` — `Database`, typed repos.
+- Core: `crates/anima-core/src/vault.rs`, `crates/anima-core/src/settings.rs`, `crates/anima-core/src/sessions.rs`.
+- Daemon: `crates/anima-daemon/src/core.rs` (`CoreService`), gateway verbs in `crates/anima-daemon/src/gateway.rs`.
+- Flutter consumption: `apps/flutter/lib/daemon_client/daemon_client.dart`; UI in `apps/flutter/lib/features/data/data_screen.dart`; file-picker seam `apps/flutter/lib/features/data/daemon_vault_ports.dart` (`VaultFilePorts`, `NativeVaultFilePorts`).
+- Peers: [`airi-vault-backup`](../airi-vault-backup/SKILL.md) for archive/backup flows, [`airi-binary-safety`](../airi-binary-safety/SKILL.md) for binary corruption.
 
-### 1. Storage Drivers and Monkey-Patching
-**Path:** `packages/stage-ui/src/database/storage.ts`
-- Uses `unstorage` with a `memoryDriver()` base for speed, mounted to `indexedDbDriver()` for persistence.
-- Crucially, `storage.setItem`, `storage.setItemRaw`, and `storage.removeItem` are overridden to automatically enqueue operations into `outbox:queue/*` unless `storageState.isImportingRemoteData` is `true`.
+## Store lib (`crates/anima-store/src/lib.rs`)
 
-### 2. Synchronization Engine
-**Path:** `packages/stage-ui/src/stores/sync-engine.ts`
-- Contains `ElectronFSClient` and `S3StorageClient` implementing the `StorageClient` interface.
-- Reads `outbox:queue/*` entries sequentially and executes mutations remotely.
-- Employs conflict resolution heuristics (e.g., preventing >5x array contraction, resolving LWW via timestamps).
+- `Database::open(path)` creates parent dirs, enables WAL and foreign keys, sets a busy timeout, then `migrate()` against `SCHEMA_VERSION` via `PRAGMA user_version`. Migrations are additive; never edit a shipped version.
+- Repos clone `Database`: `SettingsRepo`, `ProviderRepo`, `SessionRepo`, `MessageRepo`, `CardRepo`, `CardMetadataRepo`, `StickerRepo`, `JournalRepo`, `SummaryRepo`, `MemoryEmbeddingRepo`, `EchoChipRepo`, `DatingSimStateRepo`, `ScrubRunRepo`.
+- `Database::with_connection` is the cross-repo/transaction escape hatch; compose transactions on the caller's connection rather than opening nested ones in repos.
+- `SettingsRepo::set_if_unchanged` is compare-and-swap for raced writes; plain `set` is last-write-wins.
+- Scope semantics differ by repo: `JournalScope` filters by exact match, `SummaryScope` treats NULL scope as global. Do not unify them.
+- `retag_universe` moves scoped artifacts between universes touching only the scoping column; journal `updated_at == created_at` append-only invariant is preserved.
 
-### 3. Repositories
-**Path:** `packages/stage-ui/src/database/repos/*`
-- Structured data entities have dedicated repository definitions (e.g., `characters.repo.ts`, `chat-sessions.repo.ts`, `text-journal.repo.ts`).
-- Data access flows from UI stores -> Repositories -> `storage.ts`.
+## Core
 
-### 4. Binary/Blob Assets (localforage)
-- Managed in feature-specific stores rather than centralized repositories.
-- E.g., `packages/stage-ui/src/stores/background.ts`, `packages/stage-ui/src/stores/display-models.ts`.
-- Specialized reconciliations (`reconcileBackgrounds()`, `reconcileModels()`) manage syncing independent of the main `outbox`.
+- `settings.rs`: `SettingsStore` wraps `SettingsRepo` and emits a broadcast event on save; use its `save_pair`/`save_section` for atomic related keys.
+- `sessions.rs`: `export_bounded`/`export_jsonl`/`import_jsonl` with `EXPORT_MAX_BYTES` and `ImportOutcome`; JSONL is plain text end-to-end.
+- `vault.rs`: `stats`/`stats_with_counts` → `VaultStats`; `collect_archive` → ZIP via `zip_stored` (rejects absolute/`..` entry names), `inspect_archive` → `InspectionReport`, `commit_archive` → `CommitReport`, selected by `VaultSelection`. Media scrub (`scrub_session_media`) extracts inline images to files and logs a `ScrubRunRepo` row.
 
-## Core SOPs
+## Daemon wiring
 
-### 1. Writing to Structured Data
-- Use `storage.setItemRaw()` and `storage.getItemRaw()` for JSON-serializable structured data prefixed with `local:`.
-- **Do not** write to `outbox:` directly. The monkey-patch in `storage.ts` handles enqueueing.
-- If importing bulk data from a remote source, set `storageState.isImportingRemoteData = true` before writing to prevent cyclic sync loops, then set it back to `false`.
+- `CoreService::open(profile)` resolves the profile dir or platform data dir `airi-slint/` and opens `airi.sqlite` once; opening failure yields an unavailable service, not a panic. `CoreService::vault_status` projects core vault stats for the gateway.
+- Gateway verbs: `vault.status`, `vault.secret_key_policy`, `vault.archive.collect`, `vault.archive.inspect`, `vault.archive.apply`, `sessions.media.scrub`.
 
-### 2. Managing Binary Assets
-- Use `localforage` directly for blobs/files.
-- Do not attempt to store `Blob` or `File` objects in `unstorage`.
-- If adding a new binary asset type, implement a corresponding custom `reconcile` method in the sync engine.
+## Flutter consumption (not storage generation)
 
-### 3. Modifying the Sync Engine
-- Ensure that you handle both `ElectronFSClient` and `S3StorageClient`.
-- Avoid destructive conflict resolutions. Default to LWW (Last-Write-Wins) combined with timestamp checks (`local:sync-metadata/timestamps/*`).
+- `daemon_client.dart` carries typed replies such as `VaultArchive` (base64 `archive` string), `VaultArchiveInspection`, `VaultArchiveApplyResult`.
+- Decoding happens in `data_screen.dart`: vault ZIP is `base64.decode(archive.archive)` there before `VaultFilePorts.saveZip`; session JSONL stays text (`utf8.encode` on save, `utf8.decode` on import). Keep file IO behind `VaultFilePorts` so widget tests inject fakes.
 
-## Known Pitfalls
+## Failure symptoms → first check
 
-- **Sync Conflicts & Loops:** Failing to toggle `storageState.isImportingRemoteData` when importing cloud data will queue all imported keys back into the outbox, causing exponential sync amplification.
-- **Timestamp Metadata:** `local:sync-metadata/timestamps/*` are internal metadata used for conflict resolution and skipped during sync. Do not use these keys for app logic.
-- **Large Blobs in `unstorage`:** Will cause quota issues and severely degrade sync engine performance since JSON serialization fails or becomes unwieldy.
+- `database is locked` → concurrent openers; check `Database::open` busy handling, not caller retry loops.
+- Daemon reports store unavailable / zero counts → profile/data dir unwritable or migration failure in `CoreService::open`.
+- Archive rejected → credential/secret domain in `VaultSelection`, or unsafe ZIP entry name in `zip_stored`/`inspect_archive`.
+- Settings silently overwritten → plain `set` used where `set_if_unchanged` or `SettingsStore::save_pair` was needed.
+- Journal rows missing under a scope → exact-match `JournalScope` vs NULL-global `SummaryScope`.
 
-## Verification Steps
+## Verification
 
-1. Always verify that new structured endpoints are prefixed with `local:` (or they won't sync).
-2. Validate any `unstorage` modifications via standard workspace checks (`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)).
-3. For sync engine updates, verify behavior against both `S3StorageClient` and `ElectronFSClient` if modifying interface contracts.
+Repo root, scoped to this surface:
 
-## 1. Overview & Surface Map
+```bash
+cargo test -p anima-store --test journal_scoping --locked
+```
 
-## 2. Key Code Paths
+Expected: `scoped_insert_search_filtered_and_unfiltered`, `legacy_null_rows_returned_by_unfiltered_search`, `legacy_and_scoped_filters_apply_before_limit`, `migration_preserves_rows_with_none_scopes` pass in `crates/anima-store/tests/journal_scoping.rs`.
 
-## 3. Core SOPs & Guidelines
+```bash
+flutter test test/data_screen_test.dart
+```
 
-## 4. Known Pitfalls & Failure Modes
-
-## 5. Verification Workflows
-
-### Authoritative Design & Architecture Documents
-
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Canonical concept-to-path index; §16 binary/serialization lesson.
-- [docs/arch-indexeddb-storage.md](../../../docs/arch-indexeddb-storage.md) — IndexedDB storage architecture.
-- [docs/design-text-journal-storage.md](../../../docs/design-text-journal-storage.md) — Text journal storage design.
-- [docs/design-image-journal-storage.md](../../../docs/design-image-journal-storage.md) — Image journal storage design.
-- [docs/project-byos-cloud-sync.md](../../../docs/project-byos-cloud-sync.md) — BYOS cloud sync outbox/reconciliation design.
-- [docs/data-catalog.md](../../../docs/data-catalog.md) — Data catalog reference.
-
-## Related Skills & References
-
-- **Key Documents**: [[rosetta-stone]], [[arch-indexeddb-storage]], [[design-text-journal-storage]], [[design-image-journal-storage]], [[project-byos-cloud-sync]], [[data-catalog]]
+(cwd `apps/flutter/`) Expected: data screen export/import flows pass against fake `VaultFilePorts`.

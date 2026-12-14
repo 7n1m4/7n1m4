@@ -1,30 +1,92 @@
 ---
 name: airi-desktop-chatbox
 description: >-
-  Build/debug desktop chat workspace navigation, composer, attachments, transcript bubbles, action menus, grounding panel and journal chips. Input routing uses airi-interaction-pipelines; Studio decisions use airi-director-orchestration.
+  Build/debug Flutter chat workspace: navigation shell and tabs, composer
+  drafts and attachments, transcript bubbles, streaming deltas, reconnect
+  reconciliation, markdown and display markers. Input routing uses
+  airi-interaction-pipelines; ACT marker grammar uses
+  airi-acting-cue-act-tokens.
 ---
 
-# Desktop Chatbox
+# Desktop Chatbox (Flutter)
 
-Own desktop chat surfaces and shared transcript presentation. Read only the reference matching the change; load multiple for changes crossing those boundaries.
+Own the Flutter chat surface. Rust daemon owns state/business logic;
+Flutter renders and calls it over the daemon client.
+
+Read only the reference matching the change:
 
 | Task | Reference |
 | --- | --- |
-| Workspace routes, subviews, window shell, right panel | [Workspace navigation](references/workspace-navigation.md) |
-| Drafts, send/stop buttons, attachments, suggestions, composer variants | [Composer](references/composer.md) |
-| Bubbles, action menus, grounding, journal chips, streaming performance | [Transcript rendering](references/transcript-rendering.md) |
+| Workspace routes, tabs, shell, activation refresh | [Workspace navigation](references/workspace-navigation.md) |
+| Drafts, send/stop, attachments, composer context | [Composer](references/composer.md) |
+| Bubbles, markers, markdown, streaming, reconnect | [Transcript rendering](references/transcript-rendering.md) |
 
 ## Ownership
 
-- Desktop shell: `apps/stage-tamagotchi/src/renderer/pages/chat.vue`.
-- Desktop input: `apps/stage-tamagotchi/src/renderer/components/InteractiveArea.vue`.
-- Shared rendering: `packages/stage-ui/src/components/scenarios/chat/`.
-- Input dispatch, hooks, cancellation: [interaction pipelines](../airi-interaction-pipelines/SKILL.md).
-- Actor grammar: [ACT tokens](../airi-acting-cue-act-tokens/SKILL.md); Studio decisions: [Director](../airi-director-orchestration/SKILL.md).
-- Memory generation/persistence belongs to the corresponding memory skill. A preview or grounding toggle is not the injection implementation.
+- Chat screen: `apps/flutter/lib/features/chat/chat_screen.dart`
+  (`ChatScreen`, `ChatScreenState`, `_ChatMessage`).
+- Composer: `apps/flutter/lib/features/chat/chat_composer_controller.dart`
+  (`ChatComposerController`, `ChatComposerAttachment`);
+  drafts in `apps/flutter/lib/features/chat/composer_draft_store.dart`
+  (`ComposerDraftStore`).
+- Display cleanup: `apps/flutter/lib/features/chat/chat_message_display.dart`
+  (`stripMarkers`); archetype bubble style from `chat_archetype_style.dart`.
+- Navigation shell: `apps/flutter/lib/navigation/navigation_shell.dart`
+  (`NavigationShell`) - thin, seven destinations, no business logic.
+- Send/cancel/stream routing: [interaction pipelines](../airi-interaction-pipelines/SKILL.md).
+- ACT/emotion marker grammar: [acting cue tokens](../airi-acting-cue-act-tokens/SKILL.md).
 
-Paths in references are repository-relative. Verify source before applying older design documents. Desktop, portrait mobile, landscape web, and WhisperDock have different composition paths; do not assume shared bubbles mean shared input state.
+## Invariants
+
+- Streaming lives in `ChatScreenState._onEvent`, not a feed controller:
+  dedupe by bus `seq` + per-turn `index` in `_acceptTokenFrame`; frames
+  before the `chat.send` ack binds their `message_id` are buffered via
+  `_composer.bufferEarlyFrame` and replayed at apply time.
+- Reconnect reconciliation is `_reconcileReconnectedTurn`: after regain,
+  it re-reads `chat.history` (`chatHistoryPage`), pairs by row order
+  (last user row must equal the sent text), and matches the following
+  assistant row by its `id`.
+- One open bubble per `message_id`: the open turn survives a socket drop;
+  a later delta with the same id appends to it, a new id starts a new bubble.
+- Finalized ids are remembered (`_finalizedMessageIds`); a history row id
+  equal to the streamed id makes late replays drop before opening a bubble.
+- `stripMarkers` is display-only: never mutate the raw accumulated turn,
+  GenUI parsing needs it intact.
+- Drafts are session-scoped via `ComposerDraftStore`; switching session
+  must not leak another session's draft or attachments.
+- Style keys come from session/persona, never message text or sender name.
+
+## Symptoms → first check
+
+- Duplicate assistant bubbles after reconnect: open turn cleared on
+  status change, or `_reconcileReconnectedTurn` appending instead of
+  replacing the partial bubble.
+- Lost final delta never appears: history read failed or last-user-row
+  text mismatch in `_reconcileReconnectedTurn`.
+- Turn wrongly closed on reconnect: history page empty/unreadable -
+  reconciliation must leave a live turn open (Stop icon stays).
+- Leaked `<|...|>` markers or literal `**`: `chat_message_display.dart`
+  display path not applied, or fence balancing broke markdown parsing.
+- Prose after an unterminated code fence swallowed: fence balancer in
+  `chat_fence_balancer.dart` / markdown extension set.
+- Draft in wrong session: `composer_draft_store.dart` keying.
+- Stale tab content: `navigation_shell.dart` activation handler.
 
 ## Verification
 
-Check the affected surface with streaming text, tool output, empty history, and a switched character/session. For code changes, typecheck affected workspaces: `@proj-anima/stage-tamagotchi`, `@proj-anima/stage-ui`, or `@proj-anima/stage-layouts`, using affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter`. Shared renderer changes also need a stage-web smoke check. Use the selected reference's behavioral checks.
+From `apps/flutter`:
+
+```bash
+flutter test test/chat_reconnect_stream_test.dart test/chat_markdown_test.dart
+```
+
+Expected: all pass. Reconnect behavior pinned there: a lost final delta
+is reconciled from `chat.history` on reconnect (partial `Hello` replaced
+by persisted `Hello world`, exactly one bubble, send icon restored);
+same-id history merges only once across two reconnects; unreadable or
+assistant-less history leaves the live turn open; a post-reconnect delta
+with the same id appends to the open bubble while a new id starts its own.
+Markdown behavior pinned there: `**bold**` renders bold with no literal
+`**`; `<|ACTOR|>` plus markdown stream hides the marker, keeps GenUI
+surface; stray/unterminated fences (including CRLF, blockquoted, and
+backtick-in-info) keep trailing prose visible as a paragraph.

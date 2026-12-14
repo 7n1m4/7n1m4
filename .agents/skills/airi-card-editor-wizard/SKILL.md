@@ -1,118 +1,74 @@
 ---
 name: airi-card-editor-wizard
 description: >-
-  Build/debug character-card editing UI: editor tabs, guided navigation, import modal, schema-driven fields, extensions.airi bindings. AnimaDex synthesis uses airi-animadex-wizard; card library uses airi-card-manager-hub; format serialization uses airi-card-schema.
+  Create/edit/import character cards in Flutter CardsScreen: raw JSON document,
+  typed identity and generation fields, extensions.airi writes, save versus
+  draft, metadata and outfit toggles. Format wire uses airi-card-schema; library
+  listing uses airi-card-manager-hub.
 ---
 
-# AIRI Card Editor & Creation Wizard
+# Card Editor and Create Flows (Flutter sole UI, Rust daemon owns cards)
 
-Covers three surfaces: the main card editor (`index.vue`), the guided wizard (`guided.vue`), and the import dialog (`CardImportWizard.vue`).
+## Owned surface
 
-## Surface Map
+- UI: `apps/flutter/lib/features/cards/cards_screen.dart` (`CardsScreen`,
+  `_create`, `_saveDetail`, `_import`, `_importFile`, `_open`, `_populateTypedFields`).
+- Client: `cardsListPage`, `cardsGet`, `cardsCreate`, `cardsUpdate`, `cardsDelete`,
+  `cardsImport`, `cardsExport`, `cardsMetadataSet`, `cardsOutfitsSet` in
+  `apps/flutter/lib/daemon_client/daemon_client.dart`.
+- Daemon: `cards.list|get|create|update|delete|import|export|metadata.set|outfits.set`
+  in `crates/anima-daemon/src/gateway.rs`; model in
+  `crates/anima-core/src/cards.rs` (`CharacterCard`, `AiriExtension`, `parse_card_json`).
+- Onboarding starter create: `buildStarterCardDocument` in
+  `apps/flutter/lib/features/onboarding/starter_cards.dart` +
+  `StarterCardCommit.commit` in
+  `apps/flutter/lib/features/onboarding/use_starter_card_commit.dart` -> `cardsCreate`.
 
-- **Main editor**: `packages/stage-pages/src/pages/settings/airi-card/index.vue`
-- **Guided wizard**: `packages/stage-pages/src/pages/settings/airi-card/guided.vue` (route: `/settings/airi-card/guided`; multi-step driven by `currentStep` numeric states, not schema-enumerated tabs)
-- **Import wizard**: `packages/stage-pages/src/pages/settings/airi-card/components/CardImportWizard.vue` (webview import + SillyTavern V2 metadata mapping; pulls from `chub.ai` / `characterhub.org`)
+## Create flow
 
-### Wizard tab components
+1. `_create` requires `Name` + `Card JSON document`; `_decodeDocument` requires JSON object.
+2. Calls `cardsCreate(name:, document:)`; on success clears fields, `_load()`, `_open(result.id)`.
 
-All in `packages/stage-pages/src/pages/settings/airi-card/components/tabs/`. This is NOT a static 7-tab list:
+## Edit flow
 
-- `CardCreationTabActing.vue`
-- `CardCreationTabArtistry.vue`
-- `CardCreationTabCognition.vue`
-- `CardCreationTabGeneration.vue`
-- `CardCreationTabIdentity.vue`
-- `CardCreationTabModules.vue`
-- `CardCreationTabProactivity.vue`
-- `CardCreationTabTools.vue`
-- `ProductionStudioTab.vue` (multi-cast / scene composer)
+1. `_open(id)` fetches `cardsGet` + `cardsMetadata`, stamps row `id` onto detail map,
+   `_populateTypedFields` fills typed controllers.
+2. Layers share one document: raw JSON text plus typed `description`,
+   `system_prompt|systemPrompt`, `personality`, `scenario`, greetings/`first_mes`,
+   `extensions.airi.generation.known.*`, `generation.compaction.strategy`.
+3. Precedence: `_saveDetail` decodes raw JSON, then non-blank typed identity values
+   overwrite matching document keys (`_identityTarget` prefers wrapped `data.*`), so
+   typed wins when non-empty; blank identity typed fields leave document value unchanged.
+   Name is special: `document['name'] = name` at document root (not identity target)
+   and must be non-blank. Generation fields are not identity-precedence fields; see 4.
+4. Blank generation fields remove `maxTokens|temperature|topP|contextWidth` keys and
+   `compaction` entirely (not null). Non-blank generation parses `num`; invalid
+   number or `compactionStrategy` outside `{none,prune,winnow,distill}` aborts save.
+5. Re-encodes JSON, calls `cardsUpdate(id:, name:, document:)`, reloads and reopens.
 
-Stacked per step in `guided.vue` via conditional `<div v-if="currentStep === N">` wrappers, not a tab router. Wizard hard-codes four steps: Cast Selection → Roster Settings → Story Prompts → LLM Synthesis.
+## Invariants
 
-## Store Map
+- JSON draft persists only on Save. `cardsMetadataSet` and `cardsOutfitsSet` are
+  immediate separate RPCs and do not save the draft.
+- `_selectOutfit` refuses only malformed lists or a missing/nonunique selected id
+  (`Fix and save the outfit list...`): draft outfits must be maps with exactly one
+  entry matching the selected id. Other unsaved JSON edits do not block outfit
+  selection; they stay local until Save.
+- `extensions.airi` on identity target (`data.extensions.airi` if wrapped, else top-level);
+  created only when generation input or existing `airi` block exists. Preserve unknown keys.
+- Import creates a new card (daemon may rename), never overwrites open card; accepts
+  bare JSON, `{"card":...}`, `pngBase64`, `.json` file, `.png` bytes.
+- `_busy` guards during RPCs; completions check `mounted` (detail identity for metadata).
 
-- **`useAiriCardStore`** — `packages/stage-ui/src/stores/modules/airi-card.ts`
-  - Holds `activeCard`, `activeCardId`, and persistence (localforage-backed via `unstorage`)
-  - All guided-wizard edits end up in `extensions.airi` on the active card
-- **`useAnimaDexWizardStore`** — `packages/stage-ui/src/stores/animadex-wizard.ts`
-  - Holds guided-wizard state (`currentStep`, `selectedCharacters`, `isGenerating`)
+## Peers
 
-## Key Code Paths
+- `airi-card-schema` for fields/PNG/golden export. `airi-card-manager-hub` for list presentation.
 
-| Path | Notes |
-| :--- | :--- |
-| `packages/stage-pages/src/pages/settings/airi-card/guided.vue:L77` | `currentStep` ref from `useAnimaDexWizardStore` |
-| `packages/stage-pages/src/pages/settings/airi-card/guided.vue:L933-939` | Hard-coded step titles in the stepper header |
-| `packages/stage-pages/src/pages/settings/airi-card/index.vue:L1215` | `CardCreationDialog` receives `:initial-tab="initialTab"`, which may come from query param `?tab=...` |
-| `packages/stage-ui/src/stores/modules/airi-card.ts:L261` | `extensions` top-level field on the internal card type |
-| `packages/stage-ui/src/stores/modules/airi-card.ts:L1417` | Dating-sim override of `card.scenario` (not covered here, but adjacent) |
-| `packages/stage-ui/src/stores/modules/airi-card.ts:L488-495` | Canonical spread pattern for writing the `extensions.airi` slice |
-| `packages/stage-ui/src/types/card.schema.ts:235` | `extensions.airi` schema |
-
-## Core SOPs
-
-### 1. Adding a new tab (guided wizard)
-
-1. Create `CardCreationTab<Name>.vue` in `packages/stage-pages/src/pages/settings/airi-card/components/tabs/`.
-2. The tab must expose Props / Emits or bind via `v-model` — most tabs use `v-model` on plain refs that the parent passes down.
-3. In `guided.vue`, add another conditional block `v-else-if="currentStep === N"` wrapping your component, OR assign it to an existing step (some steps render multiple stacked tabs).
-4. Increment `maxSteps` / adjust navigation guards in `guided.vue` if you add to the end, since it currently uses a 4-step `currentStep` guard (`1`–`4`).
-
-### 2. Adding a new field (edit-or-preview flow)
-
-The pattern is identical in edit and preview: the same `FieldInput` or `FieldValues` components from `@proj-anima/ui` bind to the same card object.
-
-1. Add the field to the card schema in `packages/stage-ui/src/types/card.schema.ts` under the appropriate subsection (`data.` or `extensions.airi.`).
-2. Add the UI control in the correct tab (`CardCreationTabIdentity.vue`, etc.), importing `FieldInput` / `FieldValues` from `@proj-anima/ui`.
-3. Bind `v-model` to the card ref — **do not** save the whole card on each keystroke; let the store handle persistence.
-4. If the field lives under `extensions.airi`, write only that slice; see `airi-card.ts:L488-495` for the spread pattern.
-
-### 3. Writing the mutated `extensions.airi` slice (avoid stale full-card saves)
-
-Never overwrite the entire card. Use the immutable spread update:
-
-```ts
-updateCard(id, {
-  extensions: {
-    ...card.extensions,
-    airi: {
-      ...card.extensions?.airi,
-      myNewField: value,
-    },
-  },
-} as any)
-```
-
-If you skip this, concurrent edits (e.g., another tab writing a separate `airi` key) will be clobbered by stale state.
-
-## Known Pitfalls
-
-- **Wizard tabs are not schema-driven.** The guided wizard is NOT driven by `card.schema.ts`; `currentStep` is a manual counter in `useAnimaDexWizardStore`. Adding a tab to the schema will NOT surface it in the wizard — you must register it in `guided.vue`.
-- **Preview/model reload**: Switching between `index.vue` (editor) and `guided.vue` (wizard) requires model re-activation. `index.vue` queries `?tab=` via route; `guided.vue` restores `currentStep` from Pinia.
-- **Import overwrite**: `CardImportWizard.vue` performs a wholesale card replacement when importing SillyTavern cards. This wipes `extensions.airi.*` on import unless the import-to-AIRI merge logic explicitly preserves it. Read the import mapping before assuming preserved settings.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-character-card-import-export.md](../../../docs/design-character-card-import-export.md) — Character card import/export design.
-- [docs/content/en/docs/showcase/02-animadex-wizard.md](../../../docs/content/en/docs/showcase/02-animadex-wizard.md) — AnimaDex wizard showcase.
-- [docs/proposal-animadex-wizard.md](../../../docs/proposal-animadex-wizard.md) — AnimaDex wizard proposal.
-- [docs/proposal-animadex-new-characters.md](../../../docs/proposal-animadex-new-characters.md) — AnimaDex new characters proposal.
-- [docs/project-animadex-wizard-pending-items.md](../../../docs/project-animadex-wizard-pending-items.md) — AnimaDex wizard pending items.
-- [docs/proposal-default-cards-revamp.md](../../../docs/proposal-default-cards-revamp.md) — Default cards revamp proposal.
-- [docs/design-airi-card.md](../../../docs/design-airi-card.md) — AIRI card design spec.
-- [docs/design-nan0-integration-feedback.md](../../../docs/design-nan0-integration-feedback.md) — NAN0 integration feedback.
-
-## Verification
-
-run after any change in this skill:
+## Verify
 
 ```bash
-cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
-cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
+cd apps/flutter && flutter test test/cards_crud_test.dart
 ```
 
-## Related Skills & References
-
-- **Key Documents**: [[design-character-card-import-export]], [[02-animadex-wizard]], [[proposal-animadex-wizard]], [[proposal-animadex-new-characters]], [[project-animadex-wizard-pending-items]], [[proposal-default-cards-revamp]], [[design-airi-card]], [[design-nan0-integration-feedback]]
+Expected: create/import(JSON+pngBase64)/update/delete pass through production
+`CardsScreen` and `DaemonClient` wrappers.

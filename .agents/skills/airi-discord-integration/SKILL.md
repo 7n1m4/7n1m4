@@ -1,69 +1,85 @@
 ---
 name: airi-discord-integration
 description: >-
-  Implement/debug Discord bot gateway, slash commands, registration sync, message/reply IPC, attachments, vision routing, voice channels, outbound formatting. Gemini Live session internals use airi-gemini-live-api; cloud webhooks use airi-cloud-relay-infrastructure.
+  Wire/debug Rust Discord bot: anima-discord REST/gateway client, daemon
+  discord.status/start/stop local flag, secret-free discord settings,
+  Flutter modules editor. Slash commands and voice are absent; daemon WS
+  transport uses airi-gateway-websocket-protocol.
 ---
 
-# AIRI Discord Integration
+# AIRI Discord Integration (Rust daemon + Flutter)
 
-## Key Files/Locations
+Rust daemon owns state; Flutter is the sole renderer. The live tree has no
+slash-command registration, voice channel, or cloud relay.
 
-- `apps/stage-tamagotchi/src/main/services/airi/discord/index.ts` — desktop **main-process** gateway service: owns the `discord.js` `Client` (`GatewayIntentBits`, `Partials`), `@discordjs/voice` voice connections, and IPC-exposed operations (`discordServiceRegisterCommands`, `discordServiceSendMessage`, `discordServiceReplyInteraction`, `discordServiceSendTyping`, `discordServiceGetStatus`, `discordServiceLeave`, `discordService*` cloud-relay ops).
-- `packages/stage-ui/src/stores/modules/discord.ts` — renderer orchestration store: slash-command registration gated by `COMMANDS_VERSION` (currently **11**; bump to force re-registration, `lastRegisteredVersion` skips re-register below it), `visionEnabled` (`settings/discord/visionEnabled`, default `true`), `sendImageToDiscord` (native IPC bypass via `toRaw({ channelId, base64, content, filename })`), message → `chatOrchestrator.ingest` routing, `/vision` command toggling VLM processing.
-- `packages/stage-ui/src/stores/chat.ts` — `performSend(sendingMessage, options, generation, sessionId)`: chat pipeline Discord messages flow through; tools fall through to `toolsResolver.value` (e.g. `builtinTools`) and are stripped only on VLM turns (`chat.ts` ~line 1127 evaluation).
-- `packages/stage-ui/src/stores/modules/cloudflare.ts` — OAuth session + `CloudflareStageDeployer` facade + Edge Vault (`saveToEdgeVault`/`fetchFromEdgeVault`).
-- `apps/stage-edge/` — the Cloudflare Worker (`/discord` webhook, `/cors-proxy`, `/health`) that hosts characters offline; see `airi-cloud-relay-infrastructure`.
-- `docs/feat-discord-revamp.md` — current revamp spec.
-- `docs/design-discord-bot-integration.md` — original design (slash-command list, guild vs global registration latency note).
+## Surface coverage (check first)
 
-## When to Use
+| Operation | `crates/anima-discord` | Daemon | Flutter |
+|---|---|---|---|
+| REST | `DiscordRestClient::{get_gateway_url,get_current_bot_user,send_message,get_channel}` (`crates/anima-discord/src/client.rs`) | not wired | no caller |
+| Gateway receive | `DiscordGatewayClient::{connect,next_event,resume,reconnect}`; `DiscordGatewayEvent::{Ready,Resumed,MessageCreate}` (`crates/anima-discord/src/gateway.rs`) | not wired | no caller |
+| Settings | — | `DiscordSettings` (`crates/anima-core/src/settings.rs`) via `CoreService::discord_settings_get()` (`crates/anima-daemon/src/core.rs`) | `settingsGet/settingsSet('discord')` in `apps/flutter/lib/features/modules/modules_screen.dart` |
+| Lifecycle | — | `discord.status/start/stop` handlers (`crates/anima-daemon/src/gateway.rs`) -> `CoreService::{discord_status,discord_set_running}` | `discordStatus/discordStart/discordStop()` (`apps/flutter/lib/daemon_client/daemon_client.dart`) |
 
-- Adding/modifying slash commands, or forcing command re-registration (bump `COMMANDS_VERSION`).
-- Working on image attachment → VLM/vision routing, base64 payload handling, or the `sendImageToDiscord` native bypass.
-- Wiring Discord events into the chat pipeline (`chatOrchestrator.ingest`) or changing tool availability for Discord sources.
-- Voice-channel audio join/capture and cloud-relay/OAuth features.
+Adding an operation means wiring every column, or stating the gap.
 
-## Common Pitfalls
+## Invariants
 
-- **Main vs renderer.** The Discord gateway client runs ONLY in the desktop main process; the renderer store talks to it over IPC (`discordService*` eventa contracts). Never import `discord.js` into renderer code.
-- **Vision routing.** Image attachments are matched against `data:([^;]+);base64,...` and ingested via `chatOrchestrator.ingest` as base64 data-URLs ONLY when `visionEnabled` is on; VLM provider/model come from `useVisionStore` (`activeProvider`/`activeModel`), and the `/vision` slash command toggles it. Stripping tools on VLM turns applies to ALL sources, not just Discord.
-- **Tools fallthrough.** Tools are NOT passed explicitly by the Discord store — `performSend` falls back to `toolsResolver.value` (set to `builtinTools` in the page), so all built-in tools (journal, widgets, stickers, MCP, dating sim) work from Discord automatically. Don't add special-casing unless stripping for a VLM turn.
-- **Command registration caching.** Slash commands re-register only when `COMMANDS_VERSION` is bumped above `lastRegisteredVersion`; global commands can take up to an hour to propagate — register per-guild during development.
-- **Large payloads.** `sendImageToDiscord` bypasses generic IPC serialization with a native channel and `toRaw`; keep payload shape `{ channelId, base64, content?, filename? }` and log size in KB, not raw base64.
+1. **Local flag only.** `discord.start/stop` call `discord_set_running()`,
+   which flips in-memory `discord_running` and best-effort saves
+   `discordRunning` into `settings/discord` (`let _ = store.save(...)`,
+   errors ignored). There is no proof of restart persistence (no code
+   rehydrates the flag), and no token read or gateway login. Replies are
+   `{ok:true, connected:false, stub:true}`; `running=true` is never a
+   live Discord login. `discord.status` is ungated and returns
+   `DiscordStatusReply{running,hasToken}` (`crates/anima-channel/src/wire.rs`).
+2. **Action gates (explicit).** `discord.start`, `discord.stop`, and every
+   `settings.set` are wrapped in `gated(...)` -> `require_actions()`
+   (`crates/anima-daemon/src/gateway.rs`): literal JSON `true` for
+   `allowActions` is required on every bind, plus `allowRemoteActions:true`
+   on a non-loopback hostname; missing/invalid config fails closed, and
+   auth (`authToken`) stays separate. Additionally `settings.get('discord')`
+   requires `allowActions` because `discord` is in
+   `SECRET_SETTINGS_PROJECTIONS` (`settings_section_requires_actions()`,
+   `crates/anima-daemon/src/core.rs`); its token-free projection is
+   `DiscordSettings::public_view()` (`crates/anima-core/src/settings.rs`),
+   exposing `hasToken` only.
+3. **Token write-only.** Emit a token only via `buildDiscordPatch()` in
+   `apps/flutter/lib/features/modules/discord_settings_patch.dart`: masked
+   `token`/`hasToken` are dropped, a token is written only from a fresh
+   non-blank `typedToken`, and enums are admitted only from
+   `discordChoiceValues` (`executionMode`, `chatMode`, `voiceMode`,
+   `voiceCall`). Never log/echo tokens.
+4. **Never auto-connect.** `crates/anima-discord/src/lib.rs`: blocking
+   `reqwest::blocking`/`tungstenite` pipe, no threads, no auto-reconnect,
+   no retry/queue on `429` (`DiscordError::RateLimited`, `RateLimit`
+   capture in `crates/anima-discord/src/client.rs`). Sends stay human-initiated.
+5. **Trust gates when wiring receive:** check `MessageAuthor.bot`,
+   `ownerUserId`, `dmsEnabled` before routing `MessageCreate` to chat.
+6. **Transports:** Discord Gateway WS (opcode 0/6, HELLO/IDENTIFY/
+   heartbeat in `crates/anima-discord/src/gateway.rs`) is not the
+   daemon<->Flutter WS and not D-Bus.
 
-## Cloud Relay / Edge Interop
+## Wire changes
 
-Discord is the primary consumer of Cloud Relay: the local gateway service and the Edge worker are two execution surfaces for the same bot.
+Change `DiscordStatusReply` (`crates/anima-channel/src/wire.rs`) and its
+Dart twin together; run the shared conformance commands from
+`.github/workflows/ci-wire-conformance.yml` (see Verify).
 
-- **Legacy (Gen 1):** local desktop gateway service (`services/airi/discord/index.ts`) owns the `discord.js` client and handles interactions on device.
-- **Edge (Cloud Relay):** when the user deploys, the Worker (`apps/stage-edge`) handles the `/discord` webhook with Ed25519 verification, Type-5 defer + PATCH to `messages/@original`, KV `context/rolling`, and the 2000-char trim; local client pauses its own loop (`executionMode: 'remote'`).
-- **`cloudRelayInstances`** (manual-reset localStorage, keyed by `scriptName`) = `{ scriptName, workerUrl, namespaceId, memoryMode ('fixed'|'unlimited', default 'unlimited'), deployedAt, cardId, sessionId }`. `fetchCloudRelayMemories(namespaceId, key='context/rolling')` pulls remote history back into the local session for the memory-review modal.
-- Slash commands register to BOTH surfaces via `registerSlashCommands(discordBotToken)` during `deployWorker`; keep the command list in sync between `services/airi/discord/index.ts` and `apps/stage-edge/src/discord/client.ts`.
-- Do not double-answer: if a relay instance is active for this bot, the local gateway must not also respond to the same interaction (see execution handover in `airi-cloud-relay-infrastructure`).
+## Verify
 
-
-### Authoritative Design & Architecture Documents
-
-- [docs/feat-discord-revamp.md](../../../docs/feat-discord-revamp.md) — Current Discord revamp spec.
-- [docs/design-discord-bot-integration.md](../../../docs/design-discord-bot-integration.md) — Original Discord bot integration design.
-- [docs/design-discord-context-routing.md](../../../docs/design-discord-context-routing.md) — Discord context routing design.
-- [docs/design-discord-control-plane.md](../../../docs/design-discord-control-plane.md) — Discord control plane design.
-- [docs/content/en/docs/manual/config/discord-commands.md](../../../docs/content/en/docs/manual/config/discord-commands.md) — Discord commands manual.
-- [docs/content/en/docs/contributing/services/discord.md](../../../docs/content/en/docs/contributing/services/discord.md) — Contributing guide for Discord service.
-- [docs/content/en/docs/showcase/10-discord-integration.md](../../../docs/content/en/docs/showcase/10-discord-integration.md) — Discord integration showcase.
-- [docs/design-cloud-relay.md](../../../docs/design-cloud-relay.md) — Cloud relay architecture (Discord Edge deployment).
-- [docs/design-telegram-integration.md](../../../docs/design-telegram-integration.md) — Telegram project design.
-- [docs/content/en/docs/contributing/services/telegram.md](../../../docs/content/en/docs/contributing/services/telegram.md) — Contributing guide for Telegram service.
-- [docs/content/en/docs/contributing/services/satori.md](../../../docs/content/en/docs/contributing/services/satori.md) — Contributing guide for Satori protocol.
-- [docs/proposal-twitch-plugin.md](../../../docs/proposal-twitch-plugin.md) — Twitch plugin proposal.
-- [docs/proposal-destiny2-plugin.md](../../../docs/proposal-destiny2-plugin.md) — Destiny 2 plugin proposal.
-
-## Verification
-
-- Typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) for the store; `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`) (includes typecheck) when touching the main-process service.
-- Manual: connect the bot, run a slash command, send a text message (confirm tool calls execute), send an image with vision on (confirm VLM turn, tools stripped) and off (confirm text-only path), and confirm `COMMANDS_VERSION` bump triggers re-registration.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-cloud-relay-infrastructure]]
-- **Key Documents**: [[feat-discord-revamp]], [[design-discord-bot-integration]], [[design-discord-context-routing]], [[design-discord-control-plane]], [[discord-commands]], [[discord]], [[10-discord-integration]], [[design-cloud-relay]], [[design-telegram-integration]], [[telegram]], [[satori]], [[proposal-twitch-plugin]], [[proposal-destiny2-plugin]]
+1. `cargo test -p anima-discord --locked --test rest --test gateway`
+   (repo root) — expected: `crates/anima-discord/tests/rest.rs` and
+   `crates/anima-discord/tests/gateway.rs` pass on local mocks, no network/token.
+2. `cargo test -p anima-daemon --bin anima-daemon discord_lifecycle_verbs_are_gated_and_status_is_token_free`
+   (repo root) — expected: `crates/anima-daemon/src/gateway_contract_tests.rs:1380`
+   passes: start/stop gated, status token-free.
+3. `cargo test -p anima-channel --locked --test golden_fixtures` and refresh check
+   `cargo run -p anima-channel --locked --example export-golden-fixtures -- --check`
+   — expected: `crates/anima-channel/tests/golden_fixtures.rs` passes,
+   fixtures under `crates/anima-channel/fixtures/golden/` current.
+4. `flutter test test/golden_fixtures_test.dart` (cwd `apps/flutter`) —
+   expected: same fixtures parse in Dart.
+5. `flutter test test/modules_discord_editor_test.dart` (cwd
+   `apps/flutter`) — expected: masked PATCH never wipes the token;
+   `modules-discord-status/-start/-stop` controls render.

@@ -1,44 +1,79 @@
 ---
 name: airi-memory-echo-chips
 description: >-
-  Implement/debug Echo Chips: emotional anchors, mood/flavor/journal_candidate synthesis, RWKV salience gates, evidence windows, chip persistence and context-panel display. Chat bubble chip layout uses airi-desktop-chatbox.
+  Implement/debug Echo Chips: daemon echo.upsert/echo.list/echo.delete CRUD,
+  opaque chip_json, character/universe-scoped storage, manual Flutter create/
+  delete, and opt-in grounding consumption. Automatic synthesis unconfirmed;
+  pillar map uses airi-memory-systems.
 ---
 
-# Memory Pillar 4 — Echo Chips
+# Memory — Echo Chips
 
-Lightweight semantic fragments (3–5 per character) surfaced as at-a-glance recall in the context panel. Two-stage pipeline: a tiny RWKV model votes on which turns are salient, then the main LLM synthesizes the actual chip text.
+Short fragments stored by the Rust daemon, shown in Flutter, and (only when
+the active card opts in) fed into chat grounding. Daemon owns storage; Flutter
+is display + manual entry only.
 
-## Store & Repo
+## Boundaries
 
-| Attribute | Value |
-| :--- | :--- |
-| Store | `packages/stage-ui/src/stores/echo-chips.ts` (374 ln) — `useEchoesStore` :106 |
-| Repo | `packages/stage-ui/src/database/repos/echo-chips.repo.ts` → `local:memory/echo-chips/{userId}` |
-| Chip shape | `EchoChip` — `type: 'mood' \| 'flavor' \| 'journal_candidate'` (+ text, characterId, universe/session tags) |
-| Data catalog | `docs/data-catalog.md` §1.10 |
+- **Store:** `crates/anima-store/src/lib.rs` — `EchoChipRepo`, `StoredEchoChip`
+  over SQLite `echo_chips` (`id`, `character_id`, `chip_json`, `created_at`,
+  nullable `universe_id`).
+- **Gateway:** `crates/anima-daemon/src/gateway.rs` registers `echo.upsert`,
+  `echo.list`, `echo.delete`, calling `EchoChipRepo` directly so
+  `universe_id`/`created_at` survive.
+- **Core facade:** `crates/anima-core/src/memory/echo.rs` — `EchoService` /
+  `EchoChip` (`list`/`upsert`/`delete`); used by grounding, not `echo.*`.
+- **Consumption:** `crates/anima-core/src/chat.rs` → `score_recent_topics` in
+  `crates/anima-core/src/recent_topics.rs`.
+- **UI:** `apps/flutter/lib/features/memory/memory_screen.dart`
+  (`MemoryScreen`, `_createChip`, `_deleteChip`, `_chipView`) via
+  `apps/flutter/lib/daemon_client/daemon_client.dart` (`EchoChipInfo`,
+  `echoUpsert`/`echoList`/`echoDelete`).
+- Peers: [airi-memory-systems](../airi-memory-systems/SKILL.md),
+  [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
 
-## Key Mechanisms
+## Invariants
 
-- **Evidence collection**: `collectWindowMessages(characterId, options?)` (:184) gathers the recent sanitized evidence window (`sanitizeChatContent` :52 strips markup).
-- **Synthesis**: `synthesizeForCharacter()` (:238) → `llmStore.generateObject` produces 3–5 typed chips from the evidence window.
-- **Salience gate (matters for accuracy)**: candidate turns pass the 0.1B RWKV-7 Δh state-vector winner-take-2-of-3 vote (Phase 4b provenance: L9–L11 @ 1.5×, Recall 0.818 / Precision 0.90 / F1 0.857 / FPR 0.125). The tiny model **only votes salience** — Phase 3 showed 0/14 structured output, so tag/text generation is always delegated to the LLM. Do not assume the local model emits final chips.
-- `getCharacterChips(characterId)` (:180) feeds the context-panel ticker; universe filtering follows the session meta like all pillars.
+- `chip_json` is opaque end-to-end (stored verbatim, `EchoChipInfo` unparsed);
+  only display/grounding decode it. Manual payload: `{"content","type"}`
+  with type `mood`|`flavor`|`journal_candidate`.
+- `echo.upsert`/`echo.delete` require non-empty `id` (`missing id` error);
+  upsert also requires `character_id` (`missing character_id`); both gated.
+- `created_at: 0` = stamp now (`insert_chip`); absent/empty `universe_id` = global.
+- `echo.list` accepts optional `universe_id`/`universeId`;
+  `list_by_character_scoped` admits matching + NULL rows, all rows when no
+  scope, ordered `created_at desc`. Flutter `echoList(characterId)` sends
+  **character only** (no universe) — UI listing is broader than grounding.
+- Grounding requires opt-in: chips feed topics only inside
+  `grounding_topics_enabled()` in `chat.rs` (card extension
+  `grounding_topics_enabled` / `extensions.airi.groundingTopicsEnabled`,
+  default `false`). No opt-in = chips never reach the prompt.
+- Inside the gate: no-universe scope admits only global chips; a scope admits
+  global or matching. Phrases come from parsed `content`, else raw payload;
+  blanks dropped; any store error degrades to no chips (never fails prompt).
+- Flutter: `_echoChipRow` skips malformed rows; `_chipView` falls back to raw
+  `chip_json` typed `flavor`; manual ids are `flutter-chip-<microseconds>`.
 
-## Pitfalls
+## Synthesis status
 
-- The gate is a candidate filter, not a generator — removing either stage breaks the pipeline.
-- Chips are derived and regenerable (same as STMM); never treat one as a journal entry (discrete pillar 2).
-- `journal_candidate`-type chips are hand-off points into the echo-chip → text-journal-promotion flow (consolidation skill).
+Automatic synthesis is **unconfirmed** in the current tree: no evidence-window
+collector or chip generator found in `crates/anima-core/src/memory/`, the
+daemon, or Flutter. The evidenced producer is manual creation only
+(`MemoryScreen._createChip`). Treat any automatic pipeline as new work.
 
-## Verification
+## Symptoms
 
-`cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`); runtime: trigger chip synthesis from Settings → Memory (echo lane) and confirm 3–5 chips land in `local:memory/echo-chips/{userId}` and the right-context panel.
+- Chips exist but absent from prompt: card has not opted in
+  (`grounding_topics_enabled` false/absent), or `character_id`/`universe_id`
+  scope mismatch (see above).
+- Empty Flutter list: scope field differs from stored `character_id`, or rows
+  were skipped as malformed by `_echoChipRow`.
 
-## Sources
+## Verification (unexecuted)
 
-`docs/proposal-echo-chips-rwkv-synthesis.md`; `docs/memory_lab/state-of-system.md` (chip/pill generation); peer: `airi-memory-systems` (hub), `airi-memory-consolidation-dreaming`, `airi-local-inference-engines` (RWKV worker), `airi-memory-ui-pages`.
-
-## Related Skills & References
-
-- **Peer Skills**: [[airi-local-inference-engines]], [[airi-memory-consolidation-dreaming]], [[airi-memory-systems]], [[airi-memory-ui-pages]]
-- **Key Documents**: [[data-catalog]], [[proposal-echo-chips-rwkv-synthesis]], [[state-of-system]]
+- `cargo test -p anima-core --locked memory::echo` (cwd: repo root) —
+  `upsert_list_delete` passes.
+- `cargo test -p anima-core --locked build_system_prompt_feeds_echo_chips_into_recent_topics`;
+  `..._echo_chips_scoped_to_session_universe` (`crates/anima-core/src/chat.rs`).
+- `flutter test test/memory_screen_test.dart` (cwd: `apps/flutter/`) —
+  `echo chips list, manual create and delete round-trip` shows `Echo chip added`.

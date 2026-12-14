@@ -23,7 +23,7 @@ pub const ASSET_METADATA_MAX_DATA_BYTES: u64 =
     crate::ws::MAX_WS_PAYLOAD_BYTES - ASSET_METADATA_ENVELOPE_BYTES;
 
 /// One asset entry in a remote catalog manifest: metadata only, never bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetCatalogEntry {
     /// Logical asset key within the catalog, never a host file path.
@@ -31,7 +31,6 @@ pub struct AssetCatalogEntry {
     /// Catalog category tag (e.g. `model`, `mmd`, `vrma`, `background`).
     pub kind: String,
     /// Decoded byte size advertised by the manifest.
-    #[specta(type = specta_typescript::Number)]
     pub size_bytes: u64,
     /// Hex content digest used for integrity checks; no secret material.
     pub content_hash: String,
@@ -41,7 +40,7 @@ pub struct AssetCatalogEntry {
 }
 
 /// A remote asset catalog manifest: entry metadata and caps, no binary bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetCatalogManifest {
     /// Stable catalog identifier (e.g. `models`, `backgrounds`).
@@ -51,7 +50,6 @@ pub struct AssetCatalogManifest {
     /// Asset entries in the catalog.
     pub entries: Vec<AssetCatalogEntry>,
     /// Per-asset decoded byte cap enforced by the daemon.
-    #[specta(type = specta_typescript::Number)]
     pub max_asset_bytes: u64,
     /// Whether the manifest was trimmed to a bounded entry count.
     pub truncated: bool,
@@ -59,7 +57,7 @@ pub struct AssetCatalogManifest {
 
 /// Download metadata for one asset: a handle and integrity/cap data, never the
 /// binary payload itself.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetDownloadMetadata {
     /// Catalog the asset belongs to.
@@ -67,11 +65,9 @@ pub struct AssetDownloadMetadata {
     /// Logical asset key within the catalog, never a host file path.
     pub asset_id: String,
     /// Decoded byte size advertised by the manifest.
-    #[specta(type = specta_typescript::Number)]
     pub size_bytes: u64,
     /// Hex content digest the downloaded bytes must match.
     pub content_hash: String,
     /// Wire data budget (`MAX_WS_PAYLOAD_BYTES` minus the envelope reserve).
-    #[specta(type = specta_typescript::Number)]
     pub max_data_bytes: u64,
 }

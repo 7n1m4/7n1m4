@@ -1,58 +1,49 @@
 ---
 name: airi-provider-ui-pages
 description: >-
-  Build/debug provider settings UI: category cards, configuration forms, API-key entry, model selectors, inline panels, connection-test feedback. Instance persistence and validation state use airi-provider-store-instances.
+  Build/debug Flutter provider settings UI: provider list and forms, write-only
+  API-key entry, model picker, validation feedback, voice/catalog panels.
+  Backend definitions use airi-provider-core-registry; account persistence uses
+  airi-provider-store-instances.
 ---
 
-# AIRI Provider UI Pages & Settings Panels
+# AIRI Provider UI Pages (Flutter)
 
-This skill provides comprehensive technical guidelines and exact code paths for constructing, styling, and debugging Provider Settings UI surfaces in AIRI.
+## Ownership
 
-## 1. Overview & Surface Map
+- This skill owns Flutter presentation only: rendering daemon replies, collecting form input, surfacing sanitized errors/status, and calling typed `DaemonClient` wrappers.
+- Provider definitions, catalog/registry merging, validation, and lifecycle execution belong to `airi-provider-core-registry`.
+- Instance persistence, credential storage/rotation, and primary/active selection state belong to `airi-provider-store-instances`.
+- Do not add local persistence, credential storage, or daemon policy to widgets. Settings sections are read/written through the daemon.
 
-AIRI exposes provider configuration panels across two primary UI surfaces:
-- **Full Settings Pages**: Categorized provider management pages in `packages/stage-pages/src/pages/settings/providers/` (`chat/`, `speech/`, `transcription/`, `vision/`, `embed/`).
-- **Inline Configuration Panels**: Guided credential forms in onboarding (`step-provider-configuration.vue`).
+## Surfaces
 
-Live API connection testing is powered by `useProviderValidation`.
+- `apps/flutter/lib/features/providers/providers_screen.dart` — `ProvidersScreen`: provider list (`_ProviderRow`), add/edit form, picker/active-model browser, favorites, and engine panels (instance, validation, capabilities, voices/designs, lifecycle, catalog). Composite key is `provider:instance` via `_rowKey`.
+- `apps/flutter/lib/features/providers/providers_engine.dart` — `ProvidersEngineClient` extension on `DaemonClient`: `providersGetInstance`, `providersValidate`, `providersVoices`, `providersCapabilities`, `providersVoiceDesignsList/Save/Delete`, `providersLoadModel`, `providersDisposeInstance`, `providersCatalog`, `providersRegistry`; typed replies `ProviderInstance`, `ProviderValidation`, `ProviderVoice`, `ProviderCapabilities`, `VoiceDesign`, `ProviderLifecycle`, `ProviderCatalog`, `ProviderRegistry`, `ProviderRegistryEntry`, `ProviderCredentialField`.
+- `apps/flutter/lib/features/settings/audio_llm_settings_screen.dart` — `AudioLlmSettingsScreen`: audio-device, local-LLM, and consciousness provider/model fields via `settingsGet`/`settingsSet`.
+- `apps/flutter/lib/features/settings/settings_screen.dart` — settings entry that routes to the screens above.
+- `apps/flutter/lib/speech/provider_instance.dart` — speech-side provider instance projection consumed by speech UI; keep in step with instance handling above.
 
-## 2. Key Code Paths
+## Invariants / pitfalls
 
-### Provider Settings Pages
-- `packages/stage-pages/src/pages/settings/providers/` — Provider category pages (`chat/[id].vue`, `speech/[id].vue`, `transcription/[id].vue`, `vision/[id].vue`, `embed/[id].vue`).
-- `packages/stage-ui/src/components/scenarios/providers/provider-settings-layout.vue` — Reusable layout host for provider credential forms.
+- Secrets: `_apiKey` in `providers_screen.dart` is write-only — never prefill from a list/get reply, never render echoed config. `_isSecretShapedKey`/`_redactedConfigKeys` filter list config, `_sanitizeDaemonText` strips `sk-`/`ghp_`/bearer tokens and bounds daemon text to 280 chars before display.
+- Save: `_save()` requires non-empty id and kind before any RPC; sends `apiKey` plus `rotateSecrets: true` only when the field is non-empty, then calls `providersModels(savedId)` — an unresolvable model is an error, not optimistic success — and clears `_apiKey` on success.
+- Toggle: `_setEnabled()` sends only `id`/`kind`/`enabled`; it must never send an empty key or `rotateSecrets`, or it would rotate/blank the stored credential.
+- Mutations go through `_mutate()` (busy-debounce drops a second in-flight save) and refresh via `_load()`; errors use `userSafeConnectionError` with the `providers.*:` context, never raw exception text.
+- Async races: `_load()` uses `_listGeneration` and model loading uses `_modelsGeneration` (`_loadActiveModels`, `_resetModelRequest`); a stale reply after provider change, reload, or unmount must not overwrite newer state. Check `mounted` plus generation before `setState`.
+- Registry/catalog are fetched on demand (picker/expand), not on boot; absent per-category fields stay null/empty — do not fabricate defaults. `_selectedCredentialsHint` shows required credential labels from `ProviderRegistryEntry.credentials` above the existing single-key form.
+- Active selection: `_saveActiveSelection()` writes `settingsSet('chat-provider', {activeProvider, activeModel})` and stamps the active card via `_writeActiveCardConsciousness`; favorites are saved only via the explicit favorites action, never silently on selection save.
+- `AudioLlmSettingsScreen` loads each section with `settingsGet`, keeps drafts in `_drafts`, and disposes every `TextEditingController` in `dispose()`; mirror that discipline in new form sections.
 
-### Inline & Onboarding Forms
-- `packages/stage-ui/src/components/scenarios/dialogs/onboarding/step-provider-configuration.vue` — Inline provider setup step in onboarding.
+## Symptoms → first check
 
-### Validation Composables
-- `packages/stage-ui/src/composables/use-provider-validation.ts` — `useProviderValidation`. Performs live connection testing, key validation, and model list fetching.
+- Key visible in a tile/reply → secret filter or a new field bypassing `_ProviderRow`/`_redactedConfigKeys`; assert in `apps/flutter/test/providers_screen_test.dart`.
+- Toggle wipes/rotates a key → `_setEnabled` payload gained `apiKey`/`rotateSecrets`.
+- Stale models after switching provider → `_modelsGeneration` guard dropped in `_loadActiveModels`.
+- Double-write on double-tap Save → `_mutate` busy guard bypassed.
+- Picker empty/wrong kinds → `providersRegistry()` filtering in `providers_screen.dart`; speech/transcription rows must be filtered out of the chat picker.
+- Card consciousness not stamped after selection save → `_writeActiveCardConsciousness` call/await removed from `_saveActiveSelection`.
 
-## 3. Core SOPs & Guidelines
+## Verification
 
-### 1. Adding a UI Panel for a New Provider
-1. Create the setting page under `packages/stage-pages/src/pages/settings/providers/<category>/<provider-id>.vue`.
-2. Wrap the form in `provider-settings-layout.vue`.
-3. Wire live connection testing via `useProviderValidation(providerId)`.
-
-## 4. Known Pitfalls & Failure Modes
-
-- **Eager API Validation**: Do NOT trigger live connection validation on every keystroke in API key text fields. Debounce key validation calls by at least 500ms to avoid API rate limits.
-
-## 5. Verification Workflows
-
-- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
-- **Component Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
-
-### Authoritative Design & Architecture Documents
-
-- [docs/design-multi-instance-provider-studio.md](../../../docs/design-multi-instance-provider-studio.md) — Multi-instance provider studio design (UI implications).
-- [docs/provider-catalog.md](../../../docs/provider-catalog.md) — Provider catalog reference.
-- [docs/project-cloud-model-browsing.md](../../../docs/project-cloud-model-browsing.md) — Cloud model browsing project.
-- [docs/arch-provider-store-current-structure.md](../../../docs/arch-provider-store-current-structure.md) — Provider store current structure architecture.
-- [docs/settings-yaml.md](../../../docs/settings-yaml.md) — Canonical key→file map and yaml-manager guide (provider settings i18n).
-- [docs/project-settings-revamp.md](../../../docs/project-settings-revamp.md) — Settings navigation revamp & deep-search spec (quick-access bar, CMD+K settings index).
-
-## Related Skills & References
-
-- **Key Documents**: [[design-multi-instance-provider-studio]], [[provider-catalog]], [[project-cloud-model-browsing]], [[arch-provider-store-current-structure]], [[settings-yaml]], [[project-settings-revamp]]
+From `apps/flutter`: `flutter test test/providers_screen_test.dart test/providers_engine_test.dart test/providers_models_ui_test.dart test/provider_selection_test.dart` — expect all tests pass; widget tests assert save/delete RPC payloads, required-field validation before any call, secret-free rendering, and sanitized error display. Add `test/providers_models_golden_execution_test.dart` when changing the Models button flow.

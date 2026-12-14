@@ -1,0 +1,7 @@
+third-party/spine-runtimes/** linguist-vendored
+docs/** linguist-documentation
+apps/flutter/linux/flutter/generated_plugin_registrant.* linguist-generated
+apps/flutter/windows/flutter/generated_plugin_registrant.* linguist-generated
+apps/flutter/macos/Flutter/GeneratedPluginRegistrant.* linguist-generated
+apps/flutter/ios/Runner/GeneratedPluginRegistrant.* linguist-generated
+apps/flutter/android/**/GeneratedPluginRegistrant.java linguist-generated

@@ -1,135 +1,53 @@
 ---
 name: airi-desktop-lifecycle-power-throttling
 description: >-
-  Configure/debug desktop window lifecycle and power throttling: window visibility events,
-  sleep/wake suspension, screen-lock pausing, stagePaused,
-  and render loop freezing. Cognitive heartbeats and prompt grounding use
-  airi-proactivity-sensory-telemetry; stage UI surfaces use airi-stage-ui-surfaces.
+  Trace/debug daemon sleep, wake, lock, unlock and on-battery sensing: logind
+  PrepareForSleep, screensaver ActiveChanged, WakeFacts, lockdown re-arm,
+  presence.changed awareness states, Flutter stage-tab pausing. Wire events
+  use airi-daemon-events.
 ---
+# Desktop Lifecycle, Power Signals & Stage Pausing
+Rust daemon owns OS lifecycle sensing; Flutter is sole UI. Lock/sleep gate
+daemon observers only. Flutter pausing keys off stage-tab visibility.
 
-# AIRI Desktop Lifecycle, Power Monitoring & Render Throttling
+## Sources
+- `crates/anima-daemon/src/observe/mod.rs` — `MATCH_RULES`, `parse_signal`, `Observed`, `LockdownChange::{Lock,Unlock,Sleep,Wake}`.
+- `crates/anima-daemon/src/observe/logind.rs` — system-bus `org.freedesktop.login1.Manager.PrepareForSleep(b)`; true→Sleep, false→Wake.
+- `crates/anima-daemon/src/observe/screensaver.rs` — session-bus `ActiveChanged(b)`, freedesktop/GNOME/KDE ScreenSaver.
+- `crates/anima-daemon/src/observe/upower.rs` — UPower `OnBattery` text only; nothing actuates; no lid faked.
+- `crates/anima-daemon/src/main.rs` — signal loop: facts, ring/audit, lockdown, presence publish.
+- `crates/anima-daemon/src/state.rs` — `Awareness`: `armed[7]`, `user_paused`, `lockdown_reasons: Vec<LockdownReason>`.
+- `crates/anima-daemon/src/wake_facts.rs` — `WakeFacts`; surfaced in `crates/anima-daemon/src/control.rs` `get_status_json`.
+- `crates/anima-daemon/src/events.rs` — `EventPublisher::presence_changed`/`status_changed` (deduped) over `crates/anima-channel/src/event_bus.rs`.
+- `apps/flutter/lib/features/stage/presence_event_state.dart` — `PresenceEventState`; decode `apps/flutter/lib/daemon_client/protocol.dart`.
+- `apps/flutter/lib/navigation/navigation_shell.dart` — `_stageVisible` (selected tab), `TickerMode`, `StageScreen(paused:!_stageVisible)`; `stage_screen.dart`→`setPaused`.
+- `apps/flutter/lib/features/stage/resource_status_island.dart` — model-load pill (5s/10s delays, progress rows); not power state.
 
-AIRI's desktop application (`apps/stage-tamagotchi`) continuously renders high-fidelity 3D (VRM / Three.js) and 2D (Live2D, Spine, MMD) avatars at 60 FPS. To prevent severe battery drain, fan noise, and GPU context stutter on unattended or sleeping devices, AIRI implements an automated hardware and OS lifecycle power-throttling pipeline.
+## Invariants
+1. Parsers re-verify interface/member/args; unknown/malformed → `None`, dropped. `systemd1` failures bypass `parse_signal`.
+2. Lock/sleep transitions always record (ring/audit) even while disarmed; other sources only when `effective_armed`: `armed[source] && !user_paused && lockdown_reasons.is_empty()`.
+3. `lockdown_begin(reason)` in `state.rs:144` returns true only if set was empty; pushes reason if absent. Only first reason triggers in `main.rs`: ring purge, audit, `presence.changed awareness=locked|sleeping`. Second reason while locked publishes/purges nothing.
+4. `lockdown_end(reason)` (`state.rs:157`) removes only that reason, true only when last removed — only then `unlocked|awake` publishes. Unlock≠clear Sleep and vice versa.
+5. Re-arm after lockdown end only if `!user_paused()`; user pause wins (audit in `main.rs`). Per-source `armed=false` survives pause+lockdown.
+6. `WakeFacts` in-memory, restart-zeroed: suspend sets `last_suspend_ms` only; wake sets `last_wake_ms`, zeroes `units_failed_since_wake`, clears `recent_failed_units` (cap 3, consecutive dups skipped). Recorded before lockdown match, regardless of pause/lockdown.
+7. Flutter `PresenceEventState`: only decoded frames stored; null/malformed ignored, stale `seq<=last` dropped, `clear()` on disconnect. Empty = no frame yet, not offline.
+8. No `AppLifecycleState` observer in `apps/flutter/lib`; only `paused` input is `_stageVisible` tab visibility.
 
-This guide covers the end-to-end integration between desktop window state transitions, the Eventa IPC bridge, Pinia lifecycle state, and render loop freezing.
+## Symptoms → first check
+- No `awareness` change on lock: no ScreenSaver interface on session bus / no logind; parsers return `None`.
+- Not re-armed after unlock/wake: `user_paused` set, or other reason still in `lockdown_reasons`; read audit lines.
+- Wake facts zero: daemon restarted (in-memory by design).
+- Flutter presence empty/stale: verify increasing `seq` frames reach `presence_event_state.dart`; malformed silently dropped.
 
----
+## Verification (repo root unless noted; one filter per cargo command)
+1. `cargo test -p anima-daemon parses_suspend_and_wake`
+2. `cargo test -p anima-daemon parses_lock_and_unlock_on_all_known_buses`
+3. `cargo test -p anima-daemon get_status_json_reports_wake_facts_verbatim`
+4. `cargo test -p anima-daemon lockdown`
+5. From `apps/flutter`: `flutter test test/presence_event_state_test.dart`
+6. From `apps/flutter`: `flutter test test/resource_status_island_test.dart`
+Expected: named tests pass; presence tests show apply/stale-seq/malformed-reject; island shows injected-timer 5s/10s. Manual lock/unlock: `locked`→`unlocked` on presence lane + audit re-arm.
 
-## Key Files & Locations
-
-- **Native Power & Window Services (Main Process)**:
-  - `apps/stage-tamagotchi/src/main/services/electron/window.ts` — hooks `params.window` (`show`, `hide`, `minimize`, `restore`, `focus`, `blur`); powerMonitor suspend/lock pushes are an explicit drop under Electrobun. Emits `electronWindowLifecycleChanged` and handles `electronGetWindowLifecycleState`.
-  - `apps/stage-tamagotchi/src/main/services/sensors/index.ts` — intended to query `powerMonitor.getSystemIdleTime()` for sensory AFK idle tracking, which currently raises a port error under Electrobun.
-- **Typed Eventa Contracts**:
-  - `apps/stage-tamagotchi/src/shared/eventa.ts` — defines `ElectronWindowLifecycleReason`, `ElectronWindowLifecycleState`, `electronGetWindowLifecycleState`, and `electronWindowLifecycleChanged`.
-- **Renderer Lifecycle Store & Presentations**:
-  - `apps/stage-tamagotchi/src/renderer/stores/stage-window-lifecycle.ts` — computes `stagePaused = !state.visible || state.minimized` from lifecycle events.
-  - `apps/stage-tamagotchi/src/renderer/App.vue` — initializes the lifecycle bridge (`initializeWindowLifecycleBridge()`) on app mount.
-  - `apps/stage-tamagotchi/src/renderer/pages/index.vue` — binds `:paused="stagePaused"` to `<WidgetStage>`.
-- **Render Loop Freezing (Stage UI & 3D/2D Engines)**:
-  - `packages/stage-ui/src/components/scenes/ControlStripHost.vue` (`WidgetStage`) — receives `:paused` prop and forwards to `RendererStage.vue`.
-  - `packages/stage-ui/src/components/scenes/RendererStage.vue` — halts animation and render loops across Three.js VRM, Live2D Cubism, Spine, and MMD when `paused` is `true`.
-
----
-
-## Architectural Invariants & Flow
-
-```text
-[OS Sleep / Lock Screen]  OR  [Window Minimize / Hide]
-              │
-              ▼
-   Desktop window events (powerMonitor is a port gap)
-   ('minimize', 'hide')
-              │
-              ▼
-   `window.ts` createWindowService
-   Emits `electronWindowLifecycleChanged`
-   (Sets `visible: false` when reason === 'suspend' or window hidden)
-              │
-              ▼ (IPC via Eventa)
-   `stage-window-lifecycle.ts` Pinia Store
-              ├─────────────────────────────────────────┐
-              ▼                                         ▼
-   [Tier 1: Instant Render Freeze]           [Tier 2: Deep Standby (>10m / Suspend)]
-   `stagePaused = true`                      `deepStandby = true`
-              │                                         │
-              ▼                                         ▼
-   `RendererStage.vue`                       `GpuResourceCoordinator`
-   Halts `requestAnimationFrame`:            Evicts idle WebGPU inference models:
-   - Three.js VRM (MToon, spring bones)      - Whisper STT, Kokoro TTS, Moondream VLM
-   - Live2D (Cubism physics, motion loops)   - Drops VRAM allocation from ~3GB to <150MB
-   - Spine & MMD canvas animators            - Preserves load manifests for lazy wake
-```
-
-### Multi-Tier Power Management Architecture
-AIRI separates power management into two distinct architectural tiers (see [`docs/design-vram-eviction-and-standby-hibernation.md`](../../../docs/design-vram-eviction-and-standby-hibernation.md)):
-
-1. **Tier 1: Instant Render Freezing (`stagePaused = true`)**:
-   - **Trigger**: Window minimized, hidden, or screen locked.
-   - **Action**: Immediately stops 60 FPS animation/physics loops across 3D VRM and 2D Live2D canvases.
-   - **Resource Impact**: Drops CPU and active GPU core compute to near 0%.
-   - **Recovery Latency**: 0 ms (textures and geometries remain bound in WebGL).
-2. **Tier 2: Deep Standby & VRAM Hibernation (`deepStandby = true`)**:
-   - **Trigger**: OS entering system sleep (`suspend`) or screen lock duration exceeding 10 minutes. Not currently emitted under Electrobun.
-   - **Action**: Signals `GpuResourceCoordinator` to execute clean `.unload()` on all idle WebGPU neural models (Whisper, Kokoro, Pocket-TTS, Moondream).
-   - **Resource Impact**: Reclaims up to 3–4 GB of held VRAM back to the OS and active desktop applications (games, 3D DCC tools).
-   - **Recovery Latency**: Sub-2s transparent re-hydration from local browser OPFS cache on next user prompt.
-
-### State Transitions & Reasons
-`ElectronWindowLifecycleReason` values:
-- `'initial'`: default store initialization state.
-- `'snapshot'`: point-in-time state queried via `electronGetWindowLifecycleState`.
-- `'show'` / `'hide'`: window visibility changes.
-- `'minimize'` / `'restore'`: window minimized to taskbar/dock or restored.
-- `'focus'` / `'blur'`: window focus gained or lost (does not pause stage).
-- `'suspend'`: screen locked or OS entering sleep. In `window.ts`, `visible` is forced to `false` when `reason === 'suspend'`. Not emitted under Electrobun today.
-
----
-
-## When to Use
-
-- Debugging high CPU, GPU, or battery consumption while the computer is locked or asleep.
-- Fixing avatar animations failing to pause on window minimize or screen lock.
-- Investigating avatar freeze, WebGL context loss, or visual pop-in after unlocking or waking from sleep.
-- Adding new hardware power-state listeners (e.g. AC power vs on-battery throttle).
-- Differentiating between *hardware/power throttling* and *cognitive AFK sensing* (which belongs in `airi-proactivity-sensory-telemetry`).
-
----
-
-## Common Pitfalls & Known Behaviors
-
-1. **Do not confuse Cognitive AFK with Power Lifecycle**:
-   - The idle-time probe in proactivity is meant to measure user inactivity in seconds to decide whether a conversation prompt should be generated; it is a port gap under Electrobun.
-   - Window hide/minimize events in window.ts immediately halt WebGL rendering loops. They serve entirely distinct architectural concerns.
-2. **Audio/TTS Playback Independence**:
-   - Freezing `RendererStage` only affects visual canvas rendering. If audio is actively playing via `SpeechStore` / TTS when the screen locks, audio playback continues uninterrupted to the speakers while the avatar mouth motion is paused.
-3. **Wayland / Linux Stuck Visibility**:
-   - On Linux native Wayland sessions, `screen.getCursorScreenPoint()` or window state queries can occasionally report stale or stuck values due to Ozone limitations. Ensure DOM and OS signals are properly arbitration-gated (see PR #2521 / #2522).
-4. **Listener Cleanup**:
-   - In window.ts, listeners are registered with explicit teardown in `cleanup()` on window close and app quit to avoid memory leaks.
-
----
-
-## Verification
-
-1. **Unit Tests**:
-   ```bash
-   cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
-   ```
-2. **Typecheck**:
-   ```bash
-   cargo test --workspace --locked   # Rust; Dart: flutter analyze/flutter test in apps/flutter
-   ```
-3. **Manual Verification**:
-   - Lock screen (`Ctrl+Cmd+Q` on macOS or `Win+L` on Windows).
-   - Check renderer performance visualizer or logs to verify `stagePaused` toggles to `true`.
-   - Unlock screen: verify avatar immediately resumes rendering without shader reload or jitter.
-
----
-
-## Related Skills & References
-
-- **Cognitive AFK & Heartbeats**: [`airi-proactivity-sensory-telemetry`](../airi-proactivity-sensory-telemetry/SKILL.md)
-- **Stage Shells & Controls Island**: [`airi-stage-ui-surfaces`](../airi-stage-ui-surfaces/SKILL.md)
-- **Typed IPC & RPC**: [`airi-ipc-eventa`](../airi-ipc-eventa/SKILL.md)
-- **Avatar Rendering Pipelines**: [`airi-character-rendering`](../airi-character-rendering/SKILL.md)
+## Peers
+- [`../airi-daemon-events/SKILL.md`](../airi-daemon-events/SKILL.md), [`../airi-daemon-rpc/SKILL.md`](../airi-daemon-rpc/SKILL.md)
+- [`../airi-proactivity-sensory-telemetry/SKILL.md`](../airi-proactivity-sensory-telemetry/SKILL.md), [`../airi-stage-ui-surfaces/SKILL.md`](../airi-stage-ui-surfaces/SKILL.md)

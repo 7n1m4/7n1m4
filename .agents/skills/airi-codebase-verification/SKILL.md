@@ -1,49 +1,54 @@
 ---
 name: airi-codebase-verification
 description: >-
-  Choose/run AIRI validation: affected-workspace typecheck/build, minimal verification, lint:fix scope, git status reporting, fork release-safety checks. Use when deciding which checks a change needs.
+  Choose/run proportional validation for Rust daemon and Flutter changes: scoped cargo test, clippy/fmt, flutter analyze/test, CI jobs, and the three golden wire checks. Testing hygiene and test authoring use airi-code-testing-hygiene.
 ---
 
-Choose the smallest validation that gives useful confidence; validation is not a ritual. Never cite `crates/` (legacy Tauri; current desktop is Electrobun/Hutch `apps/stage-tamagotchi/`). This fork is developed directly on `main` and the remote is a release surface — never push untested changes.
+# Codebase verification
 
-## Key Files/Locations
+The Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer and a thin WebSocket client (`web_socket_channel` in `apps/flutter/pubspec.yaml`). Choose the smallest check that proves the changed surface; never claim a check not run.
 
-- `AGENTS.md` — the canonical Validation and Commit/Release-safety rules.
-- Per-workspace `package.json` scripts — discover the exact `typecheck`/`build` script names for the workspace you touched before running them.
+## Sources of truth
 
-## When to Use
+- `.github/workflows/ci.yml` — jobs `fmt-clippy`, `rust-test`, `flutter-desktop-hosts`, `flutter-anima-render`.
+- `.github/workflows/ci-wire-conformance.yml` — jobs `rust-conformance`, `dart-conformance`, `flutter-conformance`.
+- `Cargo.toml` — workspace manifest for `crates/anima-*`.
+- `apps/flutter/pubspec.yaml` — Flutter app manifest; also `packages/flutter_anima_render/pubspec.yaml`.
+- `AGENTS.md` section 8 — proportional validation policy.
 
-- Deciding what (if anything) to run after a change.
-- Running affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` or an affected-workspace build.
-- Weighing whether `cargo test --workspace --locked` is appropriate.
-- Reporting working-tree state after a modification, commit, or handoff.
+## Pick the check by surface
 
-## Common Pitfalls
+| Change | Run (cwd = repo root unless noted) | Observable result |
+|---|---|---|
+| Docs/comment/label only | Review diff; no script | No compile surface changed |
+| Flutter styling/layout | Inspect surface; add analyze/test only if compilation/behavior could change | UI renders as intended |
+| Rust logic/interface/import in one crate | `cargo test -p anima-store --locked` (swap in the touched crate) | Named crate tests pass |
+| Rust logic, meaningful | `cargo test --workspace --locked` | Whole workspace passes; CI adds `-- --test-threads=1` |
+| Rust format/lint | `cargo fmt --all --check` then `cargo clippy --workspace --locked -- -D warnings` | Clean fmt; zero warnings (CI `fmt-clippy`) |
+| Flutter/Dart logic | `flutter analyze` then `flutter test` (cwd `apps/flutter`) | No issues; tests pass (CI `flutter-desktop-hosts`) |
+| Render package | `flutter pub get`, `dart analyze`, `flutter test` (cwd `packages/flutter_anima_render`) | CI `flutter-anima-render` green; use `flutter test`, not `dart test` (imports `flutter_test`) |
+| Build config/entry/packaging | Affected workspace build | Artifact builds; desktop-host CI only proves hosts exist + analyze/test, it is NOT `flutter build linux\|macos\|windows` |
 
-- **Over-validating trivial edits.** A text, label, or comment-only edit normally needs no script. CSS/layout work: inspect the affected surface; run a script only when the change can affect compilation or behavior.
-- **Under-validating logic changes.** For TypeScript, Vue logic, interfaces, or imports, run affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter`. For build configuration, entry points, packaging, or desktop (Electrobun/Hutch) integration, run the affected workspace build.
-- **Assuming build always implies typecheck.** `stage-tamagotchi` (Electrobun/Hutch) build includes typechecking; `stage-web` build does NOT — run typecheck separately for `stage-web`.
-- **Treating `cargo test --workspace --locked` as validation.** It is a broad mutating cleanup tool, not validation. Use it only deliberately and review its whole diff.
-- **Skipping `git status`.** Always run `git status` after every commit or file modification and report exactly what remains open/unstaged/pending. Do not claim the tree is clean while unrelated changes remain.
-- **Push/commit without a green run.** Never push untested changes; a requested push still requires successful validation of the full commit. Pre-existing changes in the tree are not invisible — preserve and report them separately; do not silently include or discard them.
+Symptoms: a `cargo clippy` warning fails CI `fmt-clippy` (`-D warnings`) even if local `cargo test` passes. A missing desktop host file fails `flutter-desktop-hosts`, naming the path. CI `rust-test` serializes with `--test-threads=1`: the unified workspace carries both rustls CryptoProviders and TLS tests install aws-lc-rs explicitly (`crates/anima-channel/src/lib.rs`).
 
+## Wire changes: exact three golden checks (AGENTS.md section 8)
 
-### Authoritative Design & Architecture Documents
+Any serde/wire change must pass all three. Both sides read the same checked-in fixtures: `crates/anima-channel/fixtures/golden/` (Rust resolves it via `CARGO_MANIFEST_DIR` in `crates/anima-channel/tests/golden_fixtures.rs` and `crates/anima-channel/examples/export-golden-fixtures.rs`; Dart resolves `../../crates/anima-channel/fixtures/golden` from `apps/flutter` in `apps/flutter/test/golden_fixtures_test.dart`):
 
-- [docs/rosetta-stone.md](../../../docs/rosetta-stone.md) — Known-failure-mode index.
-- [docs/project-testing-parity.md](../../../docs/project-testing-parity.md) — Canonical test catalog, assertion boundaries, runner matrix, and regression protection blueprint.
-- [docs/project-specialized-skills.md](../../../docs/project-specialized-skills.md) — Specialized skills project plan.
-- [docs/project-how-to-maintain-manual.md](../../../docs/project-how-to-maintain-manual.md) — How-to-maintain manual.
+1. Repo root: `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` — fixtures not stale (regenerate without `--check` first if intentionally changed).
+2. Repo root: `cargo test -p anima-channel --locked --test golden_fixtures` — Rust round-trip through wire types (`crates/anima-channel/tests/golden_fixtures.rs`).
+3. Cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart` — Dart codec (`ServerFrame`, `GatewayEventFrame`, `CoreStatus`, `RpcError`) parses identical JSON.
 
-## Verification
+CI mirror: `.github/workflows/ci-wire-conformance.yml` job `rust-conformance` runs step 1, then step 2 as a name filter — `cargo test -p anima-channel --locked golden_fixtures` — whereas AGENTS.md requires the explicit integration target `--test golden_fixtures` (check 2 above); use the AGENTS form locally. Job `dart-conformance` runs step 3; job `flutter-conformance` additionally reruns the full `flutter test` in `apps/flutter`.
 
-- Match the check to the change surface (none / inspect / affected-crate `cargo test --locked` / `flutter analyze` in `apps/flutter` / affected-workspace build).
-- Discover script names from the target workspace's `package.json`; never guess.
-- After any modification, run `git status` and report open/unstaged files verbatim.
-- **Renderer/native-backend closeout.** When a renderer or native platform backend bead closes, verify `docs/feature-parity-checklist.md` reflects the capability that actually landed and the gaps that remain; if it does not, file a follow-up bead for that doc refresh.
-- Before any user-requested commit/push, inspect full `git status` and the complete intended diff, and confirm the required typecheck/build passed.
-- State which validation you ran and why broader validation was unnecessary.
+## Invariants
 
-## Related Skills & References
+- Pass `--locked` only to cargo commands that accept it (`test`, `clippy`, `run`, `build`); `cargo fmt` does not accept `--locked` — run `cargo fmt --all --check` bare. Workspace resolves from root `Cargo.toml`.
+- Scope first: one named crate (`cargo test -p anima-store --locked`), one named test file (`flutter test test/golden_fixtures_test.dart`); widen to workspace/full suite only for cross-crate or meaningful executable changes.
+- If a relevant test is unavailable, prohibitively expensive, or unrelated, state that and pick the closest alternative; never fabricate a green run.
+- Report exactly what remains in the working tree after edits/commits; preserve unrelated changes separately, never silently include or discard them. `main` is the release surface: never push/land untested executable changes.
+- Aim coverage at changed executable lines and new branches with meaningful assertions; avoid brittle numeric targets.
 
-- **Key Documents**: [[AGENTS]], [[rosetta-stone]], [[project-testing-parity]], [[project-specialized-skills]], [[project-how-to-maintain-manual]]
+## Related
+
+- Test authoring and fixtures: `airi-code-testing-hygiene`.

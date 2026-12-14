@@ -1,61 +1,66 @@
 ---
 name: airi-gateway-websocket-protocol
 description: >-
-  Implement/debug local WebSocket channel server: port 6121, authToken handshake, loopback/LAN binding, mkcert TLS, server-channel config, mobile companion pairing, external clients. Cloud relays use airi-cloud-relay-infrastructure.
+  Trace/debug daemon WebSocket gateway: port 6121, authToken handshake, loopback/LAN bind, TLS CA trust, server-channel config, Flutter pairing/reconnect. RPC verbs use airi-daemon-rpc; push topics use airi-daemon-events.
 ---
 
 # AIRI Gateway & WebSocket Protocol
 
-## Key Files/Locations
+Rust daemon owns the listener; Flutter is the client. This skill owns
+transport, handshake, TLS trust, bind, and pairing. RPC verb semantics:
+`airi-daemon-rpc`. Server push topics: `airi-daemon-events`.
 
-- `crates/anima-channel/src/wire.rs` — **Rust-canonical wire types** (D2): the frame vocabulary both sides speak (`GatewayClientFrame` / `GatewayServerFrame`, heartbeat, RPC replies). The checked-in TypeScript bindings at `packages/server-shared/src/types/generated/anima-channel.ts` are re-exported from `@proj-anima/server-shared/types`; regenerate with `cargo run -p anima-channel --example export-wire-types --locked -- --check` (write mode: `cargo run -p anima-channel --example export-wire-types`). CI fails the `Wire Types Drift Check` job when they disagree — never edit the generated file.
-- `apps/stage-tamagotchi/src/main/services/airi/channel-server/index.ts` — desktop **main-process** service: manages the channel server runtime on port `6121` (overridable via `env.SERVER_CHANNEL_PORT`), cryptographic `authToken` handshake, auto-healing config store `server-channel/config.json`, mkcert local CA/TLS cert generation (`certHasAllDomains`), and LAN IP discovery (`getLocalIPs()`).
-- `apps/stage-tamagotchi/src/shared/eventa.ts` — Typed eventa IPC contracts: `electronGetServerChannelConfig`, `electronApplyServerChannelConfig`; payload schemas for `hostname`, `authToken`, and `tlsConfig`.
-- `packages/server-runtime/src/server/index.ts` — Core WebSocket server implementation and protocol dispatch.
-- `docs/arch-gateway-security-hardening.md` — Authoritative security design document: WebSocket token handshake, origin header validation, LAN attack mitigations.
-- `docs/content/en/docs/manual/config/gateway.md` — User manual page for configuring the gateway, locating tokens in UI/filesystem, and pairing external clients.
+## Anchors
 
-## When to Use
+- `crates/anima-channel/src/lib.rs` — contract, security posture, `DEFAULT_PORT=6121`.
+- `crates/anima-channel/src/wire.rs` — canonical frames (`authToken`, `uptimeSeconds`, `sessionStartedMs`); serde is source of truth, golden fixtures shared with Dart.
+- `crates/anima-channel/src/session.rs` — `Session`, `SessionState::{AwaitingAuth,Authenticated}`, `handle_auth`, close 1008.
+- `crates/anima-channel/src/server.rs`, `crates/anima-channel/src/ws.rs`, `crates/anima-channel/src/client.rs` — raw TCP/HTTP `Upgrade`, RFC6455 frames, `daemon_connect` / `daemon_connect_with_ca`.
+- `crates/anima-channel/src/config.rs` — `load_or_heal`, `ChannelConfig`, `DEFAULT_HOSTNAME="127.0.0.1"`.
+- `crates/anima-channel/src/certs.rs` — locally minted CA + SAN server cert (`get_or_create_certs`, `san_domains`).
+- `crates/anima-channel/src/control.rs` — `GatewayControlStatus` (incl. `caCertPath`, `tlsEnabled`, `bound`, `lastError`), `GatewayControlApply`.
+- `crates/anima-daemon/src/gateway.rs` — `Gateway::start_with_core`, `bind_once`, `require_actions`, `validate_hostname`, D-Bus `GetGatewayConfig`/`ApplyGatewayConfig`/`RegenerateGatewayToken` (`GatewayRequest`).
+- `apps/flutter/lib/daemon_client/protocol.dart` — `kProtocolId="airi-channel/1"` (mirrors `dispatch::PROTOCOL`, reported only as `runtime.status` metadata; not a WS subprotocol), `kDefaultWsPath="/ws"`, `kDefaultPort=6121`, `encodeAuthFrame`.
+- `apps/flutter/lib/daemon_client/direct_websocket_transport.dart` — `DirectWebSocketTransport`, `gatewaySecurityContext`, `GatewayCaException`.
+- `apps/flutter/lib/daemon_client/daemon_client.dart` — `DaemonClient._open`, `connectUri`, static `fromUri`.
+- `apps/flutter/lib/connection/connection_settings.dart` — `ConnectionSettings` (`defaultPort=6121`, `caCertPath`).
+- `apps/flutter/lib/connection/linux_gateway_discovery.dart` — `discoverGatewayOnLinux` (read-only busctl seam, token discarded).
 
-- Extending or debugging the WebSocket Gateway connection between the desktop application and external companion clients (e.g. the Flutter app `apps/flutter` as a remote thin client of `anima-daemon`, VS Code extensions, or custom Python agents). The proposed unified Rust native app was superseded 2026-11-25 (`proposal-unified-rust-native-app.md`, historical record).
-- Modifying gateway security, auth token verification, token regeneration, or hostname binding (`127.0.0.1` vs `0.0.0.0`).
-- Troubleshooting TLS certificate creation, SAN domain updates, or connection dropouts over local WiFi.
-- Wiring frontend settings UI in `packages/stage-pages/src/pages/settings/` to `electronGetServerChannelConfig` and `electronApplyServerChannelConfig`.
+## Handshake (wire invariant)
 
-## Architecture & Security Contracts
+1. TCP connect to `<hostname>:6121` (`SERVER_CHANNEL_PORT` overrides), path `/ws`.
+2. HTTP `Upgrade: websocket` (10s deadline); no subprotocol negotiation (`crates/anima-channel/src/ws.rs`). `airi-channel/1` is only `runtime.status` metadata (`dispatch::PROTOCOL`, `runtime_status`), not negotiated.
+3. First text frame MUST be `{"type":"auth","authToken":"<uuid-v4>"}` (`module:authenticate` mirror also accepted server-side). Anything else, bad JSON, or wrong token: typed error (`auth_required`/`bad_auth_message`/`invalid_token`/`bad_message`) then close 1008. Unauthenticated peers get no events/RPC; pre-auth queued events are discarded on auth.
+4. Success: `{"type":"auth","ok":true}`. Flutter `DaemonClient._open` sends auth only after `channel.ready`, awaits ack with timeout; auth failure is terminal (no reconnect loop on bad token).
+5. Token rotation (`RegenerateGatewayToken`) affects new connections only; existing sessions are NOT force-closed.
 
-```text
-[ External Client (Flutter app / VS Code) ]
-                 │
-                 ▼  ws://[IP]:6121 (or wss://)
-[ Channel Server (desktop Main Process) ]
-                 │
-        ┌────────┴────────┐
-        ▼                 ▼
-[ Auth Token Check ]   [ Origin Validation ]
-        │ (Passed)
-        ▼
-[ RPC & Audio Streaming Bridge ] ──► [ Renderer Event Bus ]
-```
+Wire changes: change `crates/anima-channel/src/wire.rs` first, then both sides — Rust golden tests (`crates/anima-channel/tests/golden_fixtures.rs`, `golden_transcript.rs`) AND Flutter (`apps/flutter/test/golden_fixtures_test.dart`, `apps/flutter/test/protocol_test.dart`). Never edit one side only.
 
-1. **Port & Binding**: Default port is `6121` (`SERVER_CHANNEL_PORT`). Binds to `127.0.0.1` by default to prevent unauthorized network exposure. Must be set to `0.0.0.0` to permit LAN mobile connections.
-2. **Mandatory Auth Handshake**: All clients must supply the `authToken` (stored in `server-channel/config.json`). Unauthenticated sockets are terminated before receiving state.
-3. **Auto-Healing Persistence**: Uses `createConfig('server-channel', 'config.json', ...)` with `autoHeal: true`. If the config is missing or invalid, a new UUID token is automatically generated.
-4. **TLS Support**: Automatically manages local CA and TLS certificates using `mkcert` with Subject Alternative Names (SANs) covering `localhost`, `127.0.0.1`, `::1`, and all detected local network IPs.
+## Trust gates (distinct, do not conflate)
 
-## Common Pitfalls
+- **Auth token** (`authToken`, UUIDv4, 122-bit) gates the connection. Stored plaintext in `server-channel/config.json` mode 0600 — protect the data dir. `load_or_heal` mints fresh on missing/invalid, preserving usable hostname. Path: `$XDG_DATA_HOME/airi-slint/server-channel/config.json` (Linux); override `AIRI_SERVER_CHANNEL_CONFIG` (write-through). No per-client tokens, no origin validation, no rate limiting.
+- **TLS** is forced, not optional, off-loopback: effective TLS = `tlsConfig` flag OR non-loopback hostname (`bound_tls` in `gateway.rs`). Plaintext bind stays loopback-only. `gateway.config` RPC never echoes `authToken`.
+- **Bind**: `0.0.0.0`/`::` wildcards are REJECTED by `validate_hostname` — bind a concrete LAN/tailnet IP/hostname. Default `127.0.0.1`.
+- **Action opt-in** (per mutating verb, read live from file each call, fail-closed): `require_actions` needs literal `"allowActions": true` always, plus literal `"allowRemoteActions": true` on non-loopback binds. Auth alone does not authorize mutation; neither flag authorizes public-internet exposure.
+- **D-Bus control plane is not WS**: local `org.moeru.airi.Daemon1` (`GetGatewayConfig` returns token+`caCertPath` to the trusted local caller; `ApplyGatewayConfig` three-state TLS: absent=keep, null=disable, value=enable, `tlsConfig` legacy alias wins). Flutter's Linux discovery is read-only and discards the token.
 
-- **Main Process Isolation**: The WebSocket server runs strictly in the desktop main process. Never attempt to bind network sockets directly inside renderer components.
-- **Port Collisions**: If port 6121 is occupied by a lingering instance, check `SERVER_CHANNEL_PORT` or kill orphan processes before restarting.
-- **LAN Access vs Loopback**: If mobile native clients cannot connect, verify that `hostname` is explicitly set to `0.0.0.0` and that the desktop OS firewall permits incoming traffic on port 6121.
-- **Token Invalidation**: When regenerating the token via `electronApplyServerChannelConfig`, active external connections will be closed and must re-authenticate with the new token.
+## Flutter side
 
-## Verification
+- Loopback `ws://127.0.0.1:6121/ws`: no CA needed.
+- Beyond loopback `wss://`: MUST supply daemon CA PEM (`caCertPath` → `gatewaySecurityContext`); missing CA throws `GatewayCaException` — never fall back to platform trust, never disable verification.
+- Wait for `channel.ready` before sending auth or reporting connected; handshake failure = untrusted-CA pairing error, not "daemon down".
+- Reconnect/backoff/auth-terminal rules live in reconnect policy + `DaemonClient`; subscriptions are per-socket and re-issued after each auth (`_subscribeEvents`).
 
-- Run typecheck: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
-- Build verification: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`).
-- Manual test: Open Settings &rarr; Connection, change hostname to `0.0.0.0`, save, and verify that `config.json` updates and the server restarts without error.
+## Pitfalls
 
-## Related Skills & References
+- Port held by a stale process: daemon retries bind every 15s, reports `bound:false`+`lastError` via `GetGatewayConfig` — check that, not the UI.
+- LAN client fails: usually (a) plaintext/wildcard expectation, (b) missing CA path, (c) hostname is a wildcard (rejected), (d) `allowRemoteActions` off for mutating verbs.
+- Token works on loopback but not remote: token gates connection only; action gate is separate.
+- Adopted legacy config: daemon adopts newest desktop-app file preserving `authToken`; daemon copy then authoritative. `AIRI_SERVER_CHANNEL_CONFIG` overrides all.
+- `gateway.auth` RPC only reports prior handshake; it cannot authenticate. D-Bus `ApplyGatewayConfig` (config patch) plus `RegenerateGatewayToken` (token rotation) are the config/token writers; `GetGatewayConfig` is read-only.
 
-- **Key Documents**: [[arch-gateway-security-hardening]], [[gateway]]
+## Verify (narrow, cwd repo root unless noted)
+
+- `cargo test -p anima-channel --locked --test channel_server --test golden_fixtures` — expect pass.
+- `cargo test -p anima-daemon --locked gateway` — expect contract/bind/action-gate tests pass (`crates/anima-daemon/src/gateway_contract_tests.rs`).
+- cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart test/daemon_tls_test.dart test/protocol_test.dart test/daemon_client_test.dart test/linux_gateway_discovery_test.dart test/connection_settings_test.dart` — expect pass; TLS tests prove missing-CA refusal (`GatewayCaException`); auth tests prove terminal auth failure (no reconnect on bad token).

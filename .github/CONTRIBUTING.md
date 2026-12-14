@@ -1,4 +1,4 @@
-# Start contributing to [Project AIRI](https://github.com/moeru-ai/airi)
+# Start contributing to [Anima](../README.md)
 
 Hello! Thank you for your interest in contributing to this project. This guide will help you get started.
 
@@ -59,26 +59,31 @@ Hello! Thank you for your interest in contributing to this project. This guide w
 1. Follow [Git](https://git-scm.com/downloads/linux) to install `git`
 2. Install the Rust toolchain with `rustup` and the Flutter SDK from the [Flutter install page](https://docs.flutter.dev/get-started/install/linux)
 
-3. If you would love to help to develop the desktop version, you will need those dependencies:
+3. On Debian or Ubuntu, install the Flutter Linux desktop build dependencies:
 
    ```shell
    sudo apt install \
       libssl-dev \
       libglib2.0-dev \
       libgtk-3-dev \
-      libjavascriptcoregtk-4.1-dev \
-      libwebkit2gtk-4.1-dev
+      clang cmake ninja-build pkg-config libstdc++-12-dev
    ```
 
 </details>
 
-## If you have already contributed to this project before
+## Fork and clone Anima
 
-> [!WARNING]
->
-> If you haven't cloned this repository, skip this section.
+Click **Fork** on this Anima repository. Copy the clone URL from **Code** on your fork and use this repository’s clone URL for `upstream`.
 
-Make sure your local repository is up to date with the upstream repository:
+```shell
+git clone <your-fork-url> anima
+cd anima
+git remote add upstream <anima-repository-url>
+```
+
+## Update an existing checkout
+
+If you already have a clone, sync `main` with the Anima repository:
 
 ```shell
 git fetch --all
@@ -91,17 +96,6 @@ If you have a working branch, to make your branch up to date with the upstream r
 ```shell
 git checkout <your-branch-name>
 git rebase main
-```
-
-## Fork this project
-
-Click on the **Fork** button on the top right corner of the [moeru-ai/airi](https://github.com/moeru-ai/airi) page.
-
-## Clone
-
-```shell
-git clone https://github.com/<your-github-username>/airi.git
-cd airi
 ```
 
 ## Create your working branch
@@ -156,7 +150,15 @@ cargo test --workspace --locked
 cargo fmt --all --check
 ```
 
-For Dart changes inside `apps/flutter`: `flutter analyze lib/<changed.dart>` and `flutter test test/<changed>_test.dart`. For typed wire changes, also run `cargo run -p anima-channel --example export-wire-types --locked -- --check`.
+For Dart changes inside `apps/flutter`, run `flutter analyze lib/<changed.dart>` and `flutter test test/<changed>_test.dart`.
+
+For wire changes, run the [Rust and Dart conformance checks](workflows/ci-wire-conformance.yml) from the repository root. Both test suites use the same golden JSON fixtures.
+
+```shell
+cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
+cargo test -p anima-channel --locked golden_fixtures
+(cd apps/flutter && flutter test test/golden_fixtures_test.dart)
+```
 
 ### Commit
 
@@ -173,19 +175,9 @@ git push origin <your-branch-name> -u
 
 You should be able to browse the branch on your fork repository.
 
-> [!NOTE]
->
-> If this is your first time contributing to this project, you need to add the upstream repository too:
->
-> ```shell
-> git remote add upstream https://github.com/moeru-ai/airi.git
-> ```
+## Create a pull request
 
-## Creating Pull Request
-
-Navigate to [moeru-ai/airi](https://github.com/moeru-ai/airi) page, click on the **Pull requests** tab, and click on the **New pull request** button, click on the **Compare across forks** link, and select your fork repository.
-
-Review the changes, and click on the **Create pull request** button.
+Open **Pull requests** in this Anima repository and select **New pull request** → **Compare across forks**. Choose this repository’s `main` as the base and your fork’s working branch as the head. Review the changes and click **Create pull request**.
 
 ## Whooo-ya! You made it!
 

@@ -160,8 +160,9 @@ says otherwise.
 - **Increment 2 (app side): implemented.** The Flutter gateway path talks to the
   D-Bus verbs via `busctl --user --json=short` (no new deps; `apps/flutter/lib/connection/linux_gateway_discovery.dart`); the app binds
   6121 only when the daemon does not answer on the session bus; the renderer
-  derives `ws://` / `wss://` from the daemon-reported flag. Control-plane DTOs
-  are exported to TS through the same specta pipeline (drift-checked in CI).
+  derives `ws://` / `wss://` from the daemon-reported flag. Rust serde types
+  define the gateway wire format. CI checks shared golden JSON for drift with
+  `export-golden-fixtures --check` and tests the Dart codec against those fixtures.
 - Token rotation does not force-close live connections. If we want
   kill-on-rotate, the server needs tracked connection handles.
 - LAN clients need the CA (`websocket-ca-cert.pem`) installed/trusted —

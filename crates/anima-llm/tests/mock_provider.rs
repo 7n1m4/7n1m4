@@ -831,3 +831,35 @@ async fn gemini_function_call_parts_surface() {
     assert_eq!(calls[0].name, "get_time");
     assert_eq!(calls[0].arguments, "{\"tz\":\"UTC\"}");
 }
+
+#[tokio::test]
+async fn openai_stream_bom_bare_cr_unicode_and_post_done_leak_guard() {
+    let mut server = Server::new_async().await;
+    // Initial UTF-8 BOM (\u{feff}) + bare-CR line/frame delimiters (\r\r),
+    // Unicode delta text, then [DONE]; the valid extra delta after DONE
+    // must not leak into visible text (collect_text also asserts no Err).
+    let sse_body = concat!(
+        "\u{feff}data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"café \"},\"finish_reason\":null}]}\r\r",
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"雪 ❄\"},\"finish_reason\":null}]}\r\r",
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\r\r",
+        "data: [DONE]\r\r",
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"LEAKED\"},\"finish_reason\":null}]}\r\r",
+    );
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let (deltas, reasoning, finishes) = collect_text(&mut stream).await;
+    assert_eq!(deltas, vec!["café ", "雪 ❄"]);
+    assert_eq!(deltas.join(""), "café 雪 ❄");
+    assert!(reasoning.is_empty());
+    assert_eq!(finishes, vec!["stop"]);
+    mock.assert_async().await;
+}

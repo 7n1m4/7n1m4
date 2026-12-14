@@ -202,6 +202,65 @@ fn sse_round_trip_initializes_lists_and_calls_tools() {
 }
 
 #[test]
+fn sse_bom_bare_cr_multiline_data_with_non_ascii_tool_reply() {
+    let mut server = mockito::Server::new();
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json_response(1, INITIALIZE_RESULT))
+        .expect(1)
+        .create();
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .with_status(202)
+        .with_body("")
+        .expect(1)
+        .create();
+    // UTF-8 BOM (U+FEFF), bare-CR line endings only, and one JSON-RPC
+    // frame split across two `data:` lines (joined with `\n`, which is
+    // valid JSON whitespace at the split point). The text payload is
+    // non-ASCII and must round-trip exactly.
+    let expected_text = "héllo — ünïcødé ☃ 日本語";
+    let call_frame_part1 = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","#;
+    let mut call_frame_part2 = String::from(r#""text":""#);
+    call_frame_part2.push_str(expected_text);
+    call_frame_part2.push_str(r#""}],"structuredContent":{"echo":""#);
+    call_frame_part2.push_str(expected_text);
+    call_frame_part2.push_str(r#""},"isError":false}}"#);
+    let body = format!("\u{FEFF}data: {call_frame_part1}\rdata: {call_frame_part2}\r\r");
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(body)
+        .expect(1)
+        .create();
+    let url = format!("{}/mcp", server.url());
+
+    let mut client = McpHttpClient::connect(&url).expect("connect builds client");
+    let init = client.initialize().expect("initialize succeeds");
+    assert_eq!(init.server_info.as_ref().unwrap().name, "mock-http");
+
+    let result = client
+        .tools_call("echo", serde_json::json!({"text": "hi"}))
+        .expect("tools/call parses BOM-prefixed bare-CR SSE reply");
+    assert!(!result.is_error);
+    assert_eq!(result.text(), expected_text);
+    assert_eq!(
+        result.structured_content,
+        Some(serde_json::json!({"echo": expected_text}))
+    );
+
+    client.close();
+}
+
+#[test]
 fn notification_before_tool_reply() {
     let mut server = mockito::Server::new();
     let initialize_frame = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{INITIALIZE_RESULT}}}"#);

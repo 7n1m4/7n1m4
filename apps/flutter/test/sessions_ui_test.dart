@@ -16,11 +16,6 @@ import 'package:intl/intl.dart';
 
 import 'support/fakes.dart';
 
-class _DeferredReply implements Exception {
-  const _DeferredReply(this.future);
-  final Future<RpcReply> future;
-}
-
 class _SessionsUiClient extends FakeChatClient {
   final List<String> actions = <String>[];
   final List<Map<String, dynamic>?> listPayloads = <Map<String, dynamic>?>[];
@@ -29,19 +24,28 @@ class _SessionsUiClient extends FakeChatClient {
   final List<Map<String, dynamic>?> activatePayloads =
       <Map<String, dynamic>?>[];
 
+  /// Async sibling of [onCall]: a null reply falls through to the defaults
+  /// below, so one verb can be deferred or failed without reimplementing
+  /// the rest. Calls are recorded before either handler runs, so handlers
+  /// must not record them again.
+  FutureOr<RpcReply?> Function(String action, Map<String, dynamic>? payload)?
+  onCallAsync;
+
+  @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
-    final handler = onCall;
-    if (handler != null) {
-      try {
-        return handler(action, payload);
-      } on _DeferredReply catch (deferred) {
-        return await deferred.future;
-      }
-    }
     actions.add(action);
     if (action == 'sessions.list') {
       listPayloads.add(payload);
       listCalls++;
+    }
+    final pending = onCallAsync;
+    if (pending != null) {
+      final reply = await pending(action, payload);
+      if (reply != null) return reply;
+    }
+    final handler = onCall;
+    if (handler != null) return handler(action, payload);
+    if (action == 'sessions.list') {
       final cursor = payload?['cursor'];
       if (cursor != null) {
         return RpcReply(
@@ -113,17 +117,78 @@ class _SessionsUiClient extends FakeChatClient {
   }
 }
 
-Future<_SessionsUiClient> _pump(tester) async {
-  final client = _SessionsUiClient();
-  addTearDown(client.dispose);
+Future<_SessionsUiClient> _pump(tester, {_SessionsUiClient? client}) async {
+  final c = client ?? _SessionsUiClient();
+  addTearDown(c.dispose);
   await tester.pumpWidget(
     MaterialApp(
-      home: Scaffold(body: SessionsScreen(client: client)),
+      home: Scaffold(body: SessionsScreen(client: c)),
     ),
   );
   await tester.pump();
   await tester.pump();
-  return client;
+  return c;
+}
+
+Map<String, dynamic> _sess(String id, String title) => <String, dynamic>{
+  'id': id,
+  'title': title,
+};
+
+RpcReply _listReply(
+  String action,
+  List<Map<String, dynamic>> rows, {
+  bool truncated = false,
+  Object? cursor,
+}) => RpcReply(
+  action: action,
+  ok: true,
+  data: <String, dynamic>{
+    'sessions': rows,
+    'truncated': truncated,
+    if (cursor != null) 'cursor': cursor,
+  },
+);
+
+RpcReply _vaultReply(String action, int sessions, int messages) => RpcReply(
+  action: action,
+  ok: true,
+  data: <String, dynamic>{
+    'stats': <String, dynamic>{
+      'chats': <String, dynamic>{'sessions': sessions, 'messages': messages},
+    },
+  },
+);
+
+String _trailing(WidgetTester tester, String title) =>
+    (tester.widget<ListTile>(find.widgetWithText(ListTile, title)).trailing
+            as Text)
+        .data!;
+
+void _expectCounts(WidgetTester tester, int sessions, int messages) {
+  expect(_trailing(tester, 'Session count (core)'), '$sessions');
+  expect(_trailing(tester, 'Message count (core)'), '$messages');
+  expect(_trailing(tester, 'Chat sessions (vault)'), '$sessions');
+  expect(_trailing(tester, 'Chat messages (vault)'), '$messages');
+}
+
+Future<void> _jumpToTop(WidgetTester tester) async {
+  tester
+      .state<ScrollableState>(find.byType(Scrollable).first)
+      .position
+      .jumpTo(0);
+  await tester.pump();
+}
+
+Future<void> _tapLoadMore(WidgetTester tester) async {
+  await tester.drag(find.byType(ListView), const Offset(0, -1000));
+  await tester.pumpAndSettle();
+  final more = find.byKey(const Key('sessions-load-more'));
+  expect(more, findsOneWidget);
+  await tester.ensureVisible(more);
+  await tester.pumpAndSettle();
+  await tester.tap(more);
+  await tester.pump();
 }
 
 void main() {
@@ -258,26 +323,14 @@ void main() {
   ) async {
     final client = await _pump(tester);
     final oldPage = Completer<RpcReply>();
-    client.onCall = (action, payload) {
+    client.onCallAsync = (action, payload) {
       if (action == 'sessions.list' && payload?['cursor'] != null) {
-        throw _DeferredReply(oldPage.future);
+        return oldPage.future;
       }
-      client.actions.add(action);
-      client.listPayloads.add(payload);
-      client.listCalls++;
-      if (action == 'core.status' || action == 'vault.status') {
-        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
-      }
-      return RpcReply(
-        action: action,
-        ok: true,
-        data: <String, dynamic>{
-          'sessions': <Map<String, dynamic>>[
-            <String, dynamic>{'id': 'alpha', 'title': 'Alpha session'},
-          ],
-          'truncated': true,
-        },
-      );
+      if (action != 'sessions.list') return null;
+      return _listReply(action, [
+        _sess('alpha', 'Alpha session'),
+      ], truncated: true);
     };
     addTearDown(() {
       if (!oldPage.isCompleted) {
@@ -303,7 +356,7 @@ void main() {
     );
     await tester.pump();
     oldPage.complete(
-      RpcReply(
+      const RpcReply(
         action: 'sessions.list',
         ok: true,
         data: <String, dynamic>{
@@ -325,30 +378,37 @@ void main() {
   ) async {
     final client = await _pump(tester);
     final stale = Completer<RpcReply>();
-    client.onCall = (action, payload) {
-      if (action == 'sessions.list') {
-        if (payload?['cursor'] != null) throw _DeferredReply(stale.future);
-        return RpcReply(
-          action: action,
-          ok: false,
-          error: const RpcError(code: 'rpc', message: 'Refresh failed'),
-        );
-      }
-      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    client.onCallAsync = (action, payload) {
+      if (action != 'sessions.list') return null;
+      if (payload?['cursor'] != null) return stale.future;
+      return RpcReply(
+        action: action,
+        ok: false,
+        error: const RpcError(code: 'rpc', message: 'Refresh failed'),
+      );
     };
     final more = find.byKey(const Key('sessions-load-more'));
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
     tester.widget<TextButton>(more).onPressed!();
     await tester.pump();
-    await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
-    stale.complete(const RpcReply(
-      action: 'sessions.list',
-      ok: true,
-      data: {'sessions': [{'id': 'stale', 'title': 'Stale'}]},
-    ));
+    await tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    stale.complete(
+      const RpcReply(
+        action: 'sessions.list',
+        ok: true,
+        data: {
+          'sessions': [
+            {'id': 'stale', 'title': 'Stale'},
+          ],
+        },
+      ),
+    );
     await tester.pumpAndSettle();
     client.onCall = null;
+    client.onCallAsync = null;
     await tester.drag(find.byType(ListView), const Offset(0, -1000));
     await tester.pumpAndSettle();
     tester.widget<TextButton>(more).onPressed!();
@@ -464,5 +524,220 @@ void main() {
       <String, dynamic>{'session_id': 'alpha'},
     ]);
     expect(find.textContaining('Activated session alpha'), findsOneWidget);
+  });
+
+  testWidgets('load-more failure: same-cursor retry clears the stale error', (
+    tester,
+  ) async {
+    var attempt = 0;
+    final client = _SessionsUiClient()
+      ..onCallAsync = (action, payload) {
+        if (action != 'sessions.list' || payload?['cursor'] == null) {
+          return null;
+        }
+        if (++attempt == 1) {
+          return RpcReply(
+            action: action,
+            ok: false,
+            error: const RpcError(code: 'rpc', message: 'Load more failed'),
+          );
+        }
+        return _listReply(action, [_sess('gamma', 'Gamma session')]);
+      };
+    await _pump(tester, client: client);
+    const expectedCursor = <String, dynamic>{'updatedAt': 200, 'rowId': 11};
+
+    await _tapLoadMore(tester);
+    await tester.pump();
+    // Error sits at list top: jump there without a pull-to-refresh drag.
+    await _jumpToTop(tester);
+    expect(find.text('Load more failed'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Gamma session'), findsNothing);
+
+    await _tapLoadMore(tester);
+    await tester.pumpAndSettle();
+    expect(client.listPayloads.skip(1).map((p) => p?['cursor']), [
+      expectedCursor,
+      expectedCursor,
+    ]);
+    expect(find.widgetWithText(ListTile, 'Gamma session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsOneWidget);
+
+    // Back at the top: the error must be gone from the tree, not offscreen.
+    await _jumpToTop(tester);
+    expect(find.text('Load more failed'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+  });
+
+  testWidgets('same-key client swap discards the old client pending page', (
+    tester,
+  ) async {
+    _SessionsUiClient counts(int sessions, int messages) {
+      final c = _SessionsUiClient();
+      addTearDown(c.dispose);
+      c.onCallAsync = (action, payload) {
+        if (action == 'core.status') {
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'sessionCount': sessions,
+              'messageCount': messages,
+            },
+          );
+        }
+        return action == 'vault.status'
+            ? _vaultReply(action, sessions, messages)
+            : null;
+      };
+      return c;
+    }
+
+    final oldPage = Completer<RpcReply>();
+    addTearDown(() {
+      if (!oldPage.isCompleted) {
+        oldPage.complete(
+          const RpcReply(
+            action: 'sessions.list',
+            ok: true,
+            data: <String, dynamic>{},
+          ),
+        );
+      }
+    });
+    final oldClient = counts(2, 20);
+    final oldCounts = oldClient.onCallAsync;
+    oldClient.onCallAsync = (action, payload) async {
+      if (action == 'sessions.list' && payload?['cursor'] != null) {
+        return oldPage.future;
+      }
+      return oldCounts!(action, payload);
+    };
+    const hostKey = Key('sessions-screen-host');
+    Future<void> swap(_SessionsUiClient c) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SessionsScreen(key: hostKey, client: c),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await swap(oldClient);
+    _expectCounts(tester, 2, 20);
+    await _tapLoadMore(tester);
+    expect(oldClient.listCalls, 2);
+    final oldActions = List<String>.from(oldClient.actions);
+
+    final newClient = counts(1, 7);
+    final newCounts = newClient.onCallAsync;
+    newClient.onCallAsync = (action, payload) async {
+      if (action == 'sessions.list') {
+        return _listReply(action, [_sess('delta', 'Delta session')]);
+      }
+      return newCounts!(action, payload);
+    };
+
+    await swap(newClient);
+    expect(newClient.listCalls, 1);
+    expect(oldClient.actions, oldActions);
+    expect(oldClient.listCalls, 2);
+    await _jumpToTop(tester);
+    _expectCounts(tester, 1, 7);
+    await tester.ensureVisible(find.widgetWithText(ListTile, 'Delta session'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Delta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsNothing);
+
+    final newActions = List<String>.from(newClient.actions);
+    oldPage.complete(
+      _listReply('sessions.list', [
+        _sess('stale-gamma', 'Stale gamma session'),
+      ]),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(find.widgetWithText(ListTile, 'Stale gamma session'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Delta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsNothing);
+    expect(oldClient.actions, oldActions);
+    expect(oldClient.listCalls, 2);
+    expect(newClient.actions, newActions);
+    expect(newClient.listCalls, 1);
+    await _jumpToTop(tester);
+    _expectCounts(tester, 1, 7);
+    expect(newClient.listCalls, 1);
+  });
+
+  testWidgets('pop from new chat refreshes sessions', (tester) async {
+    final backend = [_sess('alpha', 'Alpha session')];
+    final client = _SessionsUiClient()
+      ..onCallAsync = (action, payload) {
+        if (action == 'sessions.list') {
+          return _listReply(action, List.of(backend));
+        }
+        return null;
+      };
+    await _pump(tester, client: client);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Fresh session'), findsNothing);
+    expect(client.listCalls, 1);
+
+    await tester.tap(find.byKey(const Key('sessions-new-chat')));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    // The daemon creates the session behind the chat; pop must reload.
+    backend.add(_sess('fresh', 'Fresh session'));
+    final callsWhileOpen = client.listCalls;
+
+    Navigator.of(tester.element(find.byType(ChatScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(client.listCalls, greaterThan(callsWhileOpen));
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Fresh session'), findsOneWidget);
+  });
+
+  testWidgets('pop from existing session refreshes renamed title', (
+    tester,
+  ) async {
+    final backend = [_sess('alpha', 'Alpha session')];
+    final client = _SessionsUiClient()
+      ..onCallAsync = (action, payload) {
+        if (action == 'sessions.list') {
+          return _listReply(action, List.of(backend));
+        }
+        return null;
+      };
+    await _pump(tester, client: client);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(client.listCalls, 1);
+
+    await tester.tap(find.widgetWithText(ListTile, 'Alpha session'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsOneWidget);
+    expect(
+      tester.widget<ChatScreen>(find.byType(ChatScreen)).initialSessionId,
+      'alpha',
+    );
+    // Snapshot after ChatScreen settles, so its own list calls cannot
+    // satisfy the post-pop reload assertion below.
+    backend[0] = _sess('alpha', 'Renamed session');
+    final callsBeforePop = client.listCalls;
+
+    Navigator.of(tester.element(find.byType(ChatScreen))).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(ChatScreen), findsNothing);
+    expect(client.listCalls, greaterThan(callsBeforePop));
+    expect(find.widgetWithText(ListTile, 'Renamed session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
   });
 }

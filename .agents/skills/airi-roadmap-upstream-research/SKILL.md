@@ -1,132 +1,91 @@
 ---
 name: airi-roadmap-upstream-research
 description: >-
-  Review roadmap/RFCs, verify proposed versus shipped features, compare forks, plan selective upstream ports. Never inspect/fetch/rebase/push upstream without explicit authorization. Use for research and planning.
+  Review roadmap/RFCs, verify proposed versus shipped features, compare forks, plan selective upstream ports. Upstream read-only inspection/fetch/comparison permitted per AGENTS.md §5 unless the task forbids it; never push/rebase/merge upstream without explicit current authorization.
 ---
 
-Research first, port deliberately. This fork is highly divergent; the `upstream` remote is reference-only. Never push, rebase from, fetch, or otherwise inspect `upstream` unless the user explicitly authorizes it. Never cite `crates/` (legacy Tauri; current desktop is Electrobun/Hutch `apps/stage-tamagotchi/`).
+# Roadmap & Upstream Research
 
-## Key Files/Locations
+Research first, port deliberately. `crates/anima-daemon` owns state/business logic;
+`apps/flutter` is the sole desktop/mobile renderer (`ARCHITECTURE.md` §1–2,
+`docs/README.md`). Judge candidates against that shape and current source.
 
-- `docs/content/en/docs/chronicles/roadmap.md` — the "AIRI Pending Items Catalog": the source of truth for triaging unbuilt features (core infra, local runtimes, consciousness/cognitive pipeline, memory & RAG, speech/audio, visual manifestation, integration architecture). Note some entries are already `[COMPLETED]` — read carefully before treating a feature as unbuilt.
-- `docs/memory_lab/` — a folder of memory-system design specs, plans, and analysis docs (retrieval/ranking, schema/lifecycle, replay/eval plans, benchmark history).
-- `docs/proposal-*.md` (and `docs/design-*.md`) — the architectural proposal RFCs and design docs under `docs/`.
-- Git remotes — run `git remote -v` to enumerate the fork's named remotes (e.g. `origin` = `dasilva333/airi`, `upstream` = `moeru-ai/airi`, plus several fork remotes). Upstream diff comes from these remotes, not from invented paths.
+## Upstream policy (AGENTS.md §5, preserved exactly)
 
-## When to Use
+- Upstream (`dasilva333/airi`) **MAY be inspected, fetched, and compared against**
+  for mergeability/alignment — read-only: `git fetch upstream`,
+  `git show upstream/<branch>:<path>`, `gh` API reads,
+  `git diff upstream/main...HEAD` — **unless the task forbids it**.
+- Never push to, rebase onto, or merge from `upstream` without explicit **current**
+  user authorization; those are write/history operations, not reference reads.
+- Enumerate remotes with `git remote -v` (repo root); cite real remotes/refs only.
+- Keep all gateway trust gates. **Do not start `airi-3cp` (opt-in remote sync)
+  unless the user explicitly says otherwise** (AGENTS.md §0).
 
-- Triage an unbuilt roadmap feature to decide whether/how to build it.
-- Read or evaluate an architectural proposal RFC before implementing.
-- Inspect upstream repo changes / PRs to understand what upstream did.
-- Compare divergent fork paths across the named remotes.
-- Plan a port of upstream/fork work into this divergent fork.
+## Local sources — read first
 
-## Common Pitfalls
+- `ARCHITECTURE.md` — normative: one state owner, Flutter-only renderer, licensing
+  (upstream MIT preserved; new `crates/**`/`apps/flutter/**` GPL-3.0-or-later),
+  gateway trust gates, wire invariants. Code wins over a conflicting doc.
+- `docs/README.md` — architecture map and `docs/` organization.
+- `docs/feature-parity-checklist.md` — sole live parity ledger (Flutter column).
+  Blank Flutter cell = not implemented; `partial`/`gap`/`stub` ≠ shipped.
+- `docs/content/en/docs/chronicles/roadmap.md` — pending-items catalog; some
+  entries are already `[COMPLETED]`. Verify in source before calling unbuilt.
+- `docs/proposal-*.md` / `docs/design-*.md` / `docs/decision-*.md` — design intent,
+  not shipped code; verify against source before planning.
 
-- **Touching `upstream` without authorization.** Upstream is reference-only. No `push`/`rebase`/`fetch`/`inspect` of `upstream` (or any remote mutation) unless the user explicitly authorizes it — and a greenlight is one-time, for that checkpoint only.
-- **Treating the roadmap as all-unbuilt.** Read each roadmap entry; several are already marked `[COMPLETED]` or carry priority tags. Verify current source before assuming a feature is missing.
-- **Assuming a proposal doc reflects shipped code.** Proposal documents are design intent. If a proposal conflicts with current source, source wins — verify against the actual files before planning.
-- **Recommending Obsolete or Superseded Surfaces.** Upstream still actively develops on surfaces that this fork deprecated and removed months ago (e.g. `controls-island`). Never recommend upstream commits or PRs modifying `controls-island` as cherry-pick candidates.
-- **Scope creep on a port.** Port narrowly and deliberately; do not bundle a broad refactor into a research/port task. Root-cause and state the proposed approach and tradeoffs, and wait for approval before changing application code (pair-programming rule).
-- **Momentum toward commit/push.** Never proactively commit or push. The user decides when a tested checkpoint becomes a commit and when it is published; validate before any push.
+## Procedure
 
-## Architectural Divergences: What Sets This Fork Apart
+1. **Triage locally.** Read the roadmap/parity row, then confirm presence/absence in
+   `crates/anima-core/src/`, `crates/anima-daemon/src/gateway.rs` (`renderer_handlers`),
+   `crates/anima-channel/src/wire.rs`, `apps/flutter/lib/`. A parity row with no live
+   caller is a gap — name the missing link, do not report it shipped.
+2. **Trace a concrete chain before claiming parity; keep each proof scoped.**
+   Example — settings: parity row → typed sections in
+   `crates/anima-core/src/settings.rs` → `settings.get`/`settings.set` handlers in
+   `crates/anima-daemon/src/gateway.rs` →
+   `settingsGet`/`settingsSet` defined in
+   `apps/flutter/lib/daemon_client/daemon_client.dart` → production caller
+   `_SettingsSection` rows in `apps/flutter/lib/features/settings/settings_screen.dart`
+   (`settingsGet(section.key)`, `settingsSet(section.key, updated)`).
+   Scoped proofs (neither alone is end-to-end parity):
+   - Flutter behavior only: `apps/flutter/test/settings_catalog_test.dart` +
+     `apps/flutter/test/settings_search_test.dart` (cwd `apps/flutter`,
+     `flutter test test/settings_catalog_test.dart test/settings_search_test.dart`).
+   - Daemon behavior only: `settings_roundtrip_via_rpc` in
+     `crates/anima-daemon/src/gateway.rs` (also `general_settings_roundtrip_via_rpc`).
+3. **Classify fit** against the daemon+Flutter shape (single state owner in Rust,
+   Flutter sole renderer, gateway trust gates kept). State conflicts and tradeoffs
+   plainly as findings for the user to decide; port narrowly, no bundled refactor.
+4. **Licensing on any port:** preserve MIT upstream headers/attribution
+   (`LICENSE`, `LICENSES/`); new pivot code carries
+   `SPDX-License-Identifier: GPL-3.0-or-later`; never relicense or strip notices.
+5. **Wire changes** (only if implementation follows): regenerate fixtures with
+   `cargo run -p anima-channel --example export-golden-fixtures --locked` (repo root),
+   commit fixtures with the wire change, never hand-edit them.
 
-This fork (`dasilva333/airi`) has undergone deep, structural architectural shifts that separate it from upstream (`moeru-ai/airi`). When conducting research or triaging PRs, evaluate changes against these core distinctions:
+## Pitfalls
 
-1. **Decoupled Desktop Surfaces (Control Strip vs. Control Island)**:
-   - In commit `e10223f2e`, this fork deleted the legacy monolithic `controls-island/` inside the stage window.
-   - The desktop was cleanly split into the **Actor Stage** (`windows/stage`, `RendererStage.vue` dedicated solely to avatar rendering) and the **Main Window / Control Strip** (`windows/main`, `ControlStrip.vue`, `ControlStripHost.vue` floating ribbon).
-   - Upstream never decoupled this and still patches `controls-island` (e.g. Wayland hover fixes, menus). **Upstream `controls-island` changes are permanent auto-rejects for porting.**
-2. **Local-First & Privacy Invariant vs. Hosted Cloud / Commercial Services**:
-   - This fork is strictly local-first desktop with Bring Your Own Storage (BYOS: S3/R2/Google Drive backup), local unstorage/localforage persistence, and zero online accounts.
-   - Upstream actively develops hosted cloud services, remote database provider syncing (e.g. PR #2471), Stripe billing for Flux (PR #2533), Apple App Store IAP (PR #2339), and remote email verification (PR #2473).
-3. **Multi-Actor & `<|ACTOR|>` Dynamic Staging**:
-   - This fork supports `<|ACTOR|>` tokens for mid-conversation dynamic character switching, LRU display model caching, and multi-actor character cards. Upstream is strictly 1:1 character cards.
-4. **Expanded Avatar Runtimes (4 Engines)**:
-   - This fork natively supports 4 avatar engines (VRM, Live2D, MMD with PMX physics, Spine 2D). Upstream focuses on VRM/Live2D and Godot 4 experiments.
-5. **Two-Layer Memory & Dreaming Subsystems**:
-   - This fork features STMM daily summaries, LTMM immutable text journal with `text_journal` tool, Sacred Journal Rule, Dreaming Worker reflections, Echo chips, and Universe/storyline isolation.
-6. **Autonomous Artistry & BYOW**:
-   - Native ComfyUI API direct integration with Bring-Your-Own-Workflow `workflow_api.json` node mapping and autonomous Director decision loops.
-7. **Speech & Audio Pipeline Awareness**:
-   - **Web Speech API** (`browser-web-speech-api`): Browser-native STT; routes audio data over the network to browser vendor servers (e.g. Google).
-   - **Apple Speech** (`SFSpeechRecognizer`): Native Apple framework supporting genuine on-device offline recognition on Apple Silicon.
-   - While Apple Speech has legitimate on-device privacy value, it is currently an upstream-focused provider not wired in this fork. Distinguish these architectures carefully rather than conflating them or recommending unported provider patches.
-8. **Responses API & Hosted Server-Side Gateways**:
-   - This fork is strictly client/local-first with direct provider connections and local WebGPU/WASM inference (`packages/provider-inference`, `packages/stage-ui/src/stores/providers`).
-   - Upstream actively develops a hosted `/v1/responses` gateway (OpenResponses schema, Flux billing, OpenRouter routing in `server/apps/api`).
-   - **Filter Rule**: This fork does not support the Responses API (at least not yet, and there is no plan to do so). All upstream changes touching `/v1/responses` or OpenResponses are auto-rejects and can be safely ignored.
-9. **Native In-Process Memory & Cognition vs. External Daemon Bridges (Cortico PR #2634)**:
-   - This fork is strictly 100% in-process: character memory is powered natively by the Eight Pillars (STMM daily summaries, LTMM immutable Sacred Journal, Echo chips, distilled Lifetime Artifacts, and Orama hybrid search) stored directly in client-side IndexedDB (`local:*`) and `localforage`.
-   - It requires zero secondary terminal processes, zero daemons, and maintains full parity across Desktop (Electrobun/Hutch) and Web.
-   - Upstream PR #2634 proposes offloading character cognition and persona to an external Cortico daemon (`@proj-anima/cortico-bridge` on `ws://localhost:6122`), breaking single-command launch (`cargo test --workspace --locked` requirement), gutting native memory settings pages, breaking Web/Mobile compatibility, and relying on raw unindexed host directory scans. **External persona daemons are auto-rejects for core adoption.**
+- Treating a roadmap entry or proposal as unbuilt/shipped without checking source.
+- Claiming parity from a doc row alone — parity needs the traced chain + test above.
+- Research silently becoming implementation or a broad refactor.
+- Citing paths that do not exist in the current tree; resolve every path from source.
 
-## Upstream Radar Watchlist (High-Interest Monitored PRs)
+## Verification (for the reader implementing a landed capability)
 
-Maintain an active rolling monitor of high-impact upstream PRs during scheduled radar checks. When running `scripts/upstream-tracker.mjs`, evaluate changes in discussion velocity, maintainer triage, or lifecycle transitions for these specific items:
+- New daemon capability must add/update its row in
+  `docs/feature-parity-checklist.md` in the same change.
+- Repo root: `cargo test --workspace --locked` passes for touched crates.
+  Cwd `apps/flutter`: `flutter analyze` + `flutter test` pass on changed files.
+- Wire changes additionally need all three exact checks (AGENTS.md §8):
+  `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check`
+  (repo root), `cargo test -p anima-channel --locked --test golden_fixtures`
+  (repo root), `flutter test test/golden_fixtures_test.dart` (cwd `apps/flutter`) —
+  drift check clean, both codecs pass.
 
-- **PR #2634: `[WIP] feat(cortico-bridge): embed Cortico persona core as AIRI's brain`**
-  - **Author**: `@peachoolong-uwu` | **State**: Draft
-  - **Focus**: Community proposal to replace native memory with an external Cortico WebSocket daemon (`ws://localhost:6122`).
-  - **Monitoring Objective**: Track upstream maintainer reactions (@luoling8192, @nekomeowww) regarding the 2-process developer friction (`cargo test --workspace --locked`), loss of Web/Mobile parity, and deletion of native memory settings. Hold off on commenting until maintainers officially weigh in.
-- **PR #2672: `refactor(stage-ui): bind conversations to window-local characters`**
-  - **Author**: `@luoling8192` | **State**: Open
-  - **Focus**: Window-local character selection, conversation scoping, standalone card profile page, shared CharacterCard component.
-  - **Monitoring Objective**: Track upstream maintainer implementation of window-local character selection and conversation scoping. Evaluate whether extracting a shared `CharacterCard` component offers value for our decoupled Control Strip and stage surfaces.
-- **PR #2541: `Telltworose/feat/drop in plugins` (MCP-first tool architecture)**
-  - **Author**: `@telltworose` | **State**: Open (Changes Requested)
-  - **Focus**: Community plugin loader. Author pivoted 180° away from in-process Node execution to MCP stdio child processes and card-level tool scoping (`extensions.airi.tools.allowed`) after `@dasilva333`'s comment.
-  - **Monitoring Objective**: Track author rebase against `main` and explanation to maintainer `@0xSelenicDove` regarding deleted loader files and merge conflicts.
-- **PR #2290: `feat(server): stream official ASR over WebSocket`**
-  - **Author**: `@luoling8192` | **State**: Open (Changes Requested)
-  - **Focus**: Upstream official ASR streaming transport. User `@dasilva333` advised OpenAI-compatible HTTP SSE (`stream: true`) to avoid per-utterance WS handshake latency and proxy friction.
-  - **Monitoring Objective**: Track author rebase and backend transport/billing accounting decisions.
-- **PR #2120: `refactor(stage-pages): rebuild AIRI Card editor`**
-  - **Author**: `@luoling8192` | **State**: Open (Changes Requested)
-  - **Focus**: Character card editor overhaul in `stage-pages`. User `@dasilva333` shared dedicated page/route architecture from fork.
-  - **Monitoring Objective**: Track dirty-draft browser unload protection and component decoupling.
+## Neighbors
 
-## Upstream Radar vs. Cherry-Pick Triage SOP
-
-- **Reconnaissance Tracking (Observe Everything)**:
-  - The upstream radar in `docs/UPSTREAM_RADAR.md` MUST capture the full macro picture: commits, PRs, comments, cloud features, Stripe, billing, auth, and community velocity.
-  - The user wants visibility into upstream's total trajectory, even for features this fork will never adopt.
-- **Cherry-Pick Triage (Filter Deliberately)**:
-  - When recommending **Cherry-Pick Candidates**, strictly filter against the architectural shifts above.
-  - Never recommend `controls-island` fixes, hosted cloud auth/billing, or single-actor assumptions.
-  - Only recommend high-value bugfixes, UI primitives, or features that cleanly fit the fork's decoupled architecture.
-
-
-### Authoritative Design & Architecture Documents
-
-- [docs/content/en/docs/chronicles/roadmap.md](../../../docs/content/en/docs/chronicles/roadmap.md) — AIRI Pending Items Catalog (roadmap triage source of truth).
-- [docs/project-selective-upstream-sync-protocol.md](../../../docs/project-selective-upstream-sync-protocol.md) — Selective upstream sync protocol.
-- [docs/project-selective-upstream-sync-shortlist.md](../../../docs/project-selective-upstream-sync-shortlist.md) — Selective upstream sync shortlist.
-- [docs/project-selective-upstream-sync-p1-file-manifest.md](../../../docs/archive/project-selective-upstream-sync-p1-file-manifest.md) — Selective upstream sync P1 file manifest.
-- [docs/project-selective-upstream-sync-phase-a-buy-in.md](../../../docs/archive/project-selective-upstream-sync-phase-a-buy-in.md) — Selective upstream sync phase A buy-in.
-- [docs/project-selective-upstream-sync-phase-b-buy-in.md](../../../docs/archive/project-selective-upstream-sync-phase-b-buy-in.md) — Selective upstream sync phase B buy-in.
-- [docs/project-critical-upstream-sync-hashes.md](../../../docs/project-critical-upstream-sync-hashes.md) — Critical upstream sync hashes.
-- [docs/project-upstream-sync-alpha15-alpha22.md](../../../docs/archive/project-upstream-sync-alpha15-alpha22.md) — Upstream sync alpha15→alpha22.
-- [docs/project-upstream-sync-alpha15-alpha22-v2.md](../../../docs/archive/project-upstream-sync-alpha15-alpha22-v2.md) — Upstream sync alpha15→alpha22 v2.
-- [docs/project-upstream-sync-report-alpha22-to-latest.md](../../../docs/archive/project-upstream-sync-report-alpha22-to-latest.md) — Upstream sync report alpha22→latest.
-- [docs/project-upstream-pr-catalog.md](../../../docs/project-upstream-pr-catalog.md) — Upstream PR catalog.
-- [docs/project-upstream-squat-candidates.md](../../../docs/project-upstream-squat-candidates.md) — Upstream squat candidates.
-- [docs/project-squat-1622-report.md](../../../docs/archive/project-squat-1622-report.md) — Squat 1622 report.
-- [docs/project-rebase-changelog.md](../../../docs/project-rebase-changelog.md) — Rebase changelog.
-- [docs/research-fork-harvest-report.md](../../../docs/research-fork-harvest-report.md) — Fork harvest report.
-- [docs/research-forks-ecosystem.md](../../../docs/research-forks-ecosystem.md) — Forks ecosystem.
-- [docs/proposal-fork-explorer-harvest-scanner.md](../../../docs/proposal-fork-explorer-harvest-scanner.md) — Fork explorer harvest scanner proposal.
-- [docs/superpowers/README.md](../../../docs/superpowers/README.md) — Superpowers docs README (commercial backend plans/specs index).
-- [docs/project-specialized-skills.md](../../../docs/project-specialized-skills.md) — Specialized skills project plan.
-
-## Verification
-
-- Read the specific roadmap entry and locate (or confirm the absence of) the corresponding current source before concluding a feature is unbuilt.
-- Confirm remote names with `git remote -v`; cite upstream/fork diffs from real remotes, not invented paths.
-- For any research that leads to a code change proposal, state the decision point and tradeoffs and get approval before implementing.
-- After any modification made during the task, run `git status` and report open/unstaged files.
-
-## Related Skills & References
-
-- **Key Documents**: [[roadmap]], [[project-selective-upstream-sync-protocol]], [[project-selective-upstream-sync-shortlist]], [[project-selective-upstream-sync-p1-file-manifest]], [[project-selective-upstream-sync-phase-a-buy-in]], [[project-selective-upstream-sync-phase-b-buy-in]], [[project-critical-upstream-sync-hashes]], [[project-upstream-sync-alpha15-alpha22]], [[project-upstream-sync-alpha15-alpha22-v2]], [[project-upstream-sync-report-alpha22-to-latest]], [[project-upstream-pr-catalog]], [[project-upstream-squat-candidates]], [[project-squat-1622-report]], [[project-rebase-changelog]], [[research-fork-harvest-report]], [[research-forks-ecosystem]], [[proposal-fork-explorer-harvest-scanner]], [[project-specialized-skills]]
+- Docs upkeep: [airi-docs-site-maintenance](../airi-docs-site-maintenance/SKILL.md)
+- Check selection: [airi-codebase-verification](../airi-codebase-verification/SKILL.md)
+- Release decisions: [airi-release-packaging-deploy](../airi-release-packaging-deploy/SKILL.md)

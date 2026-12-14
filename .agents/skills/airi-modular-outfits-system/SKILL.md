@@ -1,68 +1,85 @@
 ---
 name: airi-modular-outfits-system
 description: >-
-  Implement/debug card-level outfits, AiriExtension costume variants, visual-asset manifestations, Live2D/VRM outfit switching. Mesh wardrobe authoring uses airi-model-customizer; Live2D change_cos VM internals use airi-live2d-dsl-interpreter.
+  Implement/debug card outfits and display-model wardrobe slots: AiriOutfit
+  persistence via cards.outfits.set, apply_outfit expression transitions,
+  meshes/expressions/defaultEnabled authoring, saved metadata versus active
+  playback. Mesh authoring UI uses airi-model-customizer; Live2D change_cos
+  execution uses airi-live2d-dsl-interpreter.
 ---
 
-# AIRI Modular Outfits & Costumes System
+# Modular Outfits System
 
-This skill provides comprehensive technical guidelines and exact code paths for managing character costume variants, outfit switching, and visual asset manifestations in AIRI.
+Rust daemon owns outfit data; Flutter is the sole UI. Two distinct stored
+surfaces — do not conflate them, and check which one a symptom names first.
 
-## 1. Overview & Surface Map
+## 1. Card outfits (`extensions.airi.outfits[]`)
 
-Character outfits represent distinct visual costume variants (e.g. casual wear, school uniform, formal attire) tied to a character card:
-- **Card Schema**: Stored in the `outfits` array within `AiriExtension` (`card.schema.ts`).
-- **Manifestation Mapping**: Maps an outfit ID to specific model variants (`displayModelId`) or costume textures (`change_cos`).
-- **Runtime Propagation**: Switching active outfit in `airi-card.ts` triggers model parameter updates across Three.js and Live2D renderers.
+- Schema `AiriOutfit` / `AiriExtension::outfits` in
+  `crates/anima-core/src/cards.rs`: `id`, `name`, camelCase `icon`, `tag`,
+  `meshes`, `expressions`, `defaultEnabled` — and wire key `type`, which maps
+  to Rust field `outfit_type` (`base`|`overlay`). Unknown keys survive via
+  `#[serde(flatten)] extra`; there is no typed `displayModelId` field.
+- Write verb: gated `cards.outfits.set` (`crates/anima-daemon/src/gateway.rs`)
+  → `CoreService::card_outfits_set` (`crates/anima-daemon/src/core.rs`).
+  Rejects non-array/non-object `outfits` or a missing card before any write.
+  It splices only the outfits array, preserving sibling keys at the original
+  location: first AIRI object (`/data/extensions/airi` before
+  `/extensions/airi`), else a top-level `/outfits` array only when the
+  canonical list is absent/null. **An existing `extensions` object is
+  required** on that path (`card has no extensions object` otherwise); only
+  `airi` itself is auto-created.
+- Flutter caller `CardsScreen._selectOutfit`
+  (`apps/flutter/lib/features/cards/cards_screen.dart`) →
+  `DaemonClient.cardsOutfitsSet`
+  (`apps/flutter/lib/daemon_client/daemon_client.dart`, `{id, outfits}`).
+  Selection persists only `defaultEnabled` flags (chosen `true`, others
+  `false`) — no separate active-outfit field. Guards: silent return while
+  busy, on null/empty outfit or card id, or undecodable draft; refuses the
+  call (`Fix and save the outfit list before selecting an outfit.`) unless
+  `_outfitList(_detail)?.length == _outfits.length` (saved detail vs loaded
+  list), the draft outfit list is non-null with every entry a
+  `Map<String, dynamic>`, and the chosen id occurs exactly once in both the
+  draft and `_outfits` — an unreadable entry blocks rather than drops.
+  On success only the draft's outfit flags are rewritten and re-encoded, so
+  unsaved JSON edits stay in the editor, out of the payload and storage,
+  until an explicit save; state refreshes from `_initialActiveOutfit(applied)`.
 
-## 2. Key Code Paths
+## 2. Display-model wardrobe slots
 
-### Card Schema & Store
-- `packages/stage-ui/src/types/card.schema.ts` — `AiriOutfit` Valibot schema definition (`id`, `name`, `description`, `displayModelId`, `visual_assets`).
-- `packages/stage-ui/src/stores/modules/airi-card.ts` — `useAiriCardStore`. Manages active character card and outfit switching actions.
+`outfits[]` on a catalog row in the `stage-model` settings section, authored
+in `apps/flutter/lib/features/models/model_customizer_screen.dart`
+(`_addOutfit`, `_deleteOutfit`, `_outfitRows`): max 8 slots, VRM rows only.
+Edits write the whole section via `settings.set`, reverting on failure;
+wrong-typed fields fail closed and write nothing. Independent of card outfits.
 
-### 3D Mesh Wardrobe
-- `packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue` — Outfits tab (Wardrobe Builder) and `WardrobeMeshTreeNode.vue`.
-- `packages/stage-ui-three/src/components/Model/VRMModel.vue` — `buildMeshHierarchy` (multi-primitive submesh discovery and `userData.cleanName` tagging).
-- `packages/stage-ui-three/src/stores/model-store.ts` — `applyMeshVisibility` (strict primitive submesh matching without ancestor false-positives).
+## 3. Active playback (separate from saved metadata)
 
-### Related Specs & RFCs
-- `docs/proposal-visual-state-outfit-hook.md` — Specification for visual state outfit hooks.
-- `docs/proposal-visual-state-outfit-hook-evolution.md` — Evolution design doc for multi-costume triggers.
-- `packages/stage-ui-live2d/src/runtime/README.md` — Live2D runtime README covering `.moc3` costume hot-swapping.
+`apply_outfit(&[AiriOutfit], &AiriActiveState, outfit_id)` in
+`crates/anima-core/src/cards.rs` mutates only `active_expressions`
+(preserving `display_model_id`, background, and unowned keys): unknown id is
+a no-op; `base` zeroes other-base keys then applies target weights last;
+`overlay` toggles off (zeroing its own keys) when all weights are within
+`0.05` of current. No consumer was found in
+`apps/flutter/lib/features/stage/` or `crates/anima-render/src/vrm/` — runtime
+mesh switching is unconfirmed, not implied by saved state.
 
-## 3. Core SOPs & Guidelines
+## Invariants
 
-### 1. Defining Outfits on a Character Card
-1. Add an entry to `card.extensions.airi.outfits` array containing `id`, `name`, and `displayModelId`.
-2. Specify optional costume parameter overrides or texture manifests.
+Index by stable `id`, never name/position. Preserve wrapped vs flat paths and
+apply order (clear other-base before target). Selection ≠ save: unsaved draft
+edits must survive outfit selection locally.
 
-### 2. Switching Active Outfit
-- Call `airiCardStore.setActiveOutfit(outfitId)`. The store propagates the change to `displayModelsStore` and the active renderer stage.
+## Verify
 
-### 3. 3D Mesh Wardrobe & Multi-Primitive Submesh Rules
-1. **glTF Primitives vs Nodes**: In VRM models, nodes may reference meshes with multiple primitives (e.g. `body_top.baked` with 3 primitives). Three.js unpacks these as child meshes under a Group. `VRMModel.vue` names them `${parentCleanName}_${primIndex}` (e.g. `body_top_0`, `body_top_1`, `body_top_2`).
-2. **Strict Targeting Invariant**: When targeting an indexed mesh (`body_top_1`), `applyMeshVisibility` must NEVER climb to parent containers to prevent sibling collapsing.
+- Repo root: `cargo test --locked -p anima-core apply_outfit`
+- Repo root: `cargo test --locked -p anima-daemon card_outfits_set_reopens_at_the_original_source`
+- `apps/flutter`: `flutter test test/cards_crud_test.dart --name outfit`
+  (reopen survival, draft preservation, unreadable-entry guard)
+- `apps/flutter`: `flutter test test/model_customizer_screen_test.dart`
 
-## 4. Known Pitfalls & Failure Modes
+## Peers
 
-- **Not a Standalone Store**: Outfits do NOT have a separate Pinia store. They ride on the character card schema (`card.schema.ts`) and rendering engines (`stage-ui-three`, `stage-ui-live2d`). Always modify outfit state via `airi-card.ts`.
-- **Greedy Prefix Matching**: Never use `StartsWith` matching for mesh names in Three.js (`"cloth"` must not match `"cloth1"`, `"cloth2"`, or `"cloth_ribbon"`).
-- **Suffix Collapsing**: Do not strip `_\d+` suffixes when normalizing mesh names; stripping them collapses distinct submesh primitives into their parent group.
-
-## 5. Verification Workflows
-
-- **Typecheck**: `cargo test --workspace --locked` (Rust) / `flutter analyze` (Dart, `apps/flutter`)
-
-### Authoritative Design & Architecture Documents
-
-- [docs/proposal-visual-state-outfit-hook.md](../../../docs/proposal-visual-state-outfit-hook.md) — Visual state outfit hook proposal.
-- [docs/proposal-visual-state-outfit-hook-evolution.md](../../../docs/proposal-visual-state-outfit-hook-evolution.md) — Visual state outfit hook evolution design.
-- [packages/stage-ui-live2d/src/runtime/README.md](../../../packages/stage-ui-live2d/src/runtime/README.md) — Live2D runtime README covering `.moc3` costume hot-swapping.
-- [docs/design-modular-outfits-system.md](../../../docs/design-modular-outfits-system.md) — Modular outfits system design.
-- [docs/design-airi-card.md](../../../docs/design-airi-card.md) — AIRI card design (packages, manifestations, visual assets).
-
-## Related Skills & References
-
-- **Key Documents**: [[proposal-visual-state-outfit-hook]], [[proposal-visual-state-outfit-hook-evolution]], `packages/stage-ui-live2d/src/runtime/README.md`, [[design-modular-outfits-system]], [[design-airi-card]]
-
+`../airi-card-schema/SKILL.md` · `../airi-model-customizer/SKILL.md` ·
+`../airi-card-manager-hub/SKILL.md` · `../airi-character-rendering/SKILL.md` ·
+`../airi-live2d-dsl-interpreter/SKILL.md`

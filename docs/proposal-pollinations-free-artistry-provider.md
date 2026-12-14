@@ -14,7 +14,7 @@
 - `packages/stage-ui/src/stores/modules/artistry-autonomous.ts` (Autonomous Artistry Director)
 
 **Authoritative References:**
-- [`.agents/skills/airi-artistry-comfyui-widgets/`](../.agents/skills/airi-artistry-comfyui-widgets/SKILL.md) — Artistry store, widget routing, and headless generation contracts.
+- [Artistry store, widget routing, and headless generation contracts (historical)](./project-specialized-skills.md#retired-topics)
 - [`docs/proposal-generative-code-painting-rwkv-webllm.md`](./proposal-generative-code-painting-rwkv-webllm.md) — Dual-Engine Generative Code-Painting (Procedural + RWKV-7).
 - [`docs/data-catalog.md`](./data-catalog.md) — Persistent storage keys and settings catalog.
 

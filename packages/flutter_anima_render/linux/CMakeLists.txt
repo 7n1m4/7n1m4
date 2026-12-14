@@ -25,11 +25,13 @@ target_include_directories(${PLUGIN_NAME} PRIVATE
 target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK ${GLIB_LIBRARIES})
 
 # The frozen C ABI (`crates/anima-render/cpp/render_contract.h`) and the Rust
-# driver it dispatches into. `cargo build -p anima-render --lib` produces
+# driver it dispatches into. From the repository root, run
+# `cargo build --locked -p anima-render --lib` (add `--release` for release).
+# Cargo produces
 # `target/<profile>/libanima_render.a`; the crate's build script leaves the C++
 # backends in `target/<profile>/build/anima-render-*/out`. Both are required:
 # the C ABI entry points live in the Rust archive, the C++ dispatch in the cc
-# archives. `build_native.sh` is the supported way to produce them.
+# archives.
 get_filename_component(ANIMA_PLUGIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}" REALPATH)
 get_filename_component(ANIMA_REPO_ROOT "${ANIMA_PLUGIN_DIR}/../../.." REALPATH)
 set(ANIMA_CARGO_TARGET_DIR "${ANIMA_REPO_ROOT}/target")
@@ -46,8 +48,9 @@ foreach(profile debug release)
 endforeach()
 if(NOT ANIMA_STATICLIB)
   message(FATAL_ERROR
-    "libanima_render.a not found under ${ANIMA_CARGO_TARGET_DIR}; run "
-    "packages/flutter_anima_render/linux/build_native.sh first")
+    "libanima_render.a not found under ${ANIMA_CARGO_TARGET_DIR}. "
+    "Run `cargo build --locked -p anima-render --lib` from ${ANIMA_REPO_ROOT} "
+    "(add `--release` for a release build).")
 endif()
 
 file(GLOB ANIMA_BACKEND_ARCHIVES "${ANIMA_BUILD_OUT_DIR}/anima-render-*/out")

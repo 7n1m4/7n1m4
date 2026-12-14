@@ -208,12 +208,12 @@ While HumanML3D feature vectors (263-dim) represent 3D body joint velocities and
 
 ## 5. ONNX Model Export & Reproduction Guide
 
-To ensure open-source maintainability and reproducibility, all Python scripts used to export, inspect, and validate the WebGPU ONNX binaries are committed to `scripts/motion-export/`.
+The Python scripts used to export, inspect, and validate the WebGPU ONNX binaries have been removed from the current tree. If your local Git history includes the unpublished commit `96e7891bf`, you can inspect the exporter with `git show 96e7891bf:scripts/motion-export/compile_onnx.py`. Substitute any path from the manifest below to inspect another script.
 
 ### 5.1 Export Scripts Manifest (`scripts/motion-export/`)
-- [`scripts/motion-export/compile_onnx.py`](../scripts/motion-export/compile_onnx.py): Exports `flow_mdm.onnx` from the PyTorch checkpoint (`ZeyuLing/hftrainer-flowmdm-humanml3d`).
-- [`scripts/motion-export/inspect_sampler.py`](../scripts/motion-export/inspect_sampler.py): Extracts `alphas_cumprod` and DDPM/DDIM posterior variance coefficients to `diffusion_stats.json`.
-- [`scripts/motion-export/test_onnx_parity.py`](../scripts/motion-export/test_onnx_parity.py): Validates mathematical parity between PyTorch pipeline output and python-side `onnxruntime` 50-step DDIM execution.
+- `scripts/motion-export/compile_onnx.py` exported `flow_mdm.onnx` from the PyTorch checkpoint (`ZeyuLing/hftrainer-flowmdm-humanml3d`).
+- `scripts/motion-export/inspect_sampler.py` extracted `alphas_cumprod` and DDPM/DDIM posterior variance coefficients to `diffusion_stats.json`.
+- `scripts/motion-export/test_onnx_parity.py` checked mathematical parity between the PyTorch pipeline output and a 50-step DDIM run using Python’s `onnxruntime`.
 
 ### 5.2 Key Export Workarounds & JIT Patches
 1. **WebGPU `Einsum` Type Mismatch Fix**:
@@ -231,7 +231,7 @@ To ensure open-source maintainability and reproducibility, all Python scripts us
 
 1. **Phase 1: Docs & Specification (Current)**:
    - Committed [`docs/design-text-to-motion.md`](./design-text-to-motion.md) as the canonical motion design reference.
-   - Committed reproducible export scripts to [`scripts/motion-export/`](../scripts/motion-export/).
+   - Committed reproducible export scripts to `scripts/motion-export/`.
    - Updated [`docs/rosetta-stone.md`](./rosetta-stone.md) index with Motion entries.
 2. **Phase 2: Module Settings & Provider UI**:
    - Add `Text to Motion` module card under `Settings > Modules` with Motion Engine dropdown and Custom LLM Provider/Model overrides.
