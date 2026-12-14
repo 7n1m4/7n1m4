@@ -8,7 +8,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - **Architecture:** `crates/anima-daemon` hosts the WS/wss gateway (port 6121, loopback by default; `wss://` + a locally minted CA beyond loopback). `crates/anima-channel` defines the Rust-canonical wire protocol and the D-Bus control surface (`GetGatewayConfig` / `ApplyGatewayConfig` / `RegenerateGatewayToken` on `org.moeru.airi.Daemon1`); specta exports those types to TypeScript (drift-checked in CI).
 - **Thin-client rule:** when the daemon answers on the session bus, clients bind nothing on 6121 — no token mint, no WS server. The app talks to the daemon via `busctl --user --json=short`. If the daemon does not answer, the app falls back to its in-app path (macOS/Windows remain functional until the daemon ports).
 - **Canonical docs:** [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md) (design + invariants + threat model), [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) (Flutter-first client contract; historical filename), [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md) (per-capability renderer status), [`docs/README.md`](./docs/README.md) (architecture overview), [`docs/rosetta-stone.md`](./docs/rosetta-stone.md) (concept → code map), [`docs/data-catalog.md`](./docs/data-catalog.md) (persisted keys), [`docs/proposal-unified-rust-native-app.md`](./docs/proposal-unified-rust-native-app.md) (historical/superseded, not current mobile direction; the Capacitor stage-pocket is purged). [`README.md`](./README.md) carries the under-construction notice: this is a work-in-progress mid-pivot, not a daily driver.
-- **Verify, don't believe:** `cargo test --workspace --locked`, the wire-types drift check, `pnpm -F @proj-anima/ui typecheck` / `pnpm -F @proj-anima/component-calling typecheck` / `pnpm -F @proj-anima/server typecheck`.
+- **Verify, don't believe:** `cargo test --workspace --locked`, the wire-types drift check (`cargo run -p anima-channel --example export-wire-types --locked -- --check`), and `flutter analyze` / `flutter test` in `apps/flutter`.
 - Mid-pivot state (merged increments, pending work, branch state) belongs in the wave log and the docs above, not in this file — check the tree and those docs before citing them from memory.
 
 ## 0.5 User-Authorized Autonomy and Experimental Main
@@ -24,7 +24,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - Scale the depth of preparation to the task. For a trivial documentation edit, a short targeted review may be sufficient. For unfamiliar subsystems, architectural changes, or complex debugging, perform a more thorough review.
 - Before broad architecture exploration or cross-cutting changes, consult the relevant section of [`docs/rosetta-stone.md`](./docs/rosetta-stone.md). It maps concepts to canonical code locations and documents known failure modes. If current source code contradicts the documentation, trust the source and update the documentation when the discrepancy reveals a durable lesson or changes a canonical entry point.
 - Consult [`docs/data-catalog.md`](./docs/data-catalog.md) before adding, renaming, or changing persisted storage keys, including IndexedDB `local:*`/`outbox:*`, localforage assets, and localStorage settings. Update the catalog when the change affects its documented inventory.
-- Consult [`docs/project-testing-parity.md`](./docs/project-testing-parity.md) before broad architectural changes, investigating apparent test gaps, or adding tests that might duplicate existing coverage. Run `node scripts/audit-test-catalog.mjs` when the catalog's integrity needs verification.
+- Consult [`docs/project-testing-parity.md`](./docs/project-testing-parity.md) before broad architectural changes, investigating apparent test gaps, or adding tests that might duplicate existing coverage.
 - Keep [`docs/project-specialized-skills.md`](./docs/project-specialized-skills.md) synchronized with the skills directory when adding or materially reorganizing domain skills.
 
 ## 2. Git Status and Change Awareness
@@ -62,7 +62,7 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 
 - Treat the `main` branch and published remote as release surfaces, since community users may consume published commits.
 - Before a requested commit or push, inspect the full `git status` and review the complete intended diff. Separate pre-existing changes from task-related changes and preserve unrelated work.
-- Validate the complete intended change before publishing. Never push known-untested changes or bypass required checks after a failure. If a meaningful TypeScript, Vue, or build-automation JavaScript change is involved, run the relevant workspace typecheck or build first.
+- Validate the complete intended change before publishing. Never push known-untested changes or bypass required checks after a failure. If a meaningful Rust, Flutter/Dart, or build-automation change is involved, run the relevant scoped checks first (`cargo test --workspace --locked`, `flutter analyze` / `flutter test` in `apps/flutter`, and the wire-types drift check for wire changes).
 - If validation fails, report the failure and its implications. Do not publish the affected change unless the issue has been resolved or the user explicitly requests a different, permissible local-only workflow.
 - If the user requests a clean working tree, account for all pending paths, including unrelated work. Do not claim the tree is clean until the actual status supports that conclusion.
 - Before handing off a tested but uncommitted checkpoint, summarize its state and leave the commit or push decision to the user.
@@ -91,10 +91,9 @@ Anima is no longer "a desktop pet app". It is pivoting to the **agent-runtime co
 - Choose validation based on the change's risk, scope, and failure modes. Testing should establish useful confidence, not serve as a ritual.
 - For text, label, or comment-only changes, review the diff; a script is usually unnecessary.
 - For CSS or layout changes, inspect the affected surface and run additional checks if the change could affect compilation or behavior.
-- For TypeScript, Vue logic, interfaces, or imports, run the affected workspace's typecheck: `pnpm -F <workspace> typecheck`.
+- For Rust logic, interfaces, or imports, run the scoped cargo checks (e.g. `cargo test --workspace --locked`); for Flutter/Dart logic, run `flutter analyze` in `apps/flutter`.
 - For build configuration, entry points, or packaging, run the affected workspace build.
-- Use `pnpm lint:fix` deliberately because it can modify files broadly. Prefer non-mutating checks where available, and review any resulting diff.
-- For meaningful changes to executable code, run the most relevant tests and consider coverage reporting using `pnpm -F <workspace> test --coverage` or the workspace's coverage script.
+- For meaningful changes to executable code, run the most relevant tests (`cargo test --workspace --locked` for Rust, `flutter test` in `apps/flutter` for Flutter).
 - Aim for near-complete coverage of changed executable lines, especially for critical logic and new branches. Prioritize meaningful assertions over a numerical target that would encourage brittle or redundant tests.
 - If a relevant test is unavailable, prohibitively expensive, or unrelated to the actual change, explain the limitation and choose an appropriate alternative. Never claim validation that was not performed.
 
