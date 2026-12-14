@@ -8,11 +8,11 @@ choices in one canvas).
 
 Source of truth for all technical detail — VarFloats schema, choice overlay UX, command
 grammar, intimacy gating, delta ticking, test-model corpus — now lives in
-`packages/live2d-runtime/src/dsl/README.md` (code-colocated), with the host bridge and
-`change_cos` design record in `packages/stage-ui-live2d/src/runtime/README.md`.
+`crates/anima-core/src/live2d_dsl/` (Rust port, `bdbf489a`), with the host bridge and
+`change_cos` port in `crates/anima-core/src/live2d_dsl/ports.rs`.
 
 Historical status: VM, parser, heap, selector and host adapter are implemented; the
-multi-`.moc3` `change_cos` hot-swap remains deferred (see the runtime README).
+multi-`.moc3` `change_cos` hot-swap remains deferred (see `ports.rs`).
 
 ## Relevant Skills
 

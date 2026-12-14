@@ -23,12 +23,12 @@ Instead of executing the DSL in the dark, AIRI runs a **static manifest introspe
 This design directly operationalizes and unifies the following AIRI research and specification documents:
 
 - [docs/research-live2d-special-sauce.md](docs/research-live2d-special-sauce.md) — The empirical foundation: logs 25+ real-world Live2D packages, analyzing custom commands removed during WebGL crash-proofing.
-- [packages/live2d-runtime/src/dsl/README.md](packages/live2d-runtime/src/dsl/README.md) — VM specification: VarFloats, choice overlays, delta ticking, dating-sim staging.
-- [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — zero-latency multi-.moc3 costume hot-swapping pipeline.
-- [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — WebGL memory / texture atlas preservation across submodel switches.
+- [crates/anima-core/src/live2d_dsl/](../crates/anima-core/src/live2d_dsl/) — VM specification: VarFloats, choice overlays, delta ticking, dating-sim staging.
+- [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — zero-latency multi-.moc3 costume hot-swapping pipeline.
+- [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — WebGL memory / texture atlas preservation across submodel switches.
 - [docs/handoff-live2d-dsl-phase2.md](docs/handoff-live2d-dsl-phase2.md) — Phase 2 implementation handoff: dispatch opcodes and instruction pipelines.
 - [apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue](apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue) — The active playground exposing `getDslState()`, `dispatchDsl()`, `varFloats` heap, and sandboxed intimacy.
-- [packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue](packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue) — The primary runtime rendering component hosting the Cubism model and ticker loop.
+- [packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue](packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue) — RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — The primary runtime rendering component hosting the Cubism model and ticker loop.
 
 ---
 
@@ -319,10 +319,10 @@ sequenceDiagram
 ```
 
 ### Component Breakdown
-1. **Introspection Engine (`packages/stage-ui-live2d/src/interpreter/introspector.ts`)**:
+1. **RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — Introspection Engine (`packages/stage-ui-live2d/src/interpreter/introspector.ts`)**:
    - Pure functional parser. Takes raw `model3.json`, motion group definitions, and `Controllers`.
    - Produces a strongly-typed `Live2dCapabilities` object.
-2. **Store (`packages/stage-ui-live2d/src/stores/live2d-dsl.ts`)**:
+2. **RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — Store (`packages/stage-ui-live2d/src/stores/live2d-dsl.ts`)**:
    - Manages live `VarFloats` state, active costume index, and overrides.
    - Saves user aliases (`Costume #14 -> Swimsuit`) to `localforage`.
 3. **UI Surfaces**:
@@ -376,7 +376,7 @@ flowchart TD
     F --> G[Save to localforage: live2d-translations:modelId]
 ```
 - **Tier 1: Static Live2D Common Lexicon (`lexicon.ts`, ~5 KB)**:
-  - Universal creator idioms (~100 keys) bundled in `packages/stage-ui-live2d/src/interpreter/lexicon.ts`.
+  - RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — Universal creator idioms (~100 keys) bundled in `packages/stage-ui-live2d/src/interpreter/lexicon.ts`.
   - Instantly translates ~80% of switches, mesh parts, and choices (`去布料` ➔ Remove Fabric, `背景隐藏` ➔ Hide Background, `开启/关闭` ➔ Enable/Disable, `待机` ➔ Idle, `好的` ➔ Okay) with **0 network requests**.
 - **Tier 2: JIT Translation Composable (`useLive2dTranslator`)**:
   - For narrative visual novel dialogue and character-specific choices (e.g. Minato Aqua, Icarus, Honkai Bronya).
@@ -390,7 +390,7 @@ flowchart TD
 #### 3. Integration Phase 1: Replacing Legacy "DSL & State" in Devtools
 Instead of maintaining the legacy developer-only heap table in `apps/stage-tamagotchi/src/renderer/pages/devtools/live2d.vue`, the old "DSL & State" tab is replaced with the newly validated **Live2D Gimmick Deck**:
 - **Scrap Legacy Panel**: Remove the manual `Dispatch` text input, raw intimacy number, and bare `VarFloats` key-value table.
-- **Mount `<Live2dGimmickDeck />`**: A dedicated modular component in `packages/stage-ui-live2d/src/components/devtools/Live2dGimmickDeck.vue` mounted as Tab 1 in `devtools/live2d.vue`.
+- **RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — Mount `<Live2dGimmickDeck />`**: A dedicated modular component in `packages/stage-ui-live2d/src/components/devtools/Live2dGimmickDeck.vue` mounted as Tab 1 in `devtools/live2d.vue`.
 - **Preserve Ambient Motion**: Tab 2 (`Ambient Motion Studio`) remains untouched.
 - **Bridge to Live Runtime**:
   - `CostumePicker` dispatches costume swaps through the model runtime.
