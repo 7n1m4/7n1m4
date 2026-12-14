@@ -1,1 +1,0 @@
-> **HISTORICAL ARCHIVE — dated snapshot.** The canonical, current version of this document is `docs/memory_lab/ultimate_hybrid_design_doc_detailed.md`. This file is retained for historical reference only.
