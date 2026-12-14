@@ -1,4 +1,5 @@
 # ComfyUI Native API Redesign — "Bring Your Own Workflow"
+> **RETIRED (wave58, 2026-12-14):** AI image generation is deprecated/disabled (2026-11-25) and the in-tree ComfyUI engine was deleted with the Vue/TS tree; retained as history only / external-SAI seam record. Live renderer is Flutter (`apps/flutter`), live backend is the Rust daemon.
 
 > **Status**: Draft — Pending Review
 > **Date**: 2026-03-23

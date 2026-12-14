@@ -1,4 +1,5 @@
 # AIRI Memory Lab - Ultimate Hybrid Architecture Design Document
+> **RETIRED (wave58, 2026-12-14):** design doc for the deleted TS benchmark harness (`benchmark.ts`/`db.ts`/`cognitive-engine.ts`); retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose and scope
 

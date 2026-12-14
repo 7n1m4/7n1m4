@@ -1,4 +1,5 @@
 # Anima Pending Items Catalog
+> **NOTE (wave58, 2026-12-14):** pending-items catalog retained for its still-live Rust/Flutter items; Vue/TS/Electron/web items below describe deleted surfaces and are historical — the live backlog is the parity checklist (`docs/feature-parity-checklist.md`), not this list. Broken relative `../../../../` references were repointed to repo-root paths where the target survives.
 
 This document tracks all active pending items, architectural roadmaps, and feature branches for the Anima project, grouped by system layers. Completed items are removed to keep this document strictly focused on actionable and pending work.
 
@@ -99,7 +100,7 @@ This document tracks all active pending items, architectural roadmaps, and featu
 *   **Actor & Relationship Schema Integration**: Enhance `layered-memory.ts` and memory repositories with native TypeScript actor properties (`actorId`, `targetActorId`, and `relationship`) for episodic vector indexing.
 
 ### Live2D DSL Manifest Scripting Interpreter
-*Reference: [crates/anima-core/src/live2d_dsl/](../../../../crates/anima-core/src/live2d_dsl/)*
+*Reference: crates/anima-core/src/live2d_dsl/ (repo-root)*
 *   **DSL Virtual Machine Runtime Integration**: Connect the verified interpreter harness (`crates/anima-core/src/live2d_dsl/tests_harness.rs`) to `crates/anima-core/src/dating_sim.rs` and Live2D stage manager.
 
 ---

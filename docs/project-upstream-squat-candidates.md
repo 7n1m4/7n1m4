@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** Status: historical record of squatted upstream PRs. `stage-tamagotchi` references below are deleted history (web-death C1-C3, 2026-12-13); squat status itself is unaffected.
 ## Recent Integrations
 
 - **PR #851**: `feat(stage-tamagotchi): add option for chat area send key`

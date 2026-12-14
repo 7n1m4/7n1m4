@@ -1,5 +1,7 @@
 # Proposal: "Forward to LLM" VLM Captioning & Tagging Pipeline
 
+> **wave58 rewrite pointer:** Live homes: daemon vision handling; Flutter vision (`apps/flutter/lib/features/vision/`). Deleted Vue vision settings page below is historical (web-death C1, 2026-12-13).
+
 This proposal outlines the design, UI integration, and backend implementation for the **Forward to LLM** strategy under `Settings > Modules > Vision`. It specifies a unified, provider-agnostic architecture that treats all vision models uniformly (whether local or remote), letting the user combine any vision model with any conversation routing strategy.
 
 ---

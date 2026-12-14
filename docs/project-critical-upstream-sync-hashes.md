@@ -1,5 +1,7 @@
 # Selective Upstream Sync Report: alpha.15 → alpha.22
 
+> **wave58 rewrite pointer:** Status: historical sync record (alpha.15 → alpha.22 selective ports). Live process: `docs/project-selective-upstream-sync-protocol.md` (read-only reference operations only). `stage-ui` paths below are deleted history (web-death C3, 2026-12-13).
+
 ## 📊 Comparison Basis
 - **Baseline Upstream Head**: `4671ceaaae92f5d780319394512bf63ed01a85f1` (alpha.15)
 - **Current Synced Head**: `279b4db1` (alpha.22)

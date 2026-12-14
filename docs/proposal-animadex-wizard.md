@@ -1,5 +1,7 @@
 # Proposal: AnimaDex AI-Assisted Multi-Character World Creator
 
+> **wave58 rewrite pointer:** Status: proposal; no live AnimaDex wizard in Flutter yet (nearest live surfaces: Flutter onboarding starter commit `apps/flutter/lib/features/onboarding/starter_cards.dart` + cards screen). Deleted Vue `AutoVoiceConfigModal.vue` path below is historical (web-death C1, 2026-12-13).
+
 This proposal details the design of an AI-driven, multi-character onboarding and card creation wizard that leverages the **AnimaDex** dataset (36k+ curated characters) as a discovery catalog, using an LLM to synthesize rich, multi-actor roleplay cards dynamically.
 
 ---

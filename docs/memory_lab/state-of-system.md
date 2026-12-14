@@ -1,4 +1,5 @@
 # State Of System
+> **RETIRED (wave58, 2026-12-14):** dated status of the deleted TS memory lab; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Current Position
 

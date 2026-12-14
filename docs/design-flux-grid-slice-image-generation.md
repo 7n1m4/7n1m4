@@ -1,5 +1,7 @@
 # Proposal: Flux "Grid-Slice" & Multi-Image Artistry Support
 
+> **RETIRED (wave58):** AI image generation is disabled/stubbed (deprecated 2026-11-25); no live Flux/artistry backend exists in daemon/Flutter, and the `stage-tamagotchi` hosts named below were deleted (web-death C1-C3, 2026-12-13). Preserved as pricing/mechanism research only. Body untouched as historical record.
+
 ## Motivation: The "Grid Hack" for Cost Savings
 Our investigation into OpenRouter's Flux pricing (`black-forest-labs/flux.2-klein-4b`) suggests a tiered pricing model:
 - **1MP**: ~$0.014 per image.

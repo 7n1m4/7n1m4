@@ -1,5 +1,7 @@
 # Canonical Reference: Kyutai Pocket TTS Browser Architecture & Implementation Index
 
+> **wave58 rewrite pointer:** Live status: Pocket TTS is registered daemon-side as `Unsupported` (`crates/anima-speech/src/config.rs` `pocket-tts-local`); no live browser adapter exists. Deleted `packages/stage-ui` inference/worker paths below are historical (web-death C3, 2026-12-13). Viability findings below are preserved as research data.
+
 ## Executive Summary
 
 This document serves as the canonical concept-to-path reference for **Kyutai Pocket TTS** (~100M parameter CPU-native text-to-speech engine) integrated natively into AIRI.

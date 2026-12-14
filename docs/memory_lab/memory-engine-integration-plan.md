@@ -1,4 +1,5 @@
 # Memory Engine Integration Plan
+> **RETIRED (wave58, 2026-12-14):** plan for the deleted TS Memory Engine / Memory Hub UI; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` rendered by Flutter (`apps/flutter/lib/features/memory/`).
 
 The Memory Engine (ME) is the core orchestration layer responsible for maintaining a character's situational awareness, episodic records, and overarching relationship identity.
 

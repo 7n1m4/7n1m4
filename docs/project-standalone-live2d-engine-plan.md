@@ -1,10 +1,12 @@
 # Project Plan: Standalone Live2D Engine & DSL Runtime
 
+> **wave58 rewrite pointer:** Status: landed (2026-11-25 pointer below). Source of truth is now the Rust VM (`crates/anima-core/src/live2d_dsl/`, 51 tests) + Flutter stage (`apps/flutter/lib/features/stage/`); validate with `cargo test --workspace --locked` and `flutter test`. The `packages/live2d-runtime` TS pointers below were retired (`bdbf489a`, wave58 link fix).
+
 > **Dated pointer (2026-11-25):** This plan has landed. The source of truth is now the code, not this document:
-> - DSL spec + §7 test corpus: `packages/live2d-runtime/src/dsl/README.md`
+> - DSL spec + §7 test corpus: `crates/anima-core/src/live2d_dsl/` (Rust VM; `packages/live2d-runtime` TS retired, `bdbf489a`)
 > - Runtime implementation: `packages/live2d-runtime/src/dsl/` (`var-store.ts` `ReactiveVarStore`, `command-parser.ts`, `selector.ts`, `template.ts`, `interpreter.ts` `DSLVirtualMachine`, `types.ts`) and `packages/live2d-runtime/src/ports.ts`
-> - Host adapter: `packages/stage-ui-live2d/src/runtime/` (`README.md`, `live2d-runtime-adapter.ts`, `dsl-capture`)
-> - Render host: `packages/stage-ui-live2d/src/components/scenes/live2d/Model.vue`
+> - Host adapter: `crates/anima-core/src/live2d_dsl/` (Rust VM; `stage-ui-live2d` retired, web-death C3) (`README.md`, `live2d-runtime-adapter.ts`, `dsl-capture`)
+> - Render host: Flutter stage (`apps/flutter/lib/features/stage/`); `stage-ui-live2d` Model.vue deleted (web-death C3)
 >
 > The `## 4.2 Progress Log` and Phase checkboxes below are a 2026-11 status snapshot; **the code wins**.
 

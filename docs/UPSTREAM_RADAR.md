@@ -1,4 +1,5 @@
 # AIRI Upstream Radar
+> **RETIRED as a living ledger (wave58, 2026-12-14):** the generator `scripts/upstream-tracker.mjs` does not exist in the tree (no Antigravity scheduled task can refresh this file), the newest delta entry is dated 2026-10-08, and the cited surfaces (`apps/stage-tamagotchi`, `packages/stage-ui`, the pnpm workspace — 900+ references each) were deleted 2026-12-13 (web-death). Retained as a frozen historical ledger only; do not add entries by hand and do not treat watchlist priorities as current. Upstream comparison, when authorized, restarts from `moeru-ai/airi` read-only per `AGENTS.md` §5. Body below untouched (single-banner retire per wave58 duty 2).
 
 > **Living Intelligence Ledger**: Tracks continuous delta from upstream (`moeru-ai/airi`) to inform selective, high-value forward-porting into `dasilva333/airi`.
 > Generated and maintained by Antigravity Scheduled Tasks via `scripts/upstream-tracker.mjs`.

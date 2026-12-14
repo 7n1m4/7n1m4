@@ -1,5 +1,7 @@
 # Proposal: Broader Unicode Support & Combining Mark Handling
 
+> **wave58 rewrite pointer:** Live homes: Flutter text rendering (`apps/flutter/lib/`); daemon string handling (`crates/anima-core/src/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13). Problem analysis below is preserved.
+
 This proposal addresses rendering issues and potential crashes when processing complex Unicode grapheme clusters—specifically stacked Combining Enclosing Marks (General Category `Me`)—across the application and downstream platforms (such as Discord).
 
 ---

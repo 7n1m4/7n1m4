@@ -1,4 +1,5 @@
 # AIRI Memory Lab: Architectural Genealogy & Metric Trajectory
+> **RETIRED (wave58, 2026-12-14):** genealogy/metrics of the deleted TS benchmark harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 This document provides a deep-dive into the iterative optimization of the AIRI Memory system. It tracks the core performance metrics (F1, LLM Judge, Category-specific recall) and the architectural breakthroughs that enabled each leap.
 

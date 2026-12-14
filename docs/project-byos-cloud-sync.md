@@ -1,5 +1,7 @@
 # Design Document: Bring Your Own Storage (BYOS) Cloud Sync
 
+> **RETIRED (wave58):** the BYOS sync engine (outbox/S3/R2) was deleted with the web tree (wave49 Batch D; web-death C3, 2026-12-13); zero `byos`/`outbox` hits in `crates/`/`apps/flutter/lib`. No live BYOS/cloud-sync exists today; daemon-owned persistence (`crates/anima-store`) is the sole writer. Body untouched as historical record.
+
 **Status:** Confirmed / Implemented
 
 **Goal:** Empower users with privacy-preserving, local-first multi-device database and asset synchronization using standard cloud providers (S3/R2 and Local File System targets) without central server custodians.

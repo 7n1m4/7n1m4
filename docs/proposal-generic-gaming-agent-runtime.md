@@ -1,5 +1,7 @@
 # Proposal: Generic Gaming Agent Runtime
 
+> **wave58 rewrite pointer:** Status: the claimed "Phase 1–3 Live" Vue arcade/agent runtime below was deleted with the web tree (web-death C1-C3, 2026-12-13); no live gaming-agent runtime exists in daemon/Flutter today. Nearest live surfaces: daemon events/chat (`crates/anima-daemon/src/events.rs`, `gateway.rs`).
+
 > **Status**: Implemented & Operational (Phase 1–3 Live in Main) · **Companion RFC**: [`docs/proposal-gaming-show-harness-copilot.md`](./proposal-gaming-show-harness-copilot.md) (Show Harness Action Protocol & Interpreter)
 > **Key References**: [`docs/design-attention-ecology-screen-watching.md`](./design-attention-ecology-screen-watching.md) (Stage 0 pHash Salience Gate), [`apps/stage-tamagotchi/src/renderer/components/chat/chat_arcade.vue`](../apps/stage-tamagotchi/src/renderer/components/chat/chat_arcade.vue) (Arcade Room Surface), [`packages/stage-ui/src/composables/arcade/use-arcade-agent.ts`](../packages/stage-ui/src/composables/arcade/use-arcade-agent.ts) (Production Turn Agent & Ghost Cursor), `packages/stage-ui/src/stores/providers/moondream` (Local WebGPU VLM)
 

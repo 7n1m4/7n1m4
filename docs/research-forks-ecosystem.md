@@ -1,5 +1,7 @@
 # AIRI Fork Ecosystem Catalog
 
+> **wave58 rewrite pointer:** This is a dated (2026-06-08) fork catalog, preserved as evidence. The `phase-a-buy-in` companion link below was never tracked in this repo. Live upstream process: `docs/project-selective-upstream-sync-protocol.md` (read-only reference ops only).
+
 A living document tracking active forks of [moeru-ai/airi](https://github.com/moeru-ai/airi), sorted by technical interest. Updated periodically by trawling the [forks page](https://github.com/moeru-ai/airi/forks?include=active&page=1&period=2y&sort_by=last_updated).
 
 **Purpose:** Cherry-pick compelling work, spot convergent ideas, and avoid reinventing things that other forks have already solved.

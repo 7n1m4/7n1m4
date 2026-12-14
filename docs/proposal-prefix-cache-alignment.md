@@ -1,5 +1,7 @@
 # Architectural Specification: Prefix Cache Alignment & Prompt Compilation Controls
 
+> **wave58 rewrite pointer:** Live homes: daemon prompt assembly (`crates/anima-core/src/grounding.rs`); Flutter chat (`apps/flutter/lib/features/chat/`). Deleted Vue proactivity/chat paths below are historical (web-death C3, 2026-12-13).
+
 This document outlines the standard for **Prefix Cache Alignment** across AIRI subsystems. It details the design of a DRY context-builder utility, global performance settings, and per-turn context overrides to minimize LLM latency/costs while maintaining fine-grained control over character memory.
 
 ---

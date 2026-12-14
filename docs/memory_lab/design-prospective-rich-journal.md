@@ -1,4 +1,5 @@
 # Design: Prospective Rich Journal & Dreaming Architecture
+> **RETIRED (wave58, 2026-12-14):** design for the deleted TS memory-lab harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 This document outlines the architectural shift from static, daily memory blocks to a dynamic, high-fidelity **Cognitive Memory** system. It reconciles the "Amusement" goals of proactivity with the "Consolidation" goals of memory.
 

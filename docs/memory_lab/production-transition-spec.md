@@ -1,4 +1,5 @@
 # Production Transition Spec
+> **RETIRED (wave58, 2026-12-14):** transition spec out of the deleted TS benchmark lab; retained as history only. Production memory now lives in the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

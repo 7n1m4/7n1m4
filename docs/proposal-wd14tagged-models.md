@@ -1,5 +1,7 @@
 # Proposal: Auto-Tagging Local Models via WD14 Image Tagger
 
+> **wave58 rewrite pointer:** Status: proposal, not implemented (zero `wd14` hits in `crates/`/`apps/flutter/lib` today). Nearest live surface: Flutter models (`apps/flutter/lib/features/models/`). Deleted Vue model-selector/customizer paths below are historical (web-death C1-C3, 2026-12-13).
+
 This proposal details the integration of the **SmilingWolf WD14 Danbooru Tagger** (specified in `design-vision-system-support.md`) to automatically extract, store, and query visual tags for all models (VRM, Live2D, Spine, MMD) in the user's local collection. This turns the Model Selector into a semantically searchable library (e.g., searching "blonde", "swimsuit", "glasses" to find a matching model for a synthesized companion).
 
 ---

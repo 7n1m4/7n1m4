@@ -1,5 +1,7 @@
 # Proposal: Flat Universe-Based Memory Isolation (Simplified Timeline Model)
 
+> **wave58 rewrite pointer:** Live homes: daemon session/memory scoping (`crates/anima-core/src/sessions.rs`, `memory/`); Flutter sessions/memory screens. Deleted Vue memory paths below are historical (web-death C3, 2026-12-13).
+
 This document outlines the simplified, flat **Universe-Based Memory Isolation** model for AIRI, which decouples conversation threads from the character memory banks. This design replaces the complex, Git-like nested tree inheritance model detailed in [design-timeline-nested.md](file:///docs/design-timeline-nested.md).
 
 ---

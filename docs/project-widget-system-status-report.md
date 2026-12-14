@@ -1,5 +1,7 @@
 # AIRI Widget System Report
 
+> **wave58 rewrite pointer:** Live home (successor): Flutter GenUI surfaces (`apps/flutter/lib/features/chat/genui_surface_controller.dart`) — a deliberately different sandbox model (`docs/decision-cross-client-dynamic-widgets.md`). The `stage-tamagotchi` widget host (`pages/widgets.vue`) below was deleted (web-death C1-C3, 2026-12-13); the "Missing widget id" diagnosis below is historical.
+
 This document explains the "Missing widget id" error and the plumbing that allows the LLM to "compose" widget views within the AIRI ecosystem.
 
 ## 1. The "Missing widget id" Mystery

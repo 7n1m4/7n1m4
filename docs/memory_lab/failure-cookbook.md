@@ -1,4 +1,5 @@
 # Failure Cookbook
+> **RETIRED (wave58, 2026-12-14):** troubleshooting for the deleted TS benchmark harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

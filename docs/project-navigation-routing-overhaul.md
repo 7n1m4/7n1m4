@@ -1,5 +1,7 @@
 # AIRI Navigation, Routing & Window-Title Overhaul Specification
 
+> **wave58 rewrite pointer:** Live home: Flutter navigation shell (`apps/flutter/lib/navigation/navigation_shell.dart`). The Vue-router multi-window routing below (stage-web/stage-tamagotchi layouts) was deleted (web-death C1-C3, 2026-12-13); Capacitor reference below is historical.
+
 ## 1. Motivation & Core Vision
 
 AIRI's multi-window desktop and web navigation has suffered from routing regressions, fragile per-layout back-button handlers, and drifting window titles.

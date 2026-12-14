@@ -1,5 +1,7 @@
 # Settings Navigation Revamp & Deep Search Specification
 
+> **wave58 rewrite pointer:** Live home: Flutter settings (`apps/flutter/lib/features/settings/settings_screen.dart`, `settings_search.dart`). Deleted `stage-pages`/`stage-ui` settings surfaces below are historical (web-death C1-C3, 2026-12-13).
+
 This document outlines the proposal, architecture, deep index mapping, and UI design for the Settings Navigation Revamp in `stage-pages` and `stage-ui`.
 
 ---

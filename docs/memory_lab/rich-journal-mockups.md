@@ -1,4 +1,5 @@
 # Rich Journal: The "Stream of Consciousness" Mockups
+> **RETIRED (wave58, 2026-12-14):** mockups for the deleted TS memory-lab harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 This document outlines the visual manifestation of the **Ultimate Hybrid** reasoning. It defines how logical tiers (Literal, Bridge, Detective) translate into "Rich Artifacts" and emotional states.
 

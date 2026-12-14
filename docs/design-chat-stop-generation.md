@@ -1,5 +1,7 @@
 # Stop / Cancel In-Flight Chat Generation — Design & Working Journal
 
+> **wave58 rewrite pointer:** Live homes: daemon `chat.cancel` (`crates/anima-daemon/src/gateway.rs`); Flutter chat (`apps/flutter/lib/features/chat/chat_screen.dart`). Deleted Vue chat stores below are historical (web-death C3, 2026-12-13).
+
 > **Status:** Implemented (2026-08-24) — awaiting runtime verification. See §9 Implementation Journal.
 > **Working journal:** this document tracks the design, decisions, and implementation progress for user-facing cancellation of in-flight LLM generations. Update it as work lands.
 > **Scope:** starts in the desktop chatbox, broadens to web/pocket portrait & landscape, and the WhisperDock in the actor stage.

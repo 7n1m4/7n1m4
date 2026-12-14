@@ -1,5 +1,7 @@
 # Architectural Retrospective: GPT-SoVITS & MOSS-TTS-Nano Browser Viability
 
+> **wave58 rewrite pointer:** This is a dated browser-viability retrospective, preserved as research data. Live TTS homes: `crates/anima-speech/src/` + Flutter speech (`apps/flutter/lib/speech/`); no live browser ONNX/WebGPU speech path exists (web tree deleted, web-death C3, 2026-12-13).
+
 ## Executive Summary
 
 This document records the architectural evaluation of **GPT-SoVITS** (and its sibling architecture **MOSS-TTS-Nano**) for browser-native integration into AIRI.

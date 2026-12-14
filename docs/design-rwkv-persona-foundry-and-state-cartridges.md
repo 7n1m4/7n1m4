@@ -1,5 +1,7 @@
 # Architectural Design: RWKV Persona Foundry & Character State Cartridges
 
+> **RETIRED (wave58):** the browser RWKV harness/worker + Vue card-creation wizard below (`scripts/tests/rwkv-harness/`, `packages/stage-ui`, `stage-pages` — deleted waves 55/C1-C3) have no live equivalent; persona/state-cartridge concepts survive only as card data (`crates/anima-core/src/cards.rs`). Preserved as proposal research only. Body untouched as historical record.
+
 **Status:** Proposed & Phased Blueprint Active
 **Authoritative Subsystems:**
 - Cleanroom Harness: [`scripts/tests/rwkv-harness/`](scripts/tests/rwkv-harness/)

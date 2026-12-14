@@ -1,5 +1,7 @@
 # AIRI VRAM Eviction & Desktop Standby Hibernation Specification
 
+> **wave58 rewrite pointer:** Live homes: daemon gateway/core (`crates/anima-daemon/`, `crates/anima-core/`); Flutter stage (`apps/flutter/lib/features/stage/`). The browser-WebGPU multi-worker design below was deleted with the web tree (web-death C3, 2026-12-13); live VRAM pressure handling is native (daemon + Flutter), not OPFS/browser-cache based.
+
 A comprehensive architectural specification for automated WebGPU memory reclamation, LRU model eviction, and multi-tier desktop standby hibernation across the AIRI application lifecycle.
 
 ---

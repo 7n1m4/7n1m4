@@ -1,5 +1,7 @@
 # V-HACK: AIRI Native Integration Design Document 🛠️👾
 
+> **wave58 rewrite pointer:** Status: proposed; no live V-HACK studio in Flutter/Rust yet (zero `vhack` hits in `apps/flutter/lib`/`crates/`). Deleted Vue/Three.js editor paths below are historical (web-death C3, 2026-12-13).
+
 This document outlines the pivot from a standalone application to a native "Hacker Editor" integrated directly into **AIRI**. By leveraging AIRI's existing rendering stack (Three.js/React), UI, and expression management, V-HACK becomes an advanced overlay—a hidden "God Mode" panel for modifying compiled VRM binaries on the fly.
 
 ---

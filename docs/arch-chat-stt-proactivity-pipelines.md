@@ -3,6 +3,7 @@ title: AIRI Interaction Pipelines
 description: Documentation of the primary surfaces for LLM ingestion and interaction.
 ---
 # AIRI Interaction Pipelines
+> **RETIRED (wave58, 2026-12-14):** documents the deleted Vue/Electron interaction surfaces, stores and IPC (`packages/stage-*`); retained as history only. Live interaction is Flutter (`apps/flutter`) over the Rust daemon gateway (`crates/anima-channel/`, `crates/anima-daemon/`), STT in `crates/anima-stt/`, proactivity daemon-owned.
 
 Documentation of the three primary surfaces for LLM ingestion and interaction, plus the downstream speech/runtime pieces that make assistant output audible on stage.
 

@@ -1,5 +1,7 @@
 # Proactive Agent: "Heartbeats" System Design
 
+> **wave58 rewrite pointer:** Live homes: daemon presence/heartbeats (`crates/anima-daemon/src/events.rs`, `crates/anima-core/src/`); Flutter stage presence (`apps/flutter/lib/features/stage/presence_status_chip.dart`). Deleted Vue proactivity stores below are historical (web-death C3, 2026-12-13).
+
 ## 1. Concept Overview
 The "Heartbeats" system transforms the AIRI agent from a purely reactive entity (waiting for user input) into a proactive companion.
 Driven by a cron-like interval timer, the system evaluates the user's current context (time, keyboard/mouse activity, active window) against user-defined heuristic gates. If the context parses the gates, the data is fed to the LLM to make a final decision: initiate a conversation (triggering TTS and animations) or remain silent (`NO_REPLY`).

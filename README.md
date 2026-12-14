@@ -29,7 +29,7 @@
 
 ### What works / what is partial / what is missing
 
-Honest snapshot of the **Flutter renderer against the Rust daemon** as of 2026-12-06
+Honest snapshot of the **Flutter renderer against the Rust daemon** (port audit 2026-12-06, refreshed for web-death C1–C3)
 (`docs/reports/port-audit-2026-12-06.md` holds the ranked evidence; the
 per-capability ledger is
 [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md)).
@@ -38,7 +38,7 @@ per-capability ledger is
 | :--- | :--- |
 | **Works** | Daemon gateway + wire protocol with a specta drift check; chat send/stream/cancel, GenUI surfaces, cursor de-duplication, history timestamps; card CRUD; sessions list/export; memory (STMM/LTMM/lifetime) reads and writes; providers list/save/delete; settings get/set with 12 typed editors; presence/status events; keyset list cursors; Linux VRM native rendering end to end |
 | **Partial** | Native rendering is **Linux + VRM only** (Spine/MMD C++ backends exist with no registered platform channel, Live2D is behind the licensing gate, and there is no macOS/Windows/mobile host); control-strip presses reach the daemon for `caption` only; data export works but there is no cloud/BYOS sync client; settings editors cover 12 of the 24 daemon sections; audio is RMS analysis only |
-| **Missing** | No Flutter first-run onboarding flow; no audio playback and no mic/STT path; the daemon chat turn is tool-less (`tools: Vec::new()`) and the gateway pump relays only `Delta`/`MessageDone`; no Flutter caller for MCP or ACP; `acp.list_agents` is a daemon stub; no dating-sim daemon verb; no macOS/Windows release workflow and no Android signing config |
+| **Missing** | No audio playback and no mic/STT path; the daemon chat turn is tool-less (`tools: Vec::new()`) and the gateway pump relays only `Delta`/`MessageDone`; no macOS/Windows release workflow |
 
 The capability table below describes **design scope across the repository**, not
 what the Flutter renderer can do today — read it together with the table above.
@@ -81,10 +81,10 @@ That is the promise of this fork: **one enduring presence across conversations, 
 | **Voice** | Swappable speech and transcription engines, voice profiles, Audio Studio processing, captions, and live audio |
 | **Body** | VRM, Live2D, MMD, and Spine renderers with expressions, motion, tactile interaction, wardrobe, and texture editing |
 | **Agency** | Proactivity, MCP tools, production direction, games, and actions that can continue beyond the chat composer (artistry image generation is deprecated and disabled; previously generated images remain read-only history) |
-| **World** | Desktop stages, the web stage, Discord, scenes, and other places the same character can inhabit |
+| **World** | Desktop stages, Discord, scenes, and other places the same character can inhabit |
 | **Sovereignty** | Local-first storage, portable character data, optional user-owned cloud sync, and no developer-operated analytics |
 
-The complete implementation catalog lives in the [feature report](./docs/content/en/docs/chronicles/feature-report.md). The [showcase](./docs/content/en/docs/showcase/) presents the major experiences visually. (The published `/airi/en/docs/` site no longer exists; GitHub Pages now serves the Web Stage only.) For an evidence-backed architectural landscape comparing 11 desktop AI companions (VPet, Project N.E.K.O., Open-LLM-VTuber, Komorebi, Amica, NekoGPT, etc.), see [**COMPARISONS.md**](COMPARISONS.md).
+The complete implementation catalog lives in the [feature report](./docs/content/en/docs/chronicles/feature-report.md). The [showcase](./docs/content/en/docs/showcase/) presents the major experiences visually. For an evidence-backed architectural landscape comparing 11 desktop AI companions (VPet, Project N.E.K.O., Open-LLM-VTuber, Komorebi, Amica, NekoGPT, etc.), see [**COMPARISONS.md**](COMPARISONS.md).
 
 ---
 
@@ -180,13 +180,13 @@ An AI companion interacts with your most personal thoughts, daily habits, emotio
 | Dimension | Architectural Policy & Reality |
 | :--- | :--- |
 | **Telemetry & Analytics** | **0 telemetry.** No analytics scripts, no tracking pixels (no PostHog, Plausible, or Google Analytics), and no error/crash reporting pings. |
-| **Backend & Operators** | **No server operator exists.** There is no Project Anima database or central relay. The web stage is hosted as static assets via GitHub Pages. |
-| **Local Storage** | **Local-first.** All cards, chat sessions, journals, memories, assets, and settings live in browser/desktop IndexedDB on your machine. |
-| **Cloud Synchronization** | **Optional & User-Authorized.** Syncs directly to your own Cloudflare infrastructure (Workers, R2, KV) via Cloudflare Access (PKCE). |
+| **Backend & Operators** | **No server operator exists.** There is no Project Anima database or central relay. State lives in the local Rust daemon (`crates/anima-daemon`, SQLite via `crates/anima-store`). |
+| **Local Storage** | **Local-first.** All cards, chat sessions, journals, memories, assets, and settings live in the daemon's on-device SQLite store on your machine. |
+| **Cloud Synchronization** | **Optional & User-Authorized.** User-owned BYOS sync is a daemon/Flutter design in progress; no operator-run sync service consumes your data. |
 | **Data Custody** | **Cloudflare and you.** The developer holds no keys, tokens, or infrastructure access. Your R2 bucket acts as your private raw backup. |
 | **What Leaves the Device?** | In local mode, nothing leaves your device. When Cloud Sync is active, application state syncs to your private R2/KV; machine-local hardware settings (audio devices, per-device Discord toggles) stay strictly local. |
-| **Discord Cloud Presence** | When enabled, the cloud worker operates as a remote presence using your synced state in KV/R2 while your local desktop stage is powered off. |
-| **Retention & Purging** | Disabling sync halts all uploads while preserving remote state. You can completely purge all cloud data directly from the in-app Cloud Relay tab or the Cloudflare dashboard. |
+| **Discord Cloud Presence** | Discord runs client-locally in Flutter against the daemon's token-safe `settings/discord` projection; no cloud worker operates a remote presence. |
+| **Retention & Purging** | Daemon audit archives are append-only and retained forever (see `docs/decision-audit-archive-retention.md`); there is no cloud data to purge. |
 
 *For the complete architectural trust model, data boundary breakdown, and security specifications, see [**PRIVACY.md**](./PRIVACY.md).*
 
@@ -302,7 +302,7 @@ Create or import a character, then choose the faculties that fit them:
 - assign speech, hearing, vision, and a display model independently
 - let memory accumulate without mixing unrelated characters or story universes
 - allow carefully scoped proactive behavior and tools
-- meet the same character through the desktop stage, chat workspace, the web stage, Discord, or another connected surface
+- meet the same character through the desktop stage, chat workspace, Discord, or another connected surface
 - export the character and their portable assets instead of leaving them trapped inside one installation
 
 Anima can be a quiet desktop companion, a voiced character on stage, a creative collaborator, a roleplay partner, or an autonomous presence. The architecture does not force every character into the same shape.
@@ -330,7 +330,7 @@ The repository is organized so that the character is not fused to any single ser
 - **Provider registries** separate metadata and capabilities from configured provider instances.
 - **Runtime services** isolate provider lifecycle, validation, model loading, and instance management.
 - **Stage renderers** provide interchangeable VRM, Live2D, MMD, and Spine bodies.
-- **Shared UI packages** let desktop and web surfaces consume the same character systems.
+- **Shared daemon services** let desktop and mobile surfaces consume the same character systems.
 - **Namespaced persistence** keeps characters, sessions, memories, media, and settings independently addressable.
 - **Tool bridges and standalone modules** add abilities without redefining the character core.
 
@@ -362,15 +362,11 @@ The daemon runs separately:
 cargo run -q -p anima-daemon -- --foreground
 ~~~
 
-A Nix package is available:
-
-~~~shell
-nix run github:anlmalabs/airi
-~~~
+Mobile builds use the Flutter release workflow (`.github/workflows/release-flutter-mobile.yml`); there is no Nix package.
 
 ### Documentation
 
-There is no dedicated docs-site command. Documentation is authored as Markdown sources under `docs/content/` and read in the in-app manual viewer in the Flutter app (run it as above, then open the manual in-app).
+There is no dedicated docs-site command. Documentation is authored as Markdown sources under `docs/content/` and in `docs/`; read it in the repository (the deleted in-app manual viewer has no live equivalent).
 
 ---
 

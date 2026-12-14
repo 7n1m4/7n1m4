@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** This is a dated external-links index, preserved as research data. Live motion homes: daemon (`crates/anima-core/`); Flutter model stage (`apps/flutter/lib/features/stage/`); tracked export scripts (`scripts/motion-export/`).
 ## Index
 
 - [derikon/awesome-human-motion](https://github.com/derikon/awesome-human-motion)

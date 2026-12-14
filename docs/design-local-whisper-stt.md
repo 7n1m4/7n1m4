@@ -1,5 +1,7 @@
 # Design Document: Local Whisper Speech-to-Text (STT) Engine
 
+> **wave58 rewrite pointer:** Live homes: daemon STT (`crates/anima-stt/`); Flutter speech (`apps/flutter/lib/features/speech/stt_session_controller.dart`). The in-browser Transformers.js/WebGPU worker design below (deleted web tree, web-death C3, 2026-12-13) is historical; live STT is native Rust + Flutter.
+
 ## 1. Executive Summary
 
 AIRI incorporates a privacy-first, fully in-browser **Speech-to-Text (ASR/STT)** engine powered by OpenAI's Whisper models via Hugging Face Transformers.js and ONNX Runtime Web.

@@ -49,17 +49,17 @@ Be honest about the gap; do not pretend the port is done.
 |---|---|---|
 | Flutter (`apps/flutter`) | Primary and sole active renderer; a daemon client that holds view state only and can be closed without stopping the agent. Ships to desktop, Android and iOS. Authoritative contract: [`design-flutter-godot-pivot.md`](./design-flutter-godot-pivot.md) (historical name; the accepted Flutter-first contract). | Dart; no core state — all state lives in `anima-daemon`. Client-local TTS/RMS seam is Flutter-side. Native model rendering is Flutter-side presentation of daemon-owned state. |
 | Godot renderer (`godot/`) | **Retired 2026-11-25** — purged from the active architecture by user decision. Not a maintained surface and not a parity target. | Historical record only: [`research-godot-renderer-spike.md`](./research-godot-renderer-spike.md). |
-| Vue web UI (`apps/stage-web`) / Electrobun desktop app (`apps/stage-tamagotchi`) | Behaviour reference for Flutter parity while the port is incomplete. Neither is a second active renderer, and neither is a parity target of its own. The Electrobun app stays alive until Flutter reaches full parity and the Rust port covers its business logic. | Business logic not yet ported remains in TypeScript (`src/main/**` + `packages/*`); new shared state must go through the daemon RPC contract. |
+| Vue web UI (`apps/stage-web`) / Electrobun desktop app (`apps/stage-tamagotchi`) | **Deleted 2026-12-13 (web-death C1–C3)** — git history is the sole behaviour reference; neither is a second active renderer nor a parity target. | — (see [`feature-parity-checklist.md`](./feature-parity-checklist.md) banner). |
 | Rust daemon wire-facing state | Shipped: `anima-daemon` owns wire-facing state (settings, providers, chat, vault, STMM/journal/retrieval) via **75** `renderer.*` RPC handler insertions (75 registered verb names) (`crates/anima-daemon/src/gateway.rs`). Card CRUD verbs (`cards.list`/`.get`/`.import`/`.create`/`.update`/`.delete`) are implemented; ownership contract in [`decision-card-ownership.md`](./decision-card-ownership.md). | Rust. The daemon is the single state owner for anything reachable via the WS gateway. |
-| TS still owns app business logic | In progress: auth/OAuth, character likes/bookmarks, chat session remote sync, sync-engine manifests, character/media management, plugin host. These domains are not yet in `anima-daemon` and live exclusively in TypeScript stores. | TypeScript (`packages/stage-ui/src/stores/`, `packages/stage-ui/src/libs/`). The opt-in TS remote-sync subset is being retired under maintainer-approved `airi-3cp`/`airi-h8du` (2026-11-25, in progress; client/server code still present). |
+| TS business logic | **Deleted with the web tree (2026-12-13)** plus the JS/TS toolchain (waves 55–58). Remaining gaps versus the old Vue surface are tracked as Flutter/daemon parity gaps in [`feature-parity-checklist.md`](./feature-parity-checklist.md), not as live TS ownership. | — |
 | Mobile app (`apps/stage-pocket`, Capacitor) | **Purged 2026-11-13** — succeeded by Flutter (`apps/flutter`), a daemon client that ships to Android/iOS. | — |
 | Rust core (`anima-core`, `anima-store`, `anima-llm`, …) | Real foundation: typed settings sections, streaming chat pipeline with persistence, character cards (CCv2/v3 + `airi` ext), memory lanes. | Growing toward parity service by service. |
 | `anima-daemon` | Shipped: systemd `Type=dbus` unit + D-Bus activation (`packaging/`), six T0 awareness sources, opt-in AT-SPI, redacted audit JSONL. | Rust. The OS-integration anchor — awareness runs even with no UI open. |
 
 ## The migration path (strangler, not big-bang)
 
-1. **Flutter closes the parity gap.** Every Vue stage-UI capability gains a Flutter counterpart; the TS app on Electrobun remains the behaviour reference while it is live. `docs/port-manifest/` is the feature/IPC/store inventory — treat it as the parity ledger the Rust core/daemon must satisfy.
-2. **Move one service at a time** TS → Rust (`anima-core`), behind the existing eventa / gateway contracts, with Flutter consuming the Rust service as soon as it reaches parity for that service. No feature exists long-term in only one stack.
+1. **Flutter closes the parity gap.** Every former Vue stage-UI capability gains a Flutter counterpart; the deleted TS app survives only as a behaviour reference in git history. `docs/port-manifest/` is the feature/IPC/store inventory — treat it as the parity ledger the Rust core/daemon must satisfy.
+2. **Move one service at a time** into Rust (`anima-core`), behind the gateway contracts, with Flutter consuming the Rust service as soon as it reaches parity for that service. No feature exists long-term in only one stack.
 3. **The renderer stays a full surface.** Flutter consumes the core through `anima-channel`'s gateway protocol; its client-side code shrinks to view-models, client-local audio/RMS and renderer-specific presentation. That is not a reduced feature set.
 4. **The daemon is the OS seam.** Presence, awareness, and autonomous cycles (see `design-agentic-os.md`) belong to `anima-daemon`/`anima-core`, not to any window. Gateway trust gates remain in force; `airi-3cp`/`airi-h8du` are approved and in progress (2026-11-25) and remove TS remote-sync business logic only.
 
@@ -72,8 +72,8 @@ Be honest about the gap; do not pretend the port is done.
   tracked in the parity ledger for its Rust counterpart.
 - **Single source of truth per domain**: settings shape in `anima-store` sections,
   persistence inventory in `data-catalog.md`, TS internals map in `rosetta-stone.md`.
-- **The TS app must stay shippable** while the core grows. Every migration step ends
-  with both the Flutter client and the reference app working.
+- **The Flutter client must stay shippable** while the core grows. Every migration step ends
+  with `flutter analyze` / `flutter test` (in `apps/flutter`) and `cargo test --workspace --locked` green for the touched crates.
 
 ## How docs/ is organized
 
@@ -101,10 +101,10 @@ Be honest about the gap; do not pretend the port is done.
 Architecture-only Markdown policy: `docs/` keeps architecture, decisions and history; per-feature technical detail lives beside the code it documents. The specs for the systems below moved into code-colocated documents that are now the source of truth — the `docs/` files that used to hold them are architecture pointers only.
 
 - Live2D DSL / runtime — [`crates/anima-core/src/live2d_dsl/`](../crates/anima-core/src/live2d_dsl/) (Rust port; TS `live2d-runtime` retired in `bdbf489a`)
-- Captions & scenes — [`packages/stage-ui/src/components/scenes/README.md`](../packages/stage-ui/src/components/scenes/README.md), [`CAPTIONS.md`](../packages/stage-ui/src/components/scenes/CAPTIONS.md), [`README-actor-token-pipeline.md`](../packages/stage-ui/src/components/scenes/README-actor-token-pipeline.md)
-- TTS transformer (UST) — [`packages/stage-ui/src/stores/modules/README-speech-transformer.md`](../packages/stage-ui/src/stores/modules/README-speech-transformer.md)
-- Storage / providers / text journal — [`packages/stage-ui/src/database/README.md`](../packages/stage-ui/src/database/README.md), [`repos/README-text-journal.md`](../packages/stage-ui/src/database/repos/README-text-journal.md), [`packages/stage-ui/src/stores/providers/README.md`](../packages/stage-ui/src/stores/providers/README.md)
-- Cards / CCC / Spine / image journal — [`packages/stage-pages/src/pages/settings/airi-card/README.md`](../packages/stage-pages/src/pages/settings/airi-card/README.md), [`packages/ccc/README.md`](../packages/ccc/README.md), [`packages/stage-ui-spine/README.md`](../packages/stage-ui-spine/README.md), [`packages/stage-ui/src/types/image-journal.ts`](../packages/stage-ui/src/types/image-journal.ts)
+- Captions & scenes — Flutter stage (`apps/flutter/lib/features/stage/`); the former `packages/stage-ui/src/components/scenes/` docs were deleted with that package.
+- TTS transformer (UST) — [`apps/flutter/lib/speech/ust_transform.dart`](../apps/flutter/lib/speech/ust_transform.dart) (port of the deleted `applyUSTTransformations`); Rust speech in `crates/anima-speech/`.
+- Storage / providers / text journal — Rust `crates/anima-store/`, `crates/anima-core/src/memory/`; the former `packages/stage-ui/src/database/` docs were deleted with that package.
+- Cards / Spine / image journal — Rust `crates/anima-core/src/cards.rs`; Flutter cards/stage features (`apps/flutter/lib/features/cards/`, `apps/flutter/lib/features/stage/`); the former `packages/stage-pages`/`packages/ccc` docs were deleted with those packages.
 - Content manual (user-facing stubs) — [`docs/content/en/docs/manual/`](./content/en/docs/manual/) — short stubs that link out to the code-colocated documents above.
 
 ### Reading order for the core/daemon pivot

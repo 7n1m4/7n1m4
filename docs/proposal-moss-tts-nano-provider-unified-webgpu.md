@@ -1,5 +1,7 @@
 # Proposal: MOSS‑TTS‑Nano (ONNX) as a first‑class local TTS provider
 
+> **wave58 rewrite pointer:** Live status: MOSS-TTS-Nano is registered daemon-side as `Unsupported` (`crates/anima-speech/src/config.rs` `moss-nano-local`); the unified-WebGPU browser provider below was never landed (web tree deleted, web-death C3, 2026-12-13). Live speech homes: `crates/anima-speech/src/` + `apps/flutter/lib/speech/`.
+
 ## Goal
 
 Add **MOSS‑TTS‑Nano (0.1B)** as a **first‑class speech provider** alongside **Kokoro** in AIRI, with:

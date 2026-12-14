@@ -1,5 +1,7 @@
 # RFC: Customizable Control Strip Revamp
 
+> **wave58 rewrite pointer:** Live homes: Flutter control strip (`apps/flutter/lib/features/stage/stage_control_strip.dart`, `stage_control_strip_state.dart`); daemon `control_strip.dispatch`. The Control Island/Gemini Controls replaced below were deleted (web-death C1-C3, 2026-12-13).
+
 A comprehensive design specification for transitioning the AIRI layout from the grid-heavy **Control Island** and scattered **Gemini Controls** to a unified, minimal, customizable **Control Strip** (Ribbon).
 
 ---

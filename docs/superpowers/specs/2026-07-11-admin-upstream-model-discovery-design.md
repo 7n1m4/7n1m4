@@ -1,4 +1,5 @@
 # 管理后台上游模型发现设计
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue admin/web tree (web-death 2026-12-13); retained as history only. Live renderer is Flutter (`apps/flutter`), live backend is the Rust daemon (`crates/anima-daemon`).
 
 ## 目标
 

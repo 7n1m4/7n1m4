@@ -1,6 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Decision: process lifecycle, tray ownership, and the port 6121 owner
 
+> **wave58 rewrite pointer:** Godot and the Vue/Electrobun clients named below were deleted (Godot purged 2026-11-25; Vue/Electrobun web-death C1-C3, 2026-12-13). Live clients: Flutter (`apps/flutter`) over the daemon gateway (port 6121) and the D-Bus control plane; the in-app fallback binds 6121 only when the daemon does not answer on the session bus.
+
 - **Status:** decided — policy only. No supervisor, launcher or tray implementation is
   authorized by this document.
 - **Date:** 2026-11-21

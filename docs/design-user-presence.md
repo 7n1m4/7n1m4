@@ -1,5 +1,7 @@
 # Design: user presence as a single source of truth
 
+> **wave58 rewrite pointer:** Live homes: daemon presence events (`crates/anima-daemon/src/events.rs`); Flutter stage presence chip (`apps/flutter/lib/features/stage/presence_status_chip.dart`). Deleted Vue/Tamagotchi presence paths below are historical (web-death C1-C3, 2026-12-13).
+
 Status: implemented on `feat/agentic-os-companion-nap-chat`.
 Related: `docs/design-agentic-os.md` (Agentic OS cycle), `docs/design-agentic-os-nap-chat.md`
 (nap/chat feature built on top of this), `docs/rosetta-stone.md` (heartbeat / dream-state

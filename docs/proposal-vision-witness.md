@@ -1,5 +1,7 @@
 # Implementation Plan: Vision Witness & Ambient Observation
 
+> **wave58 rewrite pointer:** Live homes: daemon observe/screen (`crates/anima-daemon/src/screen.rs`, `crates/anima-daemon/src/observe/`); Flutter vision (`apps/flutter/lib/features/vision/`). Deleted Vue witness/settings paths below are historical (web-death C1-C3, 2026-12-13).
+
 This plan outlines the architecture and implementation steps for integrating a passive "Vision Witness" system. We will follow a phased approach, prioritizing a stable MVP before adding complex multi-monitor and cost-governance features.
 
 ## 🏁 Phase 1: MVP (Minimal Viable Witness)

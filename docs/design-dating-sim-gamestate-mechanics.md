@@ -1,5 +1,7 @@
 # 🎮 Dating Sim Game State Mechanics & Unified Relational Engine
 
+> **wave58 rewrite pointer:** Live homes: daemon dating-sim core (`crates/anima-core/src/dating_sim.rs`, `dating_sim_choices.rs`); Flutter dating screen (`apps/flutter/lib/features/dating_sim/dating_screen.dart`).
+
 This document specifies the architecture for porting the **Choice-Effects model** from the legacy game configurations into AIRI's unified Dating Sim mode. It details the alignment of active game loops with Live2D relational unlocks.
 
 ---

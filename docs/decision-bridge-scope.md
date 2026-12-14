@@ -14,7 +14,7 @@
 | Hearing (microphone VAD) | Client-local | VAD runs on device audio stream; daemon cannot observe mic. | Same as speech. | Client-local to Flutter (apps/flutter), desktop and mobile; no Godot or external pet process |
 | MCP (tool servers) | Daemon RPC | Tool invocation is stateful and shared across clients; daemon owns the registry. | Tool results may contain PII; daemon is trust boundary. | Daemon (anima-daemon) |
 | ACP (agent control plane) | Daemon RPC | Agent lifecycle/state is daemon-owned; clients are views. | Agent state persists server-side. | Daemon |
-| Discord | Client-local (bot stays in app) | Discord bot token is user-secret; running in daemon would widen blast radius and couple daemon to Discord API churn. | Token stays on client device. | Client (stage-tamagotchi) |
+| Discord | Client-local (bot stays in app) | Discord bot token is user-secret; running in daemon would widen blast radius and couple daemon to Discord API churn. | Token stays on client device. | Client (Flutter `apps/flutter`; the deleted stage-tamagotchi app is retired) |
 
 ## Consequences
 

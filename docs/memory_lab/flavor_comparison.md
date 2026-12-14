@@ -1,4 +1,5 @@
 # Comparison Report: Gemini vs. ChatGPT (Flavor Audit)
+> **RETIRED (wave58, 2026-12-14):** dated audit of deleted TS lab variants; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 The ChatGPT "Pro" model's rewrite is a high-recall experimental retrieval engine. It significantly deviates from our Orama-based path to focus on **abstraction** and **weighted reasoning**.
 

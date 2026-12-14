@@ -1,5 +1,7 @@
 # Project Spine Interactions Design Specification
 
+> **wave58 rewrite pointer:** Live homes: Flutter native Spine channel (`packages/flutter_anima_render`); `crates/anima-render/src/spine/`. Deleted `stage-ui-spine` Vue paths below are historical (web-death C3, 2026-12-13); the `personal_airi/` pack path below is a local-machine reference.
+
 This document details the research findings, requirements, and implementation plans for adding tactile pointer-drag interactions (such as cheek-stretching, petting, and physics-based bone deformations) to Spine models within the AIRI application.
 
 ---

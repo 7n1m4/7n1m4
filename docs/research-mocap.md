@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** This is a dated external-links index, preserved as research data. Live motion homes: Flutter model stage (`apps/flutter/lib/features/stage/`); daemon (`crates/anima-core/`).
 - [freemocap/freemocap: Free Motion Capture for Everyone 💀✨](https://github.com/freemocap/freemocap)
 
 https://quaternius.com/packs/universalanimationlibrary.html

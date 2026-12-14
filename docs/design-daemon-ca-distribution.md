@@ -1,5 +1,7 @@
 # Design: LAN CA distribution and client trust UX
 
+> **wave58 rewrite pointer:** Live trust path: daemon-minted CA in `crates/anima-channel/src/certs.rs`; the Flutter client bundles/trusts it at runtime. Godot is retired (purged 2026-11-25) and has no client here.
+
 **Status:** design (E3-T4). **Bead:** `airi-u71.6` (parent `airi-wxp.3` E3).
 **Scope:** daemon-minted local CA (`websocket-ca-cert.pem`) — how it is exported, shown, fingerprint-verified, installed/trusted, rotated, and rejected; secrets stay 0600; platform differences named. Trust covers LAN `wss://`, peer pairing (libp2p), and tunnel (Cloudflare) trust.
 

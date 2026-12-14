@@ -1,5 +1,7 @@
 # MOSS-TTS-Nano (0.1B) ONNX WebGPU Local Voice Cloning Viability
 
+> **wave58 rewrite pointer:** Live status: MOSS-TTS-Nano is registered daemon-side as `Unsupported` (`crates/anima-speech/src/config.rs` `moss-nano-local`); no live in-process/browser adapter exists. Deleted Vue/WebGPU paths below are historical (web-death C3, 2026-12-13). Findings below are preserved as research data.
+
 ## Research Report
 
 ---

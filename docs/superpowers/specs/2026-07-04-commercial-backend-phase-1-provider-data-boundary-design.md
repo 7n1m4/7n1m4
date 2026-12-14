@@ -1,4 +1,5 @@
 # Commercial Backend Phase 1 Provider and Data Boundary Design
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue/TS web + commercial-backend tree (web-death 2026-12-13); retained as history only. Live renderer is Flutter (`apps/flutter`), live backend is the Rust daemon (`crates/anima-daemon`).
 
 ## Purpose
 

@@ -1,5 +1,7 @@
 # AIRI Onboarding V3: Step 11 — Emotions (2-Pass ACT Expression Bridge)
 
+> **wave58 rewrite pointer:** Live homes: daemon emotion cues (`crates/anima-daemon/src/events.rs`); Flutter onboarding + stage expression routing (`apps/flutter/lib/features/onboarding/`, `apps/flutter/lib/features/stage/model_expression.dart`). Deleted Vue curation composable below is historical (web-death C3, 2026-12-13).
+
 ---
 
 ## 1. Executive Summary & Vision

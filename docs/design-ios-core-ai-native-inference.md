@@ -1,5 +1,7 @@
 # Architectural Design: iOS Native LLM & Multimodal Inference via Apple Core AI & Capacitor
 
+> **RETIRED (wave58):** the Capacitor phone shell (`apps/stage-pocket`, purged 2026-11-13) + TS Capacitor plugin + browser WebLLM path below were deleted with the web tree; no live Capacitor/CoreAI plugin exists. Live mobile home: Flutter app (`apps/flutter`) as a remote thin client of the desktop daemon. Preserved as superseded research only. Body untouched as historical record.
+
 ## Executive Summary
 
 Project AIRI requires fast, battery-efficient, offline neural intelligence on mobile devices (`apps/stage-pocket`). Previous experiments with browser-side WebGPU neural networks (such as WebLLM running inside iOS `WKWebView`) suffer from severe mobile OS constraints: browser sandbox memory ceilings (where iOS terminates `WKWebView` WebContent processes exceeding 1.5–2.0 GB), heavy memory duplication between JavaScript heaps and WebAssembly runtimes, WebGPU device loss under system load, and network/decompression memory spikes during multi-gigabyte shard transfers.

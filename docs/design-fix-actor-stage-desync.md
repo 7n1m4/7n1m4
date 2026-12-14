@@ -1,5 +1,7 @@
 # Fix: Actor Stage Desync During Autonomous Artistry (Director) Background Updates
 
+> **wave58 rewrite pointer:** Live homes: daemon card/actor state (`crates/anima-core/src/cards.rs`); Flutter stage (`apps/flutter/lib/features/stage/stage_screen.dart`). The v3/v4 Vue store fixes below (`airi-card.ts`, `artistry-autonomous.ts`) were deleted with the web tree (web-death C3, 2026-12-13) and survive as dated evidence only.
+
 > **Status:** v4 APPLIED. History:
 > - **v3 (superseded — wrong-writer fixes, necessary but insufficient):**
 >   - **Rail 2 fix:** `packages/stage-ui/src/stores/modules/airi-card.ts` — `resolveAiriExtension`'s `active_state.displayModelId` is now a passthrough of `modules.displayModelId`; the `manifestation.modelId` concept fold was removed (background fold and additive expression merge retained).

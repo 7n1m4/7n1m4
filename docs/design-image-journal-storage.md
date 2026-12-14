@@ -1,5 +1,7 @@
 # Image Journal Storage
 
+> **wave58 rewrite pointer:** Live homes: daemon card image-journal types (`crates/anima-core/src/cards.rs` `AiriImageJournal`); Flutter chat/composer (`apps/flutter/lib/features/chat/chat_composer_controller.dart`). AI image generation is disabled/stubbed (deprecated 2026-11-25); the journal is read-only history plus live apply/storage. Deleted `packages/stage-ui`/`stage-tamagotchi` paths below are historical (web-death C3, 2026-12-13).
+
 > Architecture pointer. The **in-code types are the source of truth** for the
 > journal record shape; this doc only maps the parts. The `ImageJournalEntry`
 > fields live verbatim in the JSDoc of the type file.

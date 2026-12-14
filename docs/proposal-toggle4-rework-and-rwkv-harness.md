@@ -1,5 +1,7 @@
 # Architectural Proposal: ML-Driven Topic Extraction & RWKV State Harness (Toggle 4 Rework)
 
+> **RETIRED (wave58):** the RWKV harness + Vue recent-topics/chat surfaces below (`packages/stage-ui` flowmdm/inference/workers — deleted web-death C3, 2026-12-13; harness deleted wave55) have no live equivalents. Live homes: daemon recent-topics/memory (`crates/anima-core/src/recent_topics.rs`, `memory/retrieval.rs`). Preserved as proposal research only. Body untouched as historical record.
+
 **Status:** Proposed Architecture & Research Handoff
 **Authors:** AIRI Team & AI Assistant
 **Target Component:** `packages/stage-ui/src/stores/chat/recent-topics.ts` & `ChatGroundingPopover.vue`

@@ -1,4 +1,5 @@
 # Memory Schema And Lifecycle Spec
+> **RETIRED (wave58, 2026-12-14):** schema spec for the deleted TS benchmark harness; retained as history only. Live memory schema/lifecycle is the Rust `crates/anima-core/src/memory/` + daemon (see `docs/data-catalog.md`).
 
 ## Purpose
 

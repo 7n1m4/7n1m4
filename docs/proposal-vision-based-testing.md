@@ -1,5 +1,7 @@
 # Proposal: Vision-Based UI Verification & Browser Automation Pipeline
 
+> **wave58 rewrite pointer:** Live homes: `cargo test --workspace --locked` (Rust) + `flutter analyze`/`flutter test` in `apps/flutter`. The Electron multi-window capture / headless-browser pipeline below targeted the deleted web/Electrobun trees (web-death C1-C3, 2026-12-13) and is historical; the sanctioned `node scripts`/`vitest` commands below no longer exist.
+
 An architectural proposal and exploratory roadmap for introducing automated visual regression testing, multi-window Electron capture, and headless browser automation into the AIRI monorepo.
 
 ---

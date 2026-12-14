@@ -1,5 +1,7 @@
 # Design: Browser-Native Semantic Search
 
+> **RETIRED (wave58):** the browser-native (WebGPU/IndexedDB) search design below targeted the deleted web/Electron trees (web-death C1-C3, 2026-12-13); no live browser embedding-search surface exists. Live home: daemon embeddings/retrieval (`crates/anima-core/src/memory/embedding.rs`, `retrieval.rs`) + Flutter memory screen. Body untouched as historical record.
+
 This document outlines research and proposed architectures for implementing local, privacy-preserving semantic search within the AIRI ecosystem (Web and Electron) using modern browser technologies.
 
 ---

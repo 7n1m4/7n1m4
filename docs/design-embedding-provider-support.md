@@ -1,5 +1,7 @@
 # Dynamic Embedding Provider Support & Multi-Backend Architecture
 
+> **wave58 rewrite pointer:** Live homes: daemon memory retrieval/embeddings (`crates/anima-core/src/memory/embedding.rs`, `retrieval.rs`); Flutter memory screen (`apps/flutter/lib/features/memory/`). Deleted Vue provider/layered-memory paths below are historical (web-death C3, 2026-12-13).
+
 > **Status:** Design draft — architectural proposal
 > **Target Doc:** `docs/design-embedding-provider-support.md`
 > **Primary Surface:** Settings → Inference Providers → `Embeddings`

@@ -1,5 +1,7 @@
 # AIRI HMR Resilience Architecture & State Lifecycle Initiative
 
+> **RETIRED (wave58):** HMR/`import.meta.hot`/`effectScope` discipline below targeted the deleted Vite/Vue renderer (web-death C1-C3, 2026-12-13; JS tooling purged wave55). No live HMR surface exists; live reload validation is `flutter analyze`/`flutter test` + `cargo test --workspace --locked`. Preserved as historical architecture evidence only. Body untouched as historical record.
+
 > **Status**: Active Architecture Initiative
 > **Canonical Target**: Establishing HMR accept boundaries, single combined side-effect teardown ledgers, version-guarded `import.meta.hot.data` singletons, `effectScope()` disposers, and HMR async epoch guards across Pinia stores and service pipelines in development environments.
 

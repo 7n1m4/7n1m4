@@ -1,4 +1,5 @@
 # Control Strip Master Catalog & Feature Specification
+> **RETIRED (wave58, 2026-12-14):** catalog for the deleted Vue/Electron control strip (`apps/stage-tamagotchi`); retained as history only. Live control strip is Flutter stage (`apps/flutter/lib/features/stage/stage_control_strip.dart`).
 
 A detailed master blueprint cataloging every stage setting, viewport interaction, and AI toggle. This serves as the single source of truth for transitioning all controls from the Controls Island to the Control Strip and Customizer.
 

@@ -1,3 +1,5 @@
+> **RETIRED (wave58, 2026-12-14):** raw research chatlog for the deleted TS memory lab; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
+
 can you do a web search and check out wha the locomo benchmark is specifically the "conv-47" version
 
 Here’s a clear, concrete breakdown of the LoCoMo benchmark and specifically what “conv-47” is.

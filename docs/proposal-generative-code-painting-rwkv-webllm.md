@@ -1,5 +1,7 @@
 # Architectural Specification: Generative Code-Painting Dual-Engine (Procedural LLM & RWKV-7 State Tuning)
 
+> **RETIRED (wave58):** the artistry/code-painter Vue surfaces + RWKV/WebLLM browser engines below (`stage-pages`/`stage-ui` — deleted web-death C1-C3, 2026-12-13) have no live equivalent; AI image generation is disabled/stubbed (2026-11-25). Preserved as proposal research only. Body untouched as historical record.
+
 **Status:** Approved Architectural Specification & Cleanroom Verification Complete
 **Target Subsystems:**
 - `packages/stage-pages/src/pages/settings/modules/artistry.vue` (Artistry Module Switchboard)

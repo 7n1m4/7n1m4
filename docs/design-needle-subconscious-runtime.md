@@ -1,5 +1,7 @@
 # Architectural Design: Needle 2 Subconscious Runtime (Daydreaming & Toggle 4 Recent Topics)
 
+> **RETIRED (wave58):** the Needle WASM worker + daydream Vue store below (`packages/stage-ui` needle/daydream — deleted web-death C3, 2026-12-13) and the `scripts/tests/rwkv-harness/` experiments (deleted wave55) have no live equivalents. Live subconscious-adjacent homes: daemon recent-topics/grounding (`crates/anima-core/src/recent_topics.rs`). Preserved as proposal research only. Body untouched as historical record.
+
 **Status:** Proposed Architecture & Design Specification
 **Authors:** AIRI Team & AI Assistant
 **Date:** 2026-09-08 (Updated to unify Daydreaming & Toggle 4)

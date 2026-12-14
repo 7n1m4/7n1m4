@@ -1,5 +1,7 @@
 # Proposal: Unified Tools Configuration Tab
 
+> **wave58 rewrite pointer:** Live home (nearest): Flutter cards screen (`apps/flutter/lib/features/cards/cards_screen.dart`, daemon `cards.*`) + modules screen. The Vue card-tab reorganization below (Identity/Behavior/Acting/Artistry/Tools tabs) was deleted (web-death C1, 2026-12-13); no separate Flutter "Tools tab" exists yet.
+
 ## 1. Overview
 As AIRI's capability library has grown, settings related to tool invocation (toggles, proper vs. token call presentation modes, prompt overrides, and post-execution introspective injections) have become scattered across multiple card editor panels:
 * **Generation Tab**: Handles generic parameters but also gets mixed up with tool activation lists.

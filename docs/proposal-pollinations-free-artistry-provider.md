@@ -1,5 +1,7 @@
 # Architectural Proposal: Zero-Config Free Artistry Provider (Pollinations AI)
 
+> **RETIRED (wave58):** AI image generation is disabled/stubbed (deprecated 2026-11-25); the shipped Pollinations Vue provider below was deleted with the web tree (web-death C1-C3, 2026-12-13). The 2026-11-25 deprecation banner above stands; this file is a generated-feature record only. Body untouched as historical record.
+
 > **Generated-feature deprecation banner (2026-11-25):** The Pollinations provider has shipped. This document is now a generated-feature record only. Authoritative pointers are the in-code provider at `apps/stage-tamagotchi/src/main/services/airi/widgets/providers/pollinations.ts`, with registry wiring in `apps/stage-tamagotchi/src/main/services/airi/widgets/artistry-bridge.ts` and settings in `packages/stage-ui/src/stores/modules/artistry.ts`. `docs/rosetta-stone.md` and `docs/data-catalog.md` (background blobs, `bg-{nanoid}`) remain the generated docs. The code snippets below are the as-proposed shape; the code wins.
 
 **Status:** Proposed Architecture & Design Specification

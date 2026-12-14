@@ -1,5 +1,7 @@
 # Technical Documentation: BYOS Cloud Sync Audit Recon Tool (`project-audit-cloudsync.md`)
 
+> **RETIRED (wave58):** the audited BYOS sync engine was deleted (wave49 Batch D; web-death C3, 2026-12-13) and its `scripts/audit_backup_sync.mjs` tool was deleted in the wave55 JS/TS purge; the `docs/data-catalog.md` storage inventory below is the live reference. Preserve as audit evidence only. Body untouched as historical record.
+
 **Status:** Confirmed / Operational
 **Script Location:** [`scripts/audit_backup_sync.mjs`](scripts/audit_backup_sync.mjs)
 **Reference Specification:** [`docs/data-catalog.md`](docs/data-catalog.md)

@@ -1,4 +1,5 @@
 # Blueprint: Cognitive Memory & Semantic Search Integration (AIRI)
+> **RETIRED (wave58, 2026-12-14):** blueprint for the deleted TS semantic-search stack (`packages/stage-ui` + IndexedDB); retained as history only. Live memory/retrieval is the Rust `crates/anima-core/src/memory/` (`retrieval.rs`) + daemon.
 
 This blueprint establishes the canonical production architecture for integrating AIRI's cognitive memory retrieval engine—informally known as **Universe RAG++**—into the application runtime. It bridges the breakthrough empirical findings of the **AIRI Memory Lab** (culminating in Pass 11's record **75.97% Upstream F1** and **68.87% Temporal F1** on the LoCoMo benchmark) with the real-world operational requirements of a living desktop companion.
 

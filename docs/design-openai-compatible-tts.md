@@ -1,5 +1,7 @@
 # OpenAI-Compatible TTS Provider Reference
 
+> **wave58 rewrite pointer:** Live homes: daemon speech (`crates/anima-speech/src/client_openai.rs`); Flutter providers screen (`apps/flutter/lib/features/providers/providers_screen.dart`). Deleted Vue provider-page paths below are historical (web-death C1-C3, 2026-12-13).
+
 This document describes how AIRI's **OpenAI Compatible** speech provider discovers voices, normalizes responses, and falls back gracefully — so you can stand up your own compatible TTS server or configure an existing one without reverse-engineering the code.
 
 The provider lives at `Settings → Providers → Speech → OpenAI Compatible`.

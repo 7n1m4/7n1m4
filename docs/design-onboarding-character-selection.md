@@ -1,5 +1,7 @@
 # Architecture: Onboarding Character Selection & Physical Vessel (V3)
 
+> **wave58 rewrite pointer:** Live home: Flutter onboarding (`apps/flutter/lib/features/onboarding/` — soul/persona + vessel steps). Deleted Vue `v2` step components below are historical (web-death C1-C3, 2026-12-13); V3 supersedes the v2 layout described here.
+
 > [!NOTE]
 > **Implementation Status**: This specification defines the decoupled soul-and-form companion selection in **Onboarding V3**:
 > - **Step 2: Soul & Persona (Emotional Payoff First)** ([`packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-4-persona.vue`](packages/stage-ui/src/components/scenarios/dialogs/onboarding/v2/steps/step-4-persona.vue))

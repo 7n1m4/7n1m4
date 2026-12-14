@@ -1,5 +1,7 @@
 # Design: Modular Outfits & Accessories System
 
+> **wave58 rewrite pointer:** Live homes: daemon outfit metadata (`crates/anima-core/src/cards.rs`, `cards.outfits.set`); Flutter cards/stage (`apps/flutter/lib/features/cards/`, `apps/flutter/lib/features/stage/`). Deleted `packages/stage-ui` schema/store paths below are historical (web-death C3, 2026-12-13).
+
 > Architecture pointer. The **in-code schema and store are the source of truth**
 > for the outfit data model and switching logic; this doc only maps the parts.
 > The `AiriOutfit` shape lives verbatim in the JSDoc of the files below.

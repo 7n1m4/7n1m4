@@ -1,5 +1,7 @@
 # Proposal: Introspective Context Injection (Dream & Journal Intrusion)
 
+> **wave58 rewrite pointer:** Live homes: daemon grounding (`crates/anima-core/src/grounding.rs`); Flutter chat (`apps/flutter/lib/features/chat/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## 1. Overview
 This proposal introduces a unified class of runtime prompt injections called **Introspective Context Injection**. Unlike standard RAG or user-message concatenation (which directly alters user inputs or pollutes the chat history), this class utilizes the runtime system context block assembled during the sending pipeline (`performSend` in `chat.ts`).
 

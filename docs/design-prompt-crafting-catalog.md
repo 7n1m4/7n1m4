@@ -1,5 +1,7 @@
 # Prompt Crafting Guidance Catalog & Architecture
 
+> **wave58 rewrite pointer:** Live homes: daemon prompt assembly (`crates/anima-core/src/grounding.rs`); Flutter cards screen (`apps/flutter/lib/features/cards/cards_screen.dart`). Deleted Vue field/form components below are historical (web-death C1-C3, 2026-12-13).
+
 To make the **Sparkle AI Field Generator** a premium, context-aware prompt-crafting partner, we must move beyond generic text expanders. Key fields in the Card Editor serve specialized functional roles that bridge the gap between character persona, system telemetry, and physical manifests (visual expressions/motions & audio capabilities).
 
 Below is the updated architectural specification and specialized guidance catalog for each target field, incorporating user feedback.

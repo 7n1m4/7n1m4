@@ -1,5 +1,7 @@
 # Proposal: Higgs Audio v3 TTS — Self-Hosted OpenAI-Compatible Integration
 
+> **wave58 rewrite pointer:** Status: proposal, not integrated (zero `higgs` hits in `crates/anima-speech/` daemon providers today). Live TTS homes: `crates/anima-speech/src/` (incl. OpenAI-compatible clients) + Flutter speech (`apps/flutter/lib/speech/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## What Is Higgs Audio v3?
 
 [Higgs Audio v3 TTS](https://huggingface.co/bosonai/higgs-audio-v3-tts-4b) (released June 4, 2026) is a 4B-parameter text-to-speech model by Boson AI, built specifically for **conversational voice AI** rather than document reading. It is designed to speak model responses in the moment — with timing, expressiveness, and mid-utterance control that make voice agents feel genuinely alive.
@@ -77,7 +79,7 @@ This creates a fundamental conflict:
 
 ## Option D — Recommended: Audio Studio UST Extension
 
-The answer was in the existing architecture the whole time. AIRI already has a text transformation layer that sits **between the raw speech text and the TTS provider**: the **Universal Speech Transformer (UST)**, defined per voice profile in the Audio Studio ([feat-audio-studio.md](docs/feat-audio-studio.md)).
+The answer was in the existing architecture the whole time. AIRI already has a text transformation layer that sits **between the raw speech text and the TTS provider**: the **Universal Speech Transformer (UST)**, defined per voice profile in the Audio Studio ([feat-audio-studio.md](./feat-audio-studio.md) (untracked in this repo; sibling reference only)).
 
 The UST already strips asterisks, mutes narrative brackets, replaces tildes, strips emojis — all before the text reaches the TTS engine. This is exactly the hook we need.
 

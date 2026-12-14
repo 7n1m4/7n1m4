@@ -1,4 +1,6 @@
 # Technical Design Document
+
+> **wave58 rewrite pointer:** Live homes: daemon card/LLM config (`crates/anima-core/src/cards.rs`, `crates/anima-llm/`); Flutter cards/modules screens. Deleted Vue settings paths below are historical (web-death C3, 2026-12-13).
 ## Character Generation Settings
 
 **Project:** Character-Based LLM Orchestrator

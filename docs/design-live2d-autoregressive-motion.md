@@ -1,5 +1,7 @@
 # Design: Autoregressive Live2D Ambient Motion & Micro-Movement Synthesis
 
+> **wave58 rewrite pointer:** Live homes: daemon Live2D DSL VM (`crates/anima-core/src/live2d_dsl/`); Flutter stage (`apps/flutter/lib/features/stage/`). Deleted Vue/WebGL paths below are historical (web-death C3, 2026-12-13).
+
 This document establishes the canonical design, mathematical foundation, and porting strategy for **Autoregressive Live2D Ambient Motion Generation** in **AIRI**. It formalizes how learned parameter-space models (Vector Autoregression, Autoregressive Hidden Markov Models, and Harmonic Spring Solvers) provide organic, continuous 2D avatar presence without relying on 3D skeletal retargeting or repetitive looping animation clips.
 
 ---

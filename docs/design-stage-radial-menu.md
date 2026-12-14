@@ -1,5 +1,7 @@
 # Stage Radial Menu — Cross-Model Design & Architecture
 
+> **wave58 rewrite pointer:** Status: proposed; no live radial-menu surface in Flutter yet (nearest live surface: Flutter control strip, `apps/flutter/lib/features/stage/stage_control_strip.dart`). Deleted Vue stage component paths below are historical (web-death C3, 2026-12-13).
+
 This document defines the architecture, spatial anchoring, mathematical specification, and cross-model compatibility strategy for the **Stage Radial Menu** in AIRI.
 
 The Stage Radial Menu is an in-scene, bone-tethered circular quick-action wheel that floats over the avatar's upper torso/chest. It provides instant, ergonomic access to the core stage viewport controls: window sizing presets, 9-point directional snapping, layer visibility (wallpaper vs. transparent passthrough, model toggle), stage minimization/hide, and multi-monitor routing—all structured as a **pure nested radial pie menu hierarchy**.

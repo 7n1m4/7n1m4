@@ -1,10 +1,12 @@
 # Design Document: Multi-Instance Provider Architecture & Low-Friction Provider Studio UX
 
+> **wave58 rewrite pointer:** Live homes: daemon `providers.*` RPC (`crates/anima-core/src/providers.rs`); Flutter providers screen (`apps/flutter/lib/features/providers/providers_screen.dart`). Deleted Vue provider pages below are historical (web-death C1-C3, 2026-12-13).
+
 **Status:** Proposed Design / Phase 2 Blueprint
 **Target Pages:** `packages/stage-pages/src/pages/settings/providers/` & `packages/stage-ui/src/stores/providers/`
 **Related Docs:**
 - [`project-provider-store-restructuring-plan.md`](./project-provider-store-restructuring-plan.md) — Phase 1 provider store metadata extraction.
-- [`project-provider-store-phase1-handoff.md`](./project-provider-store-phase1-handoff.md) — Active Phase 1 execution handoff.
+- [`project-provider-store-phase1-handoff.md`](./project-provider-store-phase1-handoff.md) — Active Phase 1 execution handoff. (Never tracked in this repo; wave58 link note.)
 - [`project-provider-metadata-catalog.md`](./project-provider-metadata-catalog.md) — Canonical catalog of provider descriptions, pricing, and links.
 
 ---

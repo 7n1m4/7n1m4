@@ -1,5 +1,7 @@
 # Architectural Review: Vision Engine (Fork vs. Upstream)
 
+> **wave58 rewrite pointer:** Live homes: daemon vision/observe (`crates/anima-daemon/src/screen.rs`); Flutter vision (`apps/flutter/lib/features/vision/`). The fork-vs-upstream comparison below is preserved as dated evidence (alpha.22 baseline).
+
 ## Overview
 The "Vision" feature has diverged significantly between the fork and upstream alpha.22. While both share the name, their primary objectives and integration patterns are distinct.
 

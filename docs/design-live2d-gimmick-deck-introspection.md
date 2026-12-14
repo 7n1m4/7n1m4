@@ -1,4 +1,6 @@
 # Live2D Gimmick Deck & Capability Introspection
+
+> **wave58 rewrite pointer:** Live homes: daemon Live2D DSL VM (`crates/anima-core/src/live2d_dsl/`) — the Rust port supersedes the TS runtime (`bdbf489a`). Deleted `stage-ui-live2d`/`stage-ui` Vue paths below are historical (web-death C3, 2026-12-13). Gimmick-deck capability data below is preserved as research.
 ## 🎛️ Translating Wild Creator State Machines into Usable Companion Controls
 **Specification & Architectural Design**
 
@@ -22,7 +24,7 @@ Instead of executing the DSL in the dark, AIRI runs a **static manifest introspe
 
 This design directly operationalizes and unifies the following AIRI research and specification documents:
 
-- [docs/research-live2d-special-sauce.md](docs/research-live2d-special-sauce.md) — The empirical foundation: logs 25+ real-world Live2D packages, analyzing custom commands removed during WebGL crash-proofing.
+- [docs/research-live2d-special-sauce.md](./research-live2d-special-sauce.md) — The empirical foundation: logs 25+ real-world Live2D packages, analyzing custom commands removed during WebGL crash-proofing.
 - [crates/anima-core/src/live2d_dsl/](../crates/anima-core/src/live2d_dsl/) — VM specification: VarFloats, choice overlays, delta ticking, dating-sim staging.
 - [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — zero-latency multi-.moc3 costume hot-swapping pipeline.
 - [packages/stage-ui-live2d/src/runtime/README.md](packages/stage-ui-live2d/src/runtime/README.md) — RETIRED (web-death f40c2d277) — renderer tooling, no daemon/Flutter equivalent; distinct from the ported DSL VM — WebGL memory / texture atlas preservation across submodel switches.

@@ -1,5 +1,7 @@
 # Text Journal Storage (pointer)
 
+> **wave58 rewrite pointer:** Live homes: daemon journal (`crates/anima-core/src/memory/journal.rs`, `journal.append`/`journal.search`); Flutter memory screen. The `packages/stage-ui` repo README pointer below was deleted (web-death C3, 2026-12-13). Sacred Journal Rule (append-only) retained.
+
 **Status:** accepted proposal, implemented; the technical content moved into code.
 
 The `text_journal` capability — `TextJournalEntry` record shape, per-user IndexedDB

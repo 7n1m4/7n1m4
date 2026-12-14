@@ -1,5 +1,7 @@
 # Proposal: Show Harness Vision-to-Action Gaming Co-Pilot & Autonomous Companion
 
+> **wave58 rewrite pointer:** Status: proposal (no live gaming harness; nearest live surfaces: daemon events `crates/anima-daemon/src/events.rs`, Flutter chat/stage). Deleted `stage-tamagotchi` arcade Vue paths below are historical (web-death C1-C3, 2026-12-13).
+
 > **Status**: Proposed RFC · **Companion RFC**: [`docs/proposal-generic-gaming-agent-runtime.md`](./proposal-generic-gaming-agent-runtime.md) (Generic Gaming Agent Runtime & Arcade Room Architecture)
 > **Document**: `docs/proposal-gaming-show-harness-copilot.md`
 > **Target Audience**: Gaming Plugin Authors, Vision-Language Engineers, Proactivity Developers

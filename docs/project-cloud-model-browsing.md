@@ -1,5 +1,7 @@
 # Design Document: Remote Cloud Model Catalog Browsing
 
+> **wave58 rewrite pointer:** Status: still proposed, not implemented. Nearest live surface: Flutter model asset resolution (`apps/flutter/lib/features/stage/model_asset_resolver.dart`) + daemon `display-model.resolve`. Deleted Vue model-selector paths below are historical (web-death C1-C3, 2026-12-13).
+
 **Status:** Proposed / Under Review
 **Goal:** Allow users to browse their remote 3D/Live2D model catalogs directly within the model selector, letting them selectively preview, search, download, and delete models on demand to conserve local disk space.
 

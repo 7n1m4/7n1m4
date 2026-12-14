@@ -1,5 +1,7 @@
 # Proposal: AIRI Chatbox Revamp
 
+> **wave58 rewrite pointer:** Live home: Flutter chat (`apps/flutter/lib/features/chat/chat_screen.dart`). The Vue chatbox revamp phases below were overtaken by the web-death deletion (C1-C3, 2026-12-13); concepts (workspace separation, composer) survive only as Flutter surfaces. Preserved as proposal history.
+
 ## 1. Overview & Phased Roadmap
 
 The AIRI Chatbox is evolving from a linear messaging interface into a **hybrid conversation workspace** — a system where chat, context, and system behavior are clearly separated into dedicated surfaces.

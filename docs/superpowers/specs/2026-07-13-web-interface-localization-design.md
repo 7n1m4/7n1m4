@@ -1,4 +1,5 @@
 # Web 用户界面韩语化设计
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue web UI (web-death 2026-12-13); retained as history only. Live localization is Flutter l10n (`apps/flutter/lib/l10n/`).
 
 ## 目标
 

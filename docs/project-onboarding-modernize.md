@@ -1,5 +1,7 @@
 # AIRI Modernized Onboarding Specification (Zero-Friction & Local-First + Cloudflare Edge Relay)
 
+> **wave58 rewrite pointer:** Live home: Flutter onboarding V3/modernize (`apps/flutter/lib/features/onboarding/`; daemon `settings/onboarding`). Deleted Vue onboarding steps + Cloudflare edge-relay onboarding below are historical (web-death C1-C3, 2026-12-13).
+
 ---
 
 ## 1. Overview & Rationale
@@ -11,7 +13,7 @@ Since that initial design was drafted, **AIRI's local and edge ecosystems have m
 - **Built-in Local Speech (TTS)**: Out-of-the-box local synthesis engines (**Kokoro-WebGPU**, **Pocket-TTS**, and **Moss-Nano**), delivering instant neural voice output without external credentials or API keys.
 - **Built-in Local Hearing (STT)**: In-browser speech recognition via **Whisper-WebGPU** (featuring `whisper-large-v3-turbo` and `whisper-small`) enabling fully offline, zero-telemetry listening, alongside the zero-download browser-native **Web Speech API** as a fallback.
 - **Zero-Custody Cloud Relay & Cloud Sync (Cloudflare OAuth PKCE + R2/KV)**: Replaces legacy Google AppData sync with user-owned Cloudflare infrastructure ("Vercel for Characters"). Users authenticate directly with Cloudflare to automatically provision their personal edge CORS proxy, 24/7 Discord interaction worker, and S3-compatible R2 storage bucket for private zero-trust backups without any proprietary AIRI backend servers.
-- **Mobile Native CORS Bypass (`@capacitor/http`)**: On Pocket Stage (iOS/Android), network requests leverage native `URLSession` / Java HTTP to bypass browser WebKit CORS restrictions out-of-the-box for local network models (e.g. LAN Ollama) and unproxied cloud APIs.
+- **Mobile Native CORS Bypass (`@capacitor/http`, deleted with stage-pocket 2026-11-13; live mobile is the Flutter app)**: On Pocket Stage (iOS/Android), network requests leverage native `URLSession` / Java HTTP to bypass browser WebKit CORS restrictions out-of-the-box for local network models (e.g. LAN Ollama) and unproxied cloud APIs.
 
 This modernized onboarding architecture unifies AIRI into a **Zero-Friction, Local-First, Zero-Custody Experience**. Users can either connect their Cloudflare account to sync existing assets and provision edge relays, or launch an entirely local AI companion within seconds without leaving the browser, creating an account, or typing an API key.
 

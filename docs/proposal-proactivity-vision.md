@@ -1,8 +1,10 @@
 # Proposal: Proactivity Vision (Screenshot) Pipeline
 
+> **wave58 rewrite pointer:** Live homes: daemon observe/screen (`crates/anima-daemon/src/screen.rs`); Flutter vision (`apps/flutter/lib/features/vision/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 This proposal outlines the design, UI configuration, and backend execution flow for adding vision (screenshot) capabilities to the **Autonomous Proactivity** and **Manual Grounding** systems in AIRI.
 
-It directly integrates with and builds upon the core **Direct vs. Forward-to-LLM** vision paradigm detailed in the base design document [proposal-vlm-forward-to-llm.md](docs/proposal-vlm-forward-to-llm.md), which establishes the pipeline for decoupling sight from voice.
+It directly integrates with and builds upon the core **Direct vs. Forward-to-LLM** vision paradigm detailed in the base design document [proposal-vlm-forward-to-llm.md](./proposal-vlm-forward-to-llm.md), which establishes the pipeline for decoupling sight from voice.
 
 ---
 

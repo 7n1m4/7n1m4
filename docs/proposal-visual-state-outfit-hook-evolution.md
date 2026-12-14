@@ -1,6 +1,8 @@
 # Architectural Evolution: Scoped Actor State Setter
 
-This document outlines the architectural evolution of the **Production Studio** and **Active Concept Stack** (originally defined in [proposal-visual-state-outfit-hook.md](docs/proposal-visual-state-outfit-hook.md)) to support **Scoped Visual State Persistence**.
+> **wave58 rewrite pointer:** Live homes: daemon outfit metadata (`crates/anima-core/src/cards.rs`); Flutter cards/stage. Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
+This document outlines the architectural evolution of the **Production Studio** and **Active Concept Stack** (originally defined in [proposal-visual-state-outfit-hook.md](./proposal-visual-state-outfit-hook.md)) to support **Scoped Visual State Persistence**.
 
 ---
 

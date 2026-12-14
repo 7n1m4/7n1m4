@@ -1,5 +1,7 @@
 # Proposal: Code-Only Procedural 3D Item & Character Generation via img2threejs
 
+> **wave58 rewrite pointer:** Status: proposal; no live img2threejs surface in Flutter/Rust yet (nearest live surface: Flutter model stage `apps/flutter/lib/features/stage/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 This document proposes integrating a **code-first, procedural 3D generation pipeline** into **AIRI**, inspired by the architecture and showcase of **`img2threejs`**.
 
 ---

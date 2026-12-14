@@ -1,5 +1,7 @@
 # Spine Model Architecture & Integration
 
+> **wave58 rewrite pointer:** Live home: Flutter native Spine channel (`packages/flutter_anima_render`, Linux) + `crates/anima-render/src/spine/`. Deleted `stage-ui-spine` Vue paths below are historical (web-death C3, 2026-12-13).
+
 > Architecture pointer. The **in-code types and loaders are the source of truth**
 > for the Spine package manifest, hit-area schema, and gesture engine; this doc
 > only maps the parts. The `model0.json` schema and `SpineHitArea` shape live

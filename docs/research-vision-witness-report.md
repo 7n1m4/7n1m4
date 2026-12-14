@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** This is a dated upstream-vs-fork forensic report (Vue-era stores), preserved as evidence. Live vision homes: daemon observe/screen (`crates/anima-daemon/src/screen.rs`); Flutter vision (`apps/flutter/lib/features/vision/`).
 ﻿# Research Report: AIRI Vision Witness (Upstream vs. Rebase)
 
 This report summarizes the forensic analysis of the moeru-ai/airi (Main) repository and compares it with the architectural requirements for the rebase branch.

@@ -1,5 +1,7 @@
 # Project Report: Multimodal Audio Transport Layer
 
+> **wave58 rewrite pointer:** Live homes: daemon speech/STT (`crates/anima-speech/`, `crates/anima-stt/`); Flutter speech (`apps/flutter/lib/features/speech/`). This dated transport report is preserved as evidence; Deleted Vue pipeline paths below are historical (web-death C3, 2026-12-13).
+
 ## Background
 This report documents a technical breakthrough achieved during the "Manco Fork" collaboration. The primary objective was to transition AIRI from a text-centric audio pipeline to a first-class **Multimodal Audio-to-Audio Transport Layer**.
 

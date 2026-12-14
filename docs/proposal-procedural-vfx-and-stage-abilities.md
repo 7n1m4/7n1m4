@@ -1,5 +1,7 @@
 # Proposal: Real-Time Procedural VFX, Character Auras, and Elemental Abilities
 
+> **wave58 rewrite pointer:** Live homes (partial): daemon VFX cue routing (`crates/anima-daemon/src/events.rs`); Flutter stage cue badges (`apps/flutter/lib/features/stage/stage_overlays.dart`). Deleted Three.js/Vue stage paths below are historical (web-death C3, 2026-12-13).
+
 This document proposes integrating a real-time, zero-texture, GPU-driven procedural VFX and ability subsystem into **AIRI**'s Three.js stage canvas, inspired by the architecture of **`LinearAbilityExtThreeJS`** (*Elemental Sandbox*).
 
 ---

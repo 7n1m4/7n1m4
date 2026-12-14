@@ -1,4 +1,5 @@
 # Retrieval And Ranking Spec
+> **RETIRED (wave58, 2026-12-14):** spec for the deleted TS benchmark harness; retained as history only. Live retrieval/ranking is the Rust `crates/anima-core/src/memory/` (`retrieval.rs`) + daemon.
 
 ## Purpose
 

@@ -1,4 +1,5 @@
 # Memory Settings Home Page Plan
+> **RETIRED (wave58, 2026-12-14):** plan for the deleted Vue `Settings > Memory` page; retained as history only. Live memory settings are Flutter (`apps/flutter/lib/features/memory/`, `apps/flutter/lib/features/settings/`).
 
 ## Purpose
 

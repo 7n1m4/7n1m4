@@ -1,5 +1,7 @@
 # Architecture & Design: TypeSafe Jev ("System 1") Integrated Subsystems
 
+> **wave58 rewrite pointer:** Live homes: System-1/Jev decisions in `crates/anima-llm/` + `crates/anima-core/`; Flutter consumers under `apps/flutter/lib/features/` (speech pacing, vision gate, memory). Deleted `system-one.ts` Vue store paths below are historical (web-death C3, 2026-12-13).
+
 > **Status**: Active Architecture Specification & Shipped Inventory
 > **Canonical RFC / Future Roadmap**: [`docs/proposal-jev-integration.md`](./proposal-jev-integration.md)
 > **Related Domain Skill**: [`.agents/skills/airi-jev-decision-engine/SKILL.md`](../.agents/skills/airi-jev-decision-engine/SKILL.md)

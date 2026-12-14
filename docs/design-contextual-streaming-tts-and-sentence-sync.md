@@ -1,5 +1,7 @@
 # Design & Architecture: Contextual Prosody vs. Real-Time Sentence-Sync in Streaming Neural TTS
 
+> **wave58 rewrite pointer:** Live homes: daemon speech (`crates/anima-speech/`); Flutter sentence-sync captions/speech (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `apps/flutter/lib/speech/`). Deleted Vue pipeline paths below are historical (web-death C3, 2026-12-13).
+
 **Status:** Proposed Architecture & Research Specification
 **Target Subsystems:**
 - `packages/pipelines-audio/src/processors/tts-chunker.ts` (Text chunking and segmentation engine)

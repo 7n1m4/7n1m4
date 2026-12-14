@@ -3,7 +3,7 @@
 
 - **Status:** accepted (2026-11-21, ponytail)
 - **Bead:** `airi-u71.7` (child of epic `airi-wxp.3`)
-- **Scope:** Flutter full stage-UI app (`apps/flutter`) mobile targets only. Desktop release (`release-linux-desktop.yml`) unchanged.
+- **Scope:** Flutter full stage-UI app (`apps/flutter`) mobile targets only. Mobile releases run through `.github/workflows/release-flutter-mobile.yml` (the former desktop `release-linux-desktop.yml` lane is deleted).
 
 ## Decision
 
@@ -24,7 +24,7 @@
 
 ## Consequences
 
-- Requires adding mobile build workflows; deferred until `apps/flutter` reaches a releasable state (E3 waves). This decision unblocks naming owners and secret slots now.
+- Mobile build workflows landed (`.github/workflows/release-flutter-mobile.yml`, `workflow_dispatch` + release tags; AAB/APK/IPA with the Android/iOS signing secrets named above). This decision unblocks naming owners and secret slots now.
 - Sideload APK keeps a non-store escape hatch; no public iOS sideload to avoid Apple policy risk.
 
 ## Rejected alternatives

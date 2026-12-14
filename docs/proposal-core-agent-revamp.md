@@ -1,5 +1,7 @@
 # Proposal: Core-Agent Revamp & Apeira Integration
 
+> **wave58 rewrite pointer:** Status: deferred (Apeira replacement not adopted). Live orchestration homes: daemon chat/LLM (`crates/anima-core/src/chat.rs`, `crates/anima-llm/`); Flutter chat (`apps/flutter/lib/features/chat/`). Deleted Vue core-agent paths below are historical (web-death C3, 2026-12-13).
+
 > [!NOTE]
 > **Active Implementation Specification:** Full package replacement with Apeira has been formally deferred due to upstream instability and upcoming persistence redesigns. The active architectural roadmap for core agent modularity is the surgical decomposition plan documented in [`docs/archive/architecture-chat-orchestrator-decomposition.md`](./archive/architecture-chat-orchestrator-decomposition.md).
 

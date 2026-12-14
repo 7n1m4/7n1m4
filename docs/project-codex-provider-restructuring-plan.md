@@ -1,5 +1,7 @@
 # Project Codex Plan - Provider Store Restructuring
 
+> **wave58 rewrite pointer:** Live homes: daemon providers (`crates/anima-core/src/providers.rs`); Flutter providers screen (`apps/flutter/lib/features/providers/providers_screen.dart`). The `providers.ts` (Pinia) end-state described below was deleted with the web tree (web-death C2/C3, 2026-12-13); this plan survives as the historical restructuring record.
+
 ## Plan Positioning
 
 This document describes the full intended end-state for restructuring `packages/stage-ui/src/stores/providers.ts`.

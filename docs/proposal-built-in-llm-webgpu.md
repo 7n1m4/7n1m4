@@ -1,5 +1,7 @@
 # Proposal: Built-in Local LLM via WebGPU RWKV Provider
 
+> **wave58 rewrite pointer:** Status: proposal superseded in its browser/WebGPU form. Live local inference is daemon/native (`crates/anima-local-llm/`, `crates/anima-llm/`) with Flutter speech engines (`apps/flutter/lib/speech/`); validate with `cargo test --workspace --locked` and `flutter test`. The Vue WebGPU worker/adapter paths below (web-death C3, 2026-12-13) are historical.
+
 ## Goal
 
 Add a **built-in, browser-native Local LLM provider** to AIRI using the **RWKV (Receptance-Weighted Key-Value)** architecture running entirely on **WebGPU** (via `web-rwkv` / ONNX).

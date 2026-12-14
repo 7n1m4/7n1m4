@@ -1,4 +1,5 @@
 # LoCoMo Pass 3 Jev Architecture — Peer Review
+> **RETIRED (wave58, 2026-12-14):** dated peer review of the deleted TS benchmark harness (`benchmark.ts`/`db.ts`); retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 Reviewed 2026-09-21 against [`911529e2cb0561b5c49137b26f352e33140c8d81`](https://github.com/dasilva333/airi/commit/911529e2cb0561b5c49137b26f352e33140c8d81), including implementation commit `561afd23e4`. Scope: `conv-47`, 31 sessions, 689 actual turns, 150 non-adversarial questions.
 

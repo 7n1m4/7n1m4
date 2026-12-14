@@ -1,5 +1,7 @@
 # Systems Design Document: AIRI Acting Tab and Chatterbox Integration
 
+> **wave58 rewrite pointer:** Live home: Flutter cards screen (`apps/flutter/lib/features/cards/cards_screen.dart`, daemon `cards.*`); the Vue tab components named below were deleted with the web tree (web-death C1-C3, 2026-12-13).
+
 ## 1. Current Status
 
 This document reflects the current fork state and the intended design direction.

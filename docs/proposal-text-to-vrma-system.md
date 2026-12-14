@@ -1,5 +1,7 @@
 # Proposal: Text-To-VRMA (Natural Language Motion Generation) in AIRI
 
+> **wave58 rewrite pointer:** Live homes: daemon motion exports (`scripts/motion-export/`, tracked); Flutter model stage (`apps/flutter/lib/features/stage/`). Superseded by `docs/design-text-to-motion.md`. Deleted Vue/WebGPU paths below are historical (web-death C3, 2026-12-13). Sibling links above resolved to repo-relative paths in wave58.
+
 This document outlines the proposal to integrate dynamic text-to-motion capabilities into **AIRI**. By leveraging a specialized LLM generation prompt and client-side compilation, users can trigger custom character animations on the fly directly via chat.
 
 ---
@@ -138,13 +140,13 @@ To integrate this system cleanly into AIRI without disrupting existing chat and 
 * **Smart Caching**: If the model decides to call `generate_vrma` for `"jumping_jacks"` in a future turn, the tool execution returns immediately by serving the cached buffer, avoiding redundant API round-trips.
 
 ### Option B: The Grounding Popover & Dual-LLM Pipeline (Act Token Injection)
-* **Concept**: Add a toggle for "Dynamic VRMA Generation" in the **Grounding Options Popover** (similar to the patterns in [proposal-dynamic-memory-rag-injection.md](docs/proposal-dynamic-memory-rag-injection.md)).
+* **Concept**: Add a toggle for "Dynamic VRMA Generation" in the **Grounding Options Popover** (similar to the patterns in [proposal-dynamic-memory-rag-injection.md](./proposal-dynamic-memory-rag-injection.md)).
 * **Flow**:
   1. A fast classifier LLM or regex rule filters the user's incoming message to see if physical motion is requested.
   2. If detected, the system branches off:
      * A secondary model (like the text-to-vrma spec engine) designs and builds the `.vrma` binary immediately.
      * The compiled animation is played on the avatar.
-     * The character's system context is injected with a transient prompt (following [proposal-introspective-context-injection.md](docs/proposal-introspective-context-injection.md)): *"You have just started doing {jumping jacks} because the user asked you to. React to this action in your response."*
+     * The character's system context is injected with a transient prompt (following [proposal-introspective-context-injection.md](./proposal-introspective-context-injection.md)): *"You have just started doing {jumping jacks} because the user asked you to. React to this action in your response."*
   3. The character LLM generates its text response matching this state.
 * **Pros**: Works with all models (no tool-calling capability needed), and routes the animation before text generation finishes.
 * **Cons**: Higher API cost (dual call) and increased latency on detection turns.

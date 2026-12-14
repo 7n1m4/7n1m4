@@ -44,11 +44,11 @@ Concept-to-file-path index for rapid context retrieval. Use this to find where a
 
 Architecture-only Markdown policy: this index and `docs/` keep architecture, decisions and history; per-feature technical detail lives beside the code it documents. The documents below are the source of truth — the `docs/` files that used to carry that detail are architecture pointers only.
 
-- Live2D DSL / runtime — [`packages/live2d-runtime/src/dsl/README.md`](../packages/live2d-runtime/src/dsl/README.md) (live survivor); `packages/stage-ui-live2d/src/runtime/README.md` RETIRED (web-death C3)
+- Live2D DSL / runtime — RETIRED with the JS toolchain (waves 55–58; `packages/live2d-runtime` deleted from tracking); live home `crates/anima-core/src/live2d_dsl/` (Rust VM); `packages/stage-ui-live2d/src/runtime/README.md` RETIRED (web-death C3)
 - Captions & scenes / actor tokens — RETIRED with `packages/stage-ui/src/components/scenes/` (web-death C3); live homes `apps/flutter/lib/features/stage/` (`stage_caption_overlay.dart`, `head_tethered_caption.dart`)
 - TTS transformer (UST) — RETIRED with `packages/stage-ui/src/stores/modules/README-speech-transformer.md` (web-death C3); live home `apps/flutter/lib/speech/ust_transform.dart`
 - Storage / providers / text journal — RETIRED with `packages/stage-ui/src/{database,stores/providers}/README.md` (web-death C2/C3); live homes daemon `crates/anima-core/src/memory/` + `crates/anima-store`
-- Cards / CCC / Spine / image journal — `packages/ccc/README.md` (live survivor); `packages/stage-pages/.../airi-card/README.md`, `packages/stage-ui-spine/README.md`, `packages/stage-ui/src/types/image-journal.ts` RETIRED (web-death C1/C3); live homes `apps/flutter/lib/features/{cards,models}/`, `crates/anima-core/src/cards.rs`
+- Cards / CCC / Spine / image journal — RETIRED with the JS toolchain (waves 55–58; `packages/ccc` deleted from tracking); `packages/stage-pages/.../airi-card/README.md`, `packages/stage-ui-spine/README.md`, `packages/stage-ui/src/types/image-journal.ts` RETIRED (web-death C1/C3); live homes `apps/flutter/lib/features/{cards,models}/`, `crates/anima-core/src/cards.rs`
 - Content manual stubs — [`docs/content/en/docs/manual/`](./content/en/docs/manual/) — short user-facing stubs that link out to the code-colocated documents above.
 
 ---
@@ -74,7 +74,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | Concept | Path | Notes |
 | :--- | :--- | :--- |
 | `CoreService` (daemon-owned core) | `crates/anima-daemon/src/core.rs` | Clone, Arc<Mutex<CoreInner>>; ONLY place daemon touches core state. `open(profile)` fails closed; `snapshot()`; `status_reply()`. |
-| `Gateway` (holds core) | `crates/anima-daemon/src/gateway.rs` | `renderer_handlers(&self.core, &self.publisher, …)` (line 845) registers **75** `renderer.*` RPC handler insertions (`m.insert` at 900-2853; 75 distinct registered action names = 74 literals plus the dynamic `mcp.tools_call` loop): `core.status`, `providers.list`/`.save`/`.delete`/`.models`, `settings.get`/`.set`, `display-model.resolve`, `vault.status`/`.secret_key_policy`/`.archive.collect`/`.archive.inspect`/`.archive.apply`, `sessions.media.scrub`, `chat.send`/`.cancel`/`.history`, `stmm.list`/`.upsert`/`.rebuild`/`.delete`, `journal.append`/`.search`/`.delete`, `retrieval.status`, `cards.list`/`.get`/`.import`/`.create`/`.update`/`.delete`/`.metadata`/`.metadata.set`/`.outfits.set`, `sessions.list`/`.export`/`.import`/`.delete`/`.auto_title`/`.fork`/`.activate`/`.universe.set`, `mcp.list_servers`/`.tools_list`/`.tools_call`/`.call_tool`/`.config.get`/`.config.set`/`.status`/`.test`, `discord.status`/`.start`/`.stop`, `acp.run`/`.prompt`/`.list_agents`/`.list_sessions`. Mutating/exec verbs are gated by `allowActions: true` + loopback bind (`gated(...)`); `acp.list_agents`, `sessions.auto_title` and `providers.models` are stubs. `crates/anima-channel/src/dispatch.rs:310-317` separately registers **6** built-ins (`runtime.ping`, `runtime.status`, `gateway.config`, `gateway.auth`, `event.subscribe`, `event.unsubscribe`). |
+| `Gateway` (holds core) | `crates/anima-daemon/src/gateway.rs` | `renderer_handlers(&self.core, &self.publisher, …)` (line 861) registers **103** `renderer.*` RPC handler insertions (100 literal names plus the `mcp.tools_call` loop at `gateway.rs:3806`): `core.status`, `providers.*`, `settings.get`/`.set`, `display-model.resolve`, `vault.*`, `sessions.media.scrub`, `chat.send`/`.cancel`/`.history`, `stmm.*`, `journal.*`, `retrieval.status`, `cards.*`, `sessions.*`, `mcp.*`, `discord.status`/`.start`/`.stop`, `acp.run`/`.prompt`/`.list_agents`/`.list_sessions`/`.cancel`/`.create_session`, `dating_sim.get`/`.set`/`.evaluate`/`.generate_narrative`, `echo.upsert`/`.list`/`.delete`. Mutating/exec verbs are gated by `allowActions: true` + `allowRemoteActions: true` beyond loopback (`gated(...)` at `gateway.rs:885`); `acp.list_agents`, `sessions.auto_title` and `providers.models` are implemented, not stubs. `crates/anima-channel/src/dispatch.rs` separately registers **6** built-ins (`runtime.ping`, `runtime.status`, `gateway.config`, `gateway.auth`, `event.subscribe`, `event.unsubscribe`). |
 | `CoreStatusReply` (wire DTO) | `crates/anima-channel/src/wire.rs` | additive, read-only, no secrets. |
 | `core.status` (RPC action) | `crates/anima-channel/src/dispatch.rs` | resolves via renderer-handler registry by exact action name. |
 | `GatewayClient::core_status` | `crates/anima-channel/src/client.rs` | mirrors `runtime_status`. |
@@ -91,8 +91,8 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Whisperbox (Input)** | RETIRED — `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` (web-death C3). Live: Flutter chat composer (`chat_composer_controller.dart`). |
 | **Resource Island** | `apps/flutter/lib/features/stage/resource_status_island.dart` |
 | **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
-| **Live2D Character** | `packages/live2d-runtime` (headless DSL runtime, live survivor) + Flutter stage surfaces; legacy `stage-ui-live2d` RETIRED (web-death C3) |
-| **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Live harness: `scripts/tests/live2d-dsl-harness/` + `packages/live2d-runtime/src/testing/harness.ts`. |
+| **Live2D Character** | RETIRED with the JS toolchain (waves 55–58); DSL VM ported to `crates/anima-core/src/live2d_dsl/`; rendering stays license-gated with no native channel; legacy `stage-ui-live2d` RETIRED (web-death C3) |
+| **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Live harness: Rust `crates/anima-core/src/live2d_dsl/tests_harness.rs`. |
 | **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux) + [`docs/design-spine-model.md`](./design-spine-model.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
 | **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
 | **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). Live: Flutter `apps/flutter/lib/features/speech/` live-session controller. |
@@ -368,9 +368,9 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 | **Conversational Pacing & Thinking Fillers proposal** | [`proposal-conversational-pacing-thinking-fillers.md`](./proposal-conversational-pacing-thinking-fillers.md) — dynamic audio thinking fillers, CoT cue interception, post-CoT text velocity (historical; live: `crates/anima-core/src/pacing.rs`) |
 | **GPT-SoVITS ONNX analysis** | [`analysis-gpt-sovits-onnx-webgpu-viability.md`](./analysis-gpt-sovits-onnx-webgpu-viability.md) — technical evaluation & ONNX WebGPU vetting checklist (historical) |
 | **Text-to-Motion design** | [`design-text-to-motion.md`](./design-text-to-motion.md) (supercedes `proposal-text-to-vrma-system.md`) |
-| **Audio pipelines (transcribe)** | `packages/audio-pipelines-transcribe/` — live survivor; audio transcription pipeline implementations |
-| **Audio pipelines (general)** | `packages/pipelines-audio/` — live survivor; general audio pipeline utilities |
-| **Model drivers** | `packages/model-driver-lipsync/` (lipsync) \| `packages/model-driver-mediapipe/` (face/body tracking) — live survivors |
+| **Audio pipelines (transcribe)** | RETIRED with the JS toolchain (waves 55–58); live transcription is `crates/anima-stt` + Flutter `speech/` |
+| **Audio pipelines (general)** | RETIRED with the JS toolchain (waves 55–58); live audio is `crates/anima-speech` / `crates/anima-stt` + Flutter `speech/` |
+| **Model drivers** | RETIRED with the JS toolchain (waves 55–58); live lip-sync is Flutter `speech/` + `crates/anima-render` |
 ---
 
 ## 9. Memory Systems
@@ -594,19 +594,20 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `packages/stage-pages` | RETIRED (web-death C1 `c2abbdff3`) — was: shared settings pages, card editor, module pages |
 | `packages/stage-shared` | RETIRED (web-death C3) — was: constants (`emotions.ts`, `events.ts`), utilities (`text.ts` — `healMozibake`) |
 | `packages/stage-layouts` | RETIRED (web-death C1 `c2abbdff3`) — was: layout components shared across apps |
-| `packages/ui` | Primitive components (survivor; was reka-ui based). Live: tracked package (48 files) — verify before citing as active UI |
-| `packages/i18n` | RETIRED (web-death C3) — was: central translations (YAML managed via `scripts/yaml-manager.js`) |
-| `packages/audio-pipelines-transcribe/` | Audio transcription pipelines (live survivor) |
-| `packages/model-driver-lipsync/` | Lipsync driver for model expressions (live survivor) |
-| `packages/model-driver-mediapipe/` | MediaPipe driver for face/body tracking (live survivor) |
-| `packages/plugin-protocol/` | Plugin protocol definitions (live survivor) |
-| `packages/plugin-sdk/` | Plugin SDK for extensions (live survivor) |
-| `packages/server-runtime/` | Server runtime (powers services/ and plugins/) (live survivor) |
-| `packages/server-sdk/` | Server SDK (live survivor) |
-| `packages/server-shared/` | Shared server types (live survivor) |
-| `packages/stream-kit/` | Streaming utilities (live survivor) |
-| `packages/electron-eventa/` | RETIRED as active surface — Electron Eventa bindings (tracked files remain; Electrobun app deleted T3-5a) |
-| `packages/font-*` | Font packages (allseto, departure-mono, xiaolai) (live survivors) |
+| `packages/ui` | RETIRED with the JS toolchain (waves 55–58) — was: reka-ui primitive components; no live UI package (Flutter owns the surface) |
+| `packages/i18n` | RETIRED (web-death C3) — was: central translations (YAML managed via `scripts/yaml-manager.js`, also deleted waves 55–58); live strings in `crates/anima-i18n` + `apps/flutter/lib/l10n/` |
+| `packages/audio-pipelines-transcribe/` | RETIRED with the JS toolchain (waves 55–58) — was: audio transcription pipelines; live: `crates/anima-stt` |
+| `packages/model-driver-lipsync/` | RETIRED with the JS toolchain (waves 55–58) — was: lipsync driver; live: Flutter `speech/` + `crates/anima-render` |
+| `packages/model-driver-mediapipe/` | RETIRED with the JS toolchain (waves 55–58) — was: MediaPipe face/body tracking |
+| `packages/plugin-protocol/` | RETIRED with the JS toolchain (waves 55–58) — was: plugin protocol definitions |
+| `packages/plugin-sdk/` | RETIRED with the JS toolchain (waves 55–58) — was: plugin SDK |
+| `packages/server-runtime/` | RETIRED with the JS toolchain (waves 55–58) — was: server runtime; live gateway is `crates/anima-channel` + `crates/anima-daemon` |
+| `packages/server-sdk/` | RETIRED with the JS toolchain (waves 55–58) — was: server SDK |
+| `packages/server-shared/` | Live — generated wire types only (`src/types/generated/anima-channel.ts`, drift-checked by `cargo run -p anima-channel --example export-wire-types --locked -- --check`) |
+| `packages/stream-kit/` | RETIRED with the JS toolchain (waves 55–58) — was: streaming utilities |
+| `packages/electron-eventa/` | RETIRED as active surface — Electron Eventa bindings (deleted waves 55–58; Electrobun app deleted web-death C1–C3) |
+| `packages/font-*` | RETIRED with the JS toolchain (waves 55–58) — was: allseto, departure-mono, xiaolai font packages |
+| `packages/flutter_anima_render` | Live — native render plugin (VRM/Spine/MMD channels, Linux) linking `crates/anima-render` |
 | `apps/flutter` | Flutter — primary and sole active renderer on desktop and mobile (`lib/daemon_client/`, `lib/speech/`, `lib/features/`, `lib/ui/`); full stage surface including native character/model rendering. Holds view state and client-local audio only. |
 | `godot/` | ❌ Retired 2026-11-25 — Godot purged from the active architecture by user decision; not a maintained surface or parity target. Historical research: `docs/research-godot-renderer-spike.md`. |
 | `apps/stage-tamagotchi` | RETIRED — Electrobun app (main + renderer) deleted T3-5a `7c945b5d4` (web-death). Was: behaviour reference for the Flutter port. |

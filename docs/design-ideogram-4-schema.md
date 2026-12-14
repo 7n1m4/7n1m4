@@ -1,6 +1,8 @@
 # Ideogram 4 JSON Caption Schema
 
-*(For context on how this schema is integrated into AIRI's spatial vision routing, see the [Regional Orchestration Proposal](file:///C:/Users/h4rdc/Documents/Github/airi-rebase-scratch/docs/proposal-director-led-regional-orchestration.md).)*
+> **RETIRED (wave58):** no live Ideogram/regional-orchestration backend exists (image generation disabled/stubbed, 2026-11-25); the `file:///C:/...` sibling link below is a local-machine path, not a repo path (live sibling: `docs/proposal-director-led-regional-orchestration.md`). Schema contents below are preserved as research data. Body untouched as historical record.
+
+*(For context on how this schema is integrated into AIRI's spatial vision routing, see the [Regional Orchestration Proposal](./proposal-director-led-regional-orchestration.md).)*
 
 Ideogram 4 supports a structured JSON captioning format that provides granular control over spatial placement, rendering of text, color palette distribution, and overall aesthetic medium. Following this schema is recommended to match the model's training distribution.
 

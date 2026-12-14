@@ -1,5 +1,7 @@
 # PROPOSAL: Director-Led Regional Orchestration (Spatial Vision)
 
+> **wave58 rewrite pointer:** Live homes: daemon Director/grounding (`crates/anima-core/src/grounding.rs`); Flutter chat. The ComfyUI regional-resolver integration below has no live backend (AI image generation is disabled/stubbed; see `docs/design-comfyui-image-generation-widget.md` banner in this wave). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## Objective
 Upgrade the AIRI Director LLM from a "Flat Prompt" generator to a "Spatial Scene Architect" capable of designing complex, multi-panel, and regionally conditioned visual compositions without breaking the generic, model-agnostic nature of the AIRI platform.
 

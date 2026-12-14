@@ -1,5 +1,7 @@
 # Emotion / Motion Expression Library — Design Proposal (Rev 5)
 
+> **wave58 rewrite pointer:** Live homes: daemon cues/events (`crates/anima-daemon/src/events.rs`); Flutter stage expression/motion routing (`apps/flutter/lib/features/stage/model_expression.dart`). Deleted Vue customizer/plugin paths below are historical (web-death C3, 2026-12-13); the earlier BroadcastChannel plugin model has no live equivalent.
+
 > **Rev 1 (2026-08-03):** Initial draft.
 >
 > **Rev 2 (2026-08-03):** Code audit. Corrected 4 assumptions: hooks exist, Live2D resolver handles fileName directly, connector lifecycle moved to ControlStripHost, `updateCard` is shallow-spread only → 4-layer manual spread required.

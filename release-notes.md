@@ -1,4 +1,6 @@
-# 🚀 Anima v0.9.37-stable.20261008 — Release Notes
+> **RETIRED 2026-12-14.** The downloads and installers described below were deleted with the JS toolchain (waves 55–58); this release's Electron/Electrobun artifacts are historical. The live runtime is the Rust daemon (`crates/anima-daemon`) with the Flutter renderer (`apps/flutter`); build with `cargo`/`flutter`.
+
+# 🚀 Anima v0.9.37-stable.20261008 — Release Notes (historical)
 
 This release introduces two major breakthroughs in AI companion design: the **Emotion Calibration Studio & Rehearsal Room**—giving creators an interactive 3-step environment (`Meet` ➔ `Name` ➔ `Verify`) to calibrate avatar expressions with live face framing, diagnostic probes, and System-1 emotion classification—and the **RWKV Persona Foundry**, which unlocks **Zero-Prompt Recurrent State Cartridges** (`.state.bin`) to bake companion lore and speaking style directly into the model's recurrent hidden state without consuming a single prompt token.
 

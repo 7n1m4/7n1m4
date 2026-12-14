@@ -1,5 +1,7 @@
 # Local Vision System Support Design (ONNX & WebGPU)
 
+> **wave58 rewrite pointer:** Live homes: daemon vision (`crates/anima-daemon/src/screen.rs`); Flutter vision (`apps/flutter/lib/features/vision/`). Deleted Vue inference/coordinator paths below are historical (web-death C3, 2026-12-13).
+
 This document specifies the architecture, codebase entry points, and phased rollout plan for integrating local, on-device vision models (BLIP / BLIP-2) running client-side via ONNX Runtime and WebGPU.
 
 > **Related proposal:** [`docs/proposal-wd14tagged-models.md`](./proposal-wd14tagged-models.md) — applies this tagger pipeline to auto-index local model previews (VRM/Live2D/Spine/MMD) into semantic Model Selector search.

@@ -1,4 +1,5 @@
 # Character-First Web Performance Design
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue web UI (`apps/stage-web`, web-death 2026-12-13); retained as history only. Live renderer is Flutter (`apps/flutter`), live backend is the Rust daemon (`crates/anima-daemon`).
 
 ## 目标
 

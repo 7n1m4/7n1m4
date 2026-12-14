@@ -9,5 +9,5 @@ See the code-colocated [Major Features Added](https://github.com/7n1m4/AnimA/blo
 Related pointers:
 
 - [Project Roadmap](./roadmap) — pending and planned work.
-- [Maintainer Integration Checklist](./integration-checklist) — independently mergeable feature index.
+- Maintainer Integration Checklist — RETIRED (purged wave58); see [Major Features Added](https://github.com/7n1m4/AnimA/blob/main/docs/project-major-features-added.md) above.
 - [AIRI Fork Ecosystem Catalog](https://github.com/7n1m4/AnimA/blob/main/docs/research-forks-ecosystem.md) — comparable forks.

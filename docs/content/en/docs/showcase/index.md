@@ -8,25 +8,25 @@ A visual walkthrough of everything this fork adds to Project Anima. Click any fe
 
 <div class="grid-container">
 
-<a href="/en/docs/showcase/11-onboarding-v3" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/onboarding-v3-quick-start.avif" alt="Onboarding V3 & Quick Start Cockpit" loading="lazy" />
   </div>
   <div class="showcase-card-body">
-    <h3 class="showcase-card-title">Onboarding V3 & Quick Start Cockpit</h3>
-    <p class="showcase-card-label">60-Second Quick Start cockpit, Experience archetypes, Persona starter cards, Vessel coverflow, and Pre-Flight Honesty Matrix.</p>
+    <h3 class="showcase-card-title">Onboarding V3 & Quick Start Cockpit — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; live onboarding is the Flutter `apps/flutter/lib/features/onboarding/` flow.</p>
   </div>
-</a>
+</div>
 
-<a href="/en/docs/showcase/12-settings-hub" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/hero-01-settings-hub.avif" alt="Settings Hub & The Engine Room" loading="lazy" />
   </div>
   <div class="showcase-card-body">
-    <h3 class="showcase-card-title">Settings Hub & The Engine Room</h3>
-    <p class="showcase-card-label">Architecture and operational entry points for daemon-owned settings, gateway security, and client setup.</p>
+    <h3 class="showcase-card-title">Settings Hub & The Engine Room — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; use the Configuration Guide (`docs/content/en/docs/manual/config/index.md`) and Flutter Settings.</p>
   </div>
-</a>
+</div>
 
 </div>
 
@@ -64,25 +64,25 @@ A visual walkthrough of everything this fork adds to Project Anima. Click any fe
 
 <div class="grid-container">
 
-<a href="/en/docs/showcase/03-model-selector" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/hero-03-model-selector.avif" alt="Avatars & Model Selector" loading="lazy" />
   </div>
   <div class="showcase-card-body">
-    <h3 class="showcase-card-title">Avatars & Model Selector</h3>
-    <p class="showcase-card-label">6-column dense browser, 3D coverflow, 97-model cloud catalog, Spine 2D runtime, AI expression curation, and V-HACK surgery.</p>
+    <h3 class="showcase-card-title">Avatars & Model Selector — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; live model rendering is Flutter stage/native surfaces (`apps/flutter/lib/features/stage/`, `packages/flutter_anima_render`).</p>
   </div>
-</a>
+</div>
 
-<a href="/en/docs/showcase/04-live2d-system" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/model-customizer-ai-curation.avif" alt="Live2D Interactive Runtime & DSL" loading="lazy" />
   </div>
   <div class="showcase-card-body">
-    <h3 class="showcase-card-title">Live2D Interactive Runtime & DSL</h3>
-    <p class="showcase-card-label">Discovered gimmick switches, runtime costume swaps, state variables, tactile hit zones with audio, and branching dialogue scripts.</p>
+    <h3 class="showcase-card-title">Live2D Interactive Runtime & DSL — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; the Rust Live2D DSL VM lives in `crates/anima-core/src/live2d_dsl/`.</p>
   </div>
-</a>
+</div>
 
 </div>
 
@@ -92,24 +92,24 @@ A visual walkthrough of everything this fork adds to Project Anima. Click any fe
 
 <div class="grid-container">
 
-<a href="/en/docs/showcase/05-chatbox-redesign" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/hero-05-chatbox-redesign.avif" alt="3-Column Chat Workspace & Grounding" loading="lazy" />
   </div>
-  <div class="showcase-card-body">    <h3 class="showcase-card-title">3-Column Chat Workspace & Grounding</h3>
-    <p class="showcase-card-label">Navigation sidebar, pre-flight grounding panel, spoken highlights, mood-tagged bubbles, arcade backseat gaming, and event ledger.</p>
+  <div class="showcase-card-body">    <h3 class="showcase-card-title">3-Column Chat Workspace & Grounding — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; live chat is the Flutter chat feature (`apps/flutter/lib/features/chat/`) over the daemon gateway.</p>
   </div>
-</a>
+</div>
 
-<a href="/en/docs/showcase/06-control-strip" class="showcase-card">
+<div class="showcase-card" style="opacity:0.55">
   <div class="showcase-card-img">
     <img src="/showcase/hero-06-control-strip.avif" alt="Desktop Embodiment & Floating Control Strip" loading="lazy" />
   </div>
   <div class="showcase-card-body">
-    <h3 class="showcase-card-title">Desktop Embodiment & Control Strip</h3>
-    <p class="showcase-card-label">Floating glassmorphic interaction bar, docked corner tab, Control Customizer, drag-and-drop tuning deck, and 4 tethered popovers.</p>
+    <h3 class="showcase-card-title">Desktop Embodiment & Control Strip — RETIRED wave58</h3>
+    <p class="showcase-card-label">Page purged in wave58; live control strip is Flutter stage (`apps/flutter/lib/features/stage/stage_control_strip.dart`).</p>
   </div>
-</a>
+</div>
 
 </div>
 

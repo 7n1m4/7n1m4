@@ -1,5 +1,7 @@
 # Control Island Design Catalog
 
+> **wave58 rewrite pointer:** Live home (successor): Flutter control strip (`apps/flutter/lib/features/stage/stage_control_strip.dart`). The Control Island catalog below (`stage-tamagotchi` controls-island) was deleted (web-death C1-C3, 2026-12-13) and survives as the historical design record.
+
 The Control Island is a floating UI component designed for the AIRI desktop environment (stage-tamagotchi). It follows an iOS-style "island" or "drawer" pattern, providing quick access to essential controls and settings.
 
 ## Component Location

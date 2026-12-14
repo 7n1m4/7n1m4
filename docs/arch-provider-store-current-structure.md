@@ -1,4 +1,5 @@
 # Provider Store Current Structure (pointer)
+> **RETIRED (wave58, 2026-12-14):** snapshot of the deleted `packages/stage-ui/src/stores/providers.ts`; retained as history only. Live provider state is daemon-owned (`crates/anima-daemon`, Flutter `apps/flutter/lib/features/providers/`).
 
 **Status:** historical Phase 1–5 restructuring snapshot; the technical content moved into code.
 

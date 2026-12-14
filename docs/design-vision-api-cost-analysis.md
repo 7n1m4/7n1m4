@@ -1,5 +1,7 @@
 # Vision-Language Model (VLM) Costs (March 2026)
 
+> **wave58 rewrite pointer:** This is a dated (March 2026) external price reference, preserved as data. Live vision routing is daemon-side (`crates/anima-daemon/src/screen.rs`) + Flutter (`apps/flutter/lib/features/vision/`); re-verify prices before use.
+
 This document provides a cost comparison for various Vision models available to AIRI. Use this as a reference when selecting models for the **Vision Store**.
 
 ## 1. OpenAI (SaaS)

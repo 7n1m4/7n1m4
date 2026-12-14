@@ -1,4 +1,5 @@
 # Artifact Debug Script Handoff
+> **RETIRED (wave58, 2026-12-14):** handoff for a TS benchmark debug script in the deleted TS harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

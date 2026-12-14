@@ -1,11 +1,13 @@
 # Operational logging retention + audit archive
 
+> **Amended wave58:** `crates/anima-supervisor` was deleted (waves 55–58); there is no supervisor. Daemon logs are the only audit source. The archive path below reflects the implementation: `<data-dir>/airi-slint/audit/` with `<secs>-<hash>.cleared.jsonl` files (no `archive/` subdirectory).
+
 ## Retention policy
 
 | Log class | Active retention | Archive | Disposal |
 |---|---|---|---|
 | Daemon stdout/journal | 7 days | `.cleared-<date>.jsonl` kept forever | pruned after 7 days |
-| Supervisor structured JSON | 7 days | `.cleared-<date>.jsonl` kept forever | pruned after 7 days |
+| Supervisor structured JSON (RETIRED — `anima-supervisor` deleted waves 55–58) | — | — | — |
 | Gateway access/auth | 7 days | `.cleared-<date>.jsonl` kept forever | pruned after 7 days |
 | Client-side (Flutter only) | 7 days | `.cleared-<date>.jsonl` kept forever | pruned after 7 days |
 
@@ -20,7 +22,7 @@
 Archives live under the daemon data dir:
 
 ```
-<data-dir>/airi-slint/audit/archive/
+<data-dir>/airi-slint/audit/
   cleared-2026-11-21.jsonl
   cleared-2026-11-22.jsonl
 ```

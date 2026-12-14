@@ -1,4 +1,6 @@
-# AI Producer Subsystem & Intimacy Engine
+# AI Producer Subsystem & Intimacy Engine — RETIRED (wave58)
+
+> **RETIRED (wave58, 2026-12-14):** the Producer Lite/Producer+ Whisperbox UI and its intimacy engine lived in the deleted Vue/TS tree; no producer/intimacy surface exists in the live Flutter app (`apps/flutter/lib/features/` — `producer` matches are chat-feed plumbing only) or the Rust daemon. Dating-sim state, where present, is the Flutter `dating_sim` feature over daemon state. Body below retained as history only.
 
 ![AI Producer Directives in Live Chat](/showcase/producer-directives-live-chat.avif)
 

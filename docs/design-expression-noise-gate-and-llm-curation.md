@@ -1,5 +1,7 @@
 # Design & Architecture: Model Expression Noise Gate & LLM Curation Pipeline
 
+> **wave58 rewrite pointer:** Live homes: daemon events/cues (`crates/anima-daemon/src/events.rs`); Flutter stage expression routing (`apps/flutter/lib/features/stage/model_expression.dart`). Deleted Vue expression stores below are historical (web-death C3, 2026-12-13).
+
 This document defines the architecture, taxonomy, and implementation for the **Model Expression Noise Gate & LLM Curation Pipeline** in AIRI.
 
 ---

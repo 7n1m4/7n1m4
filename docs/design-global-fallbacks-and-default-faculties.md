@@ -1,5 +1,7 @@
 # Design Specification: Global Fallbacks & Default Faculties System
 
+> **wave58 rewrite pointer:** Live homes: daemon providers/settings (`crates/anima-core/src/providers.rs`, `settings.rs`); Flutter providers/modules screens (`apps/flutter/lib/features/providers/providers_screen.dart`). Deleted Vue settings pages/stores below are historical (web-death C1-C3, 2026-12-13).
+
 **Status:** Proposed Architecture & Design Specification
 **Target Subsystems:**
 - `packages/stage-pages/src/pages/settings/modules/index.vue` (Primary Hub: replaces passive explainer callout with interactive Global Faculties Matrix)

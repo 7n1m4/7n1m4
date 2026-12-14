@@ -1,5 +1,7 @@
 # Scenes System Research
 
+> **wave58 rewrite pointer:** Live homes: Flutter stage scenes (`apps/flutter/lib/features/stage/stage_scene_manager.dart`, `stage_scenes_screen.dart`); daemon settings. Deleted Vue scene pages below are historical (web-death C1/C3, 2026-12-13).
+
 Documentation and research for the "Scenes" feature in AIRI, transitioning from static backgrounds to a functional 2D world.
 
 ## Current State

@@ -1,5 +1,7 @@
 # ComfyUI Widget Proposal (CUIPP Edition)
 
+> **RETIRED (wave58):** AI image generation is disabled/stubbed (deprecated 2026-11-25); the ComfyUI widget/CUIPP backend below has no live daemon/Flutter implementation. Preserved as the historical widget record. Body untouched as historical record.
+
 This document outlines the specialized design and functionality for a ComfyUI-powered widget in the AIRI desktop app, targeting the **CUIPP (comfyGalleryAppBackend)** infrastructure.
 
 ## 1. Overview

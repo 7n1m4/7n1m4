@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** This is a dated external-links index, preserved as research data. Live lip-sync homes: Flutter (`apps/flutter/lib/speech/`, `apps/flutter/lib/ui/lipsync_renderer.dart`, `LipSyncGenerator`); daemon does not publish `lip_sync.rms`.
 ## Index
 
 - [harlanhong/awesome-talking-head-generation](https://github.com/harlanhong/awesome-talking-head-generation?tab=readme-ov-file)

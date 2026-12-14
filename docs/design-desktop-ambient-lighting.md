@@ -1,5 +1,7 @@
 # Design Specification: Dynamic Desktop Ambient Lighting (Screen Bounce) for 3D (VRM & MMD) and 2D (Live2D)
 
+> **wave58 rewrite pointer:** Live homes: Flutter stage rendering (`apps/flutter/lib/features/stage/`, native backends in `packages/flutter_anima_render`). Deleted Three.js/Vue stage paths below (web-death C3, 2026-12-13) and the stage-web/stage-pocket fallbacks are historical; no live ambient-lighting surface exists yet.
+
 ## 1. Overview & Motivation
 
 When a desktop mascot renders over a transparent desktop window, standard static lighting often makes the character look "pasted on" or detached from the desktop environment. In real-world lighting, desktop monitors and active applications cast strong localized ambient light onto nearby physical objects.

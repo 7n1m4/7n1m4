@@ -1,5 +1,7 @@
 # Architecture & Design: Cross-Platform CORS Bypass & Intelligent Error Resolution
 
+> **wave58 rewrite pointer:** Status: superseded. The browser-CORS problem below («Chromium in Electron / web stage») no longer exists: the Vue/Electron renderers were deleted (web-death C1-C3, 2026-12-13) and Flutter calls provider APIs natively via the daemon (`crates/anima-daemon/src/gateway.rs`, `crates/anima-llm/`). No CORS-proxy worker exists in this repo today. Preserved as historical rationale.
+
 ## 1. Background & Problem
 
 Many LLM, speech, and transcription providers (such as TokenHarbor, Deepgram, Pioneer, Opencode, local servers, etc.) do not emit permissive `Access-Control-Allow-Origin` headers by default.

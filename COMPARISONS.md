@@ -67,7 +67,7 @@
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **AITuberKit** | VRM 0.0/1.0, Live2D, MotionPNGTuber | ❌ | ❌ | ❌ | Next.js Web / Custom Source-Available (v2.0+) |
 | **Amica** | 3D VRM (0.0 / 1.0) | ❌ | ❌ | ❌ | MIT Open Source · Web / Tauri |
-| **dasilva333/airi** (This Fork) | VRM 0.0/1.0, Live2D, Spine 2D, MMD | ✅ (`<\|ACTOR\|>` tokens) | ✅ Text-to-VRMA Diffusion | ✅ V-HACK Avatar Studio (Mesh & AI Textures) | MIT Open Source · Electron Desktop / Web |
+| **dasilva333/airi** (This Fork) | VRM 0.0/1.0, Live2D, Spine 2D, MMD | ✅ (`<\|ACTOR\|>` tokens) | ✅ Text-to-VRMA Diffusion | ✅ V-HACK Avatar Studio (Mesh & AI Textures) | GPL-3.0-or-later (new Rust/Flutter code) · Rust daemon (`crates/anima-daemon`) + Flutter desktop/mobile |
 | **Komorebi** | Live2D Cubism | ❌ | ❌ | ❌ | Open Source · Tauri 2 / Rust Desktop |
 | **NekoGPT** | Live2D Cubism | ❌ | ❌ | ❌ | Commercial Steam Product (`Shinobu`) |
 | **Open-LLM-VTuber** | Live2D, VRM | ❌ | ❌ | ❌ | MIT Open Source · Python Backend + Web/Desktop Client |
@@ -133,11 +133,11 @@ Every companion in this ecosystem was built to solve a specific problem. Underst
 - **Architectural trade-off:** Steers toward a centralized hosted subscription model with prepaid credit proxies and account-based cloud sync, moving away from offline-first local custody toward hosted infrastructure.
 - **How Anima Approaches This:** Upstream optimizes for commercial cloud convenience; this fork optimizes for **user-first sovereignty and local execution with portable profiles**. Anima provides support for all 5 senses as local, offline-capable models, paired with:
   - **Live Free-Tier Catalog**: Built-in catalog with quick-add providers, inline connection testing, and model discovery without cloud subscriptions.
-  - **Root Launcher Accessibility**: Bundled root `.bat` and `.sh` convenience launchers so non-technical users can `git clone` and launch immediately with one click.
-  - **BYOS Sovereignty**: Zero online accounts; backup and sync directly to user-owned S3, Cloudflare R2, or KV storage.
+  - **Daemon + Flutter runtime**: Build from source with `cargo run -p anima-daemon` and `flutter run` in `apps/flutter` (the deleted Electron/Electrobun installers and root launchers are historical).
+  - **BYOS Sovereignty**: Zero online accounts; user-owned storage sync remains a daemon/Flutter design in progress, not a shipped operator service.
 
 ### 💫 Anima (`dasilva333/airi`)
-- **Where it shines:** Deep multimodal integration, user-first custody, and zero-friction accessibility. Features 3 in-process WebGPU/WASM neural speech engines running offline without background server daemons, reference voice cloning, 4-tier temporal memory (`text_journal` semantic RAG + System 1 nan0 consciousness + Lifetime artifacts + Echoes), context-toggleable `image_journal` (preventing prompt pollution), per-character MCP tool scoping, an Autonomous Visual Director, and bundled one-click root launchers.
+- **Where it shines:** Deep multimodal integration, user-first custody, and zero-friction accessibility. The fork's historical WebGPU/WASM speech engines were deleted with the JS toolchain (waves 55–58); the live runtime is the Rust daemon (`crates/anima-daemon`) with the Flutter renderer (`apps/flutter`), daemon-owned memory (`text_journal` semantic RAG + lifetime artifacts + echoes), context-toggleable `image_journal` (preventing prompt pollution), per-character MCP tool scoping, and an Autonomous Visual Director (image generation deprecated/disabled).
 - **Trade-off:** The sheer breadth of the runtime creates a steeper initial learning curve and higher configuration surface than single-purpose desktop pets or web-only viewers.
 
 ---

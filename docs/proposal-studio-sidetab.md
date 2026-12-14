@@ -1,5 +1,7 @@
 # Creator Proposal: Studio Sidebar Panel (Creative Diagnostics Console)
 
+> **wave58 rewrite pointer:** Live home (nearest): Flutter chat screen (`apps/flutter/lib/features/chat/chat_screen.dart`). The `chat_studio.vue` Vue sidetab below was deleted (web-death C3, 2026-12-13); no Flutter studio-sidetab surface exists yet. Status remains proposal.
+
 This proposal outlines the design and implementation of the **Studio Sidebar Panel** (`chat_studio.vue`), which replaces the placeholder Characters sidebar.
 
 It provides creators with a structured, "at-a-glance" creative dashboard during chat sessions to inspect how the runtime engine is organizing their card's assets, outfits, and location rules.

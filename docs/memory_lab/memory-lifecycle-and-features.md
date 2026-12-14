@@ -1,4 +1,5 @@
 # AIRI Memory: Lifecycle, Features, and Adaptive Indexing
+> **RETIRED (wave58, 2026-12-14):** lifecycle/feature spec written for the deleted TS memory lab; retained as history only. Live memory lifecycle is the Rust `crates/anima-core/src/memory/` + daemon.
 
 This document defines the real-world use cases and data lifecycle requirements for the AIRI Memory system. It bridges the gap between raw benchmarking and actual UX implementation.
 

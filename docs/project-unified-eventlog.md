@@ -1,5 +1,7 @@
 # Specification: Unified System Event Log & Stream ("AIRI Event Ledger")
 
+> **wave58 rewrite pointer:** Live homes: daemon event log (`crates/anima-core/src/event_log.rs`); Flutter consumers via daemon events. Deleted Vue event-log/ChatArea paths below are historical (web-death C3, 2026-12-13).
+
 **Status:** Approved Core Architecture Specification · **Target Area:** `packages/stage-ui/src/stores/event-log.ts` & `packages/stage-layouts/src/components/Widgets/ChatArea.vue` (Left Drawer UI)
 
 ---

@@ -1,5 +1,7 @@
 # Proposal: `airi-plugin-twitch-chat`
 
+> **RETIRED (wave58):** the plugin platform it targets (`packages/plugin-protocol/`, `packages/plugin-sdk/`, web-extension shell) was deleted with the web tree (web-death C1-C3, 2026-12-13); no live Twitch plugin exists. External/game-plugin findings below are preserved as research only. Body untouched as historical record.
+
 > **Status**: Draft
 > **Author**: Richard Pinedo
 > **Date**: 2026-06-24

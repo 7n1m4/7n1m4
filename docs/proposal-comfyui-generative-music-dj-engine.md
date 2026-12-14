@@ -1,5 +1,7 @@
 # Proposal: Unified DJ & Music Engine (Tri-Model Generative + Spotify Catalog)
 
+> **RETIRED (wave58):** AI image/music generation backends below (ComfyUI widgets, `stage-tamagotchi` comfyui provider, `dj-deck.ts`) were deleted with the web tree (web-death C1-C3, 2026-12-13); generation is disabled/stubbed (2026-11-25). No live DJ/music engine exists today. Body untouched as historical record.
+
 > **Status**: Proposed RFC
 > **Document**: `docs/proposal-comfyui-generative-music-dj-engine.md`
 > **Target Audience**: Core Developers, Audio/Music Engineers, UI Integrators

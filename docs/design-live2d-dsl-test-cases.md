@@ -1,5 +1,7 @@
 # Live2D DSL Test Cases — Architecture
 
+> **wave58 rewrite pointer:** Live home: Rust harness (`crates/anima-core/src/live2d_dsl/tests_harness.rs`); validate with `cargo test --workspace --locked`.
+
 Architecture-level pointer. This document covered the technical hand-off for verifying the
 Live2D DSL: downloading/packaging stateful Steam Workshop models (`.lpk`), the per-model DSL
 feature matrix, and the interpreter/state-machine verification checklist.

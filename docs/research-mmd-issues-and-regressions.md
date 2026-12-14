@@ -1,5 +1,7 @@
 # MMD Regressions, Issues, and Upstream Tracking
 
+> **wave58 rewrite pointer:** Live homes: Flutter native MMD channel (`packages/flutter_anima_render`, Linux); `crates/anima-mmd/`. Deleted `stage-ui-mmd` Vue paths below are historical (web-death C3, 2026-12-13). Issue/PR references below are preserved as dated evidence.
+
 This document tracks known issues, regressions, and upstream PR references related to MikuMikuDance (MMD) model support in `stage-ui-mmd` and `stage-ui`.
 
 ---

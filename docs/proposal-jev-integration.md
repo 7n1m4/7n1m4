@@ -1,5 +1,7 @@
 # Proposal: TypeSafe Jev ("System 1") Decision Engine Integration
 
+> **wave58 rewrite pointer:** Live homes: System-1/Jev decisions in `crates/anima-llm/` + `crates/anima-core/` (vision gate, pacing, memory compaction, AnimaDex voice matching evaluators); Flutter consumers under `apps/flutter/lib/features/`. Deleted Vue arcade/nan0/system-one surfaces below are historical (web-death C1-C3, 2026-12-13); nan0 runtime shells were retired wave49.
+
 > **Status**: Proposed Architecture & Evaluation RFC (Active shipped implementations cataloged in [`docs/design-jev-integrations.md`](./design-jev-integrations.md))
 > **Target Subsystems**:
 > - `packages/stage-ui/src/composables/arcade/use-arcade-agent.ts` & Arcade Room Retro Games (`chat_arcade.vue`, `docs/proposal-generic-gaming-agent-runtime.md`, `docs/proposal-gaming-show-harness-copilot.md`)

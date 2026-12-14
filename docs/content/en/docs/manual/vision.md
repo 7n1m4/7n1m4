@@ -5,6 +5,6 @@ description: How to send images and screenshots to Anima, configure a dedicated 
 
 # Vision & Screen Perception
 
-Anima's image and screen perception (the dedicated Vision-Language Model routing, attention-ecology screen capture, and cost management) is implemented in the stage-ui vision orchestrator store and composables.
+Anima's image and screen perception (the dedicated Vision-Language Model routing, attention-ecology screen capture, and cost management) is daemon-owned perception (`crates/anima-daemon/src/screen.rs`, `crates/anima-core`) rendered by the Flutter client (`apps/flutter/lib/features/vision/`). The deleted `stage-ui` vision store is a behaviour reference in git history only; its former code-colocated README was deleted with `packages/stage-ui`.
 
-See the code-colocated [Vision Subsystem](https://github.com/7n1m4/AnimA/blob/main/packages/stage-ui/src/stores/modules/vision/README.md) document for sending images, the VLM architecture, token-cost table, and situational awareness.
+See the [Feature Showcase: Situational Awareness](../showcase/08-situational-awareness) for the user-facing perception and pacing overview.

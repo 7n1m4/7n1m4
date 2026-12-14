@@ -9,24 +9,20 @@ Welcome to the Anima Configuration Guide. This manual provides a deep dive into 
 
 ## Getting Started
 
-To customize your companion, open the **Settings** menu from the system tray (desktop version) or the side navigation (web version).
+To customize your companion, open **Settings** in the Flutter app (`apps/flutter` — the sole live renderer on desktop and mobile). The deleted Vue/Electron clients and their tray/web navigation no longer apply, and the old tutorial video asset was removed with them.
 
-<br />
-
-<video autoplay loop muted>
- <source src="/assets/tutorial-basic-open-settings.mp4" type="video/mp4">
-</video>
+> **RETIRED wave58:** the Settings Overview (`./settings-overview`), Intelligence Modules (`./modules`), and System & Data (`./system-data`) cards below pointed at pages purged in wave58. They are kept as retired markers; the surviving entry points are Character & Card, Studio, Gateway, Discord commands, Memory, Proactivity, and Vision.
 
 ## Configuration Categories
 
 Select a category below to learn more:
 
 <div flex="~ gap-6 wrap" mt-8>
-  <a href="./settings-overview" flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" hover:bg="$bg-secondary-color" transition-all no-underline>
+  <div flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" opacity-50>
     <div text-2xl mb-2 i-lucide:rocket />
-    <h3 m-0 mb-2>Settings Overview</h3>
-    <p m-0 text-sm opacity-70>High-level map of the Anima configuration system.</p>
-  </a>
+    <h3 m-0 mb-2>Settings Overview — RETIRED wave58</h3>
+    <p m-0 text-sm opacity-70>Page purged in wave58; use this Configuration Guide as the entry point.</p>
+  </div>
 
   <a href="./character-card" flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" hover:bg="$bg-secondary-color" transition-all no-underline>
     <div text-2xl mb-2 i-lucide:user />
@@ -34,17 +30,17 @@ Select a category below to learn more:
     <p m-0 text-sm opacity-70>Configure personality, behavior, and visual representation.</p>
   </a>
 
-  <a href="./modules" flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" hover:bg="$bg-secondary-color" transition-all no-underline>
+  <div flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" opacity-50>
     <div text-2xl mb-2 i-lucide:cpu />
-    <h3 m-0 mb-2>Intelligence & Modules</h3>
-    <p m-0 text-sm opacity-70>Manage LLM providers, speech, hearing, and integrations.</p>
-  </a>
+    <h3 m-0 mb-2>Intelligence & Modules — RETIRED wave58</h3>
+    <p m-0 text-sm opacity-70>Page purged in wave58; providers and speech now live in the Flutter Settings (`apps/flutter/lib/features/settings/`).</p>
+  </div>
 
-  <a href="./system-data" flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" hover:bg="$bg-secondary-color" transition-all no-underline>
+  <div flex="~ col 1" min-w-64 p-6 rounded-2xl border="1 $border-color" opacity-50>
     <div text-2xl mb-2 i-lucide:settings />
-    <h3 m-0 mb-2>System & Data</h3>
-    <p m-0 text-sm opacity-70>Managing global app settings, memory, and data lifecycle.</p>
-  </a>
+    <h3 m-0 mb-2>System & Data — RETIRED wave58</h3>
+    <p m-0 text-sm opacity-70>Page purged in wave58; see Memory and Gateway below for the surviving data and gateway guidance.</p>
+  </div>
 </div>
 
 ---

@@ -1,5 +1,7 @@
 # Live2D DSL Interpreter & Dating Sim — Architecture
 
+> **wave58 rewrite pointer:** Live home: Rust VM (`crates/anima-core/src/live2d_dsl/`). This pointer doc's dating-sim blend vision maps to the Flutter dating screen (`apps/flutter/lib/features/dating_sim/dating_screen.dart`).
+
 Architecture-level pointer. The capability is a generic, stateful Live2D DSL virtual machine
 that runs the interactive "special sauce" scripting embedded in third-party Live2D manifests
 (visual-novel branching, RPG affinity gating, dynamic dialogue menus) plus the single-window

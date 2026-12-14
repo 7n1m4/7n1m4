@@ -1,4 +1,5 @@
 # Gateway Security Hardening & Accountability
+> **RETIRED (wave58, 2026-12-14):** describes the deleted TS gateway (`stage-web`/`stage-tamagotchi` ServerOptions/plugin RCE surface); retained as history only. Live gateway security is the Rust `crates/anima-channel/` (auth-token handshake, loopback-default, TLS-forced beyond loopback) + `crates/anima-daemon/` — see `docs/design-daemon-gateway.md`.
 
 This document outlines the security architecture improvements and accountability measures introduced for the AIRI Gateway.
 

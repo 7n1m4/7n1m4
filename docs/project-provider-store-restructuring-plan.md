@@ -1,5 +1,7 @@
 # Project Plan - Safe Phase 1 Restructuring for `providers.ts`
 
+> **wave58 rewrite pointer:** Live homes: daemon providers (`crates/anima-core/src/providers.rs`); Flutter providers screen (`apps/flutter/lib/features/providers/providers_screen.dart`). The Phase-1 `providers.ts` restructuring below targeted the deleted Vue/Pinia store (web-death C2/C3, 2026-12-13) and survives as a historical record.
+
 ## Plan Positioning
 
 This document defines the recommended first implementation phase for restructuring `packages/stage-ui/src/stores/providers.ts`.

@@ -1,5 +1,7 @@
 # Proposal: Dynamic Memory RAG Injection via Grounding Options Popover
 
+> **wave58 rewrite pointer:** Live homes: daemon grounding/retrieval (`crates/anima-core/src/grounding.rs`, `crates/anima-core/src/memory/retrieval.rs`); Flutter chat/memory (`apps/flutter/lib/features/chat/`, `apps/flutter/lib/features/memory/`). Deleted Vue popover/store paths below are historical (web-death C1-C3, 2026-12-13).
+
 ## Background & Problem
 
 The model only knows what's explicitly in its context window. Cross-session memories — past conversations, emotional beats, recurring topics — are effectively invisible unless manually surfaced. Even modern long-context models (500K+ tokens) suffer significant needle-in-haystack recall degradation as history grows. The character may repeat mistakes, forget established facts about the user, or respond as if each session is their first meeting.

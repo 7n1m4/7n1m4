@@ -1,5 +1,7 @@
 # How to Maintain the In-App Manual Documentation
 
+> **wave58 rewrite pointer:** Live home: manual stubs now live under `docs/content/en/docs/manual/config/` (incl. `gateway.md`); the in-app docs viewer (Vue `[...path].vue` + `docs-sidebar.ts`) below was deleted (web-death C1, 2026-12-13). No live Flutter docs viewer exists. Maintenance workflow below is preserved as history.
+
 This document explains the files and steps required to add, remove, or modify pages in the in-app documentation viewer (the "Manual").
 
 ---

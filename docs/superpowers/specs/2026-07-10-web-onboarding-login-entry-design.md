@@ -1,4 +1,5 @@
 # Web Onboarding Login Entry Design
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue web UI (`apps/stage-web`, web-death 2026-12-13); retained as history only. Live onboarding is the Flutter flow (`apps/flutter/lib/features/onboarding/`).
 
 ## 目标
 

@@ -36,13 +36,13 @@ To use Anima on Discord, you need a Discord Bot Token from the [Discord Develope
 
 ### Configure in Anima
 
-Once you have the token, open Anima's **Settings > Discord** (under *Messaging*), paste the token, and enable the integration. Anima will automatically register all slash commands with Discord.
+Once you have the token, open Anima's Flutter **Connections > Discord** settings (`apps/flutter/lib/features/connections/`), paste the token, and enable the integration. Anima will automatically register all slash commands with Discord.
 
 ---
 
 ## How Slash Commands Work
 
-Anima's slash commands are registered with Discord's API using `SlashCommandBuilder` from `discord.js`. On service startup, Anima pushes the command schema via Discord's REST API so your server sees the native `/` autocomplete UI.
+Anima's slash commands are registered with Discord's API on service startup, so your server sees the native `/` autocomplete UI. The live command wiring is in the Rust `crates/anima-discord/` crate; the `discord.js`/`SlashCommandBuilder` stack that originally served this page was deleted with the Vue/TS tree (2026-12-13), and the command reference below records the intended surface validated against the Rust crate and `docs/feat-discord-revamp.md`.
 
 When you type a command:
 
@@ -55,7 +55,7 @@ All interactions flow through the same **Episode/Memory** system as the desktop 
 
 ## Tool Calls
 
-Anima's built-in tools (text journal, stickers, stage widgets, MCP, dating sim) are **available from Discord** — not just from the desktop Whisperbox. When you send a message from Discord, it enters the same LLM pipeline as desktop input. The tools array is resolved via a global fallback (`toolsResolver`), so you can ask Anima to write into her journal, spawn a widget, or call MCP tools directly from a Discord channel.
+Anima's built-in tools (text journal, stickers, stage widgets, MCP, dating sim) are **available from Discord** — not just from the desktop (Flutter) client. When you send a message from Discord, it enters the same daemon LLM pipeline as desktop input, so you can ask Anima to write into her journal, spawn a widget, or call MCP tools directly from a Discord channel.
 
 The only case where tools are disabled is when you send an image attachment — vision models often don't support tool calling, and this applies to all sources equally (Discord, desktop, voice).
 
@@ -82,7 +82,7 @@ These are the essential commands available in the baseline integration.
 
 **`/new`** — Clears short-term context and starts a fresh Episode. The optional `msg` immediately seeds the new conversation with a prompt.
 
-**`/status`** — Queries main-process state stores and formats a rich embed with:
+**`/status`** — Queries the daemon's state stores and formats a rich embed with:
 - Active character name
 - Loaded LLM model
 - Module state (vision, proactivity, etc.)
@@ -134,7 +134,7 @@ Advanced toggles and routing capabilities.
 
 ## Telemetry & Settings UI
 
-The Discord settings page at **Settings > Discord** (under *Messaging*) provides a real-time dashboard with:
+The Discord settings surface in Flutter **Connections > Discord** provides a real-time dashboard with:
 
 | Section | What It Shows |
 | :--- | :--- |
@@ -162,5 +162,4 @@ Ensure the bot has `Connect` and `Speak` permissions in the voice channel, and t
 ## Further Reading
 
 - [Discord Developer Portal — Bot Tokens](https://discord.com/developers/applications)
-- [discord.js Guide — Slash Commands](https://discordjs.guide/interactions/slash-commands.html)
 - [Feature Showcase: Discord Integration](../../showcase/10-discord-integration)

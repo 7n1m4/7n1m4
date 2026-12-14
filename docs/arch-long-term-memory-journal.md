@@ -1,4 +1,5 @@
 # AIRI Long-Term Memory
+> **RETIRED (wave58, 2026-12-14):** describes the deleted IndexedDB-backed `text_journal` renderer store; retained as history only. Live long-term memory is the Rust `crates/anima-core/src/memory/journal.rs` + daemon, rendered by Flutter (`apps/flutter/lib/features/memory/`).
 
 This document reframes the current `text_journal` direction as AIRI's long-term memory layer.
 

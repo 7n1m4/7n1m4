@@ -1,5 +1,7 @@
 # Design Document: Conversational Group Bot Dynamics & Ambient Multi-User Orchestration
 
+> **wave58 rewrite pointer:** Live homes: daemon chat/grounding (`crates/anima-core/src/grounding.rs`); Flutter chat/sessions (`apps/flutter/lib/features/chat/`, `apps/flutter/lib/features/sessions/`); Discord group inbound via `crates/anima-discord/`. Deleted Vue/Electrobun group-bot surfaces below are historical (web-death C1-C3, 2026-12-13). Status remains draft/proposal.
+
 **Status:** Draft / Exploratory
 **Area:** Discord Integration / Ambient Multi-User Chat / Orchestration Layer
 **Target:** `apps/stage-tamagotchi/src/main/services/airi/discord/`, `packages/stage-ui/src/stores/modules/discord.ts`, `packages/stage-ui/src/stores/chat.ts`

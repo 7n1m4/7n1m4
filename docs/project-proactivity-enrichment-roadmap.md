@@ -1,5 +1,7 @@
 # Proactivity Enrichment Roadmap
 
+> **wave58 rewrite pointer:** Live homes: daemon proactivity/presence (`crates/anima-daemon/src/events.rs`, `crates/anima-core/src/`); Flutter stage presence (`apps/flutter/lib/features/stage/presence_status_chip.dart`). Deleted `stage-tamagotchi` sensors + Vue proactivity/speech/hearing stores below are historical (web-death C1-C3, 2026-12-13). Roadmap items below remain proposals unless landed in daemon/Flutter.
+
 This document outlines the planned enrichments for AIRI's proactivity system, incorporating initial brainstorming, specific user feedback, and Discord community discussions.
 
 ## Phase 1: Core Enhancements (Near-Term)

@@ -1,5 +1,7 @@
 # Mind Map — Cognitive Graph & Dual-View Memory Explorer
 
+> **wave58 rewrite pointer:** Live homes (partial): daemon memory (`crates/anima-core/src/memory/`); Flutter memory screens (`apps/flutter/lib/features/memory/`). No live mind-map/graph explorer exists yet; the Vue `useEntityLedgerStore` surface below was deleted (web-death C3, 2026-12-13). Status remains proposed.
+
 > **Status:** Design draft — approved dual-view architecture.
 > **Surface key:** `knowledge-graph` (or `mind-map`)
 > **Sidebar location:** RECALL section, below Eternal Thread and Production Log.

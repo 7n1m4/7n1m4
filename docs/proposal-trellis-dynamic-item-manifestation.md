@@ -1,5 +1,7 @@
 # Proposal: Dynamic Item & Scene Manifestation via ComfyUI TRELLIS & Fire3D Pipelines
 
+> **RETIRED (wave58):** AI image/3D generation is disabled/stubbed (deprecated 2026-11-25); the ComfyUI TRELLIS/Fire3D providers and IndexedDB persistence below (deleted `stage-tamagotchi`/`stage-ui` tree, web-death C1-C3) have no live equivalent. Preserved as proposal research only. Body untouched as historical record.
+
 > **Status**: Proposed RFC
 > **Document**: `docs/proposal-trellis-dynamic-item-manifestation.md`
 > **Target Audience**: Core Developers, 3D Graphics Engineers, ComfyUI Integrators

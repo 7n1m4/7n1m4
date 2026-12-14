@@ -1,5 +1,7 @@
 # Design: Text-to-Motion Architecture in AIRI
 
+> **wave58 rewrite pointer:** Live homes: daemon motion generation exports (`scripts/motion-export/`, tracked); Flutter model stage (`apps/flutter/lib/features/stage/`). Deleted Vue/WebGPU paths below are historical (web-death C3, 2026-12-13).
+
 This document outlines the canonical design for integrating **Text-to-Motion** into **AIRI**. It supercedes [`proposal-text-to-vrma-system.md`](./proposal-text-to-vrma-system.md) by evolving the initial text-to-VRMA proposal into a generalized motion generation framework supporting both local WebGPU neural diffusion and decoupled LLM procedural animation pipelines across 3D and 2D avatar formats.
 
 ---
@@ -209,9 +211,9 @@ While HumanML3D feature vectors (263-dim) represent 3D body joint velocities and
 To ensure open-source maintainability and reproducibility, all Python scripts used to export, inspect, and validate the WebGPU ONNX binaries are committed to `scripts/motion-export/`.
 
 ### 5.1 Export Scripts Manifest (`scripts/motion-export/`)
-- [`scripts/motion-export/compile_onnx.py`](scripts/motion-export/compile_onnx.py): Exports `flow_mdm.onnx` from the PyTorch checkpoint (`ZeyuLing/hftrainer-flowmdm-humanml3d`).
-- [`scripts/motion-export/inspect_sampler.py`](scripts/motion-export/inspect_sampler.py): Extracts `alphas_cumprod` and DDPM/DDIM posterior variance coefficients to `diffusion_stats.json`.
-- [`scripts/motion-export/test_onnx_parity.py`](scripts/motion-export/test_onnx_parity.py): Validates mathematical parity between PyTorch pipeline output and python-side `onnxruntime` 50-step DDIM execution.
+- [`scripts/motion-export/compile_onnx.py`](../scripts/motion-export/compile_onnx.py): Exports `flow_mdm.onnx` from the PyTorch checkpoint (`ZeyuLing/hftrainer-flowmdm-humanml3d`).
+- [`scripts/motion-export/inspect_sampler.py`](../scripts/motion-export/inspect_sampler.py): Extracts `alphas_cumprod` and DDPM/DDIM posterior variance coefficients to `diffusion_stats.json`.
+- [`scripts/motion-export/test_onnx_parity.py`](../scripts/motion-export/test_onnx_parity.py): Validates mathematical parity between PyTorch pipeline output and python-side `onnxruntime` 50-step DDIM execution.
 
 ### 5.2 Key Export Workarounds & JIT Patches
 1. **WebGPU `Einsum` Type Mismatch Fix**:

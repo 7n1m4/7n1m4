@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-> **Status banner (2026-11-25, user decision):** this document's *filename* is historical. Its accepted content is the **Flutter-first client/daemon contract**: the Rust daemon is the single source of truth and **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, at full Vue stage-UI parity including native character/model rendering. The **Godot renderer is purged** from the active architecture — every Godot row, wave, plugin boundary and open question below is retained as the historical decision record only and must not be read as current work. The Electrobun/Vue desktop app and the Vue web UI remain the *behaviour reference* until Flutter parity lands, not maintained second renderers.
+> **Status banner (2026-11-25, user decision):** this document's *filename* is historical. Its accepted content is the **Flutter-first client/daemon contract**: the Rust daemon is the single source of truth and **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, at full Vue stage-UI parity including native character/model rendering. The **Godot renderer is purged** from the active architecture — every Godot row, wave, plugin boundary and open question below is retained as the historical decision record only and must not be read as current work. The Electrobun/Vue desktop app and the Vue web UI were deleted 2026-12-13 (web-death C1–C3); git history is now the sole behaviour reference.
 
 # Design: Flutter-first client/daemon contract (GUI pivot; historical filename)
 
 **Status:** active for the Flutter/daemon contract; Godot content superseded 2026-11-25 · **Date:** 2026-11-21 (Godot clauses superseded 2026-11-25) · **Owner:** project lead
 **Scope:** Flutter is the sole active renderer on desktop and mobile; Godot rows are historical records only.
 
-This document is the authoritative design contract for the client/daemon split. The user-directed architecture (2026-11-25, superseding earlier multi-renderer wording) is: **the Rust daemon/backend is the single source of truth, and Flutter is the primary and sole active renderer on desktop and mobile, at full feature parity with the Vue stage UI including native character/model rendering.** Removing TypeScript *business logic* does not reduce the renderer's surface. Gateway trust gates remain in force; `airi-3cp`/`airi-h8du` are maintainer-approved and in progress (2026-11-25) for TS remote-sync business logic only. This document is deliberately written in the same register as [`design-daemon-gateway.md`](./design-daemon-gateway.md), [`design-daemon-client.md`](./design-daemon-client.md) and [`design-electrobun-port.md`](./design-electrobun-port.md): decisions, evidence, waves and exit criteria — not a status log. Completion state belongs in Beads; when code contradicts this document, the code wins and this document gets fixed.
+This document is the authoritative design contract for the client/daemon split. The user-directed architecture (2026-11-25, superseding earlier multi-renderer wording) is: **the Rust daemon/backend is the single source of truth, and Flutter is the primary and sole active renderer on desktop and mobile, at full feature parity with the Vue stage UI including native character/model rendering.** Removing TypeScript *business logic* does not reduce the renderer's surface. Gateway trust gates remain in force. The former `airi-3cp`/`airi-h8du` TS remote-sync retirement is complete: apps/server, the Vue/Electrobun trees, and the JS toolchain were deleted (waves 55–58). This document is deliberately written in the same register as [`design-daemon-gateway.md`](./design-daemon-gateway.md), [`design-daemon-client.md`](./design-daemon-client.md) and [`design-electrobun-port.md`](./design-electrobun-port.md): decisions, evidence, waves and exit criteria — not a status log. Completion state belongs in Beads; when code contradicts this document, the code wins and this document gets fixed.
 
 ## 0. How to read this document: verified vs net-new
 
@@ -27,18 +27,19 @@ protocol incompatibly, or merging/rebasing/pushing upstream.
 
 ## 1. Problem statement
 
-AIRI currently ships, or has shipped, three GUI generations: the polished Vue app on
-Electrobun/CEF (`apps/stage-tamagotchi`), the native Slint shell (`crates/anima-slint`), and
-the web app. The Slint shell duplicates business logic in Rust bridges while the daemon and
-core are simultaneously becoming the single owner of state. Maintaining two independent
-implementations of the same features (settings, chat, providers, memory, cards, audio) is the
-cost the "one core, many surfaces" philosophy exists to avoid
+AIRI shipped three GUI generations: the polished Vue app on
+Electrobun/CEF (`apps/stage-tamagotchi`, deleted), the native Slint shell
+(`crates/anima-slint`, deleted big-bang), and the web app (deleted). Only Flutter ships
+today. (As written 2026-11-21:) "The Slint shell duplicates business logic in Rust bridges
+while the daemon and core are simultaneously becoming the single owner of state. Maintaining
+two independent implementations of the same features (settings, chat, providers, memory,
+cards, audio) is the cost the "one core, many surfaces" philosophy exists to avoid"
 ([`docs/README.md`](./README.md)). The requested pivot resolves this by making the daemon the
 only owner of business logic and replacing the Slint GUI with one purpose-built daemon-driven
 client. "Thin" means no competing state writer:
 
 - **Flutter** — the full desktop **and mobile** UI: chat, settings, stage/model control with native VRM/Live2D/MMD/Spine rendering, captions, modules, backgrounds, providers, cards, connection UI. It can be closed without killing the agent. A reduced control/chat-only surface is not acceptable, and character rendering is not delegated to a second process. User correction 2026-11-25.
-- **Vue web UI + Electrobun desktop app** — the *behaviour reference* for Flutter parity while the port is incomplete (`apps/stage-web`, `apps/stage-tamagotchi`). Neither is a second active renderer and neither is a parity target of its own. The Electrobun app stays alive and working until Flutter reaches full parity AND the business logic is ported to Rust (decision C, refined 2026-11-21; gate tracked in `airi-wxp.6.4`). The opt-in TS remote-sync retirement (`airi-3cp`) is a business-logic slice and does not change renderer scope.
+- **Vue web UI + Electrobun desktop app** — deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference for remaining parity gaps. Neither was a second active renderer. The opt-in TS remote-sync retirement (`airi-3cp`) is complete and does not change renderer scope.
 - **Godot — retired 2026-11-25.** The on-demand pet renderer is purged from the active architecture; the Godot clauses in this document (decision 4/A, Wave 4, §3 plugin boundary, §5 A, §6/§8 sidecar questions) are retained for provenance only.
 
 The hard constraint at the pivot's 2026-11-21 baseline: **the gateway could not push events**.
@@ -60,7 +61,7 @@ land first. Lip-sync RMS is exempt: it is generated client-locally and never cro
 | 2 | Wire protocol evolution | **Additive server→client event frame + event vocabulary in `crates/anima-channel/src/wire.rs`. Keep protocol version 1.** | Verified gap: `GatewayServerFrame` (`wire.rs:220-275`) has only Auth/Authenticated/Pong/Heartbeat/Rpc/Error; all replies flow through `SessionOutcome::replies_only` (`session.rs:95-101`). `design-daemon-client.md:17-19` (decision 3) already records that a new event lane is required before its Slice C. This is that lane. |
 | 3 | Control surface | **Flutter** full stage-UI app on desktop and mobile, independent WS client, no local store writer. It reproduces the Vue stage UI surface including native character/model rendering; the Rust daemon owns business logic and state. Thin means no competing state writer, never a reduced feature surface. | Net-new. Must obey decision 1 of `design-daemon-client.md`: the daemon is the single owner of core state; the client holds view state only. User correction 2026-11-25. |
 | 4 | Pet renderer | **RETIRED 2026-11-25 — historical record only.** (Was: **Godot 4 + plugins**, on demand, independent WS client; pet window outlives the Flutter window; both Live2D via GDCubism and 3D (VRM/MMD), plugin-selected per card, 3D first, Live2D legal-gated.) | Superseded by the 2026-11-25 user decision: Flutter renders characters natively and Godot is purged. Kept for provenance because the Live2D licensing constraints it records still apply to any Live2D backend. |
-| 5 | Web renderer / desktop shell | **Vue web UI and the Electrobun/Vue desktop app (apps/stage-tamagotchi) are the behaviour reference for Flutter parity; the Electrobun app is KEPT ALIVE until parity, then retired.** Retirement concerns that TS/Electrobun *shell and business logic*, not a reduction of the Flutter surface. It needs BOTH gates: all business logic ported to Rust (anima-daemon) AND Flutter at full frontend parity. | Verified: the Vue renderer is the daily-driver surface (`design-electrobun-port.md`); its full behaviour is the parity ledger. The kept reference is specifically `apps/stage-web` (Vue **web**), retained **out of respect to the original AIRI project** (user, 2026-11-21). |
+| 5 | Web renderer / desktop shell | **Deleted 2026-12-13 (web-death C1–C3).** The Vue web UI and Electrobun desktop app survive only in git history as the behaviour reference for remaining Flutter parity gaps. Retirement concerned that TS/Electrobun *shell and business logic*, not a reduction of the Flutter surface. | Historical: the Vue renderer was the daily-driver surface (`design-electrobun-port.md`, now historical); its behaviour is the parity ledger in `docs/feature-parity-checklist.md`. `apps/stage-web` was retained out of respect to the original AIRI project (2026-11-21) until the web-death deletion. |
 | 6 | Slint cutover | **Big-bang deletion of the Slint GUI after domain migration — no surviving fallback.** Move only its business logic into `anima-daemon`. | Net-new deletion; cutover decision resolved 2026-11-21. Once the §4 ports land, delete Slint in one cutover; no Slint fallback path survives. 1,728 lines of `.slint` markup, `run_ui()` (`crates/anima-slint/src/main.rs`, deleted in the Slint big-bang cutover) and Slint-only render adapters go; the bridge logic in §4 is ported, not thrown away. |
 | 7 | Realtime pipeline ownership | **Only the LLM stage may be daemon-owned; mic capture/VAD/STT and TTS playback are client-local.** ⚠️ **Superseded for audio by [`decision-bridge-scope.md`](./decision-bridge-scope.md) (ratified 2026-11-21).** | **Net-new integration (original row, kept for history).** The Rust crates exist (`anima-stt`, `anima-llm`, `anima-speech`, `anima-render/src/vrm/lipsync.rs`) but `anima-daemon/Cargo.toml:17-29` links **none** of them. Slint's hearing/speech bridges are intent-only ("nothing pumps audio into the pipeline yet" — `bridges/hearing.rs:22-23`; "in-app playback is not wired" — `bridges/speech.rs:44`). Live lip-sync today is a TS BroadcastChannel (`packages/stage-shared/src/beat-sync/eventa.ts:21-31`). **Superseded for audio by `decision-bridge-scope.md`:** capture/VAD/STT and TTS playback are client-local; only the LLM stage is daemon-owned. |
 | 8 | Control plane & process lifecycle | **D-Bus stays for privileged verbs; tray/GUI drives the Flutter process lifecycle.** | D-Bus methods verified in `crates/anima-daemon/src/control.rs:39,218-231`. Tray-driven launch/stop of GUI processes is net-new and must not become a new privileged data path: the daemon owns state, GUIs are clients. |
@@ -83,7 +84,7 @@ flowchart TB
   subgraph surfaces["Active renderer / daemon-driven client"]
     FLUTTER["Flutter full stage UI — desktop + mobile<br/>NET-NEW · closeable<br/>chat · settings · stage/model + native VRM/Live2D/MMD/Spine<br/>captions · modules · backgrounds · providers · cards"]
     MOBILE["Same Flutter app on mobile<br/>REMOTE thin client<br/>libp2p / Cloudflare Tunnel / tunnel+libp2p<br/>(no embedded core, no local daemon)"]
-    VUE["Vue WEB UI (apps/stage-web) + Electrobun DESKTOP app (apps/stage-tamagotchi)<br/>behaviour reference until Flutter parity — NOT a second active renderer"]
+    VUE["Vue WEB UI + Electrobun DESKTOP app<br/>DELETED 2026-12-13 (web-death C1–C3) — git history only"]
   end
 
   subgraph daemon["anima-daemon — Rust, long-lived (the only state owner)"]
@@ -100,7 +101,7 @@ flowchart TB
   end
 
   FLUTTER -->|"ws://127.0.0.1:6121<br/>auth + rpc + subscribe"| GW
-  VUE -->|"ws://127.0.0.1:6121<br/>behaviour reference client"| GW
+  VUE -->|"deleted 2026-12-13 — git history only"| GW
   MOBILE -->|"libp2p / Cloudflare Tunnel / tunnel+libp2p<br/>remote thin client → daemon"| GW
   GW -->|"event frames<br/>emotion / token / presence / status<br/>(lip-sync RMS is client-local)"| FLUTTER
   GW -->|"event frames"| MOBILE
@@ -129,11 +130,8 @@ Invariants implied by the diagram:
 5. **Mobile is remote, not a second core.** It reaches the daemon over libp2p / Cloudflare
    Tunnel / tunnel+libp2p as a thin client — no embedded `flutter_rust_bridge` core and no
    separate local mobile daemon (decision B, 2026-11-21). The mobile UI is the same Flutter app.
-6. **No Slint fallback survives the cutover; the Electrobun app does.** Slint is deleted
-   big-bang after domain migration (unchanged). `apps/stage-tamagotchi` is KEPT ALIVE and
-   working as the live fallback and working full-UI reference until ALL business logic is
-   ported to Rust and Flutter reaches full frontend parity; only then may that *shell* be retired.
-   The Vue web renderer (`apps/stage-web`) stays as the behaviour reference throughout.
+6. **No Slint fallback survives the cutover; the Electrobun app was deleted.** Slint is deleted
+   big-bang after domain migration (unchanged). `apps/stage-tamagotchi` and the Vue web renderer (`apps/stage-web`) were deleted 2026-12-13 (web-death C1–C3); git history is now the sole behaviour reference for remaining parity gaps.
 
 ---
 
@@ -161,13 +159,12 @@ exact Rust module layout is a Wave-1 implementation detail.
 
 The Electrobun port doc measures 227 distinct eventa channels and 77 renderer bridge call
 sites (`design-electrobun-port.md:72-76`). With Slint deleted (big-bang, 2026-11-21) and the
-Electrobun desktop app KEPT ALIVE as the live fallback until both Rust business-logic parity
-and Flutter frontend parity are reached (decision C, refined by user correction 2026-11-21),
-those channels split three ways:
+Electrobun desktop app deleted (web-death C1–C3, 2026-12-13; decision C, refined by user correction 2026-11-21),
+those channels split three ways (historical triage; the deleted app's channels have no live equivalent):
 
 | Class | Examples | Action |
 |---|---|---|
-| Desktop-main-only | window chrome, splash choreography, dialogs, toasts, devtools trace | **Drop** with Slint now; drop from Electrobun only at its parity-gated retirement — stage-tamagotchi stays alive meanwhile. No protocol equivalent. |
+| Desktop-main-only | window chrome, splash choreography, dialogs, toasts, devtools trace | **Dropped** with Slint and with the Electrobun app (web-death C1–C3). No protocol equivalent. |
 | Daemon-worthy | gateway config, plugins, MCP, ACP, i18n/startup state | **Port** to gateway `rpc` verbs / Wave-0 event vocabulary. Discord is **client-local** per `decision-bridge-scope.md` (bot token stays on the client device). |
 | Renderer-internal / client-local audio | `BroadcastChannel('airi::beat-sync')` (`packages/stage-shared/src/beat-sync/eventa.ts:21-31`) | **Not IPC.** Keep inside a single client; lip-sync RMS is generated locally from that client's TTS playback and is **not** daemon-published (`decision-bridge-scope.md`). |
 
@@ -201,7 +198,7 @@ hard-code an answer.
 |---|---|---|---|---|
 | **A — RETIRED 2026-11-25** | Godot character backend | **Retired with the Godot renderer.** (Was: both Live2D via GDCubism AND 3D (VRM/MMD), plugin-selected per card; ship 3D first, Live2D legal-gated.) | nothing | The Live2D licensing constraints recorded here (legal review + user-fetched Cubism Core, never committed) still apply to the Flutter Live2D backend. |
 | **B — RESOLVED 2026-11-21** | Mobile runtime shape | **Mobile is a REMOTE client of the desktop anima-daemon over libp2p, or Cloudflare Tunnel, or tunnel+libp2p. No embedded `flutter_rust_bridge` core, no separate local mobile daemon.** (Both original options — embedded `flutter_rust_bridge` core; separate daemon process — explicitly rejected.) | Post-pivot mobile wave / Wave 7 — unblocked | Preserves the "one long-lived core" invariant; mobile is a thin client running the same Flutter app. Requires the security/trust model to cover libp2p peer identity and tunnel trust, not only `wss://` + local CA (see §8). Per the user (2026-11-21), when no PC is available the daemon may instead be hosted under **Termux on Android** as a separately installed alternative host. |
-| **C — RESOLVED 2026-11-21, refined 2026-11-21 (user correction)** | Fate of the Electrobun/Vue **desktop** app | **KEEP `apps/stage-tamagotchi` ALIVE and working until ALL of its business logic is ported to Rust (`anima-daemon`) AND Flutter reaches full frontend parity; then retire.** | Wave 5/6 keep-alive; retirement of the Electrobun shell a later parity-gated wave | The kept reference is `apps/stage-web` (Vue **web**), retained **out of respect to the original AIRI project** (user, 2026-11-21). Retirement is a *TS business-logic/shell* gate, never a reduction of the Flutter surface. |
+| **C — RESOLVED 2026-11-21, refined 2026-11-21 (user correction); executed 2026-12-13** | Fate of the Electrobun/Vue **desktop** app | **Deleted 2026-12-13 (web-death C1–C3).** Git history is now the sole behaviour reference; Flutter is the sole live renderer. | Wave 5 reconciliation complete for the shell; remaining gaps tracked in `docs/feature-parity-checklist.md` | `apps/stage-web` (Vue **web**) was retained out of respect to the original AIRI project (2026-11-21) until the web-death deletion. Retirement concerned *TS business-logic/shell*, never a reduction of the Flutter surface. |
 | **D — RESOLVED 2026-11-21 (D5, user ratification)** | Client binding strategy | **Keep Rust-generated TS canonical; hand-write a thin Dart codec from that reference; Rust generates golden JSON fixtures consumed by `flutter test`. A neutral schema (JSON Schema/protobuf/flatbuffers) is rejected.** | Wave 0 (fixture exporter + conformance CI, `airi-wxp.2.8`), Wave 3 (Dart codec) | Accepted ADR: [`decision-client-bindings.md`](./decision-client-bindings.md). Ownership: Rust/`anima-channel` owns TS + golden fixtures; the Flutter owner owns the Dart codec + `flutter test`. The C#/Godot half is moot after the 2026-11-25 Godot purge. |
 
 ---
@@ -284,24 +281,18 @@ and the Godot renderer is removed from the active architecture. Retained here on
 historical record of the Live2D/VRM backend investigation is not lost; see
 [`research-godot-renderer-spike.md`](./research-godot-renderer-spike.md).
 
-### Wave 5 — Vue/TS parity reconciliation — **IN PROGRESS (TS-core-remaining; not yet complete)**
+### Wave 5 — Vue/TS parity reconciliation — **COMPLETE for the shell (web-death C1–C3 deleted the Vue/Electrobun trees 2026-12-13; remaining Flutter gaps tracked in the parity checklist)**
 
 **Scope:** publish the full UI-behaviour parity ledger for the Flutter renderer against the Vue
 reference; update `rosetta-stone.md` and the port manifest with the single-renderer topology;
 apply **decision C as refined by user correction (2026-11-21)**: keep `apps/stage-tamagotchi`
 alive and working as the live fallback and working full-UI reference alongside the Vue web
-behaviour reference. It may be retired ONLY AFTER BOTH (a) ALL of its business logic is ported to
-Rust into `anima-daemon` AND (b) Flutter reaches full frontend parity — gated on the parity
-checklist (`airi-wxp.6.4`) and explicit approval, not in this wave. That gate retires TS business
+behaviour reference. It was retired 2026-12-13 (web-death C1–C3) — git history is now the sole
+behaviour reference. That gate retired TS business
 logic and the Electrobun shell, never the Flutter surface; the opt-in TS remote-sync removal
-(`airi-3cp`/`airi-h8du`) is a separate, maintainer-approved cutover in progress with the same boundary. The shim-retirement work
-(airi-vxt) is delivered but its shims must keep working while the app lives.
+(`airi-3cp`/`airi-h8du`) is complete.
 
-**Status (2026-11-21, re-verified 2026-11-25):** Still in progress. Auth/OAuth
-(`stores/auth.ts`), character likes/bookmarks (`stores/characters.ts`), chat session remote sync
-(`stores/chat/session-store.ts:139`), and sync-engine manifests (`stores/sync-engine.ts`) remain
-TypeScript-only. The Vue app still runs its own in-app channel server via
-`channel-server/index.ts` when the daemon is not detected.
+**Status (2026-11-21, re-verified 2026-11-25; web-death 2026-12-13):** Historical. Auth/OAuth, character likes/bookmarks, chat session remote sync, and sync-engine manifests were deleted with the Vue/Electrobun trees; any surviving gap is tracked in the Flutter column of `docs/feature-parity-checklist.md`, not as live TypeScript.
 
 ### Wave 6 — Slint big-bang deletion and doc convergence — **DONE (crates/anima-slint deleted; docs updated)**
 
@@ -315,15 +306,12 @@ The mobile UI is the same Flutter app, which stays thin in every topology to sav
 The security/trust model must cover libp2p peer identity and tunnel trust;
 `design-daemon-gateway.md` threat model needs a future update for libp2p/tunnel. Also schedule the
 **stage-tamagotchi/Electrobun desktop shell retirement (decision C, refined 2026-11-21)** as a
-later parity-gated wave — keep the app alive and working until BOTH (a) ALL business logic is
-ported to Rust (`anima-daemon`) AND (b) Flutter reaches full frontend parity, then retire on
-evidence from the parity checklist (`airi-wxp.6.4`) with explicit approval. Lifecycle ownership
+later parity-gated wave — deleted 2026-12-13 (web-death C1–C3); remaining parity gaps are tracked in `docs/feature-parity-checklist.md`. Lifecycle ownership
 (tray vs daemon) remains an OPEN item (rows E/F) and must not be assumed.
 
 **Exit criteria:** installed artifacts run; mobile is a remote thin client over libp2p/tunnel with
 no embedded core or local daemon; libp2p/tunnel trust-model update recorded as a follow-up;
-Electrobun retirement scheduled behind BOTH parity gates, not silently executed —
-stage-tamagotchi still alive until then.
+Electrobun retirement executed 2026-12-13 (web-death C1–C3); remaining gaps tracked in the parity checklist.
 
 ---
 
@@ -389,10 +377,8 @@ stage-tamagotchi still alive until then.
 - [`rosetta-stone.md`](./rosetta-stone.md) — concept→code map; the source of truth for where
   TS behaviour lives before and after the move.
 - [`design-electrobun-port.md`](./design-electrobun-port.md) — measured Vue/Electrobun surface
-  and eventa channel counts that §4.2 triages; decision C (2026-11-21, refined by user
-  correction 2026-11-21) concerns this surface: keep the Electrobun desktop app alive as the
-  live fallback until Rust business-logic AND Flutter frontend parity, then retire that *shell*.
-  The Vue web renderer remains the behaviour reference throughout; see
+  and eventa channel counts that §4.2 triages (historical); decision C execution deleted both
+  trees 2026-12-13 (web-death C1–C3). Git history is now the sole behaviour reference; see
   [`feature-parity-checklist.md`](./feature-parity-checklist.md).
 - [`decision-client-bindings.md`](./decision-client-bindings.md) — accepted ADR (user,
   2026-11-21) for decision 11 / D5: canonical TS + Rust-generated golden JSON fixtures +

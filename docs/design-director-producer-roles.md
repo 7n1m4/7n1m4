@@ -1,5 +1,7 @@
 # Implementation Plan - Dating Sim Architecture & Role Decoupling
 
+> **wave58 rewrite pointer:** Live homes: daemon grounding/prompt (`crates/anima-core/src/grounding.rs`); Flutter dating/chat (`apps/flutter/lib/features/dating_sim/`, `apps/flutter/lib/features/chat/`). Deleted Vue dating-sim/card paths below are historical (web-death C3, 2026-12-13).
+
 This plan outlines the design, decoupling, and implementation of:
 1. The **Producer & Director Role Taxonomy** inside the Dating Sim.
 2. The **Gameshow Host (Producer GD-IT)** for initial turn choice generation.

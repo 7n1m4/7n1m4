@@ -1,5 +1,7 @@
 # Architecture Specification: AiriCard Capability Packs
 
+> **wave58 rewrite pointer:** Live homes: daemon cards/settings (`crates/anima-core/src/cards.rs`); Flutter cards/modules screens (`apps/flutter/lib/features/cards/`, `apps/flutter/lib/features/modules/`). Electron/Capacitor/stage-web platform rows below are deleted history (web-death C1-C3, 2026-12-13); MCP is daemon-owned (`crates/anima-mcp/`).
+
 > **Status**: Approved Architectural Standard
 > **Concept**: Modular Functional Add-Ons for Companion Personas
 > **Primary Surfaces**:
@@ -217,7 +219,7 @@ To avoid broken UI controls or runtime exceptions on sandboxed platforms, all Ca
 | Capability Pack | Desktop Flutter (`apps/flutter`) | Web Browser (`stage-web`) | Mobile Flutter (`apps/flutter`) |
 | :--- | :--- | :--- | :--- |
 | **🌐 Web & Research Pack** | ✅ Full Native HTTP / Scraper | ✅ Edge Reverse-Proxy Worker | ✅ Native Flutter HTTP |
-| **📁 Local Workspace Pack** | ✅ Full Stdio MCP (`npx`) | ❌ Hidden (Sandbox) | ❌ Hidden (Sandbox) |
+| **📁 Local Workspace Pack** | ✅ Full Stdio MCP (daemon stdio spawn, `crates/anima-mcp/`) | ❌ Hidden (Sandbox) | ❌ Hidden (Sandbox) |
 | **🎨 Visual Artistry Pack** | ⚠️ Deprecated | ⚠️ Deprecated | ⚠️ Deprecated |
 | **🧠 Sacred Memory Pack** | ✅ IndexedDB + LocalForage | ✅ IndexedDB + LocalForage | ✅ Flutter SQLite |
 | **🏃 Kinetic Motion Pack** | ✅ WebGPU + Three.js VRM | ✅ WebGPU + Three.js VRM | ⚠️ Parity Gap |

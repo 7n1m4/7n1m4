@@ -1,5 +1,7 @@
 # AIRI Coordinated Startup Splash & Loading Screen Specification
 
+> **wave58 rewrite pointer:** Status: the Electrobun multi-window splash described below was deleted (web-death C1-C3, 2026-12-13). Live startup: daemon boot (`cargo run -p anima-daemon`) + Flutter first-run gate (`apps/flutter/lib/features/onboarding/first_run_gate.dart`); validate with `cargo test --workspace --locked` and `flutter analyze`/`flutter test`. Deleted stage-tamagotchi/stage-web/stage-pocket references below are historical.
+
 A comprehensive architectural specification for desktop-first coordinated startup sequencing, frameless floating splash screens, "none" model stage allocation bypass, and cross-platform loading reusability across Tamagotchi, Pocket, and Web.
 
 ---

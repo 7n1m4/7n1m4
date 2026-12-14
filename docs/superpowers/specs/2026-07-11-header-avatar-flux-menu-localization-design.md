@@ -1,4 +1,5 @@
 # 头像菜单 Flux 入口与本地化设计
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue web UI (web-death 2026-12-13); retained as history only. Live renderer is Flutter (`apps/flutter`).
 
 ## 目标
 

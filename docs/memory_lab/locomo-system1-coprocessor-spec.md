@@ -1,4 +1,5 @@
 # LoCoMo System-1 Memory Coprocessor Specification
+> **RETIRED (wave58, 2026-12-14):** spec for the deleted TS benchmark harness (`packages/stage-ui` era); retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 **Document Identifier**: `docs/memory_lab/locomo-system1-coprocessor-spec.md`
 **Status**: Proposal / Architectural Initiative

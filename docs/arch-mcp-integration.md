@@ -1,4 +1,5 @@
 # Architecture: MCP (Model Context Protocol) Integration
+> **RETIRED (wave58, 2026-12-14):** describes the deleted Electrobun main-process MCP host (`apps/stage-tamagotchi/src/main/**`); retained as history only. Live MCP is the Rust `crates/anima-mcp/` + `crates/anima-acp/` behind the daemon gateway.
 
 AIRI leverages the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) to extend its capabilities through external tools and data sources. This integration allows AIRI to connect to standardized MCP servers, enabling features like advanced file manipulation, database access, or custom API integrations without modifying the core codebase.
 

@@ -1,5 +1,7 @@
 # Proposal: Default Cards Revamp & Multi-Character Starter
 
+> **wave58 rewrite pointer:** Live homes: daemon cards (`crates/anima-core/src/cards.rs`); Flutter onboarding starters (`apps/flutter/lib/features/onboarding/starter_cards.dart`). Deleted Vue card paths below are historical (web-death C1-C3, 2026-12-13).
+
 This proposal outlines the revamp of AIRI's default starter cards. It introduces a pre-configured **Multi-Character Combo Card** to showcase AIRI's visual studio, multi-actor staging, and local Kokoro TTS voice system immediately out-of-the-box, alongside adding voice profiles to the existing single-character starters.
 
 ---

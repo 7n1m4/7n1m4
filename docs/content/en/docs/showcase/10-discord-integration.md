@@ -2,7 +2,7 @@
 
 ![Discord Gateway & Connected Surfaces](/showcase/hero-10-discord-surfaces.avif)
 
-The **Discord Gateway & Connected Surfaces** subsystem bridges Anima directly into Discord servers, group chats, and direct messages. Featuring dual execution targets — **Local PC Gateway** and **Cloudflare Workers 24/7 Edge Relay** — it enables characters to participate in text and voice channels, analyze image attachments via VLM, and run autonomously around the clock without keeping your desktop on.
+The **Discord Gateway & Connected Surfaces** subsystem bridges Anima directly into Discord servers, group chats, and direct messages. The live implementation is the Rust `crates/anima-discord/` crate (REST + Gateway client) driven by daemon state and configured from the Flutter Connections settings (`apps/flutter/lib/features/connections/`); the former desktop-app gateway and Cloudflare edge-relay deployment surfaces described below were Vue/TS-era and are retained as history (see `docs/feat-discord-revamp.md` and the [Discord Slash Commands](../manual/config/discord-commands) reference for the live command surface).
 
 ---
 

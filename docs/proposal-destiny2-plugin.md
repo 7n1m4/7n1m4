@@ -1,5 +1,7 @@
 # Proposal: Destiny 2 Game-Driven Proactive Speech Plugin
 
+> **RETIRED (wave58):** the plugin platform it targets was deleted with the web tree (web-death C1-C3, 2026-12-13); no live Destiny 2 plugin exists. Bungie-API findings below are preserved as research only. Body untouched as historical record.
+
 This proposal outlines the design and integration of a Destiny 2 game-driven plugin for the AIRI client. By leveraging the Bungie API, AIRI can dynamically track live PvP/PvE status and inject real-time game events and post-match performance analyses directly into the character's proactive speech loop.
 
 ---

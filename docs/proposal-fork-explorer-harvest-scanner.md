@@ -1,5 +1,7 @@
 # Proposal: Project Fork Explorer — Automated Upstream R&D Reconnaissance & API Fingerprinting
 
+> **wave58 rewrite pointer:** Status: proposal. The `scripts/fork-explorer.js` scanner below was deleted with the JS/TS tooling purge (wave55, 2026-12-14); no live Node scanner exists. Fork-harvest research below (`docs/research-fork-harvest-report.md`, `docs/research-forks-ecosystem.md`) is preserved as dated evidence.
+
 **Status:** Initial Draft · **Scope:** Ecosystem Reconnaissance & Automated Feature Harvesting (`scripts/fork-explorer.js`)
 
 ---

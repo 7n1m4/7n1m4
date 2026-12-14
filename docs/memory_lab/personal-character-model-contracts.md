@@ -1,4 +1,5 @@
 # Personal Character Model Contracts
+> **RETIRED (wave58, 2026-12-14):** contracts for the deleted `datasets/personal_chats` TS benchmark inputs (dataset tree absent); retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

@@ -1,4 +1,6 @@
 # AIRI Intimacy Engine & Dating Sim Specification (Refined)
+
+> **wave58 rewrite pointer:** Live homes: daemon dating-sim core (`crates/anima-core/src/dating_sim.rs`); Flutter dating screen (`apps/flutter/lib/features/dating_sim/dating_screen.dart`). Deleted Vue dating-sim stores below are historical (web-death C3, 2026-12-13).
 ## 🌸 A Blueprint for a High-Fidelity, Two-Request Game Loop & State Machine
 
 This specification establishes the architecture for the **Intimacy Engine** in AIRI. It replaces low-fidelity mock patterns with a clean, immersive, two-request pipeline driven by a background orchestrator (the Director/IC) and initialized by a setup agent (the Producer). It outlines the taxonomy, the interaction loops, and the setup sequence.

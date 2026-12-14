@@ -1,5 +1,7 @@
 # Proposal: Global User Profile & Concept Hooks
 
+> **wave58 rewrite pointer:** Live homes: daemon settings (`crates/anima-core/src/settings.rs`, `settings/user-profile`); Flutter settings (`apps/flutter/lib/features/settings/`). Deleted Vue profile paths below are historical (web-death C1-C3, 2026-12-13).
+
 This proposal outlines the design, implementation, and integration hooks of a **Global User Profile** within the AIRI architecture.
 
 ---

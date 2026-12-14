@@ -1,5 +1,7 @@
 # Architectural Design: Lightweight Desktop Update Checker, 24-Hour GitHub Sourcing & Release Notes Drawer
 
+> **wave58 rewrite pointer:** Live homes: daemon update check (`crates/anima-core/src/update.rs`, `check_for_update`); Flutter settings/about UI (`apps/flutter/lib/features/settings/`). Deleted Electrobun/Vue settings + `publish-win.js` paths below are historical (web-death C1-C3, 2026-12-13).
+
 **Status:** Proposed Architecture & Design Specification
 **Scope:** Desktop Companion (`apps/stage-tamagotchi` Electrobun) / Settings Hub (`packages/stage-pages/src/pages/settings/index.vue`)
 **Authoritative References:**

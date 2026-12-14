@@ -1,5 +1,7 @@
 # Caption Widget & Overlay System — Architecture
 
+> **wave58 rewrite pointer:** Live home: Flutter caption overlay (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`). The Electron caption window + BroadcastChannel Sentence-Sync design below was deleted (web-death C1-C3, 2026-12-13) and survives as the historical record.
+
 Architecture-level pointer. The capability is AIRI's subtitle/caption overlay: an Electron
 caption window plus a shared typography panel, driven by the Sentence Sync
 BroadcastChannel protocol that animates subtitle segments in lock-step with TTS playback.

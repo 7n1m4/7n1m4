@@ -1,5 +1,7 @@
 # Project: Future Modalities Support (Audio & Video Attachments)
 
+> **wave58 rewrite pointer:** Live homes (partial): daemon chat attachments (`crates/anima-daemon/src/gateway.rs` bounded image descriptors); Flutter composer (`apps/flutter/lib/features/chat/chat_composer_controller.dart`). Audio/video inline attachments remain future work. Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## Background
 This document outlines potential solutions and implementation strategies to support audio and video files as inline message attachments in AIRI. This follows user requests and discussions regarding expanding AIRI beyond text and image modalities.
 

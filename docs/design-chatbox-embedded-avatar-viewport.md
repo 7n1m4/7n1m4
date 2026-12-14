@@ -1,5 +1,7 @@
 # Design Document: Embedded Companion Stage in Desktop Chat
 
+> **wave58 rewrite pointer:** Live home: Flutter chat + stage (`apps/flutter/lib/features/chat/chat_screen.dart`, `apps/flutter/lib/features/stage/stage_screen.dart`). The `stage-tamagotchi` desktop chat / `stage-ui` scenario paths below were deleted (web-death C1-C3, 2026-12-13); the embedded-avatar-in-chatbox concept has no separate Flutter surface yet — stage is a sibling screen.
+
 > **Status**: Proposed
 > **Author**: dasilva333 / Antigravity Pair Programming
 > **Date**: 2026-09-26

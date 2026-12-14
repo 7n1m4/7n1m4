@@ -4,14 +4,14 @@
 
 ## 1. Core philosophy & licensing
 
-- **One owner of truth.** `crates/anima-daemon` is the long-lived agent runtime. All state-changing business logic lives in Rust. `apps/flutter` is the primary and only active renderer on desktop and mobile, at full stage-UI parity. The TypeScript stores in `packages/stage-ui` and `apps/stage-web` / `apps/stage-tamagotchi` are *behaviour references*, not a second authority. "Thin client" means no competing state writer — never a reduced feature surface.
+- **One owner of truth.** `crates/anima-daemon` is the long-lived agent runtime. All state-changing business logic lives in Rust. `apps/flutter` is the primary and only active renderer on desktop and mobile. The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference, not a second authority. "Thin client" means no competing state writer — never a reduced feature surface.
 - **Do not start** gateway trust-gate changes, the gated `airi-3cp` retirement, or a second state writer without explicit authorization. Godot and the Capacitor stage-pocket are purged; do not reintroduce them.
 
 ### Licensing (strict)
 
 | Scope | License | Required action |
 | --- | --- | --- |
-| Upstream-derived TypeScript, Vue, and other third-party code under `packages/**`, `apps/stage-web/**`, `apps/stage-tamagotchi/**` | Its existing MIT/upstream license | Preserve upstream headers and attribution. Root [`LICENSE`](./LICENSE) is MIT; third-party texts are in [`LICENSES/`](./LICENSES). Never relicense upstream code or strip its notices. |
+| Upstream-derived TypeScript, Vue, and other third-party code (remaining under `packages/**`; the deleted Vue/Electrobun trees survive only in git history) | Its existing MIT/upstream license | Preserve upstream headers and attribution. Root [`LICENSE`](./LICENSE) is MIT; third-party texts are in [`LICENSES/`](./LICENSES). Never relicense upstream code or strip its notices. |
 | All new code written for this pivot — `crates/**` and the Flutter client in `apps/flutter/**` | **GPL-3.0-or-later** | Put `// SPDX-License-Identifier: GPL-3.0-or-later` at the top of every new source file; keep the crate manifests' `license = "GPL-3.0-or-later"` in sync. |
 | Generated bindings/fixtures | Same license as their source | Regenerate in the same commit as the source change; never hand-edit generated TS. |
 
@@ -28,7 +28,7 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 
 ```text
 /
-├── Cargo.toml                  # Workspace root (GPL-3.0-or-later SPDX)
+├── Cargo.toml                  # Workspace root
 ├── ARCHITECTURE.md             # This blueprint
 ├── LICENSE                     # MIT (upstream/client surface)
 ├── LICENSES/                   # Third-party license texts
@@ -45,10 +45,8 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 │   ├── anima-i18n/ anima-mmd/
 │   └── anima-daemon/           # Session daemon: gateway host, D-Bus control, privileged integrations
 ├── apps/
-│   ├── flutter/                # GPL-3.0-or-later — sole active renderer (desktop + mobile)
-│   ├── stage-web/              # MIT/upstream — behaviour reference
-│   └── stage-tamagotchi/       # MIT/upstream — Electrobun behaviour reference (not Electron)
-├── packages/                   # MIT/upstream — TS reference stores and generated bindings
+│   └── flutter/                # GPL-3.0-or-later — sole active renderer (desktop + mobile)
+├── packages/                   # flutter_anima_render (native render plugin) + server-shared generated wire types
 └── docs/                       # Canonical design, parity ledger, ADRs
 ```
 
@@ -60,7 +58,7 @@ All mutable character/session state has exactly one owner: the daemon's `AppCore
 
 ### Rules for agents writing Rust
 
-1. **No new `Arc<Mutex<CharacterState>>`.** Do not share mutable character state across threads. Use `tokio::sync::mpsc` for work queues and `tokio::sync::broadcast` for events. The existing `CoreService { inner: Arc<Mutex<CoreInner>> }` is transitional debt — never widen it with hot-path mutable fields, and route new state through the daemon's repositories and event bus instead.
+1. **No new `Arc<Mutex<CharacterState>>`.** Do not share mutable character state across threads. Use `tokio::sync::mpsc` for work queues and `tokio::sync::broadcast` for events. The existing `CoreService` (`crates/anima-daemon/src/core.rs`) is the transitional owner — never widen it with hot-path mutable fields, and route new state through the daemon's repositories and event bus instead.
 2. **Strict priority in the main loop.** Process in this order and never let a lower priority starve a higher one:
 
    | Priority | Event | Wire / source | Non-negotiable behaviour |
@@ -97,15 +95,15 @@ Utterance ids are monotonically increasing per character; an interrupt publishes
 
 ### Protocol invariants
 
-- Every **mutating** verb must be registered through the `gated()` wrapper (`gateway.rs:768`): `allowActions: true`, plus `allowRemoteActions: true` beyond loopback. Mutating verbs are denied by default and the denial is tested.
-- Read-only verbs may be ungated only when their reply is a scrubbed projection. `settings.get("mcp")` masks `env`/`headers`/`token` (`gateway.rs:966,975-981`, `core.rs:55-84,831-842`); `settings.get("discord")` exposes `has_token` instead of `token` (`gateway.rs:966,986-992`, `core.rs:331-335,733-758`, `settings.rs:1943-1983`, commit `1bbe6942`). Both are the mandatory precedents: a new credential-bearing section needs the same treatment, and a mask-echo PATCH must preserve the stored secret (`core.rs:150-243`).
-- `wire.rs` is Rust-canonical. Typed additions must regenerate the cargo-checked golden `packages/server-shared/src/types/generated/anima-channel.ts` with `cargo run -p anima-channel --example export-wire-types --locked` (check: `cargo run -p anima-channel --example export-wire-types --locked -- --check`) in the same commit. Raw `serde_json::Value` verbs (like `sessions.fork`) are allowed only when no client codegen is needed; document the choice at the handler.
+- Every **mutating** verb must be registered through the `gated()` wrapper (`gateway.rs:885`): `allowActions: true`, plus `allowRemoteActions: true` beyond loopback. Mutating verbs are denied by default and the denial is tested.
+- Read-only verbs may be ungated only when their reply is a scrubbed projection. `settings.get("mcp")` masks `env`/`headers`/`token`; `settings.get("discord")` exposes `hasToken` instead of `token` via `core.discord_settings_get()` (`crates/anima-daemon/src/gateway.rs:1187-1208`, `crates/anima-core/src/settings.rs`, commit `1bbe6942`). Both are the mandatory precedents: a new credential-bearing section needs the same treatment, and a mask-echo PATCH must preserve the stored secret.
+- `wire.rs` is Rust-canonical. Typed additions must regenerate the cargo-checked golden `packages/server-shared/src/types/generated/anima-channel.ts` with `cargo run -p anima-channel --example export-wire-types --locked` (check: `cargo run -p anima-channel --example export-wire-types --locked -- --check`) in the same commit. Raw `serde_json::Value` verbs are allowed only when no client codegen is needed; document the choice at the handler.
 - Auth tokens, API keys and secret configuration never appear in logs, event payloads, backups or unmasked reads.
 
 ## 5. Agent implementation guidelines
 
 - Use `thiserror` for library crates (`anima-core`, `anima-channel`, etc.); reserve `anyhow` for binary entry points. `anima-core::lib.rs` currently uses `anyhow::Result` — legacy debt, not a pattern to copy into new modules.
 - Target `#![deny(clippy::unwrap_used)]` in `anima-core`. Until the attribute can be enabled, production code must have no `unwrap`/`expect` on untrusted input; tests may use them. Panics in a worker must never take down the character brain.
-- File new source with the correct SPDX header (§1), follow the nearest existing module pattern, and keep the diff scoped to the owning lane: `apps/flutter/**` only for Flutter work; `crates/**`, `packages/**`, `apps/stage-{web,tamagotchi}/**` for Rust/TS work. Never stage another lane's paths.
-- Validate proportionally: `cargo test --workspace --locked -- --test-threads=1` (parallel runs are flaky on pre-existing `chat_send` tests), `cargo fmt -p <touched crates> --check` (all crates are **edition 2021** — never `rustfmt --edition 2024`), `cargo run -p anima-channel --example export-wire-types --locked -- --check` for typed wire changes, `flutter test` plus `flutter analyze` on changed Dart files. `flutter analyze` has a pre-existing baseline of infos/warnings; only new errors/warnings matter.
+- File new source with the correct SPDX header (§1), follow the nearest existing module pattern, and keep the diff scoped to the owning lane: `apps/flutter/**` only for Flutter work; `crates/**` and `packages/flutter_anima_render/**` for Rust work. Never stage another lane's paths.
+- Validate proportionally: `cargo test --workspace --locked`, `cargo fmt` / `cargo clippy`, `cargo run -p anima-channel --example export-wire-types --locked -- --check` for typed wire changes, `flutter test` plus `flutter analyze` on changed Dart files. `flutter analyze` has a pre-existing baseline of infos/warnings; only new errors/warnings matter.
 - Record non-obvious decisions in Beads evidence and in the parity ledger when a capability lands; do not claim parity without a passing assertion.

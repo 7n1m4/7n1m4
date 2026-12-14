@@ -1,5 +1,7 @@
 # Design & Architecture: Bilingual Spoken Dialogue & Synchronized Subtitles
 
+> **wave58 rewrite pointer:** Live homes: daemon speech (`crates/anima-speech/`); Flutter captions/speech (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `apps/flutter/lib/speech/`). Deleted Vue speech/caption stores below are historical (web-death C3, 2026-12-13).
+
 **Status:** Proposed Architecture & Deferred Specification
 **Authors:** Richard Pinedo (@dasilva333) & Antigravity
 **Target Subsystems:**

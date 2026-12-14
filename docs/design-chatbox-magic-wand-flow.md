@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** Live homes: daemon generation (`crates/anima-daemon/src/gateway.rs` `chat.send`); Flutter chat composer (`apps/flutter/lib/features/chat/chat_screen.dart`). Deleted Vue WhisperDock/producer paths below are historical (web-death C3, 2026-12-13).
 Now I have the complete chain. Here is the full trace.
 
 ---

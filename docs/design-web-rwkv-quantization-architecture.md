@@ -1,5 +1,7 @@
 # Architectural Design & Research: Web-RWKV Local Quantization & The Prefab Pipeline
 
+> **RETIRED (wave58):** the browser WebGPU RWKV worker/adapter below (`packages/stage-ui` web-rwkv, `@cryscan/web-rwkv-wasm` in-browser path) was deleted with the web tree (web-death C3, 2026-12-13); no live browser RWKV provider exists. Empirical quantization findings below are preserved as research data; live RWKV references are daemon/Flutter-adjacent only (`crates/anima-core/src/cards.rs`). Body untouched as historical record.
+
 **Status:** Validated & Empirical Proof-of-Concept Complete · Ready for Integration
 **Authoritative Subsystems:** `packages/stage-ui/src/workers/web-rwkv/`, `packages/stage-ui/src/libs/inference/adapters/web-rwkv.ts`, `packages/stage-pages/src/pages/settings/providers/chat/web-rwkv.vue`
 **Primary Engine:** `@cryscan/web-rwkv-wasm` (v0.10.20) / WebGPU

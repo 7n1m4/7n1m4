@@ -1,5 +1,7 @@
 # Proposal: AIRI Next-Generation Plugin Architecture & Community Registry
 
+> **RETIRED (wave58):** the TS plugin ecosystem/registry proposal below targeted the deleted plugin platform (web-death C1-C3, 2026-12-13); no live plugin registry exists today. Live extension surface: daemon MCP (`crates/anima-mcp/`). Body untouched as historical record.
+
 > **Status**: Proposed / RFC
 > **Author**: Richard Pinedo (@dasilva333 / azimuthal)
 > **Date**: 2026-10-05

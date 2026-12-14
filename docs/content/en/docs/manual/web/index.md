@@ -3,8 +3,10 @@ title: Guide to Web version
 description: How to use Web version of Project Anima
 ---
 
-# Guide to Web version
+# Guide to Web version — RETIRED
 
-The browser build of Anima is the `stage-web` app: a Vite/Vue host that reuses the same `stage-ui` core (character, chat, memory, voice, rendering) as the desktop build, served as a static site.
+> **RETIRED (wave58, 2026-12-14):** the Vue web UI (`apps/stage-web`, deleted 2026-12-13 web-death C1–C3) and its Vite host no longer exist. There is no browser build of Anima; the sole live renderer is the Flutter app (`apps/flutter`) on desktop and mobile, talking to the Rust daemon (`crates/anima-daemon`, gateway port 6121). The body below is retained as history only — follow the [Flutter client README](https://github.com/7n1m4/AnimA/blob/main/apps/flutter/README.md) and the [Desktop guide](../tamagotchi/index) for the live client. Links to the purged Interacting and Desktop Controls pages are marked retired in the body.
 
-See the code-colocated [stage-web README](https://github.com/7n1m4/AnimA/blob/main/apps/stage-web/README.md) for the app entry point and host wiring; the shared interaction model is documented in [Ways to Talk & Interact](../interacting), and desktop-specific controls are in [Desktop Controls & Shortcuts](../desktop-controls).
+The browser build of Anima was the `stage-web` app: a Vite/Vue host that reuses the same `stage-ui` core (character, chat, memory, voice, rendering) as the desktop build, served as a static site.
+
+See the code-colocated [stage-web README](https://github.com/7n1m4/AnimA/blob/main/apps/stage-web/README.md) for the app entry point and host wiring; the shared interaction model was documented in [Ways to Talk & Interact — RETIRED wave58](../interacting), and desktop-specific controls were in [Desktop Controls & Shortcuts — RETIRED wave58](../desktop-controls).

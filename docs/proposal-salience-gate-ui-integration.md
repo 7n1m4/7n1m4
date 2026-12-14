@@ -1,5 +1,7 @@
 # Proposal: RWKV Salience Gate → Chat UI Integration (Toggle 4 Surface)
 
+> **wave58 rewrite pointer:** Live homes: daemon salience/System-1 gating (`crates/anima-llm/`, `crates/anima-core/`); Flutter speech/vision gates (`apps/flutter/lib/features/speech/vad_gate.dart`, `apps/flutter/lib/features/vision/`). The RWKV-harness empirical basis below (`scripts/tests/rwkv-harness/`, deleted) is historical.
+
 **Status:** UI Concept Proposal (research handoff — no application code written yet)
 **Authors:** AIRI Team & AI Assistant
 **Empirical basis:** commit `3e17a8c60` (Phase 4b), reports under `scripts/tests/rwkv-harness/reports/`

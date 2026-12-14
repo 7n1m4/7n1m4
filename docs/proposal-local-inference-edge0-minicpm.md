@@ -1,5 +1,7 @@
 # Proposal: Next-Gen Local Inference: Edge0 Dynamic MoE Streaming & MiniCPM-5 Starter Runtime
 
+> **RETIRED (wave58):** the browser WebLLM/WebGPU worker surface below (`packages/stage-ui` web-llm/inference, `stage-tamagotchi` main — deleted web-death C1-C3, 2026-12-13) has no live equivalent. Live local inference: `crates/anima-local-llm/` + `crates/anima-llm/`; validate with `cargo test --workspace --locked`. Body untouched as historical record.
+
 > **Status**: Proposed RFC
 > **Document**: `docs/proposal-local-inference-edge0-minicpm.md`
 > **Target Audience**: Core Developers, Runtime Architects, Edge AI Integrators

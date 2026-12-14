@@ -1,5 +1,7 @@
 # Architectural Blueprint: The Standalone RWKV Cleanroom Test Harness & Experiment Matrix
 
+> **RETIRED (wave58):** the `scripts/tests/rwkv-harness/` Node harness below was deleted in the wave55 JS/TS purge and the `packages/stage-ui` web-rwkv worker with the web tree (web-death C3, 2026-12-13). Experiment matrix below is preserved as dated evidence only; live RWKV validation is `cargo test --workspace --locked`. Body untouched as historical record.
+
 **Status:** Phase 0 & Phase 1 Completed & Validated · Execution Matrix Active
 **Target Directory:** `scripts/tests/rwkv-harness/`
 **Authors:** AIRI Team & AI Assistant

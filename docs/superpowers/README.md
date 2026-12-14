@@ -1,5 +1,7 @@
 # 设计与实施索引
 
+> **RETIRED (wave58, 2026-12-14):** every work item below targeted the Vue/TS web + commercial-backend tree deleted 2026-12-13 (web-death) / waves 55–58. Statuses are historical record only; the live renderer is Flutter (`apps/flutter`) and the live backend is the Rust daemon (`crates/anima-daemon`). The implementation plans already carry RETIRED banners; the specs were bannered in wave58.
+
 本页索引仓库内的正式设计和实施计划。是否需要创建文档由任务复杂度决定，小型任务不要求额外写计划；一旦创建正式文档，就必须在这里登记并维护结果。
 
 ## 状态

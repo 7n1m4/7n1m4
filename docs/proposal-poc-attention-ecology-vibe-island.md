@@ -1,5 +1,7 @@
 # Proposal: Attention Ecology PoC — Vetting the RWKV-7 Recurrent State as a Persistent Soul
 
+> **wave58 rewrite pointer:** Live homes: daemon observe/screen + salience gating (`crates/anima-daemon/src/screen.rs`, `crates/anima-llm/`); Flutter vision (`apps/flutter/lib/features/vision/`). The RWKV-7 "persistent soul" PoC below was vetted in the deleted browser harness (web-death C3/wave55); pass/fail criteria below are preserved as the PoC record.
+
 **Status:** Consolidated PoC Specification · **Version:** 2.0 (Refined with Fable 5 Feedback) · **Supersedes:** Legacy `proposal-poc-attention-ecology-vibe-island.md`
 
 This proposal designs a lightweight proof-of-concept whose purpose is to **vet, with pass/fail criteria, whether RWKV-7's recurrent state can serve as a persistent ambient subconscious** — accumulating a real-time impression of the user's activity, surviving restarts, remaining stable over long horizons, and producing useful downstream signals (vibe classification, prompt grounding, internal soliloquy) at near-zero cloud cost.

@@ -1,3 +1,5 @@
+
+> **wave58 rewrite pointer:** This is a dated code-reading note on the deleted `state-merger.ts` (web tree, web-death C3, 2026-12-13), preserved as evidence. No live RWKV state-merger exists in daemon/Flutter today; nearest live homes: daemon cards/memory (`crates/anima-core/src/cards.rs`, `memory/`).
 **The `state-merger.ts` file I read does not actually merge state tensors yet.** Here is the complete body of `mergeStateWithBaseModel` (lines 53–64):
 
 ```ts

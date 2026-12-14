@@ -1,5 +1,7 @@
 # Nap & Nap-Chat — Design Record
 
+> **wave58 rewrite pointer:** Live homes: daemon core/grounding (`crates/anima-core/src/grounding.rs`); Flutter stage/chat (`apps/flutter/lib/features/stage/`, `apps/flutter/lib/features/chat/`). Presence is daemon-published; no Vue/Electrobun surface survives.
+
 > **Decisions 2026-10-14 are recorded in §12.** They change the nap signal
 > source (Decision 1 → canonical presence, Phase 0), the consent model
 > (Decision 4 → pairing flow), add model gating (Decision 3), and fix the POC

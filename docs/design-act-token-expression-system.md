@@ -1,5 +1,7 @@
 # ACT Expression System
 
+> **wave58 rewrite pointer:** Live homes: daemon ACT parsing (`crates/anima-daemon/src/events.rs`), Flutter stage/chat cue routing (`apps/flutter/lib/features/stage/model_expression.dart`, `apps/flutter/lib/features/chat/chat_screen.dart`).
+
 The AIRI ACT system lets the AI character express emotions in real-time via special tokens embedded in dialogue. This document explains the full pipeline from AI output to VRM animation.
 
 ## Token Format

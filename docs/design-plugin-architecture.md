@@ -1,5 +1,7 @@
 # Architecture & Extension Guide: AIRI Plugin Platform
 
+> **RETIRED (wave58):** the TS plugin platform (`packages/plugin-protocol/`, `packages/plugin-sdk/`, `packages/server-sdk/`, stage-tamagotchi plugin host) was deleted with the web tree (web-death C1-C3, 2026-12-13); zero `plugin` hits in `crates/anima-core/src`/`crates/anima-daemon/src`. No live plugin platform exists today; MCP (`crates/anima-mcp/`) is the live extension surface. Body untouched as historical record.
+
 > **Status**: Approved & Canonical
 > **Document**: `docs/design-plugin-architecture.md`
 > **Target Audience**: Core Developers, Modders, Third-Party Tool Authors, Integrators

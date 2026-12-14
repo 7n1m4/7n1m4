@@ -1,5 +1,7 @@
 # Port Plan — AIRI Desktop: Electron → Electrobun 2
 
+> **RETIRED (wave58):** the Electrobun desktop app (`apps/stage-tamagotchi`) and `electrobun-eventa` adapter were deleted 2026-12-13 (web-death C1-C3); this port plan's subject no longer exists. Live validation: `cargo test --workspace --locked` + `flutter analyze`/`flutter test` in `apps/flutter`. Body untouched as historical record.
+
 **Status:** active · **Started:** 2026-11-13 · **Target runtime:** Electrobun 2.0.6 / Hutch 0.29.0 / Bun 1.4.4
 **Ported in place:** `apps/stage-tamagotchi` (Electron 40 + electron-vite + electron-builder)
 

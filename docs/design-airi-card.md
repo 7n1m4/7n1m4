@@ -1,5 +1,7 @@
 # AIRI Character Card Architecture & Import/Export
 
+> **wave58 rewrite pointer:** Live homes: daemon card schema/CRUD (`crates/anima-core/src/cards.rs`, `cards.*` RPC in `crates/anima-daemon/src/gateway.rs`); Flutter cards screen (`apps/flutter/lib/features/cards/cards_screen.dart`). Deleted `packages/stage-ui` paths below are historical (web-death C3, 2026-12-13).
+
 > Architecture pointer. The **in-code schema is the source of truth** for card
 > structure and business detail; this doc only maps the moving parts and links
 > the canonical code. Examples and code live verbatim in the JSDoc of the files

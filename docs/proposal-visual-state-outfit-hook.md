@@ -1,5 +1,7 @@
 # Architectural Record: Director-Led Modular Visual Assets
 
+> **wave58 rewrite pointer:** Live homes: daemon outfit metadata (`crates/anima-core/src/cards.rs`, `cards.outfits.set`); Flutter cards/stage (`apps/flutter/lib/features/cards/`, `apps/flutter/lib/features/stage/`). Deleted Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## Context
 Interactive RP characters often change visual states (outfits, styles, lighting) based on narrative beats. Static system prompts fail to capture these transitions. This system introduces a **Production Studio** and **Active Concept Stack** that the Director (Visual Manifestation LLM) and the User can orchestrate in real-time.
 

@@ -1,5 +1,7 @@
 # Agentic OS Integration — Design Record
 
+> **wave58 rewrite pointer:** Live homes: daemon presence/events (`crates/anima-daemon/src/events.rs`, `crates/anima-core/src/`); Flutter stage presence chip (`apps/flutter/lib/features/stage/presence_status_chip.dart`).
+
 ## 1. What this feature is
 
 Autonomous companion behaviour driven by derived presence, memory, and the Jev

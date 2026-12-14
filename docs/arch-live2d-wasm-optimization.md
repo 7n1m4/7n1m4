@@ -1,4 +1,5 @@
 # Systems Design: Live2D WASM & Resource Optimization
+> **RETIRED (wave58, 2026-12-14):** design for the deleted Electrobun/Vue Live2D WASM renderer; retained as history only. Live model rendering is Flutter native surfaces (`packages/flutter_anima_render`, `apps/flutter/lib/features/stage/`) over daemon state, with the Rust Live2D DSL VM in `crates/anima-core/src/live2d_dsl/`.
 
 ## 1. Overview
 This document outlines the architecture for handling oversized Live2D character models within the AIRI Electron/Web environment. It addresses the fundamental performance and memory constraints of WebAssembly (WASM) when dealing with large Cubism assets, especially high-resolution texture atlases and heavyweight runtime data.

@@ -1,4 +1,6 @@
-# AnimaDex Guided Card Creator
+# AnimaDex Guided Card Creator — RETIRED (wave58)
+
+> **RETIRED (wave58, 2026-12-14):** the AnimaDex guided wizard UI lived in the deleted Vue/TS tree and no AnimaDex wizard surface exists in the live Flutter app (`apps/flutter/lib/features/` has no animadex feature) or the Rust daemon. Card creation today is the Flutter cards feature over daemon `cards.*` verbs. Body below retained as history only.
 
 ![AnimaDex Guided Card Creator](/showcase/hero-02-animadex-wizard.avif)
 

@@ -1,5 +1,7 @@
 # Proposal: Chatbox Slash Commands
 
+> **wave58 rewrite pointer:** Status: proposal, not implemented as a slash-command system in Flutter today (no slash dispatcher in `apps/flutter/lib/features/chat/`). Live home: Flutter chat composer (`apps/flutter/lib/features/chat/chat_screen.dart`, daemon `chat.send`). Deleted Vue WhisperDock/session-store paths below are historical (web-death C1-C3, 2026-12-13).
+
 ## Background & Rationale
 
 Currently, advanced features such as image generation ("Imagine"), response suggestion generation, external website link scrapers, and Model Context Protocol (MCP) tools are accessed via various "secrets" or disparate UI buttons.

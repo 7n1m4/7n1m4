@@ -1,4 +1,6 @@
 # [Goal Description]
+
+> **wave58 rewrite pointer:** Live homes: daemon gateway peer/WS ingest (`crates/anima-channel/`, `crates/anima-daemon/src/gateway.rs`); Flutter chat sessions (`apps/flutter/lib/features/sessions/`). Deleted Vue chat/context-bridge paths below are historical (web-death C3, 2026-12-13).
 Implement a "Peer Ingestion" system that allows external agents (like Carly/OpenClaw) to inject autonomous assistant messages into the AIRI chat via WebSockets. This bypasses the need for the internal AIRI LLM to "call" the agent via a tool, respecting the external agent's autonomy and avoiding redundant LLM processing.
 
 ## Proposed Changes

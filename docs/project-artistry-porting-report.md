@@ -1,5 +1,7 @@
 # AIRI Artistry Porting Catalog (Image Generation)
 
+> **wave58 rewrite pointer:** Live homes: daemon artistry settings/config (`crates/anima-core/src/settings.rs`); Flutter settings (`apps/flutter/lib/features/settings/`). AI image generation is disabled/stubbed (deprecated 2026-11-25). Deleted `stage-tamagotchi`/`stage-ui` Vue paths below are historical (web-death C1-C3, 2026-12-13).
+
 > [!NOTE]
 > **Generated-feature deprecation notice (2026-11-25) — shipped and folded into generated Artistry docs.**
 > This catalog was written for a fork→clean-room porting pass that has since shipped; the Artistry system now lives in the main branch and is documented in the generated Artistry docs. Authoritative pointers:

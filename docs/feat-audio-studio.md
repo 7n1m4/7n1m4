@@ -1,4 +1,5 @@
 # Feat: Audio Studio & Virtual Voice Bundling
+> **RETIRED (wave58, 2026-12-14):** feature spec for the deleted Vue Speech Module / `packages/stage-ui` speech stores; retained as history only. Live speech is Rust `crates/anima-speech/` + Flutter client-local audio (`apps/flutter/lib/speech/`).
 
 ## Vision & Goals
 Transitioning the current Speech/TTS system into a modular, professional-grade **Audio Studio** (located under `Settings > Providers > Speech > Audio Studio`).

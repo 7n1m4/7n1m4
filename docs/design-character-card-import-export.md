@@ -1,5 +1,7 @@
 # AIRI Card Import / Export Design
 
+> **wave58 rewrite pointer:** Live homes: daemon `cards.*` RPC (`crates/anima-daemon/src/gateway.rs`) + `crates/anima-core/src/cards.rs`; Flutter import/export UI (`apps/flutter/lib/features/cards/cards_screen.dart`).
+
 > Doc ownership (2026-09-28): this document covers **all** portable formats and how they intermingle (JSON house backup, PNG ecosystem compatibility, ZIP complete bundle, Data Vault bulk archive). Fork schema internals and the ZIP Package Spec v2 definition live in [`docs/design-airi-card.md`](./design-airi-card.md) — this doc references that spec, it does not duplicate it.
 
 ## Goal

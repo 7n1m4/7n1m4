@@ -1,5 +1,7 @@
 # Actor Stage UI Design & Interaction Specification
 
+> **wave58 rewrite pointer:** Live home: Flutter stage (`apps/flutter/lib/features/stage/stage_screen.dart`); Vue stage components named below were deleted with the web tree (web-death C1-C3, 2026-12-13).
+
 This document specifies the interaction lifecycle, visual design, and layout architecture for the **Actor Stage** UI revamp. The objective is to resolve visual clutter over central character artwork while retaining intuitive, ergonomic input access on desktop.
 
 ## Key Files

@@ -1,5 +1,7 @@
 # Proposal: AnimaDex Ad-hoc Cast Expansion (Dynamic Card Enrichment)
 
+> **wave58 rewrite pointer:** Status: proposal; no live AnimaDex cast-expansion surface in Flutter yet (nearest live surfaces: Flutter cards screen + onboarding). Deleted Vue paths below are historical (web-death C1-C3, 2026-12-13).
+
 This proposal outlines the design and implementation of a system allowing users to add new characters and settings to an existing Card ad-hoc. It leverages the character gallery selection, voice/model binding, and LLM synthesis capabilities developed for the AnimaDex Wizard, applying surgical edits to the target card.
 
 ---

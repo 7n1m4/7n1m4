@@ -1,4 +1,5 @@
 # Web 语音输入设备刷新设计
+> **RETIRED (wave58, 2026-12-14):** dated design for the deleted Vue web UI (web-death 2026-12-13); retained as history only. Live speech/STT is Flutter + Rust (`crates/anima-stt/`, `apps/flutter/lib/speech/`).
 
 ## 目标
 

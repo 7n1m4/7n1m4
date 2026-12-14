@@ -7,13 +7,13 @@
 
 ## Context (source-verified)
 
-The architecture is "one core, many surfaces": a Rust daemon owns state; Flutter is the thin WS client/renderer on desktop and mobile, and the Vue app is the behaviour reference (`docs/decision-server-endpoints.md:11-13`; Godot is retired). The fork is local-first, zero-account, BYOS (`docs/decision-byos-identity.md:10`, `docs/decision-server-endpoints.md:11`): one owner, their own devices, their own storage. Hosted multi-user card custody is not an architecture requirement.
+The architecture is "one core, many surfaces": a Rust daemon owns state; Flutter is the thin WS client/renderer on desktop and mobile (the Vue app was deleted web-death C1–C3 and survives only in git history; Godot is retired). The fork is local-first, zero-account, BYOS (`docs/decision-byos-identity.md:10`, `docs/decision-server-endpoints.md:11`): one owner, their own devices, their own storage. Hosted multi-user card custody is not an architecture requirement. **Update (wave58): the split described below has been resolved — see the amendment at the end of this document.** The body that follows is the 2026-11-25 decision as written.
 
 Current card reality:
 
 - **Daemon card CRUD is implemented.** `cards.list` (~1302), `cards.get` (~1316), `cards.import` (~1331), `cards.create` (~1347), `cards.update` (~1363), `cards.delete` (~1379) are registered handlers backed by `CoreService` (`crates/anima-daemon/src/gateway.rs:1301-1391`). Only `cards.metadata` / `cards.metadata.set` persist per-card flags (`gateway.rs:1395/1409`).
 - **Flutter says so out loud.** The cards screen renders "Card management is not available on the local daemon." and never shows a false import-success state (`apps/flutter/lib/features/cards/cards_screen.dart:105-113`).
-- **Vue/TS still owns card business logic.** The card store, import/export, and CRUD live in TypeScript (`packages/stage-ui/src/stores/modules/airi-card.ts`, `packages/stage-pages/src/pages/settings/airi-card/`, `packages/stage-ui/src/stores/characters.ts:138,171,198,236,261`); the parity checklist records this as **TS-core-remaining** (`docs/feature-parity-checklist.md:25,60`).
+- **Vue/TS still owns card business logic.** (As of 2026-11-25.) The card store, import/export, and CRUD live in TypeScript (`packages/stage-ui/src/stores/modules/airi-card.ts`, `packages/stage-pages/src/pages/settings/airi-card/`, `packages/stage-ui/src/stores/characters.ts:138,171,198,236,261`); the parity checklist records this as **TS-core-remaining** (`docs/feature-parity-checklist.md:25,60`). (Deleted web-death C1–C3 / waves 55–58 — see amendment.)
 - **No ADR defined ownership.** `docs/design-flutter-godot-pivot.md` (Wave 1 deviation) and `docs/design-daemon-client.md:38` declare cards out of daemon scope; `docs/decision-server-endpoints.md:48` says the daemon "owns cards" while the handlers are stubs and calls the TS routes a compatibility mirror, "not the future source of truth." None of these defines where cards live, how migration happens, or what tests are owed. This doc is that missing decision.
 
 ## Decision
@@ -55,3 +55,7 @@ Until the TS retirement lands, the daemon card CRUD tests and the Flutter card s
 - Source-verified the card CRUD handlers, the Flutter card screen, and the TS card callers at the line numbers above (2026-11-25). The Godot verb list cited in earlier revisions is retired with that client.
 - Confirmed no prior `docs/decision-*.md` defines card ownership, migration, or test obligations; this doc fills that gap.
 - No code changed; no build or tests run (documentation-only change).
+
+## Amendment (wave58, 2026-12-14)
+
+The split described above is resolved. The TS card CRUD and the Vue reference were deleted with the web tree (web-death C1–C3, 2026-12-13) and the JS toolchain (waves 55–58); the daemon is now the single writer for card state (`cards.list` / `.get` / `.import` / `.create` / `.update` / `.delete` / `.metadata` / `.metadata.set` / `.outfits.set` over `CardRepo`, `crates/anima-store`), and the Flutter cards screen consumes those verbs (`apps/flutter/lib/features/cards/`). Criterion 2's TS-retirement condition is met by deletion; parity criterion 2 is satisfied on the ownership axis this ADR covers.

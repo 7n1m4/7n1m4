@@ -1,5 +1,7 @@
 # Design: Gemini Live API Integration
 
+> **wave58 rewrite pointer:** Live homes: daemon Gemini Live relay (`crates/anima-daemon/src/live_relay.rs`, `live_session.*` verbs); Flutter live-session controller (`apps/flutter/lib/features/speech/live_session_controller.dart`). The Node `google-genai` SDK path below (deleted web tree) is historical.
+
 Documentation for integrating the Gemini Live API into the AIRI ecosystem to support real-time, bidirectional multimodal interaction (Audio, Video, Text).
 
 ## 🔗 References & SDK

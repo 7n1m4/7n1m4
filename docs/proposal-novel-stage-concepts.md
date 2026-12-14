@@ -1,5 +1,7 @@
 # Proposal: Novel Stage-Chat Unification Concepts
 
+> **wave58 rewrite pointer:** Live home (partial): Flutter chat/stage sibling screens (`apps/flutter/lib/features/chat/`, `apps/flutter/lib/features/stage/`). Deleted `stage-tamagotchi` chat/caption pages and Vue WhisperDock references below are historical (web-death C1-C3, 2026-12-13). Status remains proposal.
+
 This proposal outlines and evaluates three novel concepts designed to bridge the detached nature of the **Stage** (avatar window) and the **Chatbox** (text interaction window).
 
 ---

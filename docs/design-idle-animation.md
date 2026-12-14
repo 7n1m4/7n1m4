@@ -1,5 +1,7 @@
 # Idle Animation Design & Reference Manual
 
+> **wave58 rewrite pointer:** Live homes: Flutter model stage idle handling (`apps/flutter/lib/features/stage/model_backend.dart`, `native_model_surface.dart`); daemon model config (`crates/anima-core/src/cards.rs`). Deleted WebGL/Vue idle paths below are historical (web-death C3, 2026-12-13).
+
 > **Status**: Reference / design document. Source of truth for how idle animation is modeled, resolved, and played across AIRI (WebGL). If code and this doc disagree, code wins — fix the doc.
 
 This document exists so the idle-animation knowledge isn't lost in chat. It covers: the two distinct idle mechanisms in AIRI, the data model (`acting.idleAnimations` vs per-visual-asset override), the control surface, and the renderer playback semantics.

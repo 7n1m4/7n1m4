@@ -1,5 +1,7 @@
 # Daemon Provider Configuration & Settings RPC Design
 
+> **wave58 rewrite pointer:** Vue/Electrobun were deleted 2026-12-13 (web-death C1-C3); git history is the sole behaviour reference. Live validation: `cargo test --workspace --locked` and `flutter analyze`/`flutter test` in `apps/flutter`.
+
 **Status**: Implemented  
 **Issue**: airi-wxp.1.2  
 **Scope**: Provider configuration, user settings, and vault status exposed via client-agnostic RPC

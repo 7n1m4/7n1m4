@@ -1,5 +1,7 @@
 # Finding Open APIs and Curated Directories for Model Context Protocol (MCP) Servers/"Plugins"
 
+> **wave58 rewrite pointer:** Live homes: daemon MCP (`crates/anima-mcp/`, `mcp.*` verbs in `crates/anima-daemon/src/gateway.rs`). External registry/API findings below are preserved as research data; re-verify before use.
+
 ## Executive Summary
 
 The Model Context Protocol (MCP) ecosystem does have a free, open registry API that exposes a machine‑readable list of MCP servers, which in practice function as “plugins” for tools like Claude, Cursor, or Copilot. However, this official API currently focuses on canonical listing and basic search rather than built‑in “trending/popular” metrics. Popularity and vetting signals are primarily provided by third‑party directories (MCP.so, PulseMCP, Glama, MCP Market, etc.), most of which surface metrics via their websites but do not clearly document fully open JSON APIs for those rankings. Developers who want both openness and popularity signals typically combine the official registry API with external metrics (for example, GitHub stars) or scrape/bridge directory UIs where terms of service allow.[^1][^2][^3][^4]

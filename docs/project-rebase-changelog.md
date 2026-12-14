@@ -1,5 +1,7 @@
 # Rebase Changelog — What You Gained
 
+> **wave58 rewrite pointer:** This is a dated upstream-rebase changelog (alpha.6 → alpha.14), preserved as history. `pnpm`/Nix lines below record that era's tooling (both since removed, waves 55-58); `stage-tamagotchi`/Capacitor references below are deleted history. Live process: `docs/project-selective-upstream-sync-protocol.md`.
+
 > Everything from upstream `moeru-ai/airi` main that your fork now picks up (alpha.6 → alpha.14).
 
 ---

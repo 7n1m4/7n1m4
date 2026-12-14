@@ -1,5 +1,7 @@
 # Architectural Spec: The Cloudflare Worker Deployment Subsystem & Generic Cloud Framework
 
+> **RETIRED (wave58):** `apps/stage-edge` + `apps/stage-web` deploy targets were deleted (web-death C1-C4, 2026-12-13); `./cloud-relay-worker.js` was never tracked here and `inspect-kv.ts` is a deleted-stage-edge script. No live Cloudflare worker/deploy framework exists in this repo today. Body untouched as historical record.
+
 **Status:** Canonical Reference & Implementation Record (Active in Production)
 **Authors:** AIRI Team & AI Assistant
 **Replaces & Extends:**

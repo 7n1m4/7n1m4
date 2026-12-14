@@ -1,5 +1,7 @@
 # Design Document: Unified Discord Control Plane & Edge Relay Architecture
 
+> **RETIRED (wave58):** the `apps/stage-edge` unified Discord control plane + Cloudflare Worker were deleted with the web tree (web-death C1-C3, 2026-12-13); `./cloud-relay-worker.js` below was never tracked in this repo. Live Discord home: `crates/anima-discord/` + Flutter modules screen. Body untouched as historical record.
+
 **Status:** Updated Architectural Blueprint & Workspace Package Specification (`apps/stage-edge`)
 **Authors:** AIRI Team & AI Assistant
 **Target Workspace:** `apps/stage-edge/` & `packages/stage-pages/src/pages/settings/modules/discord.vue`

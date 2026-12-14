@@ -1,8 +1,10 @@
 # AIRI Fork: Major Features Added
 
+> **wave58 rewrite pointer:** Note: the `docs/chronicles/` detail links below were deleted (wave58 purge); this catalog entry stands as the historical record. Live capability status: `docs/feature-parity-checklist.md` (Flutter column only). Validate with `cargo test --workspace --locked` and `flutter analyze`/`flutter test`.
+
 This document catalogs the high-level feature systems added to this fork, sourced from feature reports, release notes (34 stable releases, March–July 2026), the roadmap, and the README. Each entry is a distinct, user-facing capability that does not exist in upstream `moeru-ai/airi`.
 
-Detailed sub-features and technical specifics live in [`docs/chronicles/feature-report.md`](./chronicles/feature-report.md). Pending/planned work lives in [`docs/chronicles/roadmap.md`](./chronicles/roadmap.md).
+Detailed sub-features and technical specifics live in [`docs/chronicles/feature-report.md`](./chronicles/feature-report.md) (deleted wave58). Pending/planned work lives in [`docs/chronicles/roadmap.md`](./chronicles/roadmap.md) (deleted wave58).
 
 > **Status legend:** ✅ shipped & stable · 🚧 in progress / partially shipped · ⚠️ deprecated / disabled
 

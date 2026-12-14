@@ -1,5 +1,7 @@
 # Design: Subconsciousness (System-1) Inference Provider Architecture & Semantic Retrieval Surface Synthesis
 
+> **wave58 rewrite pointer:** Live homes: daemon System-1 decisions (`crates/anima-llm/`, `crates/anima-core/`); Flutter speech/vision/memory consumers (`apps/flutter/lib/features/`). Deleted Vue provider pages below are historical (web-death C1-C3, 2026-12-13).
+
 - **Status**: Proposed / Architecture Draft
 - **Date**: 2026-09-21
 - **Domain**: Inference Providers, Memory Systems, Cognitive Ecology, Card Editor

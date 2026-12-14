@@ -1,5 +1,7 @@
 # Systems Design Document: AIRI Audio Server Architecture & Chatterbox Lineage
 
+> **wave58 rewrite pointer:** Live homes: daemon speech providers (`crates/anima-speech/src/`, incl. OpenAI-compatible + Chatterbox-style HTTP clients); Flutter speech (`apps/flutter/lib/speech/`, `apps/flutter/lib/features/speech/`). The deleted Vue provider pages/stores below (web-death C2/C3) are historical.
+
 ## 1. Executive Summary
 
 This document serves as the canonical architectural hub for **AIRI Audio Server** ([`dasilva333/airi-audio-server`](https://github.com/dasilva333/airi-audio-server)), recording its historical lineage from the original Chatterbox TTS integration, the transition to high-performance C++ inference via `audio.cpp`, the deprecation of legacy server-side presets/profiles in favor of AIRI's unified **Audio Studio** (`virtual-audio-studio`), and the exact code paths across the AIRI application.

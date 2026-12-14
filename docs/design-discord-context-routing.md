@@ -1,5 +1,7 @@
 # Design Document: Discord Context Routing & Access Control
 
+> **wave58 rewrite pointer:** Live homes: daemon Discord (`crates/anima-discord/`); Flutter modules screen (`apps/flutter/lib/features/modules/modules_screen.dart`). The Electrobun-hosted gateway described below was deleted (web-death C1-C3, 2026-12-13); routing now runs daemon-side with `settings/discord` masked reads.
+
 **Status:** Proposed / Phased Roadmap Established — **Local Execution Mode Only**
 
 **Scope:** This document covers **local** Discord Gateway routing and ACL only (`executionMode: 'local'`). The Electron desktop app owns the Discord Gateway WebSocket and the chat pipeline, and all routing/ACL decisions are resolved locally. Multi-channel/thread/DM → `(character, session)` mapping, trigger gating, and permission enforcement are the focus. Remote/edge execution is explicitly **out of scope** for this revision.

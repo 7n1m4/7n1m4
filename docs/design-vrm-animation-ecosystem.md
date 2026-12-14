@@ -1,5 +1,7 @@
 # VRM Animation Ecosystem
 
+> **wave58 rewrite pointer:** Live homes: Flutter model stage (`apps/flutter/lib/features/stage/`); daemon model config (`crates/anima-core/src/cards.rs`). Deleted `stage-ui-three` Vue paths below are historical (web-death C3, 2026-12-13).
+
 ## Concept Overview
 Allow users to dynamically select the default idle animation for VRM models via a global setting. This replaces the currently hardcoded `idle_loop.vrma`.
 

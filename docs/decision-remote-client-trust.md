@@ -36,7 +36,7 @@ Pairing is initiated by a **locally trusted** caller (same-uid D-Bus session, 06
 2. **Out-of-band delivery.** The code is shown as text/QR in the local UI (or printed by `busctl`). The remote client operator enters it (or scans the QR). The local UI also displays `caFingerprint` when present and the operator confirms that the client's pinned CA fingerprint matches before the code is consumed. The optional client `fingerprint` (hash of a client-generated public key / device id) is displayed alongside for a second "compare these two strings" confirmation; it is not a substitute for CA pinning.
 3. **Exchange over the network.** The client opens a `wss://` connection and sends an auth frame carrying the pairing code instead of a token:
    ```json
-   { "type": "auth", "pairingCode": "<code>", "client": { "label": "...", "kind": "flutter|vue|script", "fingerprint": "..." } }
+   { "type": "auth", "pairingCode": "<code>", "client": { "label": "...", "kind": "flutter|script", "fingerprint": "..." } }
    ```
    (The `module:authenticate` shape carries the same under `data.pairingCode` / `data.client`.)
 4. **Minting.** The daemon validates the code (exists, unexpired, unused), consumes it, creates a `gateway_clients` row, generates a fresh per-client token (UUIDv4 or 256-bit random), stores only its hash, and replies:
@@ -79,7 +79,7 @@ CREATE TABLE gateway_clients (
     id            TEXT PRIMARY KEY,        -- credential id (UUIDv4)
     label         TEXT NOT NULL,
     token_hash    TEXT NOT NULL,           -- SHA-256(token), hex; lookup key
-    client_kind   TEXT,                    -- flutter | vue | script | other (godot historical)
+    client_kind   TEXT,                    -- flutter | script | other (vue/godot historical only)
     device_id     TEXT,                    -- optional stable device id
     fingerprint   TEXT,                    -- optional out-of-band client fingerprint
     ca_fingerprint TEXT,                   -- SHA-256(CA DER) pinned at pairing time
@@ -236,7 +236,7 @@ must remain green; new tests are additive.
   under `crates/anima-channel/fixtures/golden/`, registered in
   `crates/anima-channel/tests/golden_fixtures.rs` and checked by
   `crates/anima-channel/examples/export-golden-fixtures.rs`.
-- `packages/stage-ui`/`apps/flutter` wire-type regeneration (godot historical)
+- `apps/flutter` wire-type regeneration (godot/vue historical only)
   (`export-wire-types`) stays drift-free; no protocol version bump.
 
 **Regression:**

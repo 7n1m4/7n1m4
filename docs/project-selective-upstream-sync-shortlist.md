@@ -1,5 +1,7 @@
 # Selective Upstream Sync — Integration Shortlist
 
+> **wave58 rewrite pointer:** Status: historical shortlist. The P5 Godot tier is retired (Godot purged 2026-11-25); the `p1-file-manifest`/`phase-a-buy-in` companions below were never tracked in this repo. Live process: `docs/project-selective-upstream-sync-protocol.md`.
+
 **Saved artifact:** `docs/project-selective-upstream-sync-shortlist.md` (in the repo, not a local scratch file).
 
 Companion to [`project-selective-upstream-sync-protocol.md`](./project-selective-upstream-sync-protocol.md).

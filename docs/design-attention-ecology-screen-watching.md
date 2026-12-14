@@ -1,5 +1,7 @@
 # Design Specification: Attention Ecology & Screen Watching via Local WebGPU / System-1 Gated Inference
 
+> **wave58 rewrite pointer:** Live homes: daemon observe/screen (`crates/anima-daemon/src/screen.rs`, `crates/anima-daemon/src/observe/`); Flutter vision (`apps/flutter/lib/features/vision/`). Deleted web/Electrobun paths below are historical (web-death C1-C3, 2026-12-13).
+
 **Status:** Consolidated Canonical Specification · **Supersedes:** Legacy `proposal-attention-ecology-local-webgpu-guard.md` specifications
 
 This document specifies the architecture, UI configuration, and backend execution flow for moving AIRI’s autonomous runtime from a reactive chat schedule to a continuous **Attention Ecology** and ambient **Screen Watching**. It leverages local WebGPU-powered models (aHash, CLIP, RWKV-7) and non-autoregressive System-1 sentinels (TypeSafe Jev / Laya) as low-cost, real-time cognitive gatekeepers to filter environmental visual events before promoting them to the primary cloud-based consciousness layer.

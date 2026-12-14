@@ -1,5 +1,7 @@
 # Canonical Design: Unified Avatar Capabilities Architecture
 
+> **wave58 rewrite pointer:** Live homes: daemon card/model config (`crates/anima-core/src/cards.rs`, `settings.rs`); Flutter model stage (`apps/flutter/lib/features/stage/model_stage_runtime.dart`). Deleted Vue customizer paths below are historical (web-death C3, 2026-12-13).
+
 **Status**: Proposed / Aligned (Oct 2026)
 **Supersedes**: Scattered model mappings (`emotionMappings`, `motionMappings`, `favoriteExpressions`, `hiddenExpressions`, `hiddenMotions`) on `DisplayModelFile`
 **Related Documents**:

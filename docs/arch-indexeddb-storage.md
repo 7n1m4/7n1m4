@@ -1,4 +1,5 @@
 # Storage Architecture (pointer)
+> **RETIRED (wave58, 2026-12-14):** pointer to the deleted IndexedDB/unstorage renderer topology (`packages/stage-ui/src/database/README.md`, deleted with that package); retained as history only. Live persistence is Rust (`crates/anima-store/`, `docs/data-catalog.md`); the Flutter client holds no core state.
 
 **Status:** historical dev-troubleshooting note; the technical content moved into code.
 

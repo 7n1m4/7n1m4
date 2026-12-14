@@ -1,5 +1,7 @@
 # Design & Architecture: ModelCustomizer Separation of Concerns
 
+> **wave58 rewrite pointer:** Live status: no Flutter model-customizer parity surface yet (tracked gap in `docs/feature-parity-checklist.md`); daemon model config lives in `crates/anima-core/src/cards.rs`/`settings.rs`. Deleted Vue customizer components below (web-death C3, 2026-12-13) are historical.
+
 This document defines the interface boundaries, delegation of responsibilities, and reuse principles of the `ModelCustomizer` component and its relationship to the Rehearsal Room Sandbox.
 
 ---

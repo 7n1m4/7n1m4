@@ -1,5 +1,7 @@
 # Architectural Proposal: RWKV-Driven Echo Chips Offline Synthesis & Ground-Truth Evaluation
 
+> **wave58 rewrite pointer:** Live homes: daemon echo chips (`crates/anima-core/src/memory/echo.rs`, `echo_chips` table); Flutter memory screen. The RWKV synthesis path below was a Vue worker (`packages/stage-ui`, web-death C3, 2026-12-13); daemon synthesis now owns it. Deleted Vue paths below are historical.
+
 **Status:** Proposed Architecture & Research Handoff
 **Authors:** AIRI Team & AI Assistant
 **Target Components:**

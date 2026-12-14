@@ -56,7 +56,7 @@ The five groups below organize navigation. Historical “Phase” labels do not 
 
 The catalog contains 71 discoverable skills. Desktop chatbox and interaction pipelines retain their entry points and load focused references; reference files are not additional skills.
 
-> **Renderer scope (2026-11-25):** Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile; Godot is retired. Skills whose key paths are `apps/stage-tamagotchi` / `packages/stage-ui` document the **Vue behaviour reference** that Flutter is porting to full parity — they are not a second active renderer, and their procedures still apply to the reference app while it is live.
+> **Renderer scope (2026-11-25; amended wave58):** Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile; Godot is retired. The Vue/Electrobun reference (`apps/stage-tamagotchi`, `packages/stage-ui`, `apps/stage-web`) was deleted 2026-12-13 (web-death C1–C3) and the JS toolchain was removed in waves 55–58; skills whose key paths name those trees document **deleted, git-history-only behaviour** and must not be cited as live paths. Live homes are recorded per-skill below.
 
 ### 🟢 Phase 1: Core Plumbing & Infrastructure
 
@@ -334,7 +334,7 @@ The catalog contains 71 discoverable skills. Desktop chatbox and interaction pip
 
 #### 4.6 `airi-release-packaging-deploy`
 - **Target Domain**: Shipping AIRI artifacts and deploying services — Hutch/Electrobun desktop artifacts, Linux release CI, static Web Stage Pages deploys, edge-worker deploys.
-- **Key Paths**: `.github/workflows/release-linux-desktop.yml`, `.github/workflows/deploy-frontends.yml`, `apps/stage-tamagotchi/` (`hutch.config.ts`, `electrobun.config.ts`, `artifacts/`). The Capacitor `apps/stage-pocket/` was purged (2026-11-13); mobile is the Flutter app (`apps/flutter`) with no packaging channel yet, and the root `release:win`/`release:mac` wrappers are stale.
+- **Key Paths**: `.github/workflows/release-flutter-mobile.yml` (mobile AAB/APK/IPA), `.github/workflows/release-linux-desktop.yml` (desktop, if present). `apps/stage-tamagotchi/` (Electrobun/hutch packaging) is deleted (web-death C1–C3) and `deploy-frontends.yml` is deleted; the Capacitor `apps/stage-pocket/` was purged (2026-11-13). Mobile is the Flutter app (`apps/flutter`) with the `release-flutter-mobile.yml` packaging channel.
 - **Content**: Version stamping, tag/notes workflow, user-centric release-note voice, Hutch build/artifact inspection, `gh release upload` auth quirks, nightly/dispatch Linux CI, GitHub Pages Web Stage deployment, and Cloudflare worker deploys.
 
 #### 4.7 `airi-code-testing-hygiene`
@@ -344,8 +344,8 @@ The catalog contains 71 discoverable skills. Desktop chatbox and interaction pip
 
 #### 4.8 `airi-infra-library-references`
 - **Target Domain**: Generic library lookups (UnoCSS, tsdown, pnpm, VueUse) and translation-friendly docs prose — task-selected references with fork vetoes.
-- **Key Paths**: `.agents/skills/airi-infra-library-references/SKILL.md`, `references/` (`unocss.md`, `tsdown.md`, `pnpm.md`, `vueuse.md`, `prose.md`), `uno.config.ts`, `packages/ui/`.
-- **Content**: Router loading one reference per task; UnoCSS grouped class arrays with attributify banned, `useDark({ disableTransition: false })`, ManualReset storage semantics for Control Strip layouts, Chromatic-over-hex theming, scoped pnpm workspace commands, tsdown external/dep rules, and prose limits with user-centric release framing. Domain behavior stays in peer skills.
+- **Key Paths**: `.agents/skills/airi-infra-library-references/SKILL.md`, `references/` (`unocss.md`, `tsdown.md`, `pnpm.md`, `vueuse.md`, `prose.md`), `uno.config.ts`, `packages/ui/`. (Historical note, wave58: `uno.config.ts`, `packages/ui/`, and the pnpm/tsdown tooling behind these references were deleted with the JS toolchain in waves 55–58; the references survive as conventions history only.)
+- **Content**: Router loading one reference per task; UnoCSS grouped class arrays with attributify banned, `useDark({ disableTransition: false })`, ManualReset storage semantics for Control Strip layouts, Chromatic-over-hex theming, scoped pnpm workspace commands, tsdown external/dep rules, and prose limits with user-centric release framing. Domain behavior stays in peer skills. (All of these describe the deleted TS toolchain; the live equivalents are `cargo`/`flutter` commands.)
 
 ---
 

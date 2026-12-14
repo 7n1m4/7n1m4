@@ -1,5 +1,7 @@
 # VRM Surgical Evolution: Landmark Timeline & Deep-Dive
 
+> **wave58 rewrite pointer:** Live homes: Flutter native VRM backend (`packages/flutter_anima_render`); daemon model config. Deleted `stage-ui-three` Vue paths below are historical (web-death C3, 2026-12-13). The timeline/content below is preserved as research data.
+
 This document memorializes the architectural evolution of the AIRI VRM pipeline, specifically focusing on the 24-hour breakthrough that stabilized "Merged Mesh" surgery and "Megazord" expression discovery.
 
 ## 🕒 The Landmark Timeline

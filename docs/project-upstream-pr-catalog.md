@@ -1,5 +1,7 @@
 # Upstream PR Catalog (Reformatted)
 
+> **wave58 rewrite pointer:** Status: historical PR catalog + stable-build marker record. Live process: `docs/project-selective-upstream-sync-protocol.md`. Historical `stage-web`/`stage-tamagotchi`/Capacitor references below are deleted history (web-death C1-C3, 2026-12-13; Capacitor stage-pocket purged 2026-11-13).
+
 > [!IMPORTANT]
 > **Major Stable Build Marker**: `b1588ffe41a9825b98cf5bfae219836549a37ff2`
 > This hash represents the last vetted stable point in `airi-rebase-scratch` before the March 13 rebase.

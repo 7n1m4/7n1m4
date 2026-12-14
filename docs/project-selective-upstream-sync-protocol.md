@@ -1,5 +1,7 @@
 # Selective Upstream Sync
 
+> **wave58 rewrite pointer:** Status: still the standing process for selective upstream ports (read-only reference operations only; never push/rebase/merge from upstream without explicit authorization). Godot tier references below are retired history (Godot purged 2026-11-25).
+
 ## Purpose
 
 This document defines the process for pulling useful upstream improvements from `moeru-ai/airi` into `dasilva333/airi` without blindly rebasing or merging large batches of commits.

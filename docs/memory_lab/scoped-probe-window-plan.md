@@ -1,4 +1,5 @@
 # Scoped Probe Window Plan
+> **RETIRED (wave58, 2026-12-14):** plan for the deleted TS search-probe harness; retained as history only. Live memory is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

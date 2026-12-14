@@ -1,6 +1,8 @@
 # AnimaDex Wizard — Pending Items Summary
 
-All items below are documented in [proposal-animadex-wizard.md](docs/proposal-animadex-wizard.md). None are currently implemented unless marked ✅.
+> **wave58 rewrite pointer:** Status: proposal tracker; items below remain unimplemented unless marked ✅. Companion specs: `docs/proposal-animadex-wizard.md`, `docs/proposal-animadex-new-characters.md` (links below resolved to repo-relative paths in wave58). No live AnimaDex wizard exists yet.
+
+All items below are documented in [proposal-animadex-wizard.md](./proposal-animadex-wizard.md). None are currently implemented unless marked ✅.
 
 ---
 

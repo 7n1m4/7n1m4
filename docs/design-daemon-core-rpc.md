@@ -1,5 +1,7 @@
 # Design: Daemon core RPC boundary
 
+> **wave58 rewrite pointer:** The live renderer is Flutter (`apps/flutter`); the Electrobun/Vue reference trees were deleted 2026-12-13 (web-death C1-C3) and survive only in git history.
+
 **Status:** accepted (historical; client/fallback path superseded) · **Owner:** project lead
 **Scope:** Slice B boundary only. No implementation is implied by this document.
 

@@ -1,5 +1,7 @@
 # Architectural Viability Report: Audio8-TTS-Preview (0.1B) Browser ONNX Integration
 
+> **wave58 rewrite pointer:** This is a dated browser-ONNX viability evaluation, preserved as research data. Live TTS homes: `crates/anima-speech/src/` (Kokoro etc.) + Flutter speech (`apps/flutter/lib/speech/`); the browser WebGPU/ONNX-Runtime-Web integration assessed below has no live equivalent (web tree deleted, web-death C3, 2026-12-13).
+
 ## Executive Summary
 
 This document evaluates the practical feasibility, architectural friction, and implementation tax of porting **Audio8-TTS-Preview-0.1b** (specifically its CPU-native ONNX INT8 checkpoint `Audio8/audio8-TTS-0.1B-ONNX-INT8`) into AIRI as a client-side speech provider.

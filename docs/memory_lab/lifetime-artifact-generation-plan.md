@@ -1,4 +1,5 @@
 # Lifetime Artifact Generation Plan
+> **RETIRED (wave58, 2026-12-14):** plan executed against the deleted TS replay/benchmark harness (`src/personal/replay_runner.ts`); retained as history only. Live lifetime/memory work is the Rust `crates/anima-core/src/memory/` + daemon.
 
 ## Purpose
 

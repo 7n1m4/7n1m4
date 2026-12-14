@@ -1,5 +1,7 @@
 # Provider Metadata Catalog
 
+> **wave58 rewrite pointer:** Live homes: daemon provider definitions (`crates/anima-core/src/providers.rs`); Flutter providers screen (`apps/flutter/lib/features/providers/providers_screen.dart`). Pricing/pitch rows below are preserved as catalog data.
+
 This catalog outlines the recommended `pricing`, `deployment`, and `description` (UI subtext/pitch) for AIRI providers.
 
 ## [Transcription]

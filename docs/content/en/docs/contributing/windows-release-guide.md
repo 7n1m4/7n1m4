@@ -3,12 +3,9 @@ title: Windows & Desktop Build
 description: Contribute to Project Anima
 ---
 
-# Desktop (Hutch/Electrobun) Build & Release Guide
+# Desktop (Hutch/Electrobun) Build & Release Guide — RETIRED (wave58)
 
-This document captures the current desktop build and release workflow plus the environment
-lessons that still apply after the Electrobun/Hutch port. The Windows process-safety rules and
-the Node-shim lessons are unchanged; the old `release:win` / `electron-builder` /
-`app.asar` inventory is gone.
+> **RETIRED (wave58, 2026-12-14):** the Electrobun/Hutch desktop app (`apps/stage-tamagotchi`) and its Vite renderer were deleted 2026-12-13 (web-death C3) and the JS/TS toolchain was removed in waves 55–58. Nothing below runs: version stamping in `apps/stage-tamagotchi/package.json`, `hutch run build`, the `node:crypto` Vite shims, and the `release-linux-desktop.yml` workflow are all gone. Retained as history only. The live desktop/mobile release path is Flutter (`apps/flutter`, `flutter build` / `.github/workflows/release-flutter-mobile.yml`) talking to the Rust daemon; version stamping and tagging follow the release policy in `AGENTS.md` §6 (tag/push only when authorized). The generic release-notes steps (§1 Steps 1–3) still describe sound practice; the app-specific build/publish steps and §2/§3 renderer lessons do not.
 
 ## 1. Release Workflow
 
