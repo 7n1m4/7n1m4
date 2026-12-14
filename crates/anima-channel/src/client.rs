@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::ServerName;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::base64::base64_encode;
@@ -22,8 +22,8 @@ use crate::wire::{
     EventSubscriptionReply, EventTopic, GatewayClientFrame, GatewayEvent, GatewayServerFrame,
 };
 use crate::ws::{
-    accept_key, encode_frame, Frame, FrameDecoder, MAX_HTTP_HEADER_BYTES, MAX_WS_PAYLOAD_BYTES,
-    OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
+    Frame, FrameDecoder, MAX_HTTP_HEADER_BYTES, MAX_WS_PAYLOAD_BYTES, OP_CLOSE, OP_PING, OP_PONG,
+    OP_TEXT, accept_key, encode_frame,
 };
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -400,9 +400,7 @@ impl GatewayClient {
     ) -> Result<crate::wire::ProvidersRegistryReply, GatewayClientError> {
         let value = self.rpc("providers.registry", None)?;
         serde_json::from_value(value).map_err(|err| {
-            GatewayClientError::UnexpectedFrame(format!(
-                "invalid providers.registry reply: {err}"
-            ))
+            GatewayClientError::UnexpectedFrame(format!("invalid providers.registry reply: {err}"))
         })
     }
 
@@ -501,8 +499,8 @@ impl GatewayClient {
         let key_bytes = self.next_randomish_16();
         let key = base64_encode(&key_bytes);
         let request = format!(
-			"GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-		);
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
         self.stream.write_all(request.as_bytes())?;
         self.stream.flush()?;
 
@@ -660,7 +658,7 @@ impl ParsedUrl {
             other => {
                 return Err(GatewayClientError::InvalidUrl(format!(
                     "unsupported scheme {other}; expected ws or wss"
-                )))
+                )));
             }
         };
 

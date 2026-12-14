@@ -81,10 +81,11 @@ impl LiveRelayRegistry {
             );
         }
         let endpoint = format!("{LIVE_WS_BASE}?key={api_key}");
-        let request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
-            endpoint.as_str(),
-        )
-        .map_err(|e| format!("live_session: invalid upstream endpoint: {e}"))?;
+        let request =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+                endpoint.as_str(),
+            )
+            .map_err(|e| format!("live_session: invalid upstream endpoint: {e}"))?;
         let connect = tokio_tungstenite::connect_async(request);
         let (stream, _response) = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
             Ok(Ok(pair)) => pair,
@@ -108,10 +109,12 @@ impl LiveRelayRegistry {
         // so a failed setup cannot leave a half-open relay behind.
         if let Some(frame) = setup {
             let mut guard = writer.lock().await;
-            guard
-                .send(Message::Text(frame))
-                .await
-                .map_err(|e| format!("live_session: setup send failed: {}", scrub_key(&e.to_string())))?;
+            guard.send(Message::Text(frame)).await.map_err(|e| {
+                format!(
+                    "live_session: setup send failed: {}",
+                    scrub_key(&e.to_string())
+                )
+            })?;
         }
 
         let mut replaced;
@@ -297,7 +300,10 @@ mod tests {
     #[tokio::test]
     async fn connect_with_blank_key_fails_cleanly_without_a_session() {
         let reg = registry();
-        let err = reg.connect("s1", "   ", None, &publisher()).await.unwrap_err();
+        let err = reg
+            .connect("s1", "   ", None, &publisher())
+            .await
+            .unwrap_err();
         assert!(err.contains("no Google API key"), "unexpected error: {err}");
         assert_eq!(reg.len().await, 0);
     }
