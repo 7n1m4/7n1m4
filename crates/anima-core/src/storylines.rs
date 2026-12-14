@@ -190,6 +190,16 @@ pub enum ScriptCue {
     Motions(bool),
     /// `change_cos`: hot-swap the model with the given target descriptor.
     ChangeCos(String),
+    /// `mouse_tracking`: enable (`true`) or disable (`false`) gaze tracking.
+    MouseTracking(bool),
+    /// `eye_blink`: enable (`true`) or disable (`false`) eye blink.
+    EyeBlink(bool),
+    /// `stop_sound`: stop the audio channel with this id.
+    StopSound(i64),
+    /// `replace_tex`: replace texture `index` with `file`.
+    ReplaceTex(i64, String),
+    /// `hit_areas`: enable (`true`) or disable (`false`) the named hit areas.
+    HitAreas(bool, Vec<String>),
 }
 
 impl ScriptCue {
@@ -200,6 +210,11 @@ impl ScriptCue {
             Self::ClearExpression => "clear_exp",
             Self::Motions(_) => "motions",
             Self::ChangeCos(_) => "change_cos",
+            Self::MouseTracking(_) => "mouse_tracking",
+            Self::EyeBlink(_) => "eye_blink",
+            Self::StopSound(_) => "stop_sound",
+            Self::ReplaceTex(_, _) => "replace_tex",
+            Self::HitAreas(_, _) => "hit_areas",
         }
     }
 }
@@ -365,6 +380,41 @@ pub fn execute_script(script: &str) -> Vec<ScriptCue> {
             } else if rest.starts_with("disable") {
                 cues.push(ScriptCue::Motions(false));
             }
+        } else if let Some(rest) = cmd.strip_prefix("mouse_tracking ") {
+            if rest.starts_with("enable") {
+                cues.push(ScriptCue::MouseTracking(true));
+            } else if rest.starts_with("disable") {
+                cues.push(ScriptCue::MouseTracking(false));
+            }
+        } else if let Some(rest) = cmd.strip_prefix("eye_blink ") {
+            if rest.starts_with("enable") {
+                cues.push(ScriptCue::EyeBlink(true));
+            } else if rest.starts_with("disable") {
+                cues.push(ScriptCue::EyeBlink(false));
+            }
+        } else if cmd == "stop_sound" {
+            cues.push(ScriptCue::StopSound(0));
+        } else if let Some(rest) = cmd.strip_prefix("stop_sound ") {
+            let channel = rest.split_whitespace().next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+            cues.push(ScriptCue::StopSound(channel));
+        } else if let Some(rest) = cmd.strip_prefix("replace_tex ") {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let index = parts.next().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
+            let file = parts.next().map(str::trim).unwrap_or("").to_string();
+            cues.push(ScriptCue::ReplaceTex(index, file));
+        } else if let Some(rest) = cmd.strip_prefix("hit_areas ") {
+            let enabled = rest.starts_with("enable");
+            let targets = rest
+                .split_whitespace()
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split([',', '，'])
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            cues.push(ScriptCue::HitAreas(enabled, targets));
         } else if let Some(target) = cmd.strip_prefix("change_cos") {
             cues.push(ScriptCue::ChangeCos(target.trim().to_string()));
         }
@@ -629,5 +679,38 @@ mod tests {
             ScriptCue::ChangeCos("m.json".to_string()).cue_name(),
             "change_cos"
         );
+        assert_eq!(ScriptCue::MouseTracking(true).cue_name(), "mouse_tracking");
+        assert_eq!(ScriptCue::EyeBlink(false).cue_name(), "eye_blink");
+        assert_eq!(ScriptCue::StopSound(2).cue_name(), "stop_sound");
+        assert_eq!(ScriptCue::ReplaceTex(0, "a.png".to_string()).cue_name(), "replace_tex");
+        assert_eq!(
+            ScriptCue::HitAreas(true, vec!["head".to_string()]).cue_name(),
+            "hit_areas"
+        );
     }
+
+    #[test]
+    fn execute_script_emits_extended_dsl_cues() {
+        let cues = execute_script(
+            "mouse_tracking enable ; mouse_tracking disable ; eye_blink enable ; eye_blink disable ; stop_sound 2 ; stop_sound ; replace_tex 0 Motions_x.png ; replace_tex 1 b.png ; hit_areas enable head,menu ; hit_areas disable head，menu ; motions on",
+        );
+        assert_eq!(cues.len(), 10);
+        assert_eq!(cues[0], ScriptCue::MouseTracking(true));
+        assert_eq!(cues[1], ScriptCue::MouseTracking(false));
+        assert_eq!(cues[2], ScriptCue::EyeBlink(true));
+        assert_eq!(cues[3], ScriptCue::EyeBlink(false));
+        assert_eq!(cues[4], ScriptCue::StopSound(2));
+        assert_eq!(cues[5], ScriptCue::StopSound(0));
+        assert_eq!(cues[6], ScriptCue::ReplaceTex(0, "Motions_x.png".to_string()));
+        assert_eq!(cues[7], ScriptCue::ReplaceTex(1, "b.png".to_string()));
+        assert_eq!(
+            cues[8],
+            ScriptCue::HitAreas(true, vec!["head".to_string(), "menu".to_string()])
+        );
+        assert_eq!(
+            cues[9],
+            ScriptCue::HitAreas(false, vec!["head".to_string(), "menu".to_string()])
+        );
+    }
+
 }
