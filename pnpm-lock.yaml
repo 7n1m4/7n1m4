@@ -28,9 +28,6 @@ catalogs:
     '@vitest/coverage-v8':
       specifier: ^4.0.18
       version: 4.0.18
-    vitest:
-      specifier: ^4.0.18
-      version: 4.0.18
 
 overrides:
   '@libp2p/crypto': 5.1.8
@@ -178,12 +175,6 @@ importers:
       yaml:
         specifier: 2.9.1
         version: 2.9.1
-
-  packages/live2d-runtime:
-    devDependencies:
-      vitest:
-        specifier: catalog:vitest
-        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.14)(@vitest/browser-playwright@4.0.18)(jiti@2.6.1)(jsdom@30.0.1(@noble/hashes@2.4.0))(less@4.5.1)(lightningcss@1.31.1)(terser@5.51.2)(tsx@4.21.0)(yaml@2.9.1)
 
   packages/server-shared: {}
 

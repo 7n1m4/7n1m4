@@ -4,9 +4,6 @@ import { defineConfig } from 'vitest/config'
 // Measured aggregate: statements 45, branches 39, functions 45, lines 47.
 export default defineConfig({
   test: {
-    projects: [
-      'packages/live2d-runtime',
-    ],
     coverage: {
       provider: 'v8',
       reporter: ['text-summary', 'json', 'html', 'lcov'],

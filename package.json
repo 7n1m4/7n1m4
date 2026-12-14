@@ -28,7 +28,6 @@
     "build:crates": "cargo build --workspace",
     "test": "vitest run --coverage",
     "test:watch": "vitest --coverage",
-    "test:dsl": "tsx scripts/tests/live2d-dsl-harness/test-dsl-interpreter.ts",
     "test:run": "vitest run",
     "test:mcp-registry": "tsx scripts/tests/test-mcp-registry-health.ts",
     "test:catalog:audit": "node scripts/audit-test-catalog.mjs",
