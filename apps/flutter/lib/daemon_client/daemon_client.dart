@@ -490,6 +490,8 @@ class DaemonClient {
       <void Function(PresenceChangedData)>{};
   final Set<void Function(StatusChangedData)> _statusListeners =
       <void Function(StatusChangedData)>{};
+  final Set<void Function(AcpEventData)> _acpPermissionListeners =
+      <void Function(AcpEventData)>{};
 
   /// Registers a listener for decoded `presence.changed` frames. Malformed
   /// payloads are skipped: listeners only ever see real daemon data.
@@ -507,6 +509,16 @@ class DaemonClient {
   ) {
     _statusListeners.add(listener);
     return () => _statusListeners.remove(listener);
+  }
+
+  /// Registers a listener for decoded `acp.event` permission requests.
+  /// Update-kind events and malformed payloads are skipped: listeners only
+  /// ever see real daemon permission requests.
+  void Function() onAcpPermission(
+    void Function(AcpEventData data) listener,
+  ) {
+    _acpPermissionListeners.add(listener);
+    return () => _acpPermissionListeners.remove(listener);
   }
 
   void _emit({
@@ -775,6 +787,10 @@ class DaemonClient {
             }
           } else if (payload is StatusChangedData) {
             for (final listener in _statusListeners.toList()) {
+              listener(payload);
+            }
+          } else if (payload is AcpEventData && payload.kind == 'permission') {
+            for (final listener in _acpPermissionListeners.toList()) {
               listener(payload);
             }
           }
@@ -2928,7 +2944,7 @@ class DaemonClient {
   /// sends [decision] (`allow_once`, `allow_session`, or `reject`; the
   /// daemon also accepts `allow`, `allow-session`, `reject_once`, `deny`)
   /// for [requestId] and returns the daemon's `{ok, requestId, decision}`
-  /// echo. Wrapper only — no UI consumes the permission events yet.
+  /// echo.
   Future<AcpAnswerPermissionResult> acpAnswerPermission({
     required String requestId,
     required String decision,
@@ -3025,6 +3041,7 @@ class DaemonClient {
     _eventSubscribers.clear();
     _presenceListeners.clear();
     _statusListeners.clear();
+    _acpPermissionListeners.clear();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _failAllPending(

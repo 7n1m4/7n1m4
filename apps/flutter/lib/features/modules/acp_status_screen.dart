@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// ACP (Agent Client Protocol) status surface. The daemon has no persistent
-// agent registry yet, so `acp.list_agents` answers `rpc_not_implemented` and
-// that message is shown verbatim instead of an invented agent list.
-// `acp.list_sessions` spawns the agent process the user names, so it is only
-// run on request.
+// ACP (Agent Client Protocol) status surface. `acp.list_agents` reads the
+// daemon's persistent agent registry (acp.json); a missing registry reads as
+// an empty list. Sessions created on the daemon stay live in its ACP
+// registry for later prompts, and `acp.list_sessions` asks the named agent
+// command directly, so it is only run on request. Permission requests from
+// turns started here arrive on the typed `acp.event` topic and are answered
+// from the pending-permissions queue at the top of this screen.
 
 import 'dart:async';
 
@@ -43,15 +45,235 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   bool _cancelling = false;
   String? _createResult;
   String? _cancelResult;
+  String _permissionPolicy = 'prompt';
+  final List<AcpEventData> _pendingPermissions = <AcpEventData>[];
+  final Map<String, String> _permissionErrors = <String, String>{};
+  String? _answeringId;
+  late final void Function() _unsubscribePermission;
+  late final StreamSubscription<DaemonStatus> _statusSub;
+  bool _connected = false;
 
   @override
   void initState() {
     super.initState();
+    _connected =
+        widget.client.snapshot.state == DaemonConnectionState.connected;
+    _statusSub = widget.client.statusStream.listen((status) {
+      if (!mounted) return;
+      setState(() {
+        _connected = status.state == DaemonConnectionState.connected;
+      });
+    });
+    _unsubscribePermission = widget.client.onAcpPermission(_onPermissionEvent);
     unawaited(_loadAgents());
+  }
+
+  void _onPermissionEvent(AcpEventData data) {
+    if (!mounted) return;
+    final requestId = data.requestId;
+    if (requestId == null ||
+        requestId.isEmpty ||
+        _pendingPermissions.any((p) => p.requestId == requestId)) {
+      return;
+    }
+    setState(() => _pendingPermissions.add(data));
+  }
+
+  String _toolTitle(AcpEventData data) {
+    final toolCall = data.toolCall;
+    if (toolCall is Map) {
+      for (final key in <String>['title', 'name']) {
+        final value = toolCall[key];
+        if (value is String && value.isNotEmpty) return value;
+      }
+    }
+    return 'Tool call';
+  }
+
+  String? _toolKind(AcpEventData data) {
+    final toolCall = data.toolCall;
+    if (toolCall is Map) {
+      final kind = toolCall['kind'];
+      if (kind is String && kind.isNotEmpty) return kind;
+    }
+    return null;
+  }
+
+  String? _toolRawInput(AcpEventData data) {
+    final toolCall = data.toolCall;
+    if (toolCall is Map && toolCall['rawInput'] != null) {
+      var text = toolCall['rawInput'] is String
+          ? toolCall['rawInput'] as String
+          : _compactJson(toolCall['rawInput']);
+      if (text.length > 500) text = '${text.substring(0, 500)}…';
+      return text.isNotEmpty ? text : null;
+    }
+    return null;
+  }
+
+  String _compactJson(Object? value) {
+    if (value is Map) {
+      return '{${value.entries.map((e) => '"${e.key}":${_compactJson(e.value)}').join(',')}}';
+    }
+    if (value is List) {
+      return '[${value.map(_compactJson).join(',')}]';
+    }
+    if (value is String) {
+      return '"${value.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+    }
+    return '$value';
+  }
+
+  Future<void> _answerPermission(AcpEventData data, String decision) async {
+    final requestId = data.requestId!;
+    setState(() {
+      _answeringId = requestId;
+      _permissionErrors.remove(requestId);
+    });
+    try {
+      final result = await widget.client.acpAnswerPermission(
+        requestId: requestId,
+        decision: decision,
+      );
+      if (!mounted) return;
+      if (!result.ok) {
+        setState(() {
+          _answeringId = null;
+          _permissionErrors[requestId] =
+              'The daemon did not accept this answer. Please retry.';
+        });
+        return;
+      }
+      setState(() {
+        _answeringId = null;
+        _pendingPermissions.removeWhere((p) => p.requestId == requestId);
+        _permissionErrors.remove(requestId);
+        _status = decision == 'reject'
+            ? 'Rejected ${_toolTitle(data)}.'
+            : decision == 'allow_session'
+            ? 'Allowed ${_toolTitle(data)} for this session.'
+            : 'Allowed ${_toolTitle(data)} once.';
+      });
+    } on DaemonClientException catch (error) {
+      if (!mounted) return;
+      if (error.message.contains('no pending permission request')) {
+        setState(() {
+          _answeringId = null;
+          _pendingPermissions.removeWhere((p) => p.requestId == requestId);
+          _permissionErrors.remove(requestId);
+          _status = 'That request was already answered or timed out.';
+        });
+      } else {
+        setState(() {
+          _answeringId = null;
+          _permissionErrors[requestId] = userSafeConnectionError(
+            error,
+            context: 'acp.answer_permission',
+          );
+        });
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _answeringId = null;
+        _permissionErrors[requestId] = userSafeConnectionError(
+          error,
+          context: 'acp.answer_permission',
+        );
+      });
+    }
+  }
+
+  Widget _pendingPermissionCard(AcpEventData data, int index) {
+    final requestId = data.requestId!;
+    final busy = _answeringId == requestId || !_connected;
+    final kind = _toolKind(data);
+    final rawInput = _toolRawInput(data);
+    final optionNames = (data.options ?? const <Map<String, dynamic>>[])
+        .map((o) => o['name'])
+        .whereType<String>()
+        .where((n) => n.isNotEmpty)
+        .toList(growable: false);
+    final error = _permissionErrors[requestId];
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              _toolTitle(data),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Session ${data.sessionId}'
+              '${kind != null ? ' · kind: $kind' : ''}'
+              ' · request $requestId',
+              style: const TextStyle(fontSize: 12),
+            ),
+            Text(
+              index == 0
+                  ? 'The agent is paused waiting for your decision.'
+                  : 'Queued.',
+            ),
+            if (optionNames.isNotEmpty)
+              Text(
+                'Agent options: ${optionNames.map((n) => '"$n"').join(', ')}',
+              ),
+            if (rawInput != null) Text(rawInput),
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  error,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            if (!_connected)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Reconnecting — answers are paused.'),
+              ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                FilledButton(
+                  onPressed: busy
+                      ? null
+                      : () => unawaited(_answerPermission(data, 'allow_once')),
+                  child: const Text('Allow once'),
+                ),
+                OutlinedButton(
+                  onPressed: busy
+                      ? null
+                      : () =>
+                            unawaited(_answerPermission(data, 'allow_session')),
+                  child: const Text('Allow for session'),
+                ),
+                TextButton(
+                  onPressed: busy
+                      ? null
+                      : () => unawaited(_answerPermission(data, 'reject')),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  child: const Text('Reject'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _unsubscribePermission();
+    unawaited(_statusSub.cancel());
     _command.dispose();
     _args.dispose();
     _prompt.dispose();
@@ -129,6 +351,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       }
     }
   }
+
   Future<void> _run() async {
     final command = _command.text.trim();
     if (command.isEmpty) {
@@ -154,11 +377,13 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
         command: command,
         prompt: prompt,
         args: args,
+        permissionPolicy: _permissionPolicy,
       );
       if (!mounted) return;
       setState(() {
         _running = false;
-        _runResult = (result['finalText'] ?? result['stopReason'] ?? '').toString();
+        _runResult = (result['finalText'] ?? result['stopReason'] ?? '')
+            .toString();
         if (_runResult!.isEmpty) {
           _runResult = result.toString();
         }
@@ -192,6 +417,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       final result = await widget.client.acpCreateSession(
         command: command,
         args: args,
+        permissionPolicy: _permissionPolicy,
       );
       if (!mounted) return;
       setState(() {
@@ -257,6 +483,16 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
+          if (_pendingPermissions.isNotEmpty) ...<Widget>[
+            Text(
+              'Pending permissions (${_pendingPermissions.length})',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            for (var i = 0; i < _pendingPermissions.length; i++)
+              _pendingPermissionCard(_pendingPermissions[i], i),
+            const Divider(),
+          ],
           const Text(
             'Registered agents',
             style: TextStyle(fontWeight: FontWeight.bold),
@@ -308,6 +544,21 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             decoration: const InputDecoration(
               labelText: 'Arguments (space separated)',
             ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: const <ButtonSegment<String>>[
+              ButtonSegment<String>(value: 'auto-all', label: Text('Auto-all')),
+              ButtonSegment<String>(
+                value: 'auto-read',
+                label: Text('Auto-read'),
+              ),
+              ButtonSegment<String>(value: 'prompt', label: Text('Ask me')),
+            ],
+            selected: <String>{_permissionPolicy},
+            onSelectionChanged: (selection) {
+              setState(() => _permissionPolicy = selection.first);
+            },
           ),
           const SizedBox(height: 8),
           Align(

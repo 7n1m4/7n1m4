@@ -252,7 +252,7 @@ void main() {
         .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
         .where((frame) => frame['action'] == 'event.subscribe')
         .toList();
-    expect(subscriptions, hasLength(4));
+    expect(subscriptions, hasLength(5));
     expect(subscriptions.map((frame) => frame['payload']).toList(), <Object>[
       <String, dynamic>{
         'topics': <String>['token.delta'],
@@ -265,6 +265,9 @@ void main() {
       },
       <String, dynamic>{
         'topics': <String>['status.changed'],
+      },
+      <String, dynamic>{
+        'topics': <String>['acp.event'],
       },
     ]);
   });
@@ -346,7 +349,10 @@ void main() {
         <String, dynamic>{
           'topics': <String>['status.changed'],
         },
-      ], reason: 'every authenticated socket re-subscribes to all four topics');
+        <String, dynamic>{
+          'topics': <String>['acp.event'],
+        },
+      ], reason: 'every authenticated socket re-subscribes to all five topics');
     }
 
     // An event on the fresh socket must reach a hook registered before it.
@@ -393,7 +399,7 @@ void main() {
         .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
         .where((frame) => frame['action'] == 'event.subscribe')
         .toList();
-    expect(subscriptions, hasLength(4));
+    expect(subscriptions, hasLength(5));
 
     // An older daemon rejects settings.changed but accepts token.delta.
     for (final frame in subscriptions) {
