@@ -83,5 +83,7 @@ mod types;
 
 pub use client::{DiscordRestClient, RateLimit, DEFAULT_BASE_URL, DEFAULT_TIMEOUT};
 pub use error::DiscordError;
-pub use gateway::{DiscordGatewayClient, DiscordGatewayEvent, MessageAuthor, ReadyUser, DEFAULT_INTENTS};
+pub use gateway::{
+    DiscordGatewayClient, DiscordGatewayEvent, MessageAuthor, ReadyUser, DEFAULT_INTENTS,
+};
 pub use types::{BotUser, Channel, GatewayBot, Message, SessionStartLimit};

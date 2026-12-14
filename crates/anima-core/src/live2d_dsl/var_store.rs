@@ -22,7 +22,6 @@ use std::sync::Arc;
 use super::command_parser::parse_float_prefix;
 use super::types::VarFloat;
 
-
 /// Type 2 mutation operators (var-store.ts:17-18).
 pub const MUTATION_OPS: [&str; 4] = ["assign", "add", "subtract", "init"];
 
@@ -105,7 +104,7 @@ impl ReactiveVarStore {
             self.touch(&name);
         }
         let current = self.get(&condition.name);
-        let mut parts = condition.code.trim().split_whitespace();
+        let mut parts = condition.code.split_whitespace();
         let (Some(op), Some(value_token)) = (parts.next(), parts.next()) else {
             return false;
         };
@@ -184,9 +183,7 @@ impl ReactiveVarStore {
                 if value.is_nan() {
                     return false;
                 }
-                if !self.variables.contains_key(&name) {
-                    self.variables.insert(name, value);
-                }
+                self.variables.entry(name).or_insert(value);
                 true
             }
             _ => false,

@@ -71,8 +71,8 @@ mod registry;
 mod types;
 
 pub use client::{AcpAgentClient, SessionEvent};
-pub use registry::{AcpAgentSpec, AcpClientRegistry, RegistryErrorOrAcp};
 pub use error::{AcpError, JSONRPC_METHOD_NOT_FOUND, JSONRPC_RESOURCE_NOT_FOUND};
+pub use registry::{AcpAgentSpec, AcpClientRegistry, RegistryErrorOrAcp};
 pub use types::{
     AgentCapabilities, CloseSessionResult, ContentBlock, ContentChunk, DeleteSessionResult,
     Implementation, InitializeResult, McpCapabilities, PermissionOption, PermissionPolicy,

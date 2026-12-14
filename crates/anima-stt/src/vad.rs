@@ -397,8 +397,11 @@ impl SileroVad {
             .map_err(|e| VadError::Ort(e.to_string()))?;
         let state = ort::value::Tensor::from_array(([2usize, 1, 128], self.state.clone()))
             .map_err(|e| VadError::Ort(e.to_string()))?;
-        let sr = ort::value::Tensor::from_array((Vec::<i64>::new(), vec![i64::from(crate::SAMPLE_RATE_HZ)]))
-            .map_err(|e| VadError::Ort(e.to_string()))?;
+        let sr = ort::value::Tensor::from_array((
+            Vec::<i64>::new(),
+            vec![i64::from(crate::SAMPLE_RATE_HZ)],
+        ))
+        .map_err(|e| VadError::Ort(e.to_string()))?;
 
         let outputs = self
             .session

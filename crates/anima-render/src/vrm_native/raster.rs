@@ -18,8 +18,8 @@
 //! subsurface scattering and the per-OS shader variants are out of scope here.
 
 use crate::contract::raster::sample_base_color;
-use crate::vrm::engine::Engine;
 use crate::contract::raster::Sample;
+use crate::vrm::engine::Engine;
 use shading::shade_fragment;
 
 pub use crate::contract::raster::{Camera, Image, RasterTarget};
@@ -78,8 +78,8 @@ pub fn rasterize(
 pub mod shading {
     use crate::contract::raster::{normalize, to_rgba, Sample};
 
-    pub use crate::vrm::materials::MtoonParams as MToonParams;
     pub use crate::contract::raster::Sample as SampleAttrs;
+    pub use crate::vrm::materials::MtoonParams as MToonParams;
 
     /// Shade one fragment with the MToon model.
     ///
@@ -121,8 +121,8 @@ pub mod shading {
             let rim = (1.0 - (normal[0] * view[0] + normal[1] * view[1] + normal[2] * view[2]))
                 .clamp(0.0, 1.0);
             let rim = rim * rim * params.rim_mix;
-            for c in 0..3 {
-                rgb[c] += rim;
+            for channel in &mut rgb {
+                *channel += rim;
             }
         }
 

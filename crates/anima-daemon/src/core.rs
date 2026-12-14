@@ -24,12 +24,12 @@ use anima_store::{Database, StoredProvider};
 /// section names how its wire read is produced, so a new credential-bearing
 /// section cannot silently fall through to the raw typed loader. Fail closed:
 /// an unregistered section is an error, never the raw blob.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 enum SettingsProjection {
     /// Public section: the generic typed load is safe to echo.
     Public,
     /// Secret-bearing section: route through the named token-free view.
-    Masked(fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>),
+    Masked(SettingsLoadFn),
 }
 
 type SettingsLoadFn = fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>;
@@ -67,7 +67,6 @@ fn mask_secret_map(value: &serde_json::Value) -> serde_json::Value {
 ///
 /// A bare positional value has no flag to key on and is left alone: masking
 /// every string would also wipe paths, subcommands and tool names.
-
 /// Whether a CLI flag name is credential-bearing. Broader than
 /// [`is_secret_config_key`] because MCP args may use `--auth` / `--bearer`
 /// spellings that are not config keys, but inline credentials still leak.
@@ -511,7 +510,7 @@ settings_sections!(
 /// table). Kept next to the public projection fns so the allowlist has
 /// exactly one home; `settings_get` consults this table first and fails
 /// closed for any section that is neither registered nor listed here.
-const SECRET_SETTINGS_PROJECTIONS: &[(&str, fn(&anima_core::settings::SettingsStore) -> Result<serde_json::Value, String>)] = &[
+const SECRET_SETTINGS_PROJECTIONS: &[(&str, SettingsLoadFn)] = &[
     ("mcp", mcp_view),
     ("discord", discord_view),
     ("twitter", twitter_view),
@@ -845,8 +844,14 @@ pub(crate) fn stt_cloud_selection(
             "stt.transcribe: provider `{def}` has no baseUrl; set baseUrl in its saved config (providers.save) and retry"
         ));
     }
-    let api_key = api_key.map(str::trim).filter(|k| !k.is_empty()).map(str::to_string);
-    let model = model.map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+    let api_key = api_key
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
+    let model = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
     Ok((base_url.to_string(), api_key, model))
 }
 
@@ -1064,10 +1069,6 @@ struct CoreInner {
     /// Daemon-local Discord lifecycle flag. No client or network connection is
     /// owned here; start/stop only flip this bit.
     discord_running: bool,
-    /// Stored mic configuration (VAD threshold, detection mode, STT config).
-    mic_config: anima_stt::MicConfig,
-    /// Live mic pipeline, if started.
-    mic: Option<anima_stt::MicService>,
     /// In-memory event log service (single writer).
     event_log: anima_core::EventLogService,
     /// Daemon-owned ACP agent registry path (`acp.json` beside the store).
@@ -1129,8 +1130,6 @@ impl CoreService {
                         session_count: sessions,
                         message_count: messages,
                         discord_running,
-                        mic_config: anima_stt::MicConfig::default(),
-                        mic: None,
                         event_log: anima_core::EventLogService::new(),
                         acp_registry_path,
                     })),
@@ -1149,8 +1148,6 @@ impl CoreService {
                 session_count: 0,
                 message_count: 0,
                 discord_running: false,
-                mic_config: anima_stt::MicConfig::default(),
-                mic: None,
                 event_log: anima_core::EventLogService::new(),
                 acp_registry_path: None,
             })),
@@ -1718,7 +1715,7 @@ impl CoreService {
                         "providers.validate: speech provider `{definition_id}` is not admitted by speech.synthesize today ({}); the provider is registered but synthesis needs the client-side adapter",
                         def.note
                     ),
-                    has_credentials: has_credentials,
+                    has_credentials,
                     cached: false,
                 });
             }
@@ -2492,10 +2489,17 @@ impl CoreService {
                     .find(|(id, _, _)| *id == def_id)
                     .and_then(|(_, _, b)| *b)
                     .map(str::to_string);
-                let base_url = cfg_str(&["base_url", "baseUrl"]).or(registry_base).unwrap_or_default();
+                let base_url = cfg_str(&["base_url", "baseUrl"])
+                    .or(registry_base)
+                    .unwrap_or_default();
                 let row_key = cfg_str(&["api_key", "apiKey"]);
                 let row_model = hint_model.clone().or_else(|| cfg_str(&["model"]));
-                Some(stt_cloud_selection(&def_id, &base_url, row_key.as_deref(), row_model.as_deref())?)
+                Some(stt_cloud_selection(
+                    &def_id,
+                    &base_url,
+                    row_key.as_deref(),
+                    row_model.as_deref(),
+                )?)
             }
         };
         let bytes = if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
@@ -2550,7 +2554,9 @@ impl CoreService {
         match cloud {
             Some((base_url, api_key, model)) => {
                 let client = match model {
-                    Some(m) if !m.trim().is_empty() => anima_stt::OpenAiTranscribeClient::new(base_url, api_key).with_model(m),
+                    Some(m) if !m.trim().is_empty() => {
+                        anima_stt::OpenAiTranscribeClient::new(base_url, api_key).with_model(m)
+                    }
                     _ => anima_stt::OpenAiTranscribeClient::new(base_url, api_key),
                 };
                 let req = anima_stt::SttRequest {
@@ -5458,26 +5464,54 @@ mod tests {
             "xai-audio-transcription",
             "comet-api-transcription",
         ] {
-            let sel = stt_cloud_selection(id, "https://api.example.test/v1/", Some(" row-key "), Some("whisper-1")).unwrap();
+            let sel = stt_cloud_selection(
+                id,
+                "https://api.example.test/v1/",
+                Some(" row-key "),
+                Some("whisper-1"),
+            )
+            .unwrap();
             assert_eq!(sel.0, "https://api.example.test/v1", "{id}");
             assert_eq!(sel.1.as_deref(), Some("row-key"), "{id}");
             assert_eq!(sel.2.as_deref(), Some("whisper-1"), "{id}");
         }
-        let no_model = stt_cloud_selection("openai-audio-transcription", "https://api.openai.com/v1", None, Some("  ")).unwrap();
+        let no_model = stt_cloud_selection(
+            "openai-audio-transcription",
+            "https://api.openai.com/v1",
+            None,
+            Some("  "),
+        )
+        .unwrap();
         assert!(no_model.2.is_none());
     }
 
     #[test]
     fn stt_cloud_selection_rejects_local_and_unknown_ids() {
-        for id in ["whisper-local", "aliyun-nls-transcription", "browser-web-speech-api", "mimo-audio-transcription", "bogus"] {
-            let err = stt_cloud_selection(id, "https://api.example.test/v1", Some("k"), None).unwrap_err();
-            assert!(err.contains("not a cloud transcription provider"), "{id}: {err}");
+        for id in [
+            "whisper-local",
+            "aliyun-nls-transcription",
+            "browser-web-speech-api",
+            "mimo-audio-transcription",
+            "bogus",
+        ] {
+            let err = stt_cloud_selection(id, "https://api.example.test/v1", Some("k"), None)
+                .unwrap_err();
+            assert!(
+                err.contains("not a cloud transcription provider"),
+                "{id}: {err}"
+            );
         }
     }
 
     #[test]
     fn stt_cloud_selection_requires_saved_base_url() {
-        let err = stt_cloud_selection("openai-compatible-audio-transcription", "  ", Some("k"), None).unwrap_err();
+        let err = stt_cloud_selection(
+            "openai-compatible-audio-transcription",
+            "  ",
+            Some("k"),
+            None,
+        )
+        .unwrap_err();
         assert!(err.contains("no baseUrl"), "{err}");
     }
 
@@ -5489,7 +5523,9 @@ mod tests {
         let err = svc.stt_transcribe(&serde_json::json!({})).unwrap_err();
         assert_eq!(err, "missing path or audio");
         // Empty blob still fails before any client runs (both legs share bounds).
-        let err = svc.stt_transcribe(&serde_json::json!({ "audio": "" })).unwrap_err();
+        let err = svc
+            .stt_transcribe(&serde_json::json!({ "audio": "" }))
+            .unwrap_err();
         assert_eq!(err, "no audio samples");
         // Unknown cloud id: row lookup fails with a typed remedy, no network.
         let err = svc

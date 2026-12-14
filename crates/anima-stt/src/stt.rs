@@ -300,7 +300,7 @@ pub(crate) fn spawn_ws_pump(
     tokio::spawn(async move {
         // Handshake frame sent before any audio (e.g. aliyun StartTranscription).
         if let Some(text) = pre_text {
-            let _ = sink.send(Message::Text(text.into())).await;
+            let _ = sink.send(Message::Text(text)).await;
         }
         if let Some(mut started_rx) = started_rx {
             // Hold audio until the server acknowledges the session, or proceed
@@ -322,7 +322,7 @@ pub(crate) fn spawn_ws_pump(
                     }
                 }
                 StreamCommand::Close => {
-                    let _ = sink.send(Message::Text(close_message.clone().into())).await;
+                    let _ = sink.send(Message::Text(close_message.clone())).await;
                     // Give the server a beat to flush terminal events, then close.
                     let _ = sink.close().await;
                     break;

@@ -705,12 +705,7 @@ impl Model {
         self.uv0 = self.uv0_rest.clone();
         self.uv_offsets.clear();
         self.uv_offsets.resize(vertex_count, [0.0, 0.0, 0.0, 0.0]);
-        self.material_diffuse = self
-            .rest
-            .materials()
-            .iter()
-            .map(|m| m.base_color)
-            .collect();
+        self.material_diffuse = self.rest.materials().iter().map(|m| m.base_color).collect();
         self.bone_morph_offsets.clear();
         self.apply_morphs(0);
         self.apply_bone_transforms();
@@ -869,16 +864,19 @@ impl Model {
                     entry.rotation = slerp(entry.rotation, *rotation, weight);
                 }
             }
-            anima_mmd::morph_types::UV | anima_mmd::morph_types::ADDITIONAL_UV_1..=anima_mmd::morph_types::ADDITIONAL_UV_4 => {
+            anima_mmd::morph_types::UV
+            | anima_mmd::morph_types::ADDITIONAL_UV_1..=anima_mmd::morph_types::ADDITIONAL_UV_4 => {
                 for offset in &morph.offsets {
                     let (vertex_index, delta) = match offset {
                         MmdMorphOffset::Uv {
                             vertex_index,
                             offset,
                         } => (*vertex_index, *offset),
-                        MmdMorphOffset::AdditionalUv { vertex_index, offset, .. } => {
-                            (*vertex_index, *offset)
-                        }
+                        MmdMorphOffset::AdditionalUv {
+                            vertex_index,
+                            offset,
+                            ..
+                        } => (*vertex_index, *offset),
                         _ => continue,
                     };
                     let v = vertex_index as usize;
@@ -1040,7 +1038,7 @@ impl Model {
                 continue;
             };
             let index_offset = indices.len() as u32;
-            for chunk in index_bytes.chunks_exact(4) {
+            for chunk in index_bytes.as_chunks::<4>().0 {
                 indices.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
             if indices.len() as u32 > index_offset {
@@ -1303,14 +1301,18 @@ impl MmdNativeRenderer {
         for (index, bone) in document.bones.iter().enumerate() {
             bone_by_name.entry(bone.name.clone()).or_insert(index);
             if !bone.name_global.is_empty() {
-                bone_by_name.entry(bone.name_global.clone()).or_insert(index);
+                bone_by_name
+                    .entry(bone.name_global.clone())
+                    .or_insert(index);
             }
         }
         let mut morph_by_name: HashMap<String, usize> = HashMap::new();
         for (index, morph) in document.morphs.iter().enumerate() {
             morph_by_name.entry(morph.name.clone()).or_insert(index);
             if !morph.name_global.is_empty() {
-                morph_by_name.entry(morph.name_global.clone()).or_insert(index);
+                morph_by_name
+                    .entry(morph.name_global.clone())
+                    .or_insert(index);
             }
         }
         let uv0: Vec<[f32; 2]> = document.vertices.iter().map(|vertex| vertex.uv).collect();
@@ -1667,6 +1669,10 @@ const MMD_OK: i32 = 0;
 const MMD_ERR: i32 = 1;
 
 /// Build a renderer from the platform's texture registry.
+///
+/// # Safety
+///
+/// `register` must be `Some` and a valid `extern "C"` callback; `release`, if `Some`, must likewise be valid. `ctx` is handed verbatim to both callbacks and must stay valid for the instance's lifetime. `out_renderer` must be non-null and writable; on success it receives the sole owning pointer, reclaimable only via the matching destroy.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_create(
     register: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> u32>,
@@ -1694,6 +1700,10 @@ pub unsafe extern "C" fn anima_mmd_create(
 }
 
 /// Destroy a renderer created by [`anima_mmd_create`].
+///
+/// # Safety
+///
+/// `renderer` must be null or the exact pointer returned by the matching create, not yet destroyed. Destroying twice, or calling any other entry point on it afterwards, is UB.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_destroy(renderer: *mut MmdCInstance) {
     if !renderer.is_null() {
@@ -1702,6 +1712,10 @@ pub unsafe extern "C" fn anima_mmd_destroy(renderer: *mut MmdCInstance) {
 }
 
 /// Load a `.pmx`, returning its handle and output texture id.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create; `asset_path` must be non-null and point to a valid NUL-terminated string for the call. `out_id` must be non-null and writable; `out_texture_id` may be null, otherwise writable. The returned `id` must be passed back verbatim to later calls.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_load(
     renderer: *mut MmdCInstance,
@@ -1729,6 +1743,10 @@ pub unsafe extern "C" fn anima_mmd_load(
 }
 
 /// Number of texture pages the platform must upload for a model.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_count` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_page_count(
     renderer: *mut MmdCInstance,
@@ -1752,6 +1770,10 @@ pub unsafe extern "C" fn anima_mmd_page_count(
 }
 
 /// Copy one page's pixels into the caller's buffer.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `index` must be within the page count. Non-null out pointers must be writable; `out_pixels`, if non-null, must have room for `pixel_cap` bytes (a zero cap is a size query and skips the fit check).
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_page(
     renderer: *mut MmdCInstance,
@@ -1794,6 +1816,10 @@ pub unsafe extern "C" fn anima_mmd_page(
 }
 
 /// Write the resolved frame into the frozen vertex/index/draw buffers.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. Each non-null out buffer must be writable for at least its cap elements; the caps must be at least the resolved counts (query via the frame-counts entry point first).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn anima_mmd_render(
@@ -1846,6 +1872,10 @@ pub unsafe extern "C" fn anima_mmd_render(
 }
 
 /// Resolved counts for the next frame.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. Each non-null out pointer must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_frame_counts(
     renderer: *mut MmdCInstance,
@@ -1878,6 +1908,10 @@ pub unsafe extern "C" fn anima_mmd_frame_counts(
 }
 
 /// Continuous mouth-open weight (the `あ` channel).
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_set_lip_sync(
     renderer: *mut MmdCInstance,
@@ -1898,6 +1932,10 @@ pub unsafe extern "C" fn anima_mmd_set_lip_sync(
 }
 
 /// Additive emotion cue by semantic tag.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. `tag` must be non-null and point to a valid NUL-terminated string for the call; `kind` may be null (defaults to `"motion"`), otherwise likewise valid.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_set_emotion(
     renderer: *mut MmdCInstance,
@@ -1918,13 +1956,10 @@ pub unsafe extern "C" fn anima_mmd_set_emotion(
         CStr::from_ptr(kind).to_string_lossy()
     };
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer).renderer.set_emotion(
-        handle,
-        &tag,
-        &kind,
-        intensity,
-        CueStamp { seq, ts_ms },
-    ) {
+    match (*renderer)
+        .renderer
+        .set_emotion(handle, &tag, &kind, intensity, CueStamp { seq, ts_ms })
+    {
         Ok(()) => MMD_OK,
         Err(err) => {
             store_error(renderer, &err.to_string());
@@ -1934,6 +1969,10 @@ pub unsafe extern "C" fn anima_mmd_set_emotion(
 }
 
 /// Continuous idle/ambient phase.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_set_ambient_phase(
     renderer: *mut MmdCInstance,
@@ -1954,6 +1993,10 @@ pub unsafe extern "C" fn anima_mmd_set_ambient_phase(
 }
 
 /// Release a model and its platform textures. Idempotent.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned and not yet disposed. Any later call with that `id` (except a repeat dispose, which is idempotent) is UB.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_dispose(renderer: *mut MmdCInstance, id: u64) -> i32 {
     if renderer.is_null() {
@@ -1970,6 +2013,10 @@ pub unsafe extern "C" fn anima_mmd_dispose(renderer: *mut MmdCInstance, id: u64)
 }
 
 /// Read back the mouth-open weight the model last applied.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_weight`/`out_phase` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_get_lip_sync(
     renderer: *mut MmdCInstance,
@@ -1996,6 +2043,10 @@ pub unsafe extern "C" fn anima_mmd_get_lip_sync(
 ///
 /// The kind and stamp are the ones the caller applied (recorded verbatim
 /// by `set_emotion`); nothing is synthesised here.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_tag` must be non-null and writable. The other out pointers may be null, otherwise writable. The returned `c_char` pointers are owned by the instance and valid only until the next mutating call on it.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_get_emotion(
     renderer: *mut MmdCInstance,
@@ -2037,6 +2088,10 @@ pub unsafe extern "C" fn anima_mmd_get_emotion(
 }
 
 /// Read back the current ambient phase.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_weight`/`out_phase` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_get_ambient_phase(
     renderer: *mut MmdCInstance,
@@ -2060,6 +2115,10 @@ pub unsafe extern "C" fn anima_mmd_get_ambient_phase(
 }
 
 /// Last error message (NUL-terminated, owned by the instance).
+///
+/// # Safety
+///
+/// `renderer` must be null or a live instance from the matching create. The returned NUL-terminated string is owned by the instance (or static, for null) and valid only until the next call on the instance; the caller must copy it before then.
 #[no_mangle]
 pub unsafe extern "C" fn anima_mmd_last_error(renderer: *mut MmdCInstance) -> *const c_char {
     if renderer.is_null() {

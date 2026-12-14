@@ -351,11 +351,9 @@ impl McpHttpClient {
         let response = self
             .send_request(id, method, &request)
             .map_err(|e| self.scrub_error(e))?;
-        map_method_not_found(
-            self.finish_response(id, response, method),
-            method,
-            |m| McpError::Unsupported { method: m },
-        )
+        map_method_not_found(self.finish_response(id, response, method), method, |m| {
+            McpError::Unsupported { method: m }
+        })
         .map_err(|e| self.scrub_error(e))
     }
 

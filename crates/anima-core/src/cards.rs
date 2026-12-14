@@ -1996,7 +1996,6 @@ impl AiriCard {
 // PNG card import
 // ============================================================================
 
-
 /// Extract a character card embedded in a `.png` file.
 ///
 /// Scans the PNG's `tEXt`, `iTXt`, and `zTXt` chunks for a case-insensitive

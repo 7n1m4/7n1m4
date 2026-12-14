@@ -280,7 +280,6 @@ fn load(
         .expect("synthetic PMX loads");
     let motion = anima_mmd::VmdMotion::from_path(&vmd).expect("synthetic VMD parses");
     renderer.set_motion(handle, motion).expect("bind motion");
-    std::mem::forget(harness);
     (renderer, handle)
 }
 
@@ -346,7 +345,6 @@ fn cp932_japanese_morph_name_resolves_vowel_slot() {
     assert_eq!(renderer.resolved_vowels(handle), vec![MorphSlot::VowelA]);
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
     assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
-    std::mem::forget(harness);
 }
 
 #[test]

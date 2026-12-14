@@ -755,7 +755,6 @@ impl TurnPacing {
         self.classifier.consume(chunk)
     }
 
-
     fn max_fillers(&self) -> u32 {
         finite_or(self.policy.max_fillers_per_turn, 3.0)
             .round()
@@ -953,7 +952,6 @@ impl TurnPacing {
             None
         }
     }
-
 }
 
 #[cfg(test)]

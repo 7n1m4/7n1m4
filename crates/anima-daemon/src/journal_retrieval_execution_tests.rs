@@ -18,12 +18,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::core::CoreService;
 use crate::events::EventPublisher;
-use crate::gateway::ACTIONS_DISABLED_PREFIX;
 use crate::gateway::Gateway;
+use crate::gateway::ACTIONS_DISABLED_PREFIX;
 
 fn keys(value: &Value) -> BTreeSet<&str> {
     value

@@ -9,7 +9,6 @@ description = "Native in-process llama.cpp chat inference behind the anima-llm C
 
 [dependencies]
 anima-llm = { path = "../anima-llm" }
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustls::pki_types::ServerName;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::base64::base64_encode;
@@ -22,8 +22,8 @@ use crate::wire::{
     EventSubscriptionReply, EventTopic, GatewayClientFrame, GatewayEvent, GatewayServerFrame,
 };
 use crate::ws::{
-    Frame, FrameDecoder, MAX_HTTP_HEADER_BYTES, MAX_WS_PAYLOAD_BYTES, OP_CLOSE, OP_PING, OP_PONG,
-    OP_TEXT, accept_key, encode_frame,
+    accept_key, encode_frame, Frame, FrameDecoder, MAX_HTTP_HEADER_BYTES, MAX_WS_PAYLOAD_BYTES,
+    OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
 };
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);

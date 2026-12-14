@@ -719,11 +719,9 @@ mod tests {
             .await
             .unwrap();
         assert!(only_summaries.iter().all(|m| m.kind == "summary"));
-        assert!(
-            only_summaries
-                .iter()
-                .any(|m| m.source_id == "summary:sum-1")
-        );
+        assert!(only_summaries
+            .iter()
+            .any(|m| m.source_id == "summary:sum-1"));
     }
 
     #[tokio::test]

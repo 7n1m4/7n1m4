@@ -135,9 +135,9 @@ pub struct RecorderHost {
     /// `clear_exp` call count.
     pub cleared_expressions: Arc<Mutex<i64>>,
     /// `(modelFile, index)` for every `change_costume` call.
-    pub costume_swaps: Arc<Mutex<Vec<(String, Option<i64>)>>>,
+    pub costume_swaps: Arc<Mutex<Vec<crate::live2d_dsl::ports::CostumeSwap>>>,
     /// `(modelFile, index)` for every `on_costume_will_swap` firing.
-    pub costume_will_swap: Arc<Mutex<Vec<(String, Option<i64>)>>>,
+    pub costume_will_swap: Arc<Mutex<Vec<crate::live2d_dsl::ports::CostumeSwap>>>,
     /// `mouse_tracking` enable values, in call order.
     pub mouse_tracking: Arc<Mutex<Vec<bool>>>,
     /// `eye_blink` enable values, in call order.
@@ -163,8 +163,10 @@ impl RecorderHost {
     /// Recorder whose store clamps writes to `[0, 100000]` (harness S6
     /// stand-in; the clamp is test code, not VM code).
     pub fn new_clamped(intimacy: f64) -> Self {
-        let mut host = Self::default();
-        host.clamp = true;
+        let host = Self {
+            clamp: true,
+            ..Self::default()
+        };
         *host.intimacy_value.lock().expect("intimacy mutex") = intimacy;
         host
     }

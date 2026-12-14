@@ -153,7 +153,8 @@ impl SpineNativeRenderer {
         intensity: f32,
         stamp: CueStamp,
     ) -> anyhow::Result<()> {
-        self.backend.set_emotion(handle, tag, kind, intensity, stamp)
+        self.backend
+            .set_emotion(handle, tag, kind, intensity, stamp)
     }
 
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.

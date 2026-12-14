@@ -1431,10 +1431,8 @@ impl ChatService {
             let title: String = title_hint.chars().take(48).collect();
             let title = title.trim();
             let id = new_id();
-            let session = sessions.create(
-                &id,
-                if title.is_empty() { "New chat" } else { title },
-            )?;
+            let session =
+                sessions.create(&id, if title.is_empty() { "New chat" } else { title })?;
             Ok(session.id)
         })
         .await?
@@ -2002,7 +2000,7 @@ impl ChatService {
         });
         let max_tokens = request
             .max_tokens
-            .map(|n| (n.max(1)).min(8192) as u32)
+            .map(|n| n.clamp(1, 8192) as u32)
             .unwrap_or(1024);
         let timeout =
             Duration::from_millis(request.timeout_ms.map(|n| n.min(120_000)).unwrap_or(30_000));
@@ -2256,7 +2254,9 @@ impl ChatService {
                     parts.push("[Visual analysis unavailable due to provider error]".to_string())
                 }
                 Err(err) => {
-                    tracing::warn!("chat attachment VLM hop failed, continuing without image context: {err:#}");
+                    tracing::warn!(
+                        "chat attachment VLM hop failed, continuing without image context: {err:#}"
+                    );
                     parts.push("[Visual analysis unavailable due to provider error]".to_string())
                 }
             }
@@ -4419,12 +4419,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let recorded = requests.lock().unwrap();
-        let system = recorded
-            .iter()
-            .find(|req| req.messages.iter().any(|m| m.content == "scene check"))
-            .and_then(|req| req.system.clone())
-            .expect("scene-hint turn must reach the provider");
+        let system = {
+            let recorded = requests.lock().unwrap();
+            recorded
+                .iter()
+                .find(|req| req.messages.iter().any(|m| m.content == "scene check"))
+                .and_then(|req| req.system.clone())
+                .expect("scene-hint turn must reach the provider")
+        };
         assert!(
             system.ends_with("Current Scene: Cyber Cafe (Vibe: Neon lights and rain outside)"),
             "hint must land verbatim at the tail: {system:?}"
@@ -4435,7 +4437,6 @@ mod tests {
                 .is_some_and(|i| i < system.len() - 60),
             "hint must follow daemon grounding: {system:?}"
         );
-        drop(recorded);
         let long_hint = "x".repeat(3000);
         service
             .send_message_with_attachments(
@@ -4456,12 +4457,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let recorded = requests.lock().unwrap();
-        let system = recorded
-            .iter()
-            .find(|req| req.messages.iter().any(|m| m.content == "long scene check"))
-            .and_then(|req| req.system.clone())
-            .unwrap();
+        let system = {
+            let recorded = requests.lock().unwrap();
+            recorded
+                .iter()
+                .find(|req| req.messages.iter().any(|m| m.content == "long scene check"))
+                .and_then(|req| req.system.clone())
+                .unwrap()
+        };
         assert!(
             system.contains("[...truncated to fit budget]"),
             "overlong hint must be bounded: {system:?}"
@@ -5695,7 +5698,10 @@ mod tests {
 
         let recorded = requests.lock().unwrap();
         assert_eq!(recorded.len(), 2, "describe hop, then the primary turn");
-        assert!(recorded[0].system.is_none(), "describe call carries no system");
+        assert!(
+            recorded[0].system.is_none(),
+            "describe call carries no system"
+        );
         assert_eq!(recorded[0].messages[0].images.len(), 1);
         assert_eq!(recorded[0].messages[0].images[0].mime_type, "image/png");
         assert_eq!(recorded[0].messages[0].images[0].data_b64, "aGVsbG8=");
@@ -5703,8 +5709,14 @@ mod tests {
             .iter()
             .find(|req| req.messages.iter().any(|m| m.content == "look at my pet"))
             .expect("primary turn must reach the provider");
-        let system = primary.system.as_deref().expect("primary turn has a system prompt");
-        assert!(system.contains("[IMAGE ANALYSIS]"), "missing VLM block: {system:?}");
+        let system = primary
+            .system
+            .as_deref()
+            .expect("primary turn has a system prompt");
+        assert!(
+            system.contains("[IMAGE ANALYSIS]"),
+            "missing VLM block: {system:?}"
+        );
         assert!(
             system.contains("A small calico kitten asleep on a rug."),
             "caption must land in the block: {system:?}"
@@ -5751,16 +5763,29 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(outcome.content, "Sorry, I had trouble processing that image.");
+        assert_eq!(
+            outcome.content,
+            "Sorry, I had trouble processing that image."
+        );
 
         let recorded = requests.lock().unwrap();
-        assert_eq!(recorded.len(), 2, "failed describe hop, then the primary turn");
+        assert_eq!(
+            recorded.len(),
+            2,
+            "failed describe hop, then the primary turn"
+        );
         let primary = recorded
             .iter()
             .find(|req| req.messages.iter().any(|m| m.content == "check this out"))
             .expect("primary turn must reach the provider");
-        let system = primary.system.as_deref().expect("primary turn has a system prompt");
-        assert!(system.contains("[IMAGE ANALYSIS]"), "missing VLM block: {system:?}");
+        let system = primary
+            .system
+            .as_deref()
+            .expect("primary turn has a system prompt");
+        assert!(
+            system.contains("[IMAGE ANALYSIS]"),
+            "missing VLM block: {system:?}"
+        );
         assert!(
             system.contains("[Visual analysis unavailable due to provider error]"),
             "failure must degrade to the unavailable placeholder: {system:?}"
@@ -5800,9 +5825,15 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.content, "ok");
         let recorded = requests.lock().unwrap();
-        assert_eq!(recorded.len(), 1, "no describe hop for non-image attachments");
+        assert_eq!(
+            recorded.len(),
+            1,
+            "no describe hop for non-image attachments"
+        );
         let system = recorded[0].system.as_deref().unwrap_or("");
-        assert!(!system.contains("[IMAGE ANALYSIS]"), "no VLM block: {system:?}");
+        assert!(
+            !system.contains("[IMAGE ANALYSIS]"),
+            "no VLM block: {system:?}"
+        );
     }
-
 }

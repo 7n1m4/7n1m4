@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use anima_channel::asset::{
-    ASSET_METADATA_MAX_DATA_BYTES, AssetCatalogEntry, AssetCatalogManifest, AssetDownloadMetadata,
+    AssetCatalogEntry, AssetCatalogManifest, AssetDownloadMetadata, ASSET_METADATA_MAX_DATA_BYTES,
 };
 use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
 use anima_channel::wire::{

@@ -526,7 +526,7 @@ impl Model {
             let Some(vertices) = self.engine.vertex_floats(index) else {
                 continue;
             };
-            for v in vertices.chunks_exact(16) {
+            for v in vertices.as_chunks::<16>().0 {
                 min_x = min_x.min(v[0]);
                 max_x = max_x.max(v[0]);
                 min_y = min_y.min(v[1]);
@@ -567,7 +567,7 @@ impl Model {
                 continue;
             };
             let count = (verts.len() / 16) as u32;
-            for v in verts.chunks_exact(16) {
+            for v in verts.as_chunks::<16>().0 {
                 vertices.push(Vertex {
                     x: v[0],
                     y: v[1],
@@ -578,7 +578,7 @@ impl Model {
             }
             let index_offset = indices.len() as u32;
             if let Some(indices_src) = self.engine.index_bytes(index) {
-                for chunk in indices_src.chunks_exact(4) {
+                for chunk in indices_src.as_chunks::<4>().0 {
                     indices.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                 }
             }
@@ -639,6 +639,10 @@ const VRM_OK: i32 = 0;
 const VRM_ERR: i32 = 1;
 
 /// Build a renderer from the platform's texture registry.
+///
+/// # Safety
+///
+/// `register` must be `Some` and a valid `extern "C"` callback; `release`, if `Some`, must likewise be valid. `ctx` is handed verbatim to both callbacks and must stay valid for the instance's lifetime. `out_renderer` must be non-null and writable; on success it receives the sole owning pointer, reclaimable only via the matching destroy.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_create(
     register: Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> u32>,
@@ -666,6 +670,10 @@ pub unsafe extern "C" fn anima_vrm_create(
 }
 
 /// Destroy a renderer created by [`anima_vrm_create`].
+///
+/// # Safety
+///
+/// `renderer` must be null or the exact pointer returned by the matching create, not yet destroyed. Destroying twice, or calling any other entry point on it afterwards, is UB.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_destroy(renderer: *mut VrmCInstance) {
     if !renderer.is_null() {
@@ -674,6 +682,10 @@ pub unsafe extern "C" fn anima_vrm_destroy(renderer: *mut VrmCInstance) {
 }
 
 /// Load a `.vrm`, returning its handle and first frame.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create; `asset_path` must be non-null and point to a valid NUL-terminated string for the call. `out_id` must be non-null and writable; `out_texture_id` may be null, otherwise writable. The returned `id` must be passed back verbatim to later calls.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_load(
     renderer: *mut VrmCInstance,
@@ -701,6 +713,10 @@ pub unsafe extern "C" fn anima_vrm_load(
 }
 
 /// Number of texture pages the platform must upload for a model.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_count` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_page_count(
     renderer: *mut VrmCInstance,
@@ -724,6 +740,10 @@ pub unsafe extern "C" fn anima_vrm_page_count(
 }
 
 /// Copy one page's pixels into the caller's buffer.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `index` must be within the page count. Non-null out pointers must be writable; `out_pixels`, if non-null, must have room for `pixel_cap` bytes (a zero cap is a size query and skips the fit check).
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_page(
     renderer: *mut VrmCInstance,
@@ -768,6 +788,10 @@ pub unsafe extern "C" fn anima_vrm_page(
 }
 
 /// Write the resolved frame into the frozen vertex/index/draw buffers.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. Each non-null out buffer must be writable for at least its cap elements; the caps must be at least the resolved counts (query via the frame-counts entry point first).
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_render(
     renderer: *mut VrmCInstance,
@@ -819,6 +843,10 @@ pub unsafe extern "C" fn anima_vrm_render(
 }
 
 /// Resolved counts for the next frame.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. Each non-null out pointer must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_frame_counts(
     renderer: *mut VrmCInstance,
@@ -854,6 +882,10 @@ pub unsafe extern "C" fn anima_vrm_frame_counts(
 }
 
 /// Continuous mouth-open weight (the `aa`/`a` channel).
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_set_lip_sync(
     renderer: *mut VrmCInstance,
@@ -874,6 +906,10 @@ pub unsafe extern "C" fn anima_vrm_set_lip_sync(
 }
 
 /// Additive emotion cue by semantic tag.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned. `tag` must be non-null and point to a valid NUL-terminated string for the call; `kind` may be null (defaults to `"motion"`), otherwise likewise valid.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_set_emotion(
     renderer: *mut VrmCInstance,
@@ -894,13 +930,10 @@ pub unsafe extern "C" fn anima_vrm_set_emotion(
         CStr::from_ptr(kind).to_string_lossy()
     };
     let handle = airi_render_handle { id, texture_id: 0 };
-    match (*renderer).renderer.set_emotion(
-        handle,
-        &tag,
-        &kind,
-        intensity,
-        CueStamp { seq, ts_ms },
-    ) {
+    match (*renderer)
+        .renderer
+        .set_emotion(handle, &tag, &kind, intensity, CueStamp { seq, ts_ms })
+    {
         Ok(()) => VRM_OK,
         Err(err) => {
             store_error(renderer, &err.to_string());
@@ -910,6 +943,10 @@ pub unsafe extern "C" fn anima_vrm_set_emotion(
 }
 
 /// Continuous idle/ambient phase.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_set_ambient_phase(
     renderer: *mut VrmCInstance,
@@ -930,6 +967,10 @@ pub unsafe extern "C" fn anima_vrm_set_ambient_phase(
 }
 
 /// Release a model and its platform textures. Idempotent.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned and not yet disposed. Any later call with that `id` (except a repeat dispose, which is idempotent) is UB.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_dispose(renderer: *mut VrmCInstance, id: u64) -> i32 {
     if renderer.is_null() {
@@ -946,6 +987,10 @@ pub unsafe extern "C" fn anima_vrm_dispose(renderer: *mut VrmCInstance, id: u64)
 }
 
 /// Read back the mouth-open weight the model last applied.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_weight`/`out_phase` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_get_lip_sync(
     renderer: *mut VrmCInstance,
@@ -972,6 +1017,10 @@ pub unsafe extern "C" fn anima_vrm_get_lip_sync(
 ///
 /// The kind and stamp are the ones the caller applied (recorded verbatim
 /// by `set_emotion`); nothing is synthesised here.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_tag` must be non-null and writable. The other out pointers may be null, otherwise writable. The returned `c_char` pointers are owned by the instance and valid only until the next mutating call on it.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_get_emotion(
     renderer: *mut VrmCInstance,
@@ -1013,6 +1062,10 @@ pub unsafe extern "C" fn anima_vrm_get_emotion(
 }
 
 /// Read back the current ambient phase.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `out_weight`/`out_phase` must be non-null and writable.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_get_ambient_phase(
     renderer: *mut VrmCInstance,
@@ -1036,10 +1089,14 @@ pub unsafe extern "C" fn anima_vrm_get_ambient_phase(
 }
 
 /// Last error message (NUL-terminated, owned by the instance).
+///
+/// # Safety
+///
+/// `renderer` must be null or a live instance from the matching create. The returned NUL-terminated string is owned by the instance (or static, for null) and valid only until the next call on the instance; the caller must copy it before then.
 #[no_mangle]
 pub unsafe extern "C" fn anima_vrm_last_error(renderer: *mut VrmCInstance) -> *const c_char {
     if renderer.is_null() {
-        return b"vrm: null instance ".as_ptr() as *const c_char;
+        return c"vrm: null instance".as_ptr();
     }
     let error = &mut (*renderer).error;
     if error.is_empty() {

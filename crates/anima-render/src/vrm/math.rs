@@ -578,9 +578,9 @@ mod tests {
         let m = Mat4::compose([0.3, -1.2, 4.0], q, [1.5, 0.8, 1.2]);
         let inv = m.inverse_affine();
         let id = m.mul(inv);
-        for i in 0..16 {
+        for (i, value) in id.m.iter().enumerate() {
             let expect = if i % 5 == 0 { 1.0 } else { 0.0 };
-            assert!((id.m[i] - expect).abs() < 1e-4, "column {i}: {}", id.m[i]);
+            assert!((value - expect).abs() < 1e-4, "column {i}: {value}");
         }
     }
 

@@ -222,7 +222,6 @@ dependencies = [
 name = "anima-llm"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-stream",
  "async-trait",
  "bytes",
@@ -241,7 +240,6 @@ name = "anima-local-llm"
 version = "0.1.0"
 dependencies = [
  "anima-llm",
- "anyhow",
  "async-stream",
  "async-trait",
  "futures-util",
@@ -271,10 +269,7 @@ name = "anima-mmd"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
- "serde",
- "serde_json",
  "thiserror 1.0.69",
- "tracing",
  "zip",
 ]
 
@@ -325,7 +320,6 @@ name = "anima-store"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "rusqlite",
  "serde",
  "serde_json",

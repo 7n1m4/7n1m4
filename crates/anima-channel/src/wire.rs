@@ -1828,8 +1828,10 @@ impl EventTopic {
     pub fn is_realtime(self) -> bool {
         matches!(
             self,
-            EventTopic::LipSyncRms | EventTopic::TokenDelta | EventTopic::LiveSessionFrame
-            | EventTopic::SttSessionFrame
+            EventTopic::LipSyncRms
+                | EventTopic::TokenDelta
+                | EventTopic::LiveSessionFrame
+                | EventTopic::SttSessionFrame
         )
     }
 
@@ -2143,7 +2145,11 @@ pub struct SttSessionConnectRequest {
     /// Optional provider-row id hint (resolved daemon-side; absent = the
     /// `deepgram-transcription` row). Only the Deepgram streaming client is
     /// wired in this slice.
-    #[serde(rename = "providerId", default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "providerId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider_id: Option<String>,
     /// Optional Deepgram model hint (default `nova-3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3426,7 +3432,10 @@ mod tests {
             "model": "whisper-1",
         }))
         .unwrap();
-        assert_eq!(full.provider_id.as_deref(), Some("openai-audio-transcription"));
+        assert_eq!(
+            full.provider_id.as_deref(),
+            Some("openai-audio-transcription")
+        );
         assert_eq!(full.model.as_deref(), Some("whisper-1"));
         let value = serde_json::to_value(&full).unwrap();
         assert_eq!(value["providerId"], json!("openai-audio-transcription"));
@@ -3879,7 +3888,8 @@ mod tests {
         assert_eq!(decoded, err);
         // Untagged dispatch: the frame must decode as its own variant, not
         // collapse into an earlier payload shape.
-        let payload: EventPayload = serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
+        let payload: EventPayload =
+            serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(payload.topic(), EventTopic::SttSessionFrame);
     }
 }

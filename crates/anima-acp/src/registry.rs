@@ -102,7 +102,12 @@ struct RegistryInner {
 /// Session-handle → owning-client registry.
 pub struct AcpClientRegistry {
     inner: Mutex<RegistryInner>,
-    permission_events: Mutex<Option<(mpsc::Sender<PermissionRequest>, mpsc::Receiver<PermissionRequest>)>>,
+    permission_events: Mutex<
+        Option<(
+            mpsc::Sender<PermissionRequest>,
+            mpsc::Receiver<PermissionRequest>,
+        )>,
+    >,
 }
 
 impl Default for AcpClientRegistry {
@@ -196,23 +201,21 @@ impl AcpClientRegistry {
         let source = client.permission_requests();
         let _ = std::thread::Builder::new()
             .name("airi-acp-permission-forward".into())
-            .spawn(move || {
-                loop {
-                    let next = {
-                        let guard = match source.lock() {
-                            Ok(g) => g,
-                            Err(_) => break,
-                        };
-                        guard.recv()
-                    };
-                    match next {
-                        Ok(req) => {
-                            if tx.send(req).is_err() {
-                                break;
-                            }
-                        }
+            .spawn(move || loop {
+                let next = {
+                    let guard = match source.lock() {
+                        Ok(g) => g,
                         Err(_) => break,
+                    };
+                    guard.recv()
+                };
+                match next {
+                    Ok(req) => {
+                        if tx.send(req).is_err() {
+                            break;
+                        }
                     }
+                    Err(_) => break,
                 }
             });
     }
@@ -234,11 +237,7 @@ impl AcpClientRegistry {
     }
 
     /// Prompt a registered session on its already-running client.
-    pub fn prompt(
-        &self,
-        session_id: &str,
-        text: &str,
-    ) -> Result<PromptResult, RegistryErrorOrAcp> {
+    pub fn prompt(&self, session_id: &str, text: &str) -> Result<PromptResult, RegistryErrorOrAcp> {
         self.client_for(session_id)?
             .prompt(session_id, text)
             .map_err(RegistryErrorOrAcp::Acp)

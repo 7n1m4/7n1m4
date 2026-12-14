@@ -200,6 +200,15 @@ pub(crate) fn openai_tools(req: &ChatRequest) -> Result<Option<serde_json::Value
     Ok(Some(serde_json::Value::Array(tools)))
 }
 
+/// Read the error body of a non-success response and shape it into [`LlmError::Provider`].
+pub(crate) async fn provider_error(resp: reqwest::Response) -> LlmError {
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    // Never leak a full key; providers echo the request sparingly, but truncate defensively.
+    let truncated: String = text.chars().take(512).collect();
+    LlmError::Provider(format!("HTTP {status}: {truncated}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,13 +271,4 @@ mod tests {
         );
         assert_eq!(tools[1]["type"], "function");
     }
-}
-
-/// Read the error body of a non-success response and shape it into [`LlmError::Provider`].
-pub(crate) async fn provider_error(resp: reqwest::Response) -> LlmError {
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    // Never leak a full key; providers echo the request sparingly, but truncate defensively.
-    let truncated: String = text.chars().take(512).collect();
-    LlmError::Provider(format!("HTTP {status}: {truncated}"))
 }

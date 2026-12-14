@@ -494,11 +494,7 @@ pub struct RetaggedArtifacts {
 /// own, so it composes inside the caller's transaction (the
 /// `sessions.universe.set` handler runs it in the session-metadata
 /// transaction). Wrap in a transaction for standalone atomicity.
-pub fn retag_universe(
-    conn: &Connection,
-    from_id: &str,
-    to_id: &str,
-) -> Result<RetaggedArtifacts> {
+pub fn retag_universe(conn: &Connection, from_id: &str, to_id: &str) -> Result<RetaggedArtifacts> {
     if from_id == to_id {
         return Ok(RetaggedArtifacts::default());
     }
@@ -932,7 +928,6 @@ impl DatingSimStateRepo {
     }
 }
 
-
 // ============================================================================
 // Echo chips
 // ============================================================================
@@ -1030,7 +1025,6 @@ impl EchoChipRepo {
     pub fn list(&self, character_id: &str) -> Result<Vec<StoredEchoChip>> {
         self.list_by_character(character_id)
     }
-
 
     /// Delete an echo chip.
     pub fn delete(&self, id: &str) -> Result<bool> {
@@ -3229,7 +3223,9 @@ mod tests {
             character_id: Some("hero".to_string()),
             universe_id: universe_id.map(str::to_string),
         };
-        summaries.insert(&mk_summary("sum-old", Some("u-old"))).unwrap();
+        summaries
+            .insert(&mk_summary("sum-old", Some("u-old")))
+            .unwrap();
         summaries
             .insert(&mk_summary("sum-other", Some("u-other")))
             .unwrap();
@@ -3243,7 +3239,9 @@ mod tests {
             chip_json: format!("{{\"id\":\"{id}\"}}"),
             created_at: 1,
         };
-        echoes.insert_chip(&mk_chip("chip-old", Some("u-old"))).unwrap();
+        echoes
+            .insert_chip(&mk_chip("chip-old", Some("u-old")))
+            .unwrap();
         echoes
             .insert_chip(&mk_chip("chip-other", Some("u-other")))
             .unwrap();

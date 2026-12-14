@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn weighted_pick_proportional_and_fallbacks() {
         // selector.test.ts:83-87 — weighted pool 4:6:8.
-        let weighted = vec![
+        let weighted = [
             DslEntry {
                 weight: Some(4.0),
                 command: Some("A".to_string()),
@@ -532,7 +532,7 @@ mod tests {
         assert!((0.36..0.53).contains(&pc), "C share {pc}");
 
         // selector.test.ts:102-108 — uniform fallback covers all 3.
-        let plain = vec![
+        let plain = [
             DslEntry {
                 command: Some("a".to_string()),
                 ..Default::default()
@@ -563,7 +563,7 @@ mod tests {
         assert!(weighted_pick(&empty, &rng).is_none());
 
         // selector.test.ts:114-118 — solo entry regardless of roll.
-        let solo = vec![DslEntry {
+        let solo = [DslEntry {
             weight: Some(999.0),
             command: Some("only".to_string()),
             ..Default::default()

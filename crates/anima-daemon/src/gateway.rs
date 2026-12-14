@@ -1362,19 +1362,15 @@ impl Gateway {
                         let current = core
                             .settings_get(section)
                             .map_err(|e| crate::core::sanitize_provider_error(&e))?;
-                        let stored: serde_json::Value =
-                            serde_json::from_str(&current.settings)
-                                .map_err(|e| crate::core::sanitize_provider_error(&e.to_string()))?;
+                        let stored: serde_json::Value = serde_json::from_str(&current.settings)
+                            .map_err(|e| crate::core::sanitize_provider_error(&e.to_string()))?;
                         let persisted = stored
                             .get(field)
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false);
                         let visible = req.visible.unwrap_or(!persisted);
-                        core.settings_set(
-                            section,
-                            serde_json::json!({ field: visible }),
-                        )
-                        .map_err(|e| crate::core::sanitize_provider_error(&e))?;
+                        core.settings_set(section, serde_json::json!({ field: visible }))
+                            .map_err(|e| crate::core::sanitize_provider_error(&e))?;
                         serde_json::to_value(anima_channel::wire::ControlStripDispatchReply {
                             action: req.action,
                             visible,
@@ -3349,9 +3345,13 @@ impl Gateway {
             // `providers.validate`. There is no plain-read path.
             m.insert(
                 "providers.models".to_string(),
-                gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
-                    providers_models_dispatch(&core, value)
-                }),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        providers_models_dispatch(&core, value)
+                    },
+                ),
             );
         }
         {
@@ -3834,60 +3834,58 @@ impl Gateway {
         }
         // `mcp.tools_call` is the single registered name (historical
         // `mcp.call_tool` alias removed).
-        for method in ["mcp.tools_call"] {
-            m.insert(
-                method.to_string(),
-                gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
-                    let value = value.clone();
-                    with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
-                        let value = &value;
-                        let transport = value
-                            .get("transport")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("stdio");
-                        let tool_name = value
-                            .get("tool")
-                            .or_else(|| value.get("name"))
-                            .or_else(|| value.get("tool_name"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        if tool_name.is_empty() {
-                            return Err("missing tool name (tool/name/tool_name)".to_string());
-                        }
-                        let arguments = value
-                            .get("arguments")
-                            .or_else(|| value.get("args"))
-                            .cloned()
-                            .unwrap_or_else(|| serde_json::json!({}));
-                        let mut client = build_mcp_client(value, transport)?;
-                        client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
-                        deadline.check(client.initialize())?;
-                        client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
-                        let result = deadline.check(client.tools_call(tool_name, arguments))?;
-                        let text = result.text();
-                        let content: Vec<serde_json::Value> = result
-                            .content
-                            .into_iter()
-                            .map(|c| match c {
-                                anima_mcp::McpToolContent::Text(t) => {
-                                    serde_json::json!({ "type": "text", "text": t })
-                                }
-                                anima_mcp::McpToolContent::Other { content_type, raw } => {
-                                    serde_json::json!({ "type": content_type, "raw": raw })
-                                }
-                            })
-                            .collect();
-                        client.close();
-                        Ok(serde_json::json!({
-                            "text": text,
-                            "content": content,
-                            "structuredContent": result.structured_content.unwrap_or(serde_json::Value::Null),
-                            "isError": result.is_error,
-                        }))
-                    })
-                }),
-            );
-        }
+        m.insert(
+            "mcp.tools_call".to_string(),
+            gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
+                let value = value.clone();
+                with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                    let value = &value;
+                    let transport = value
+                        .get("transport")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("stdio");
+                    let tool_name = value
+                        .get("tool")
+                        .or_else(|| value.get("name"))
+                        .or_else(|| value.get("tool_name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    if tool_name.is_empty() {
+                        return Err("missing tool name (tool/name/tool_name)".to_string());
+                    }
+                    let arguments = value
+                        .get("arguments")
+                        .or_else(|| value.get("args"))
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    let mut client = build_mcp_client(value, transport)?;
+                    client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
+                    deadline.check(client.initialize())?;
+                    client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
+                    let result = deadline.check(client.tools_call(tool_name, arguments))?;
+                    let text = result.text();
+                    let content: Vec<serde_json::Value> = result
+                        .content
+                        .into_iter()
+                        .map(|c| match c {
+                            anima_mcp::McpToolContent::Text(t) => {
+                                serde_json::json!({ "type": "text", "text": t })
+                            }
+                            anima_mcp::McpToolContent::Other { content_type, raw } => {
+                                serde_json::json!({ "type": content_type, "raw": raw })
+                            }
+                        })
+                        .collect();
+                    client.close();
+                    Ok(serde_json::json!({
+                        "text": text,
+                        "content": content,
+                        "structuredContent": result.structured_content.unwrap_or(serde_json::Value::Null),
+                        "isError": result.is_error,
+                    }))
+                })
+            }),
+        );
         // Config/status verbs for `settings/mcp`. The daemon owns the section;
         // replies are secret-free and writes keep the strict actions gate.
         {
@@ -4666,13 +4664,12 @@ impl Gateway {
                                 .connect(&session_id, &api_key, setup, &publisher)
                                 .await
                         })?;
-                        Ok(serde_json::to_value(
+                        serde_json::to_value(
                             anima_channel::wire::LiveSessionConnectReply {
                                 session_id: req.session_id,
                                 connected: true,
                             },
-                        )
-                        .map_err(|e| e.to_string())?)
+                        ).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -4700,13 +4697,11 @@ impl Gateway {
                         let message = req.message.clone();
                         crate::core::chat_runtime()
                             .block_on(async move { relay.send(&session_id, &message).await })?;
-                        Ok(
-                            serde_json::to_value(anima_channel::wire::LiveSessionSendReply {
-                                session_id: req.session_id,
-                                sent: true,
-                            })
-                            .map_err(|e| e.to_string())?,
-                        )
+                        serde_json::to_value(anima_channel::wire::LiveSessionSendReply {
+                            session_id: req.session_id,
+                            sent: true,
+                        })
+                        .map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -4727,13 +4722,11 @@ impl Gateway {
                         let session_id = req.session_id.clone();
                         let existed = crate::core::chat_runtime()
                             .block_on(async move { relay.close(&session_id).await });
-                        Ok(
-                            serde_json::to_value(anima_channel::wire::LiveSessionCloseReply {
-                                session_id: req.session_id,
-                                existed,
-                            })
-                            .map_err(|e| e.to_string())?,
-                        )
+                        serde_json::to_value(anima_channel::wire::LiveSessionCloseReply {
+                            session_id: req.session_id,
+                            existed,
+                        })
+                        .map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -4847,15 +4840,14 @@ impl Gateway {
                                 )
                                 .await
                         })?;
-                        Ok(serde_json::to_value(
+                        serde_json::to_value(
                             anima_channel::wire::SttSessionConnectReply {
                                 session_id,
                                 connected: true,
                                 provider_id,
                                 model,
                             },
-                        )
-                        .map_err(|e| e.to_string())?)
+                        ).map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -4880,13 +4872,11 @@ impl Gateway {
                         let session_id = req.session_id.clone();
                         crate::core::chat_runtime()
                             .block_on(async move { registry.send(&session_id, &samples).await })?;
-                        Ok(
-                            serde_json::to_value(anima_channel::wire::SttSessionSendReply {
-                                session_id: req.session_id,
-                                sent: true,
-                            })
-                            .map_err(|e| e.to_string())?,
-                        )
+                        serde_json::to_value(anima_channel::wire::SttSessionSendReply {
+                            session_id: req.session_id,
+                            sent: true,
+                        })
+                        .map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -4907,13 +4897,11 @@ impl Gateway {
                         let session_id = req.session_id.clone();
                         let existed = crate::core::chat_runtime()
                             .block_on(async move { registry.close(&session_id).await });
-                        Ok(
-                            serde_json::to_value(anima_channel::wire::SttSessionCloseReply {
-                                session_id: req.session_id,
-                                existed,
-                            })
-                            .map_err(|e| e.to_string())?,
-                        )
+                        serde_json::to_value(anima_channel::wire::SttSessionCloseReply {
+                            session_id: req.session_id,
+                            existed,
+                        })
+                        .map_err(|e| e.to_string())
                     },
                 ),
             );
@@ -8184,7 +8172,10 @@ mod tests {
             &serde_json::json!({ "action": "stage" }),
         )
         .expect("stage dispatch Ok");
-        assert_eq!(reply, serde_json::json!({ "action": "stage", "visible": false }));
+        assert_eq!(
+            reply,
+            serde_json::json!({ "action": "stage", "visible": false })
+        );
         // Round-trips through the canonical settings section.
         let get_handler = handlers
             .get("settings.get")
@@ -8206,7 +8197,10 @@ mod tests {
             &serde_json::json!({ "action": "stage" }),
         )
         .expect("stage dispatch Ok");
-        assert_eq!(reply, serde_json::json!({ "action": "stage", "visible": true }));
+        assert_eq!(
+            reply,
+            serde_json::json!({ "action": "stage", "visible": true })
+        );
     }
 
     #[test]
@@ -8223,7 +8217,10 @@ mod tests {
             &serde_json::json!({ "action": "caption", "visible": true }),
         )
         .expect("caption dispatch Ok");
-        assert_eq!(reply, serde_json::json!({ "action": "caption", "visible": true }));
+        assert_eq!(
+            reply,
+            serde_json::json!({ "action": "caption", "visible": true })
+        );
         let get_handler = handlers
             .get("settings.get")
             .expect("settings.get registered");
@@ -8241,7 +8238,10 @@ mod tests {
             &serde_json::json!({ "action": "caption", "visible": true }),
         )
         .expect("caption dispatch Ok");
-        assert_eq!(reply, serde_json::json!({ "action": "caption", "visible": true }));
+        assert_eq!(
+            reply,
+            serde_json::json!({ "action": "caption", "visible": true })
+        );
     }
 
     #[test]
@@ -9879,14 +9879,13 @@ mod tests {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
         enable_actions(&gateway);
-        for method in ["mcp.tools_call"] {
-            let handler = handlers
-                .get(method)
-                .unwrap_or_else(|| panic!("{method} must stay registered"));
-            let err = handler(method, &serde_json::json!({ "transport": "stdio" }))
-                .expect_err("a call without a tool name must fail");
-            assert_eq!(err, "missing tool name (tool/name/tool_name)");
-        }
+        let method = "mcp.tools_call";
+        let handler = handlers
+            .get(method)
+            .unwrap_or_else(|| panic!("{method} must stay registered"));
+        let err = handler(method, &serde_json::json!({ "transport": "stdio" }))
+            .expect_err("a call without a tool name must fail");
+        assert_eq!(err, "missing tool name (tool/name/tool_name)");
     }
 
     // Contract: `sessions.list` pages with a default of 50 and clamps a
@@ -10315,9 +10314,7 @@ mod tests {
             universe_id: universe_id.map(str::to_string),
         };
         summaries.insert(&mk("sum-old", Some("u-old"))).unwrap();
-        summaries
-            .insert(&mk("sum-other", Some("u-other")))
-            .unwrap();
+        summaries.insert(&mk("sum-other", Some("u-other"))).unwrap();
         summaries.insert(&mk("sum-global", None)).unwrap();
 
         let echoes = anima_store::EchoChipRepo::new(db.clone());
@@ -10328,7 +10325,9 @@ mod tests {
             chip_json: format!("{{\"id\":\"{id}\"}}"),
             created_at: 1,
         };
-        echoes.insert_chip(&mk_chip("chip-old", Some("u-old"))).unwrap();
+        echoes
+            .insert_chip(&mk_chip("chip-old", Some("u-old")))
+            .unwrap();
         echoes
             .insert_chip(&mk_chip("chip-other", Some("u-other")))
             .unwrap();
@@ -10353,7 +10352,10 @@ mod tests {
             .iter()
             .map(|e| (e.content.as_str(), e.universe_id.as_deref()))
             .collect();
-        assert!(by_content.contains(&("old entry", Some("u-new"))), "{by_content:?}");
+        assert!(
+            by_content.contains(&("old entry", Some("u-new"))),
+            "{by_content:?}"
+        );
         assert!(by_content.contains(&("other entry", Some("u-other"))));
         assert!(by_content.contains(&("global entry", None)));
 
@@ -11124,7 +11126,11 @@ mod tests {
     fn stt_session_verbs_registered_and_gated() {
         let (gateway, _tmp) = isolated_gateway();
         let handlers = handlers(&gateway);
-        for verb in ["stt_session.connect", "stt_session.send", "stt_session.close"] {
+        for verb in [
+            "stt_session.connect",
+            "stt_session.send",
+            "stt_session.close",
+        ] {
             let err = handlers.get(verb).unwrap()(verb, &serde_json::json!({}))
                 .expect_err("mutating streaming verbs must stay gated");
             assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
@@ -11142,7 +11148,10 @@ mod tests {
         let err = connect("stt_session.connect", &serde_json::json!({}))
             .expect_err("absent key must fail cleanly");
         assert!(err.contains("stt_session:"), "unexpected error: {err}");
-        assert!(err.contains("no Deepgram API key"), "unexpected error: {err}");
+        assert!(
+            err.contains("no Deepgram API key"),
+            "unexpected error: {err}"
+        );
         // Client-supplied credentials are never accepted.
         for key in ["apiKey", "api_key", "baseUrl", "base_url"] {
             let mut payload = serde_json::json!({});
@@ -11183,8 +11192,11 @@ mod tests {
         assert!(err.contains("base64"), "unexpected: {err}");
         // Oversized chunk (65 KiB decoded) rejected by the bound.
         use base64::Engine;
-        let big = base64::engine::general_purpose::STANDARD
-            .encode(vec![0u8; crate::stt_session::MAX_CHUNK_BYTES + 2]);
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![
+            0u8;
+            crate::stt_session::MAX_CHUNK_BYTES
+                + 2
+        ]);
         let err = send(
             "stt_session.send",
             &serde_json::json!({ "sessionId": "ghost", "audio": big }),

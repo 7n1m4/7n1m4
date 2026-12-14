@@ -255,9 +255,9 @@ impl McpStdioClient {
         }
 
         match rx.recv_timeout(self.timeout) {
-            Ok(result) => map_method_not_found(result, method, |m| McpError::Unsupported {
-                method: m,
-            }),
+            Ok(result) => {
+                map_method_not_found(result, method, |m| McpError::Unsupported { method: m })
+            }
             Err(RecvTimeoutError::Timeout) => {
                 self.pending_remove(id);
                 Err(McpError::Timeout {

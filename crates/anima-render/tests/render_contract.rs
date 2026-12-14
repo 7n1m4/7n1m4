@@ -9,9 +9,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anima_render::contract::{
-    airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry,
-};
+use anima_render::contract::{airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry};
 
 const ATLAS: &str =
     "synthetic.png\nsize:32,32\nformat:RGBA8888\nfilter:Nearest,Nearest\nbody\nbounds:0,0,32,32\nmouth\nbounds:0,0,16,16\n";
@@ -127,16 +125,14 @@ fn contract_rejects_a_backend_kind_without_a_native_renderer_loudly() {
     // not present" instead of an empty frame. VRM, Spine and MMD have native
     // backends and are covered by vrm_native_test / spine_native_test /
     // mmd_native_test / the test above.
-    for unsupported in [kind::LIVE2D] {
-        let probe = Box::into_raw(Box::new(RegistryState {
-            next: AtomicU32::new(1),
-            released: AtomicU32::new(0),
-        })) as *mut c_void;
-        let registry = TextureRegistry::new(register, release, probe);
-        let mut backend = RenderBackend::create(unsupported, registry);
-        let err = backend.load("/nonexistent").unwrap_err().to_string();
-        assert!(err.contains("Cubism Core not present"), "unexpected: {err}");
-        drop(backend);
-        unsafe { drop(Box::from_raw(probe as *mut RegistryState)) };
-    }
+    let probe = Box::into_raw(Box::new(RegistryState {
+        next: AtomicU32::new(1),
+        released: AtomicU32::new(0),
+    })) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, probe);
+    let mut backend = RenderBackend::create(kind::LIVE2D, registry);
+    let err = backend.load("/nonexistent").unwrap_err().to_string();
+    assert!(err.contains("Cubism Core not present"), "unexpected: {err}");
+    drop(backend);
+    unsafe { drop(Box::from_raw(probe as *mut RegistryState)) };
 }

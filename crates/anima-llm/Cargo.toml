@@ -7,7 +7,6 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-anyhow = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { workspace = true }

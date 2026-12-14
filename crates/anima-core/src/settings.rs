@@ -2739,7 +2739,10 @@ mod tests {
             Ok(CoreEvent::SettingsChanged { key }) => assert_eq!(key, "settings/chat"),
             other => panic!("expected SettingsChanged for settings/chat, got {other:?}"),
         }
-        assert!(store.load_opt::<serde_json::Value>("settings/chat").unwrap().is_none());
+        assert!(store
+            .load_opt::<serde_json::Value>("settings/chat")
+            .unwrap()
+            .is_none());
 
         // Deleting an absent key removes nothing and emits nothing.
         assert!(!store.delete("settings/chat").unwrap());

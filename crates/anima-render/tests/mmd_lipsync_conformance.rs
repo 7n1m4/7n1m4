@@ -154,7 +154,7 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        drop(self.registry.take());
+        self.registry.take();
         unsafe { drop(Box::from_raw(self.raw)) };
     }
 }

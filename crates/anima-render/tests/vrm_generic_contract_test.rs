@@ -6,9 +6,7 @@
 //! nothing. These tests drive the generic contract (`RenderBackend`, the same
 //! entry point the Flutter plugin binds) with `AIRI_RENDER_KIND_VRM` and
 //! require the counters to match the frame the backend actually serialises.
-use anima_render::contract::{
-    airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry,
-};
+use anima_render::contract::{airi_render_handle, kind, CueStamp, RenderBackend, TextureRegistry};
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -176,7 +174,14 @@ fn vrm_generic_contract_exposes_real_page_pixels() {
     assert_eq!(output.width, OUTPUT_SIZE);
     assert_eq!(output.height, OUTPUT_SIZE);
     assert!(
-        output.pixels.chunks_exact(4).filter(|px| px[3] > 0).count() > 1000,
+        output
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 0)
+            .count()
+            > 1000,
         "the output page must carry the model's shaded silhouette"
     );
 

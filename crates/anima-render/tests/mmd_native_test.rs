@@ -208,7 +208,7 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        drop(self.registry.take());
+        self.registry.take();
         unsafe { drop(Box::from_raw(self.raw)) };
     }
 }
@@ -261,7 +261,13 @@ fn mmd_native_loads_synthetic_pmx_with_pages_and_geometry() {
     let output = pages.last().expect("output page");
     assert_eq!(output.width, OUTPUT_SIZE);
     assert_eq!(output.height, OUTPUT_SIZE);
-    let opaque = output.pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
+    let opaque = output
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
     assert!(opaque > 100, "expected a shaded silhouette, got {opaque}");
 
     renderer.dispose(handle).expect("dispose");
@@ -319,7 +325,13 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // An unknown tag is a loud failure, not a silent no-op.
     let err = renderer
-        .set_emotion(handle, "not-an-emotion", "emotion", 1.0, CueStamp::default())
+        .set_emotion(
+            handle,
+            "not-an-emotion",
+            "emotion",
+            1.0,
+            CueStamp::default(),
+        )
         .expect_err("unknown emotion must fail");
     assert!(err.to_string().contains("unknown emotion tag"), "{err}");
 
@@ -486,7 +498,10 @@ fn mmd_frame_draw_ranges_stay_within_vertex_buffer() {
     let mut renderer = MmdNativeRenderer::create(harness.take());
     let (handle, _frame) = renderer.load(&path).expect("load");
     let frame = renderer.render(handle, 0.0).expect("render");
-    assert!(!frame.geometry.draws.is_empty(), "expected at least one draw");
+    assert!(
+        !frame.geometry.draws.is_empty(),
+        "expected at least one draw"
+    );
     for draw in &frame.geometry.draws {
         let end = draw
             .vertex_offset

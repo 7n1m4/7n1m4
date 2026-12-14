@@ -59,6 +59,13 @@ pub struct PendingChoices {
     pub entry: DslEntry,
 }
 
+/// Costume-swap callback (`change_cos` and its pre-swap hook): model file
+/// plus optional texture index.
+pub type CostumeFn = Arc<dyn Fn(String, Option<i64>) + Send + Sync>;
+
+/// One recorded costume swap in the test recorders.
+pub type CostumeSwap = (String, Option<i64>);
+
 /// The VM's only output surface: optional host callbacks mirroring the TS
 /// ports (`motion`, `sound`, `expression`, `costume`, `tracking`,
 /// `texture`, `events`, `intimacy`, `clock`). All callbacks must be
@@ -79,7 +86,7 @@ pub struct Live2dPorts {
     pub clear_expressions: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Swap the costume/model (`change_cos`); the VM preserves heap and
     /// intimacy across the swap.
-    pub change_costume: Option<Arc<dyn Fn(String, Option<i64>) + Send + Sync>>,
+    pub change_costume: Option<CostumeFn>,
     /// Toggle gaze tracking (`mouse_tracking`).
     pub set_mouse_tracking: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// Toggle eye blink (`eye_blink`).
@@ -91,7 +98,7 @@ pub struct Live2dPorts {
     /// Present a pending `Choices` menu.
     pub show_choices: Option<Arc<dyn Fn(PendingChoices) + Send + Sync>>,
     /// Fired before a costume swap (crossfade hook).
-    pub on_costume_will_swap: Option<Arc<dyn Fn(String, Option<i64>) + Send + Sync>>,
+    pub on_costume_will_swap: Option<CostumeFn>,
     /// Fired after intimacy bonus write-back.
     pub on_intimacy_changed: Option<Arc<dyn Fn(f64, f64) + Send + Sync>>,
     /// Persistent intimacy store; absent reads as 0 and skips write-back.

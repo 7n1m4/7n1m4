@@ -51,7 +51,6 @@ impl PanicLogConfig {
             keep: DEFAULT_KEEP,
         }
     }
-
 }
 
 /// Install the panic hook and prune old panic logs first.

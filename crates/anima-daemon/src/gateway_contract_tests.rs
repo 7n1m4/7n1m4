@@ -10,7 +10,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
     use anima_channel::dispatch::{RendererHandlers, RpcContext, RpcError, RpcRegistry};
@@ -879,11 +879,9 @@ mod tests {
             }),
         );
         assert_eq!(saved["ok"], true);
-        assert!(
-            !serde_json::to_string(&saved)
-                .unwrap()
-                .contains("write-only-secret")
-        );
+        assert!(!serde_json::to_string(&saved)
+            .unwrap()
+            .contains("write-only-secret"));
 
         let listed = call(&fixture, "providers.list", serde_json::json!({}));
         let reply: ProvidersListReply = serde_json::from_value(listed).unwrap();
@@ -1823,12 +1821,10 @@ mod tests {
             serde_json::json!({ "id": &removed }),
         );
         assert_eq!(deleted["deleted"], true);
-        assert!(
-            search("forget this")["entries"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(search("forget this")["entries"]
+            .as_array()
+            .unwrap()
+            .is_empty());
         assert_eq!(
             search("this entry stays")["entries"]
                 .as_array()

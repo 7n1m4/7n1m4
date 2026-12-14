@@ -165,7 +165,13 @@ mod tests {
             Self::Protocol(message)
         }
         fn is_method_not_found(&self) -> bool {
-            matches!(self, Self::JsonRpc { code: METHOD_NOT_FOUND, .. })
+            matches!(
+                self,
+                Self::JsonRpc {
+                    code: METHOD_NOT_FOUND,
+                    ..
+                }
+            )
         }
     }
 
@@ -209,13 +215,19 @@ mod tests {
     #[test]
     fn response_to_result_returns_result_payload() {
         let response = json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}});
-        assert_eq!(response_to_result::<TestError>(&response).unwrap(), json!({"ok": true}));
+        assert_eq!(
+            response_to_result::<TestError>(&response).unwrap(),
+            json!({"ok": true})
+        );
     }
 
     #[test]
     fn response_to_result_defaults_missing_result_to_null() {
         let response = json!({"jsonrpc": "2.0", "id": 1});
-        assert_eq!(response_to_result::<TestError>(&response).unwrap(), Value::Null);
+        assert_eq!(
+            response_to_result::<TestError>(&response).unwrap(),
+            Value::Null
+        );
     }
 
     #[test]

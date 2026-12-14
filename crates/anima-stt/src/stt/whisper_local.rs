@@ -601,7 +601,8 @@ mod tests {
             let bytes = std::fs::read(&audio).expect("read WHISPER_TEST_AUDIO");
             let (samples, rate) = parse_wav_s16le(&bytes);
             assert_eq!(
-                rate, crate::SAMPLE_RATE_HZ,
+                rate,
+                crate::SAMPLE_RATE_HZ,
                 "WHISPER_TEST_AUDIO must be 16 kHz"
             );
             let req = SttRequest {
@@ -627,7 +628,8 @@ mod tests {
         let req = SttRequest {
             pcm_s16le: (0..crate::SAMPLE_RATE_HZ as i32)
                 .map(|i| {
-                    ((i as f32 * 440.0 * std::f32::consts::TAU / crate::SAMPLE_RATE_HZ as f32).sin()
+                    ((i as f32 * 440.0 * std::f32::consts::TAU / crate::SAMPLE_RATE_HZ as f32)
+                        .sin()
                         * 8000.0) as i16
                 })
                 .collect(),

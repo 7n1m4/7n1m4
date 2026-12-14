@@ -396,7 +396,10 @@ fn prompt_policy_allow_session_auto_allows_subsequent_requests() {
 fn registry_reuses_spawned_client_and_answers_permissions() {
     require_python3!();
     let registry = AcpClientRegistry::new();
-    let mut spec = AcpAgentSpec::new("python3", vec!["-c".into(), MOCK_AGENT.into(), "perm_read".into()]);
+    let mut spec = AcpAgentSpec::new(
+        "python3",
+        vec!["-c".into(), MOCK_AGENT.into(), "perm_read".into()],
+    );
     spec.request_timeout = Duration::from_secs(5);
     spec.prompt_timeout = Duration::from_secs(5);
     let session = registry

@@ -199,8 +199,8 @@ mod tests {
         });
         let mut groups = capture_dsl_groups(&motions);
         assert_eq!(groups.len(), 3); // "Broken" (non-array) skipped
-        // serde_json without preserve_order sorts keys; group order is not
-        // positional (only entry order is), so compare by name.
+                                     // serde_json without preserve_order sorts keys; group order is not
+                                     // positional (only entry order is), so compare by name.
         groups.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(groups[0].name, "Empty"); // all-dropped group survives
         assert!(groups[0].entries.is_empty());
@@ -243,7 +243,10 @@ mod tests {
         });
         let groups = capture_dsl_groups(&motions);
         assert_eq!(groups.len(), 3);
-        let tick3 = groups.iter().find(|g| g.name == "Tick3").expect("Tick3 group");
+        let tick3 = groups
+            .iter()
+            .find(|g| g.name == "Tick3")
+            .expect("Tick3 group");
         assert_eq!(tick3.entries[0].var_floats.len(), 1);
         assert_eq!(tick3.entries[0].var_floats[0].ty, 1);
         assert_eq!(tick3.entries[0].sound.as_deref(), Some("tick.wav"));

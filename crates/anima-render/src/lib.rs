@@ -13,6 +13,11 @@ pub mod spine_native;
 pub mod vrm;
 pub mod vrm_native;
 
-pub use contract::*;
+pub use contract::raster;
+pub use contract::{
+    airi_render_handle, kind, render_contract_json, BackendKind, BlendMode, CueStamp, DrawCommand,
+    FrameGeometry, RenderBackend, RenderFrame, RendererBackend, TextureFormat, TexturePayload,
+    TextureRegistry, Vertex, CONTRACT_VERSION,
+};
 pub use mmd_native::*;
 pub use vrm::*;

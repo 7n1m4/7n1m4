@@ -341,7 +341,15 @@ impl Instance {
         let c_tag = CString::new(tag).expect("tag has no interior NUL");
         let c_kind = CString::new("emotion").expect("kind has no interior NUL");
         let status = unsafe {
-            anima_vrm_set_emotion(self.raw, id, c_tag.as_ptr(), c_kind.as_ptr(), intensity, 0, 0)
+            anima_vrm_set_emotion(
+                self.raw,
+                id,
+                c_tag.as_ptr(),
+                c_kind.as_ptr(),
+                intensity,
+                0,
+                0,
+            )
         };
         assert_eq!(status, VRM_OK, "anima_vrm_set_emotion must succeed");
     }
@@ -684,7 +692,9 @@ fn vrm_c_abi_output_page_is_non_empty_shaded_rgba8() {
     );
 
     let non_blank = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0);
     assert!(non_blank, "the shaded output must not be a blank fill");
 
@@ -699,7 +709,12 @@ fn vrm_c_abi_output_page_is_non_empty_shaded_rgba8() {
     }
 
     // And it carries real alpha coverage, not a fully transparent surface.
-    let opaque = pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
+    let opaque = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
     assert!(opaque > 0, "the shaded output must cover some pixels");
 }
 

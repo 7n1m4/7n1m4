@@ -17,9 +17,6 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::error::{AcpError, JSONRPC_METHOD_NOT_FOUND, JSONRPC_RESOURCE_NOT_FOUND};
-use anima_jsonrpc::{
-    encode_line, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest,
-};
 use crate::permission::{
     decide_permission, decide_prompt_decision, parse_permission_options, permission_result,
     select_allow, select_deny, PermissionOutcome,
@@ -31,6 +28,9 @@ use crate::types::{
     SessionModeState, SessionSetupResult, SessionSummary, SessionUpdate,
     SetSessionConfigOptionResult, StopReason, ToolCall, ToolCallUpdate, ACP_PROTOCOL_VERSION,
     CLIENT_NAME, DEFAULT_PROMPT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT,
+};
+use anima_jsonrpc::{
+    encode_line, normalize_response_id, response_to_result, JsonRpcNotification, JsonRpcRequest,
 };
 
 /// Internal callback type for slots in the pending-request map. Used instead

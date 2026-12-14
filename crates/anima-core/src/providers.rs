@@ -170,7 +170,6 @@ pub fn merge_config_rotating_secrets(
     serde_json::Value::Object(merged)
 }
 
-
 /// Infix of the single primary instance every provider has (`providerId:*`).
 /// Legacy single-slot callers keep addressing state through this row.
 pub const PRIMARY_INSTANCE_INFIX: &str = "*";

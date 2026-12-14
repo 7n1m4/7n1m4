@@ -201,11 +201,9 @@ mod tests {
         assert!(service.append_milestone("").is_err());
         assert!(service.append_dream_gate_outcome("\n\t").is_err());
         assert!(service.append(JournalKind::Note, "   ").is_err());
-        assert!(
-            service
-                .append_with_embedding(JournalKind::Note, "", vec![1.0])
-                .is_err()
-        );
+        assert!(service
+            .append_with_embedding(JournalKind::Note, "", vec![1.0])
+            .is_err());
         assert_eq!(service.count().unwrap(), 0);
     }
 

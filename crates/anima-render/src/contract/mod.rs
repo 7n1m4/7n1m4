@@ -9,7 +9,7 @@
 //!
 //! The platform (Dart) side is frozen: `MethodChannelModelBackend` on channel
 //! `org.moeru.airi/anima/model/<kind>` exchanges the methods and argument keys
-//! declared by [`crate::contract::contract::render_contract_json`]. Dart never
+//! declared by [`crate::contract::wire::render_contract_json`]. Dart never
 //! sees vertices, draws or pages; it registers one GPU texture per
 //! [`TexturePayload`] and thereafter holds only the opaque `textureId` that
 //! [`RendererBackend::load`] returns.
@@ -24,14 +24,14 @@
 //! one render thread.
 
 pub mod backend;
-pub mod contract;
 pub mod ffi;
 pub mod frame;
 pub mod raster;
+pub mod wire;
 
 pub use backend::{BackendKind, CueStamp, RendererBackend};
-pub use contract::{render_contract_json, CONTRACT_VERSION};
 pub use ffi::{airi_render_handle, kind, RenderBackend, TextureRegistry};
 pub use frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
 };
+pub use wire::{render_contract_json, CONTRACT_VERSION};

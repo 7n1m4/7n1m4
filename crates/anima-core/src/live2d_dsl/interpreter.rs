@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::live2d_dsl::command_parser::{parse_command_chain, parse_motion_ref};
-use crate::live2d_dsl::ports::{default_random, Live2dPorts, PendingChoices, SoundOptions, TextEvent};
+use crate::live2d_dsl::ports::{
+    default_random, Live2dPorts, PendingChoices, SoundOptions, TextEvent,
+};
 use crate::live2d_dsl::selector::{filter_eligible_entries, weighted_pick, SelectionContext};
 use crate::live2d_dsl::template::interpolate;
 use crate::live2d_dsl::types::{DslCommand, DslEntry, DslMotionGroup, ResolvedChoice};
@@ -265,7 +267,8 @@ impl DslVirtualMachine {
         }
 
         // 4. Intimacy reward write-back.
-        if let (Some(bonus), Some(store)) = (entry.intimacy.and_then(|b| b.bonus), &self.ports.intimacy)
+        if let (Some(bonus), Some(store)) =
+            (entry.intimacy.and_then(|b| b.bonus), &self.ports.intimacy)
         {
             if bonus != 0.0 {
                 store.add_intimacy(bonus);
@@ -286,12 +289,7 @@ impl DslVirtualMachine {
                 .choices
                 .iter()
                 .map(|choice| ResolvedChoice {
-                    text: interpolate(
-                        &choice.text,
-                        &self.vars,
-                        self.intimacy(),
-                        self.now_ms(),
-                    ),
+                    text: interpolate(&choice.text, &self.vars, self.intimacy(), self.now_ms()),
                     next_mtn: choice.next_mtn.clone(),
                 })
                 .collect();
@@ -356,7 +354,9 @@ impl DslVirtualMachine {
                         clear();
                     }
                 }
-                DslCommand::ChangeCos { model_file, index, .. } => {
+                DslCommand::ChangeCos {
+                    model_file, index, ..
+                } => {
                     // Heap + intimacy deliberately untouched: a costume swap
                     // only swaps the renderable.
                     if let Some(will_swap) = &self.ports.on_costume_will_swap {
@@ -366,7 +366,9 @@ impl DslVirtualMachine {
                         swap(model_file.clone(), *index);
                     }
                 }
-                DslCommand::Motions { enabled, target, .. } => {
+                DslCommand::Motions {
+                    enabled, target, ..
+                } => {
                     self.motion_group_enabled
                         .insert(target.group.clone(), *enabled);
                     if let Some(set_enabled) = &self.ports.set_motion_group_enabled {
@@ -388,12 +390,18 @@ impl DslVirtualMachine {
                         stop(*channel);
                     }
                 }
-                DslCommand::ReplaceTex { texture_index, file, .. } => {
+                DslCommand::ReplaceTex {
+                    texture_index,
+                    file,
+                    ..
+                } => {
                     if let Some(replace) = &self.ports.replace_texture {
                         replace(*texture_index, file.clone());
                     }
                 }
-                DslCommand::HitAreas { enabled, targets, .. } => {
+                DslCommand::HitAreas {
+                    enabled, targets, ..
+                } => {
                     for target in targets {
                         self.hit_area_enabled.insert(target.clone(), *enabled);
                     }
@@ -424,8 +432,8 @@ mod tests {
         motions: Arc<Mutex<Vec<MotionRef>>>,
         cleared: Arc<Mutex<i64>>,
         applied: Arc<Mutex<Vec<String>>>,
-        costume: Arc<Mutex<Vec<(String, Option<i64>)>>>,
-        will_swap: Arc<Mutex<Vec<(String, Option<i64>)>>>,
+        costume: Arc<Mutex<Vec<crate::live2d_dsl::ports::CostumeSwap>>>,
+        will_swap: Arc<Mutex<Vec<crate::live2d_dsl::ports::CostumeSwap>>>,
         texts: Arc<Mutex<Vec<String>>>,
         choices_events: Arc<Mutex<i64>>,
         intimacy_changes: Arc<Mutex<Vec<(f64, f64)>>>,
@@ -481,9 +489,15 @@ mod tests {
                     motions.lock().unwrap().push(motion_ref);
                 })),
                 set_motion_group_enabled: Some(Arc::new(move |motion_ref, enabled| {
-                    gates.lock().unwrap().insert(motion_ref.group.clone(), enabled);
+                    gates
+                        .lock()
+                        .unwrap()
+                        .insert(motion_ref.group.clone(), enabled);
                     if !enabled {
-                        stopped_groups.lock().unwrap().push(motion_ref.group.clone());
+                        stopped_groups
+                            .lock()
+                            .unwrap()
+                            .push(motion_ref.group.clone());
                     }
                 })),
                 play_sound: Some(Arc::new(move |file, options| {
@@ -646,10 +660,7 @@ mod tests {
             *rec.sounds.lock().unwrap(),
             vec![("Motions_Sound#1_0_Sound_0.wav".to_string(), 1)]
         );
-        assert_eq!(
-            *rec.applied.lock().unwrap(),
-            vec!["exp01.exp3".to_string()]
-        );
+        assert_eq!(*rec.applied.lock().unwrap(), vec!["exp01.exp3".to_string()]);
         assert!(rec
             .texts
             .lock()
@@ -854,10 +865,7 @@ mod tests {
         );
         vm.dispatch("ctl");
         assert!(!vm.is_motion_group_enabled("Leave60_70_80"));
-        assert_eq!(
-            rec.gates.lock().unwrap().get("Leave60_70_80"),
-            Some(&false)
-        );
+        assert_eq!(rec.gates.lock().unwrap().get("Leave60_70_80"), Some(&false));
         assert_eq!(*rec.mouse.lock().unwrap(), vec![true]);
         assert_eq!(*rec.stopped.lock().unwrap(), vec![2]);
         assert_eq!(
@@ -983,10 +991,6 @@ mod tests {
         );
         vm.set_language(Some("en".to_string()));
         vm.dispatch("Greet");
-        assert!(rec
-            .texts
-            .lock()
-            .unwrap()
-            .contains(&"Hello".to_string()));
+        assert!(rec.texts.lock().unwrap().contains(&"Hello".to_string()));
     }
 }

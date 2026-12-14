@@ -634,9 +634,18 @@ mod tests {
             },
             ..Default::default()
         });
-        let err = service.start().await.expect_err("Auto + 256 must fail fast");
+        let err = service
+            .start()
+            .await
+            .expect_err("Auto + 256 must fail fast");
         assert!(
-            matches!(err, MicError::AutoChunkSizeMismatch { got: 256, expected: 512 }),
+            matches!(
+                err,
+                MicError::AutoChunkSizeMismatch {
+                    got: 256,
+                    expected: 512
+                }
+            ),
             "unexpected error: {err:?}"
         );
         // PTT mode has no VAD window constraint: the same size passes the
@@ -687,8 +696,12 @@ mod tests {
             None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
-        chunk_tx.send(test_chunk(vec![100; crate::FRAME_SAMPLES], 1)).unwrap();
+        chunk_tx
+            .send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0))
+            .unwrap();
+        chunk_tx
+            .send(test_chunk(vec![100; crate::FRAME_SAMPLES], 1))
+            .unwrap();
         drop(chunk_tx); // close → pump flushes and exits
         pump.await.unwrap();
 
@@ -738,7 +751,9 @@ mod tests {
             None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
+        chunk_tx
+            .send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0))
+            .unwrap();
         drop(chunk_tx);
         pump.await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -761,7 +776,9 @@ mod tests {
             chunk_rx, config, state, events_tx, None, None, ducked, None,
         ));
 
-        chunk_tx.send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0)).unwrap();
+        chunk_tx
+            .send(test_chunk(vec![0; crate::FRAME_SAMPLES], 0))
+            .unwrap();
         drop(chunk_tx);
         pump.await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -895,7 +912,8 @@ mod auto_tests {
         for f in 0..50usize {
             let frame: Vec<i16> = (0..crate::vad::FRAME_SAMPLES)
                 .map(|i| {
-                    let t = (f * crate::vad::FRAME_SAMPLES + i) as f32 / crate::SAMPLE_RATE_HZ as f32;
+                    let t =
+                        (f * crate::vad::FRAME_SAMPLES + i) as f32 / crate::SAMPLE_RATE_HZ as f32;
                     let f0 = 140.0f32;
                     let mut s = 0.0f32;
                     for (harmonic, amp) in [

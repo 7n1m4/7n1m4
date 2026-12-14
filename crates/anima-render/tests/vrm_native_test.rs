@@ -72,7 +72,7 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
-        let raw = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut RecordingRegistry;
+        let raw = Box::into_raw(Box::new(RecordingRegistry::new()));
         let registry = TextureRegistry::new(register, release, raw as *mut c_void);
         Self {
             raw,
@@ -91,7 +91,7 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        drop(self.registry.take());
+        self.registry.take();
         unsafe { drop(Box::from_raw(self.raw)) };
     }
 }
@@ -132,7 +132,7 @@ fn vrm_native_loads_avatar_sample_with_mtoon_and_spring_bones() {
     let ni = frame.geometry.indices.len();
     assert!(nv > 1000, "expected a real mesh, got {nv} vertices");
     assert!(
-        ni > 3000 && ni % 3 == 0,
+        ni > 3000 && ni.is_multiple_of(3),
         "expected triangles, got {ni} indices"
     );
     assert!(!frame.geometry.draws.is_empty(), "expected draw ranges");
@@ -211,7 +211,13 @@ fn vrm_native_loads_avatar_sample_with_mtoon_and_spring_bones() {
     let output = pages.last().expect("output page");
     assert_eq!(output.name, "vrm-output");
     assert_eq!(output.width, anima_render::vrm_native::OUTPUT_SIZE);
-    let opaque = output.pixels.chunks_exact(4).filter(|px| px[3] > 0).count();
+    let opaque = output
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0)
+        .count();
     assert!(
         opaque > output.width as usize * output.height as usize / 10,
         "expected the model to cover a real area of the output, got {opaque} fragments"
@@ -220,7 +226,9 @@ fn vrm_native_loads_avatar_sample_with_mtoon_and_spring_bones() {
     // authored with an emissive white MToon material).
     let opaque_px = output
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[3] == 255)
         .count();
     assert!(
@@ -229,7 +237,9 @@ fn vrm_native_loads_avatar_sample_with_mtoon_and_spring_bones() {
     );
     let shaded: std::collections::HashSet<_> = output
         .pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| px[3] == 255)
         .map(|px| (px[0], px[1], px[2]))
         .collect();

@@ -395,11 +395,18 @@ pub fn execute_script(script: &str) -> Vec<ScriptCue> {
         } else if cmd == "stop_sound" {
             cues.push(ScriptCue::StopSound(0));
         } else if let Some(rest) = cmd.strip_prefix("stop_sound ") {
-            let channel = rest.split_whitespace().next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+            let channel = rest
+                .split_whitespace()
+                .next()
+                .and_then(|t| t.parse::<i64>().ok())
+                .unwrap_or(0);
             cues.push(ScriptCue::StopSound(channel));
         } else if let Some(rest) = cmd.strip_prefix("replace_tex ") {
             let mut parts = rest.splitn(2, char::is_whitespace);
-            let index = parts.next().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
+            let index = parts
+                .next()
+                .and_then(|t| t.trim().parse::<i64>().ok())
+                .unwrap_or(0);
             let file = parts.next().map(str::trim).unwrap_or("").to_string();
             cues.push(ScriptCue::ReplaceTex(index, file));
         } else if let Some(rest) = cmd.strip_prefix("hit_areas ") {
@@ -682,7 +689,10 @@ mod tests {
         assert_eq!(ScriptCue::MouseTracking(true).cue_name(), "mouse_tracking");
         assert_eq!(ScriptCue::EyeBlink(false).cue_name(), "eye_blink");
         assert_eq!(ScriptCue::StopSound(2).cue_name(), "stop_sound");
-        assert_eq!(ScriptCue::ReplaceTex(0, "a.png".to_string()).cue_name(), "replace_tex");
+        assert_eq!(
+            ScriptCue::ReplaceTex(0, "a.png".to_string()).cue_name(),
+            "replace_tex"
+        );
         assert_eq!(
             ScriptCue::HitAreas(true, vec!["head".to_string()]).cue_name(),
             "hit_areas"
@@ -701,7 +711,10 @@ mod tests {
         assert_eq!(cues[3], ScriptCue::EyeBlink(false));
         assert_eq!(cues[4], ScriptCue::StopSound(2));
         assert_eq!(cues[5], ScriptCue::StopSound(0));
-        assert_eq!(cues[6], ScriptCue::ReplaceTex(0, "Motions_x.png".to_string()));
+        assert_eq!(
+            cues[6],
+            ScriptCue::ReplaceTex(0, "Motions_x.png".to_string())
+        );
         assert_eq!(cues[7], ScriptCue::ReplaceTex(1, "b.png".to_string()));
         assert_eq!(
             cues[8],
@@ -712,5 +725,4 @@ mod tests {
             ScriptCue::HitAreas(false, vec!["head".to_string(), "menu".to_string()])
         );
     }
-
 }

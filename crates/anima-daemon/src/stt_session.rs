@@ -81,8 +81,8 @@ impl SttSessionRegistry {
                 "stt_session: no Deepgram API key configured; save a `{DEFAULT_PROVIDER_ID}` provider with an apiKey (providers.save) and retry"
             ));
         }
-        let mut client = DeepgramStreamingClient::new(Some(api_key.to_string()))
-            .map_err(|e| scrub(&e))?;
+        let mut client =
+            DeepgramStreamingClient::new(Some(api_key.to_string())).map_err(|e| scrub(&e))?;
         if let Some(base_url) = base_url.map(str::trim).filter(|s| !s.is_empty()) {
             client = client.with_base_url(base_url);
         }
@@ -179,10 +179,7 @@ impl SttSessionRegistry {
                 if let Some(dead) = dead {
                     let _ = dead.stream.finish().await;
                 }
-                Err(format!(
-                    "stt_session: upstream send failed: {}",
-                    scrub(&e)
-                ))
+                Err(format!("stt_session: upstream send failed: {}", scrub(&e)))
             }
         }
     }
@@ -303,7 +300,7 @@ pub fn decode_chunk(audio_b64: &str) -> Result<Vec<i16>, String> {
         ));
     }
     let mut samples = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         samples.push(i16::from_le_bytes([pair[0], pair[1]]));
     }
     Ok(samples)
@@ -352,7 +349,11 @@ mod tests {
         assert!(!is_expired(now, now, now));
         // Idle past TTL (age also past TTL, but under the 4h cap only
         // matters when last_used is recent — covered next).
-        assert!(is_expired(now - Duration::from_secs(16 * 60), now - SESSION_TTL, now));
+        assert!(is_expired(
+            now - Duration::from_secs(16 * 60),
+            now - SESSION_TTL,
+            now
+        ));
         // Recently used but older than the absolute cap: expired.
         assert!(is_expired(now - MAX_SESSION_AGE, now, now));
         // Recently created and used: alive.
@@ -377,7 +378,10 @@ mod tests {
             .connect("   ", None, None, None, &publisher())
             .await
             .unwrap_err();
-        assert!(err.contains("no Deepgram API key"), "unexpected error: {err}");
+        assert!(
+            err.contains("no Deepgram API key"),
+            "unexpected error: {err}"
+        );
         assert_eq!(reg.len().await, 0);
     }
 

@@ -774,13 +774,12 @@ class ChatComposerController extends ChangeNotifier {
           ? _sessionGeneration != sendGeneration
           : (_sessionId != null && _sessionId != sid);
       if (!staleTurn) {
-        if (sid != null && sid.isNotEmpty) _sessionId = sid;
+        if (sid.isNotEmpty) _sessionId = sid;
         // Bind only the newest send's ack. The serial rejects an earlier
         // turn's late ack regardless of ack arrival order.
         if (sendSerial == _sendSerial &&
             !_disposed &&
             _sending &&
-            mid != null &&
             mid.isNotEmpty) {
           _activeTurnId = mid;
           _flushEarlyFrames(mid);
