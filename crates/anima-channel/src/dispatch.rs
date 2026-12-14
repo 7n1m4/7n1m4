@@ -387,6 +387,109 @@ impl RpcRegistry {
     }
 }
 
+/// Actions dispatched without blocking the connection reader. Only the ACP
+/// prompt verbs qualify: a turn can wait minutes for a human
+/// `acp.answer_permission` reply on the same socket, so the connection loop
+/// must stay free to read that reply (and drain events / heartbeats) while
+/// the turn runs. Every other registered verb keeps the existing
+/// reader-blocking deadline semantics.
+const DEFERRED_ACTIONS: [&str; 2] = ["acp.run", "acp.prompt"];
+
+/// Maximum deferred (non-blocking) RPCs outstanding on one connection.
+/// Bounds the extra worker threads a single authenticated client can pin;
+/// excess calls fail immediately with `rpc_handler_error` instead of
+/// spawning another worker.
+pub(crate) const MAX_DEFERRED_PER_CONNECTION: usize = 4;
+
+/// Outcome of one deferred handler invocation, delivered exactly once by
+/// its worker thread (panic already converted to the typed error).
+type DeferredOutcome = Result<RpcValue, RpcError>;
+
+/// Raw outcome sent by a handler worker thread: the `catch_unwind` result
+/// of `Ok(handler_result)` / `Err(panic_payload)`, converted to a typed
+/// [`DeferredOutcome`] by [`renderer_worker_outcome`].
+type WorkerOutcome = std::thread::Result<Result<RpcValue, String>>;
+
+/// A deferred RPC in flight on this connection: its worker's reply channel
+/// plus the wire identity needed to frame the eventual reply. Lives in
+/// `Session`, never in the lossy event lane.
+#[derive(Debug)]
+pub(crate) struct DeferredRpc {
+    pub(crate) action: String,
+    pub(crate) id: Option<Value>,
+    deadline: Instant,
+    handler_deadline: Duration,
+    receiver: std::sync::mpsc::Receiver<WorkerOutcome>,
+}
+
+impl DeferredRpc {
+    /// Start `action` on its own worker thread without waiting for it.
+    ///
+    /// Payload validation and handler lookup happen on the calling thread
+    /// first, so `rpc_bad_payload` / `rpc_not_implemented` still fail
+    /// synchronously. The worker runs the handler behind the same
+    /// `catch_unwind` + error conversion as [`dispatch_renderer`]; handler
+    /// `Err` mapping (`actions-disabled` prefix etc.) is unchanged. No
+    /// nested timer thread is spawned: expiry is enforced by the
+    /// connection loop when it polls [`Self::poll`].
+    pub(crate) fn start(
+        renderer_handlers: &Arc<RendererHandlers>,
+        method: &str,
+        payload: Payload,
+        handler_deadline: Duration,
+    ) -> Result<Self, RpcError> {
+        require_object_payload(&payload)?;
+        if !renderer_handlers.contains_key(method) {
+            return Err(RpcError::renderer_not_implemented(method));
+        }
+        let receiver =
+            spawn_renderer_worker(renderer_handlers, method, payload, "airi-channel-deferred-")?;
+        Ok(Self {
+            action: method.to_string(),
+            // Wire id is stamped by the caller (`Session`) once started;
+            // keeping it out of `start` lets the error arm reuse it.
+            id: None,
+            deadline: Instant::now() + handler_deadline,
+            handler_deadline,
+            receiver,
+        })
+    }
+
+    /// Non-blocking poll: `Some(outcome)` once the worker finished or the
+    /// deadline expired (typed `rpc_handler_timeout`, same message as the
+    /// blocking path). On timeout the receiver is dropped; the detached
+    /// worker's late send then fails harmlessly and its state drops alone.
+    pub(crate) fn poll(&mut self) -> Option<DeferredOutcome> {
+        // Deadline first: a worker result that landed after the deadline
+        // (but before this poll) must not bypass the typed timeout.
+        if Instant::now() >= self.deadline {
+            tracing::warn!(method = %self.action, deadline = ?self.handler_deadline, "deferred handler exceeded deadline");
+            return Some(Err(RpcError::handler_timeout(self.handler_deadline)));
+        }
+        match self.receiver.try_recv() {
+            Ok(raw) => {
+                // Re-check: the worker may have landed just past expiry.
+                if Instant::now() >= self.deadline {
+                    tracing::warn!(method = %self.action, deadline = ?self.handler_deadline, "deferred handler exceeded deadline");
+                    return Some(Err(RpcError::handler_timeout(self.handler_deadline)));
+                }
+                Some(renderer_worker_outcome(&self.action, raw))
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(
+                RpcError::renderer_handler_error("renderer handler worker died"),
+            )),
+        }
+    }
+}
+
+/// Whether `action` dispatches on the deferred (non-blocking) path. Only
+/// consulted for actions with a registered handler (exact-match lookup,
+/// mirroring [`RpcRegistry::dispatch_with_deadline`]).
+pub(crate) fn is_deferred_action(action: &str) -> bool {
+    DEFERRED_ACTIONS.contains(&action)
+}
+
 /// Reject a present-but-not-object payload. Missing (`null`) is accepted.
 fn require_object_payload(payload: &Payload) -> Result<(), RpcError> {
     match payload {
@@ -441,6 +544,50 @@ fn dispatch_renderer(
     }
 }
 
+/// Spawn the detached worker thread shared by the blocking deadline path
+/// and the deferred path. The worker keeps the `Arc<RendererHandlers>`
+/// alive even after the caller stops waiting (deadline/disconnect); its
+/// late send then fails harmlessly. Returns the raw-outcome receiver.
+fn spawn_renderer_worker(
+    renderer_handlers: &Arc<RendererHandlers>,
+    method: &str,
+    payload: Payload,
+    name_prefix: &str,
+) -> Result<std::sync::mpsc::Receiver<WorkerOutcome>, RpcError> {
+    let handlers = Arc::clone(renderer_handlers);
+    let owned_method = method.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("{name_prefix}{method}"))
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handlers[owned_method.as_str()](&owned_method, &payload)
+            }));
+            let _ = tx.send(outcome);
+        })
+        .map_err(|e| RpcError::renderer_handler_error(&format!("failed to start handler: {e}")))?;
+    Ok(rx)
+}
+
+/// Convert one worker's raw outcome to the typed error/value result:
+/// handler `Err` via [`renderer_handler_error_from`], panic logged
+/// server-side and mapped to the generic `rpc_handler_panic`.
+fn renderer_worker_outcome(method: &str, raw: WorkerOutcome) -> DeferredOutcome {
+    match raw {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(message)) => Err(renderer_handler_error_from(&message)),
+        Err(panic) => {
+            let detail = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string panic payload>".to_string());
+            tracing::warn!(%detail, method, "renderer handler panicked");
+            Err(RpcError::renderer_handler_panic())
+        }
+    }
+}
+
 /// Run a registered renderer handler off the connection's reader thread,
 /// with a hard deadline on how long the reader may wait for its reply.
 fn dispatch_renderer_with_deadline(
@@ -453,38 +600,17 @@ fn dispatch_renderer_with_deadline(
     if !renderer_handlers.contains_key(method) {
         return Err(RpcError::renderer_not_implemented(method));
     }
-    let handlers = Arc::clone(renderer_handlers);
     let log_method = method.to_string();
-    let owned_method = log_method.clone();
-    let owned_payload = payload.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    // A detached worker keeps the shared `Arc<RendererHandlers>` alive even
-    // after the deadline releases the reader. The handler owns its client and
-    // its own (tighter) timeout, so it finishes and drops its state on its
-    // own; the reader never waits on it past `deadline`.
-    std::thread::Builder::new()
-        .name(format!("airi-channel-rpc-{method}"))
-        .spawn(move || {
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                handlers[owned_method.as_str()](&owned_method, &owned_payload)
-            }));
-            let _ = tx.send(outcome);
-        })
-        .map_err(|e| RpcError::renderer_handler_error(&format!("failed to start handler: {e}")))?;
+    // The payload clone is unavoidable here: the blocking path borrows the
+    // session's payload while the worker needs an owned copy.
+    let rx = spawn_renderer_worker(
+        renderer_handlers,
+        method,
+        payload.clone(),
+        "airi-channel-rpc-",
+    )?;
     match rx.recv_timeout(deadline) {
-        Ok(result) => match result {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(message)) => Err(renderer_handler_error_from(&message)),
-            Err(panic) => {
-                let detail = panic
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "<non-string panic payload>".to_string());
-                tracing::warn!(%detail, method = %log_method, "renderer handler panicked");
-                Err(RpcError::renderer_handler_panic())
-            }
-        },
+        Ok(raw) => renderer_worker_outcome(&log_method, raw),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             tracing::warn!(method = %method, ?deadline, "renderer handler exceeded deadline");
             Err(RpcError::handler_timeout(deadline))
@@ -779,6 +905,39 @@ mod tests {
     }
 
     #[test]
+    fn handler_error_then_success() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "echo".to_string(),
+            Box::new(|_method: &str, payload: &Value| {
+                if payload.get("mode") == Some(&json!("bad")) {
+                    Err("bad mode".to_string())
+                } else {
+                    Ok(payload.clone())
+                }
+            }),
+        );
+        let handlers = Arc::new(handlers);
+        let err = RpcRegistry::dispatch(
+            &ctx(),
+            "renderer.echo",
+            &json!({ "id": "req-1", "mode": "bad" }),
+            &handlers,
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "rpc_handler_error");
+        assert_eq!(err.message(), "bad mode");
+        let out = RpcRegistry::dispatch(
+            &ctx(),
+            "renderer.echo",
+            &json!({ "id": "req-1", "mode": "good" }),
+            &handlers,
+        )
+        .unwrap();
+        assert_eq!(out, json!({ "id": "req-1", "mode": "good" }));
+    }
+
+    #[test]
     fn renderer_handler_actions_disabled_maps_to_actions_disabled() {
         let mut handlers = RendererHandlers::new();
         handlers.insert(
@@ -961,6 +1120,171 @@ mod tests {
         }
         let err = dispatch_no_renderers(&ctx, EVENT_UNSUBSCRIBE, &json!([1])).unwrap_err();
         assert_eq!(err.code(), "rpc_bad_payload");
+    }
+
+    #[test]
+    fn deferred_rpc_returns_outcome_without_needing_a_reader() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.run".to_string(),
+            Box::new(|method: &str, payload: &Value| {
+                Ok(json!({ "echoMethod": method, "echoPayload": payload }))
+            }),
+        );
+        let mut deferred = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.run",
+            json!({ "prompt": "hi" }),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        // Poll (never block) until the worker lands; a generous bound keeps
+        // the test deterministic on loaded machines.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outcome = loop {
+            if let Some(outcome) = deferred.poll() {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "deferred outcome never arrived");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let out = outcome.unwrap();
+        assert_eq!(out["echoMethod"], json!("acp.run"));
+        assert_eq!(out["echoPayload"], json!({ "prompt": "hi" }));
+    }
+
+    #[test]
+    fn deferred_rpc_expires_with_typed_timeout() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.prompt".to_string(),
+            Box::new(|_method: &str, _payload: &Value| {
+                std::thread::sleep(Duration::from_secs(30));
+                Ok(json!({}))
+            }),
+        );
+        let mut deferred = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.prompt",
+            json!({}),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outcome = loop {
+            if let Some(outcome) = deferred.poll() {
+                break outcome;
+            }
+            assert!(Instant::now() < deadline, "deferred deadline never expired");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let err = outcome.unwrap_err();
+        assert_eq!(err.code(), "rpc_handler_timeout");
+        assert!(err.message().contains("10ms"), "{}", err.message());
+    }
+
+    #[test]
+    fn deferred_rpc_error_and_panic_conversion_matches_blocking_path() {
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.run".to_string(),
+            Box::new(|_method: &str, _payload: &Value| {
+                Err("actions-disabled: gateway actions are off".to_string())
+            }),
+        );
+        let mut deferred = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.run",
+            json!({}),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let err = loop {
+            if let Some(outcome) = deferred.poll() {
+                break outcome.unwrap_err();
+            }
+            assert!(Instant::now() < deadline, "deferred error never arrived");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(err.code(), "rpc_actions_disabled");
+
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.prompt".to_string(),
+            Box::new(|_method: &str, _payload: &Value| -> Result<Value, String> { panic!("boom") }),
+        );
+        let mut deferred = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.prompt",
+            Value::Null,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let err = loop {
+            if let Some(outcome) = deferred.poll() {
+                break outcome.unwrap_err();
+            }
+            assert!(Instant::now() < deadline, "deferred panic never arrived");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(err.code(), "rpc_handler_panic");
+    }
+
+    #[test]
+    fn deferred_rpc_validates_payload_and_handler_synchronously() {
+        let handlers: Arc<RendererHandlers> = Arc::new(RendererHandlers::new());
+        let err = DeferredRpc::start(&handlers, "acp.run", json!({}), Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(err.code(), "rpc_not_implemented");
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.run".to_string(),
+            Box::new(|_method: &str, _payload: &Value| Ok(json!({}))),
+        );
+        let err = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.run",
+            json!([1, 2]),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "rpc_bad_payload");
+    }
+
+    #[test]
+    fn deferred_rpc_late_result_after_deadline_still_times_out() {
+        // Worker finishes at ~30 ms but nothing polls until after the
+        // 10 ms deadline: the landed result must not bypass the timeout.
+        let mut handlers = RendererHandlers::new();
+        handlers.insert(
+            "acp.run".to_string(),
+            Box::new(|_method: &str, _payload: &Value| {
+                std::thread::sleep(Duration::from_millis(30));
+                Ok(json!({ "late": true }))
+            }),
+        );
+        let mut deferred = DeferredRpc::start(
+            &Arc::new(handlers),
+            "acp.run",
+            json!({}),
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let err = deferred.poll().expect("past deadline").unwrap_err();
+        assert_eq!(err.code(), "rpc_handler_timeout");
+    }
+
+    #[test]
+    fn deferred_action_set_is_exactly_the_acp_prompt_verbs() {
+        assert!(is_deferred_action("acp.run"));
+        assert!(is_deferred_action("acp.prompt"));
+        assert!(!is_deferred_action("acp.cancel"));
+        assert!(!is_deferred_action("acp.answer_permission"));
+        assert!(!is_deferred_action("renderer.acp.run"));
+        assert!(!is_deferred_action("core.status"));
     }
 
     #[test]

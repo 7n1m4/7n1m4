@@ -275,14 +275,13 @@ pub fn s16_to_f32(samples: &[i16]) -> Vec<f32> {
 // ---------------------------------------------------------------------------
 
 /// On-device whole-blob transcription via whisper.cpp. The model is loaded
-/// lazily on first [`SttClient::transcribe_pcm`] call and cached for the
-/// lifetime of the client.
+/// lazily and reused while requests select the same resolved model path.
 pub struct WhisperLocalClient {
     /// Explicit model path; `None` → `AIRI_QT_WHISPER_MODEL` → data-dir cache.
     model_path: Option<PathBuf>,
     language: Option<String>,
     translate: bool,
-    ctx: Mutex<Option<Arc<WhisperContext>>>,
+    ctx: Mutex<Option<(PathBuf, Arc<WhisperContext>)>>,
 }
 
 impl std::fmt::Debug for WhisperLocalClient {
@@ -333,17 +332,28 @@ impl WhisperLocalClient {
             .ctx
             .lock()
             .map_err(|_| SttError::Config("whisper context mutex poisoned".into()))?;
-        if let Some(ctx) = guard.as_ref() {
+        context_for_path(&mut guard, path, |path| {
+            WhisperContext::new_with_params(path, WhisperContextParameters::default())
+                .map_err(|err| {
+                    SttError::Config(format!("failed to load whisper model {path:?}: {err}"))
+                })
+        })
+    }
+}
+
+fn context_for_path<T>(
+    cache: &mut Option<(PathBuf, Arc<T>)>,
+    path: &Path,
+    load: impl FnOnce(&Path) -> Result<T, SttError>,
+) -> Result<Arc<T>, SttError> {
+    if let Some((cached_path, ctx)) = cache {
+        if cached_path.as_path() == path {
             return Ok(Arc::clone(ctx));
         }
-        let ctx = WhisperContext::new_with_params(path, WhisperContextParameters::default())
-            .map_err(|err| {
-                SttError::Config(format!("failed to load whisper model {path:?}: {err}"))
-            })?;
-        let ctx = Arc::new(ctx);
-        *guard = Some(Arc::clone(&ctx));
-        Ok(ctx)
     }
+    let ctx = Arc::new(load(path)?);
+    *cache = Some((path.to_owned(), Arc::clone(&ctx)));
+    Ok(ctx)
 }
 
 #[async_trait]
@@ -410,6 +420,19 @@ mod tests {
 
     /// Serializes tests that set/remove `AIRI_QT_WHISPER_SKIP_DOWNLOAD` (held across an await).
     static ASYNC_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[test]
+    fn model_switch_preserves_in_flight_context_and_failed_load_keeps_cache() {
+        let mut cache = None;
+        let a = context_for_path(&mut cache, Path::new("a"), |_| Ok(1)).unwrap();
+        let b = context_for_path(&mut cache, Path::new("b"), |_| Ok(2)).unwrap();
+        assert_eq!((*a, *b), (1, 2));
+        assert!(context_for_path(&mut cache, Path::new("c"), |_| {
+            Err(SttError::Config("invalid model".into()))
+        }).is_err());
+        let reused = context_for_path(&mut cache, Path::new("b"), |_| panic!("reloaded")).unwrap();
+        assert!(Arc::ptr_eq(&reused, &b));
+    }
 
     #[test]
     fn id_is_whisper_local() {

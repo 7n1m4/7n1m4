@@ -170,6 +170,43 @@ void main() {
       expect(patch.containsKey('hasToken'), isFalse);
       expect(patch.containsKey('token'), isFalse);
     });
+
+    test(
+      'discord edits retain unrelated options: toggle enabled and edit '
+      'ordinary field, nested custom option survives',
+      () {
+        final view = <String, dynamic>{
+          'enabled': true,
+          'hasToken': true,
+          'ownerUsername': 'alice',
+          'customOptions': <String, dynamic>{
+            'announceChannel': <String, dynamic>{
+              'mention': true,
+              'targets': <String>['general', 'bots'],
+              'threshold': 3,
+            },
+            'legacyFlag': 'keep-me',
+          },
+        };
+        final patch = buildDiscordPatch(
+          view,
+          edits: <String, dynamic>{
+            'enabled': false,
+            'ownerUsername': 'bob',
+          },
+        );
+        expect(patch['enabled'], isFalse);
+        expect(patch['ownerUsername'], 'bob');
+        expect(patch['customOptions'], view['customOptions']);
+        expect(
+          patch['customOptions'],
+          same(view['customOptions']),
+        );
+        // Source view is not mutated by the edits.
+        expect(view['enabled'], isTrue);
+        expect(view['ownerUsername'], 'alice');
+      },
+    );
   });
 
   group('DiscordSectionEditor UI', () {

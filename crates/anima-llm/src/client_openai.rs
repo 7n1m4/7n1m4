@@ -89,10 +89,11 @@ impl ChatProvider for OpenAiCompatibleClient {
     async fn stream(&self, req: ChatRequest) -> Result<ChatStream, LlmError> {
         let base = self.base_url();
         let mut body = serde_json::Map::new();
-        body.insert("model".into(), req.model.clone().into());
+        let tools = common::openai_tools(&req)?;
+        body.insert("model".into(), req.model.into());
         body.insert(
             "messages".into(),
-            serde_json::Value::Array(common::openai_messages(&req)),
+            serde_json::Value::Array(common::openai_messages(req.system, req.messages)),
         );
         body.insert("stream".into(), true.into());
         if let Some(t) = req.temperature {
@@ -101,7 +102,10 @@ impl ChatProvider for OpenAiCompatibleClient {
         if let Some(n) = req.max_tokens {
             body.insert("max_tokens".into(), n.into());
         }
-        if let Some(tools) = common::openai_tools(&req)? {
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), p.into());
+        }
+        if let Some(tools) = tools {
             body.insert("tools".into(), tools);
         }
 
@@ -121,9 +125,12 @@ impl ChatProvider for OpenAiCompatibleClient {
             return Err(common::provider_error(resp).await);
         }
 
+        // OpenAI omits the id after the first fragment. Indexes may be
+        // interleaved across parallel invocations in the same completion.
+        let mut ids = std::collections::HashMap::<u64, String>::new();
         Ok(sse_chat_stream(
             resp,
-            Box::new(|payload: &str| {
+            Box::new(move |payload: &str| {
                 let v: serde_json::Value =
                     serde_json::from_str(payload).map_err(|e| LlmError::Decode(e.to_string()))?;
                 if let Some(err) = v.get("error") {
@@ -162,10 +169,15 @@ impl ChatProvider for OpenAiCompatibleClient {
                     .map(|calls| {
                         calls
                             .iter()
-                            .map(|c| {
+                            .enumerate()
+                            .map(|(position, c)| {
                                 let function = c.get("function");
+                                let index = c["index"].as_u64().unwrap_or(position as u64);
+                                if let Some(id) = c["id"].as_str().filter(|id| !id.is_empty()) {
+                                    ids.insert(index, id.to_owned());
+                                }
                                 ToolCall {
-                                    id: c.get("id").and_then(|i| i.as_str()).map(str::to_owned),
+                                    id: ids.get(&index).cloned(),
                                     name: function
                                         .and_then(|f| f.get("name"))
                                         .and_then(|n| n.as_str())

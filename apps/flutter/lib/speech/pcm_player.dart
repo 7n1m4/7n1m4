@@ -56,6 +56,7 @@ class PcmPlayer {
   final List<Uint8List> _queue = <Uint8List>[];
   StreamSubscription<PlayerState>? _queueSub;
   Future<void>? _inFlight;
+  Completer<void>? _clipEnd;
   int _queueGeneration = 0;
   bool _queuePlaying = false;
 
@@ -77,11 +78,45 @@ class PcmPlayer {
     if (pcm16Bytes.isEmpty) {
       throw ArgumentError('pcm16Bytes must not be empty');
     }
+    _endClip();
     return _inFlight = _run(_wavBytes(pcm16Bytes, sampleRate));
+  }
+
+  void _endClip() {
+    final end = _clipEnd;
+    _clipEnd = null;
+    if (end != null && !end.isCompleted) end.complete();
+  }
+
+  /// Hold the filler handoff until the device completes, stops or fails.
+  Future<void> playToEnd(Uint8List pcm16Bytes, {required int sampleRate}) async {
+    if (sampleRate <= 0 || pcm16Bytes.isEmpty) return;
+    _endClip();
+    final end = _clipEnd = Completer<void>();
+    StreamSubscription<void>? completion;
+    try {
+      final player = _player;
+      await player.stop();
+      if (!identical(_clipEnd, end)) return;
+      void finish() {
+        if (!end.isCompleted) end.complete();
+      }
+      completion = player.onPlayerComplete.listen(
+        (_) => finish(),
+        onError: (Object _) => finish(),
+        onDone: finish,
+      );
+      await player.play(BytesSource(_wavBytes(pcm16Bytes, sampleRate)));
+      await end.future;
+    } finally {
+      if (identical(_clipEnd, end)) _clipEnd = null;
+      await completion?.cancel();
+    }
   }
 
   /// Stop playback immediately. Never throws; safe before the first play.
   Future<void> stop() async {
+    _endClip();
     final pending = _inFlight;
     _inFlight = null;
     try {
@@ -104,6 +139,7 @@ class PcmPlayer {
 
   /// Release the underlying platform player.
   Future<void> dispose() async {
+    _endClip();
     await _queueSub?.cancel();
     final p = _injected ?? _lazy;
     if (p != null) await p.dispose();

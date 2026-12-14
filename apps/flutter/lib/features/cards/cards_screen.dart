@@ -59,7 +59,6 @@ class _CardsScreenState extends State<CardsScreen> {
   Map<String, dynamic>? _detail;
   ({String id, bool liked, bool bookmarked})? _metadata;
   bool _metadataBusy = false;
-  bool _outfitsBusy = false;
   bool _busy = false;
   List<Map<String, dynamic>> _outfits = const <Map<String, dynamic>>[];
   String? _activeOutfitId;
@@ -171,7 +170,8 @@ class _CardsScreenState extends State<CardsScreen> {
         setState(() {
           _detail = card;
           _metadata = metadata;
-          _outfits = _extractOutfits(card);
+          _metadataBusy = false;
+          _outfits = _outfitList(card)?.whereType<Map<String, dynamic>>().toList() ?? const [];
           _activeOutfitId = _initialActiveOutfit(_outfits);
           _nameController.text = card?['name'] is String
               ? card!['name'] as String
@@ -193,6 +193,8 @@ class _CardsScreenState extends State<CardsScreen> {
   }) async {
     final current = _metadata;
     if (current == null || current.id.isEmpty) return;
+    // Each open installs a fresh detail map, even when revisiting the same id.
+    final selection = _detail;
     setState(() {
       _metadataBusy = true;
       _error = null;
@@ -203,44 +205,25 @@ class _CardsScreenState extends State<CardsScreen> {
         liked: liked,
         bookmarked: bookmarked,
       );
-      if (mounted) setState(() => _metadata = metadata);
+      if (mounted && identical(selection, _detail)) {
+        setState(() => _metadata = metadata);
+      }
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted && identical(selection, _detail)) {
+        setState(() => _error = e.message);
+      }
     } finally {
-      if (mounted) setState(() => _metadataBusy = false);
+      if (mounted && identical(selection, _detail)) {
+        setState(() => _metadataBusy = false);
+      }
     }
   }
 
 
-  List<Map<String, dynamic>> _extractOutfits(Map<String, dynamic>? card) {
-    if (card == null) return const <Map<String, dynamic>>[];
-    dynamic extensions;
-    final data = card['data'];
-    if (data is Map<String, dynamic>) {
-      extensions = data['extensions'];
-    } else {
-      extensions = card['extensions'];
-    }
-    if (extensions is Map<String, dynamic>) {
-      final airi = extensions['airi'];
-      if (airi is Map<String, dynamic>) {
-        final outfits = airi['outfits'];
-        if (outfits is List) {
-          return outfits
-              .whereType<Map<String, dynamic>>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList();
-        }
-      }
-    }
-    final direct = card['outfits'];
-    if (direct is List) {
-      return direct
-          .whereType<Map<String, dynamic>>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
-    }
-    return const <Map<String, dynamic>>[];
+  List<dynamic>? _outfitList(Map<String, dynamic>? card) {
+    if (card == null) return null;
+    final outfits = _airiExtensions(card)?['outfits'] ?? card['outfits'];
+    return outfits is List ? outfits : null;
   }
 
   String? _initialActiveOutfit(List<Map<String, dynamic>> outfits) {
@@ -258,27 +241,48 @@ class _CardsScreenState extends State<CardsScreen> {
   }
 
   Future<void> _selectOutfit(String? id) async {
-    if (id == null || id.isEmpty) return;
-    final current = _detail;
-    if (current == null) return;
-    final cardId = current['id'];
+    if (_busy || id == null || id.isEmpty) return;
+    final cardId = _detail?['id'];
     if (cardId is! String || cardId.isEmpty) return;
+    final document = _decodeDocument(_documentController.text);
+    if (document == null) return;
+    final draftOutfits = _outfitList(document);
+    if (_outfitList(_detail)?.length != _outfits.length ||
+        draftOutfits == null ||
+        draftOutfits.any((o) => o is! Map<String, dynamic>) ||
+        draftOutfits.where((o) => o['id'] == id).length != 1 ||
+        _outfits.where((o) => o['id'] == id).length != 1) {
+      setState(() {
+        _error = 'Fix and save the outfit list before selecting an outfit.';
+      });
+      return;
+    }
+    // Serialize against Open and Save. Only persist the selected flags here,
+    // keeping unsaved JSON edits local until the user explicitly saves them.
     setState(() {
-      _outfitsBusy = true;
+      _busy = true;
       _error = null;
+      _status = null;
     });
     try {
-      final applied = await widget.client.cardsOutfitsSet(cardId, _outfits);
+      final applied = await widget.client.cardsOutfitsSet(cardId, [
+        for (final outfit in _outfits)
+          {...outfit, 'defaultEnabled': outfit['id'] == id},
+      ]);
       if (!mounted) return;
       setState(() {
         _outfits = applied;
-        _activeOutfitId = id;
-        _status = 'Selected outfit "$id"';
+        _activeOutfitId = _initialActiveOutfit(applied);
+        for (final outfit in draftOutfits.whereType<Map<String, dynamic>>()) {
+          outfit['defaultEnabled'] = outfit['id'] == _activeOutfitId;
+        }
+        _documentController.text = jsonEncode(document);
+        _status = 'Selected outfit "$_activeOutfitId"';
       });
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
-      if (mounted) setState(() => _outfitsBusy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -772,6 +776,7 @@ class _CardsScreenState extends State<CardsScreen> {
         if (deleted) {
           _detail = null;
           _metadata = null;
+          _metadataBusy = false;
           _outfits = const <Map<String, dynamic>>[];
           _activeOutfitId = null;
         }
@@ -1086,7 +1091,7 @@ class _CardsScreenState extends State<CardsScreen> {
                                 trailing: _activeOutfitId == outfit['id']
                                     ? const Icon(Icons.check)
                                     : null,
-                                onTap: _busy || _outfitsBusy
+                                onTap: _busy
                                     ? null
                                     : () => _selectOutfit(
                                           outfit['id'] as String?,

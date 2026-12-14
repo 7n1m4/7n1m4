@@ -67,6 +67,31 @@ pub struct AuditLog {
     enabled: bool,
 }
 
+// Check the opened file, since archiving or pruning can replace the path
+// between appends. Never write sensitive records if tightening fails.
+fn open_private(path: &std::path::Path, append: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata()?.permissions().mode() & 0o7777 != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(file)
+}
+
 impl AuditLog {
     /// Open (creating the audit directory). Never fails hard; on any error
     /// the log is disabled and the daemon keeps running with `eprintln` notes.
@@ -100,38 +125,7 @@ impl AuditLog {
             "event": redact(event),
             "detail": redact(detail),
         });
-        // Written 0600: the log carries credential-adjacent context.
-        // mode(0o600) only applies at creation, so the file is tightened
-        // explicitly on every append (fixes pre-existing 0644 logs).
-        #[cfg(unix)]
-        let mut f = {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            match fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .mode(0o600)
-                .open(&self.path)
-            {
-                Ok(f) => {
-                    if let Err(e) =
-                        fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600))
-                    {
-                        eprintln!("airi-daemon: audit could not tighten {:?}: {e}", self.path);
-                    }
-                    f
-                }
-                Err(e) => {
-                    eprintln!("airi-daemon: audit append failed for {:?}: {e}", self.path);
-                    return;
-                }
-            }
-        };
-        #[cfg(not(unix))]
-        let mut f = match fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
+        let mut f = match open_private(&self.path, true) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("airi-daemon: audit append failed for {:?}: {e}", self.path);
@@ -170,12 +164,7 @@ impl AuditLog {
         // never widens the permission window.
         let tmp = self.path.with_extension("jsonl.prune-tmp");
         let write_result = (|| -> io::Result<()> {
-            fs::write(&tmp, kept)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-            }
+            open_private(&tmp, false)?.write_all(kept.as_bytes())?;
             fs::rename(&tmp, &self.path)
         })();
         match write_result {
@@ -297,6 +286,31 @@ mod tests {
                 !value.contains("supersecretvalue123"),
                 "{field} leaked apiKey value"
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn append_tightens_each_replacement_and_leaves_archived_log_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let archived = dir.path().join("archived.jsonl");
+        let log = AuditLog::open(path.clone());
+        for generation in 0..2 {
+            if generation == 1 {
+                fs::rename(&path, &archived).unwrap();
+            }
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            for _ in 0..2 {
+                log.append("focus", "changed", "");
+                let mode = fs::metadata(&path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o7777, 0o600);
+            }
+        }
+        for file in [path, archived] {
+            assert_eq!(fs::read_to_string(file).unwrap().lines().count(), 2);
         }
     }
 

@@ -360,49 +360,51 @@ fn lexicon(category: AiriThinkingFillerCategory) -> &'static [&'static str] {
     }
 }
 
-/// Lowercases text and splits it into words, preserving internal apostrophes.
-fn tokenize(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut previous_was_word = false;
-
-    for ch in text.chars() {
-        let is_word = ch.is_alphabetic() || ch.is_numeric();
-        if is_word {
-            for lower in ch.to_lowercase() {
-                current.push(lower);
-            }
-        } else if (ch == '\'' || ch == '\u{2019}') && previous_was_word && !current.is_empty() {
-            current.push('\'');
-        } else if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
-        }
-        previous_was_word = is_word;
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
 fn is_word_char(ch: char) -> bool {
-    ch.is_alphabetic() || ch.is_numeric() || ch == '\'' || ch == '\u{2019}'
+    ch.is_alphanumeric() || ch == '\'' || ch == '\u{2019}'
 }
 
-fn evaluable_prefix(buffer: &str, include_trailing: bool) -> Option<&str> {
-    if buffer.trim().is_empty() {
-        return Some("");
+#[derive(Debug, Clone, Copy)]
+enum Term {
+    Negation,
+    Match(AiriThinkingFillerCategory, &'static str),
+    Other,
+}
+
+// Store only lexicon identities. Unmatched terms still count toward the
+// three-word negation horizon, which can shift as the window slides.
+fn classify_word(word: &str) -> Term {
+    if NEGATIONS.contains(&word) {
+        return Term::Negation;
     }
-    if include_trailing {
-        return Some(buffer);
-    }
-    let mut end = None;
-    for (index, ch) in buffer.char_indices() {
-        if !is_word_char(ch) {
-            end = Some(index + ch.len_utf8());
+    for category in SPECIFIC_CATEGORIES {
+        if let Some(&token) = lexicon(category).iter().find(|&&token| token == word) {
+            return Term::Match(category, token);
         }
     }
-    end.map(|at| &buffer[..at])
+    Term::Other
+}
+
+fn scan_words(chars: impl Iterator<Item = char>, scratch: &mut String, mut emit: impl FnMut(Term)) {
+    scratch.clear();
+    let mut previous_was_word = false;
+    for ch in chars {
+        if ch.is_alphanumeric() {
+            scratch.extend(ch.to_lowercase());
+            previous_was_word = true;
+        } else {
+            if previous_was_word {
+                scratch.push('\'');
+            } else if !scratch.is_empty() {
+                emit(classify_word(scratch));
+                scratch.clear();
+            }
+            previous_was_word = false;
+        }
+    }
+    if !scratch.is_empty() {
+        emit(classify_word(scratch));
+    }
 }
 
 fn empty_result() -> ClassificationResult {
@@ -422,7 +424,12 @@ fn empty_result() -> ClassificationResult {
 pub struct CategoryClassifier {
     threshold: f64,
     max_chars: usize,
-    buffer: String,
+    buffer: VecDeque<char>,
+    partial: usize,
+    // Character offsets from the stream start for each completed run.
+    offset: usize,
+    terms: VecDeque<(usize, Term)>,
+    scratch: String,
 }
 
 impl CategoryClassifier {
@@ -439,23 +446,64 @@ impl CategoryClassifier {
         Self {
             threshold: threshold.max(1.0),
             max_chars: max_chars.max(1),
-            buffer: String::new(),
+            buffer: VecDeque::new(),
+            partial: 0,
+            offset: 0,
+            terms: VecDeque::new(),
+            scratch: String::new(),
         }
     }
 
     /// Number of buffered reasoning characters (for diagnostics and tests).
     pub fn buffered_chars(&self) -> usize {
-        self.buffer.chars().count()
+        self.buffer.len()
     }
 
     /// Append a reasoning chunk and classify completed terms only.
     pub fn consume(&mut self, chunk: &str) -> ClassificationResult {
-        if !chunk.is_empty() {
-            self.buffer.push_str(chunk);
-            let extra = self.buffered_chars().saturating_sub(self.max_chars);
-            if extra > 0 {
-                self.buffer = self.buffer.chars().skip(extra).collect();
+        // A chunk covering the window replaces all prior runs. Skip its
+        // discarded prefix instead of reclassifying every sliding boundary.
+        let chunk = if chunk.len() >= self.max_chars {
+            if let Some((start, _)) = chunk.char_indices().rev().nth(self.max_chars - 1) {
+                self.reset();
+                &chunk[start..]
+            } else {
+                chunk
             }
+        } else {
+            chunk
+        };
+        for ch in chunk.chars() {
+            if self.buffer.len() == self.max_chars {
+                let removed = self.buffer.pop_front().unwrap();
+                self.offset += 1;
+                if self.partial == self.max_chars {
+                    self.partial -= 1;
+                } else if is_word_char(removed) {
+                    // The left boundary can cut through a word. Reclassify
+                    // just its suffix, never the unaffected interior runs.
+                    while self.terms.front().is_some_and(|(at, _)| *at < self.offset) {
+                        self.terms.pop_front();
+                    }
+                    let suffix = self.buffer.iter().copied().take_while(|&c| is_word_char(c));
+                    let mut count = 0;
+                    scan_words(suffix, &mut self.scratch, |term| {
+                        self.terms.insert(count, (self.offset, term));
+                        count += 1;
+                    });
+                }
+            }
+            if is_word_char(ch) {
+                self.partial += 1;
+            } else if self.partial != 0 {
+                let start = self.buffer.len() - self.partial;
+                let chars = self.buffer.range(start..).copied();
+                scan_words(chars, &mut self.scratch, |term| {
+                    self.terms.push_back((self.offset + start, term));
+                });
+                self.partial = 0;
+            }
+            self.buffer.push_back(ch);
         }
         self.evaluate(false)
     }
@@ -468,33 +516,33 @@ impl CategoryClassifier {
     /// Clear the evidence window (used between filler opportunities).
     pub fn reset(&mut self) {
         self.buffer.clear();
+        self.partial = 0;
+        self.offset = 0;
+        self.terms.clear();
+        self.scratch.clear();
     }
 
     fn evaluate(&self, include_trailing: bool) -> ClassificationResult {
-        let Some(prefix) = evaluable_prefix(&self.buffer, include_trailing) else {
-            return empty_result();
-        };
-        if prefix.is_empty() {
-            return empty_result();
-        }
-
-        let tokens = tokenize(prefix);
         let mut scores = CategoryScores::default();
         let mut matched_tokens = Vec::new();
-        let mut last_negation = -100_i32;
-
-        for (index, token) in tokens.iter().enumerate() {
-            if NEGATIONS.contains(&token.as_str()) {
-                last_negation = index as i32;
-                continue;
+        let mut negated = 0_usize;
+        let mut score = |term| {
+            if let Term::Negation = term {
+                negated = 3;
+                return;
             }
-            let negated = index as i32 - last_negation <= 3;
-            for &category in &SPECIFIC_CATEGORIES {
-                if lexicon(category).contains(&token.as_str()) {
-                    matched_tokens.push(token.clone());
-                    scores.add(category, if negated { -1 } else { 1 });
-                }
+            if let Term::Match(category, token) = term {
+                matched_tokens.push(token.to_owned());
+                scores.add(category, if negated > 0 { -1 } else { 1 });
             }
+            negated = negated.saturating_sub(1);
+        };
+        for &(_, term) in &self.terms {
+            score(term);
+        }
+        if include_trailing && self.partial != 0 {
+            let chars = self.buffer.range(self.buffer.len() - self.partial..).copied();
+            scan_words(chars, &mut String::new(), score);
         }
 
         let mut best = AiriThinkingFillerCategory::Generic;
@@ -752,6 +800,9 @@ impl TurnPacing {
 
     /// Feed hidden reasoning into the bounded classifier.
     pub fn observe_reasoning(&mut self, chunk: &str) -> ClassificationResult {
+        if self.pacing_closed || !self.policy.enabled {
+            return empty_result();
+        }
         self.classifier.consume(chunk)
     }
 
@@ -767,6 +818,7 @@ impl TurnPacing {
 
     fn close(&mut self) {
         self.pacing_closed = true;
+        self.classifier.reset();
         self.next_eligible_at_ms = None;
     }
 
@@ -1034,6 +1086,25 @@ mod tests {
     }
 
     #[test]
+    fn rolling_latency_evicts_slow_samples() {
+        let policy = card_policy(3.0);
+        let mut ring = TtftWindow::with_capacity(4);
+        assert!(ring.push(5000.0));
+        let before = calculate_initial_deadline(&policy, &ring);
+        assert_eq!(before, InitialDeadline::AfterMs(3500));
+
+        for _ in 0..4 {
+            assert!(ring.push(10.0));
+        }
+        assert_eq!(ring.len(), 4);
+        assert!(ring.iter().all(|sample| sample == 10.0));
+
+        let after = calculate_initial_deadline(&policy, &ring);
+        assert_ne!(before, after);
+        assert_eq!(after, InitialDeadline::Disabled);
+    }
+
+    #[test]
     fn deadline_defaults_bounds_and_ultra_fast_disable() {
         let policy = card_policy(3.0);
         assert_eq!(
@@ -1127,6 +1198,33 @@ mod tests {
         let _ = bounded.consume(&oversized);
         assert_eq!(bounded.buffered_chars(), 128);
         assert_eq!(bounded.flush().category, AiriThinkingFillerCategory::Memory);
+    }
+
+    #[test]
+    fn sliding_reasoning_matches_fresh_suffix_and_stops_after_cancel() {
+        let mut streaming = CategoryClassifier::with_limits(1.0, 31);
+        let mut suffix = VecDeque::new();
+        for ch in "you don’t recall 你好 xhappy maybe never compute ".chars().cycle().take(8192) {
+            suffix.push_back(ch);
+            if suffix.len() > 31 {
+                suffix.pop_front();
+            }
+            let result = streaming.consume(ch.encode_utf8(&mut [0; 4]));
+            if ch == ' ' {
+                let mut fresh = CategoryClassifier::with_limits(1.0, 31);
+                assert_eq!(result, fresh.consume(&suffix.iter().collect::<String>()));
+            }
+        }
+        let all: String = "you don’t recall 你好 xhappy maybe never compute "
+            .chars().cycle().take(8192).collect();
+        let mut whole = CategoryClassifier::with_limits(1.0, 31);
+        assert_eq!(whole.consume(&all), streaming.consume(""));
+        assert_eq!(whole.flush(), streaming.flush());
+        let mut turn = TurnPacing::new(&card_policy(2.0), &window(&[]), 0);
+        turn.observe_reasoning("recall ");
+        turn.cancel(CancelReason::Invalidated, 1);
+        assert_eq!(turn.observe_reasoning("happy "), empty_result());
+        assert_eq!(turn.classifier.buffered_chars(), 0);
     }
 
     #[test]

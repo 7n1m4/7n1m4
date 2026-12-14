@@ -193,3 +193,45 @@ fn interaction_settings_trace_matches_shared_fixture() {
     expected.insert("opacity".to_owned(), json!(55));
     assert_eq!(merged, expected, "only opacity changed across the trace");
 }
+
+#[test]
+fn section_update_preserves_siblings() {
+    let fixture = load_fixture();
+
+    let decoded_initial: GatewayServerFrame =
+        serde_json::from_value(fixture.frames[1].clone()).expect("initial frame decodes");
+    let GatewayServerFrame::Rpc { data, .. } = &decoded_initial else {
+        panic!("initial frame is not an rpc reply: {decoded_initial:?}");
+    };
+    let initial_reply: SettingsGetReply =
+        serde_json::from_value(data.clone().expect("reply data")).expect("initial reply decodes");
+    let initial = settings_map(&initial_reply);
+
+    let patch: BTreeMap<String, Value> = serde_json::from_str(
+        fixture.frames[2]["payload"]["settings"]
+            .as_str()
+            .expect("settings string"),
+    )
+    .expect("PATCH is a JSON object");
+    assert_eq!(patch.len(), 1, "fixture PATCH changes exactly one field");
+    let (changed_field, new_value) = patch.iter().next().expect("one patched field");
+
+    let decoded_final: GatewayServerFrame =
+        serde_json::from_value(fixture.frames[6].clone()).expect("final frame decodes");
+    let GatewayServerFrame::Rpc { data, .. } = &decoded_final else {
+        panic!("final frame is not an rpc reply: {decoded_final:?}");
+    };
+    let final_reply: SettingsGetReply =
+        serde_json::from_value(data.clone().expect("reply data")).expect("final reply decodes");
+    let merged = settings_map(&final_reply);
+
+    assert_eq!(merged.get(changed_field), Some(new_value), "read back the new value");
+    for (key, value) in &initial {
+        if key != changed_field {
+            assert_eq!(merged.get(key), Some(value), "sibling {key} preserved");
+        }
+    }
+    let mut expected = initial.clone();
+    expected.insert(changed_field.clone(), new_value.clone());
+    assert_eq!(merged, expected, "only the patched field changed");
+}

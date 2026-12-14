@@ -12,13 +12,18 @@ pub(crate) fn effective_base_url(
     def: &ProviderDef,
     config: &ProviderConfig,
 ) -> Result<String, LlmError> {
-    config
-        .base_url
-        .clone()
-        .or_else(|| def.base_url.map(str::to_owned))
-        .filter(|u| !u.trim().is_empty())
-        .map(|u| u.trim_end_matches('/').to_owned())
-        .ok_or_else(|| LlmError::InvalidConfig(format!("{}: base_url is required", def.id)))
+    if let Some(url) = config.base_url.as_deref().map(str::trim)
+        .filter(|url| !url.is_empty()).or(def.base_url)
+    {
+        return Ok(url.trim_end_matches('/').to_owned());
+    }
+    if def.id == "cloudflare-workers-ai" {
+        let account = config.extra_str("account_id").map(str::trim)
+            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+            .ok_or_else(|| LlmError::InvalidConfig("cloudflare-workers-ai: invalid or missing account_id".into()))?;
+        return Ok(format!("https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"));
+    }
+    Err(LlmError::InvalidConfig(format!("{}: base_url is required", def.id)))
 }
 
 /// API key for providers whose credential schema requires one.
@@ -92,20 +97,22 @@ pub(crate) fn non_system_messages(req: &ChatRequest) -> Vec<&ChatMessage> {
 /// Text-only messages keep the legacy plain-string `content` shape
 /// byte-identically; a message carrying image parts switches to the
 /// content-parts array (`text` + `image_url` data URLs).
-pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
-    let mut out = Vec::with_capacity(req.messages.len() + 1);
-    if let Some(system) = effective_system(req) {
-        if !req.messages.iter().any(|m| m.role == Role::System) {
-            out.push(serde_json::json!({ "role": "system", "content": system }));
-        }
+pub(crate) fn openai_messages(system: Option<String>, messages: Vec<ChatMessage>) -> Vec<serde_json::Value> {
+    let mut out = Vec::with_capacity(messages.len() + usize::from(system.is_some()));
+    if let Some(system) = system.filter(|s| !s.trim().is_empty() && !messages.iter().any(|m| m.role == Role::System)) {
+        let mut message = serde_json::json!({"role": "system"});
+        message["content"] = system.into();
+        out.push(message);
     }
-    for m in &req.messages {
+    for m in messages {
         let mut obj = serde_json::Map::new();
         obj.insert("role".into(), m.role.as_openai_str().into());
         if m.has_images() {
             let mut parts = Vec::with_capacity(m.images.len() + 1);
             if !m.content.is_empty() {
-                parts.push(serde_json::json!({ "type": "text", "text": m.content }));
+                let mut text = serde_json::json!({"type":"text"});
+                text["text"] = m.content.into();
+                parts.push(text);
             }
             for image in &m.images {
                 parts.push(serde_json::json!({
@@ -115,14 +122,37 @@ pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
             }
             obj.insert("content".into(), serde_json::Value::Array(parts));
         } else {
-            obj.insert("content".into(), m.content.clone().into());
+            obj.insert("content".into(), m.content.into());
         }
-        if let Some(id) = &m.tool_call_id {
-            obj.insert("tool_call_id".into(), id.clone().into());
+        if let Some(id) = m.tool_call_id {
+            obj.insert("tool_call_id".into(), id.into());
+        }
+        if !m.tool_calls.is_empty() {
+            let calls = m.tool_calls.into_iter().map(|call| {
+                let mut wire = serde_json::json!({"type":"function", "function":{}});
+                if let Some(id) = call.id {
+                    wire["id"] = id.into();
+                }
+                wire["function"]["name"] = call.name.into();
+                wire["function"]["arguments"] = call.arguments.into();
+                wire
+            }).collect();
+            obj.insert("tool_calls".into(), serde_json::Value::Array(calls));
         }
         out.push(serde_json::Value::Object(obj));
     }
     out
+}
+
+/// Native object-valued tool inputs. Preserve malformed model output for
+/// the next round alongside the tool executor's validation error.
+pub(crate) fn tool_input(arguments: &str) -> serde_json::Value {
+    if arguments.trim().is_empty() {
+        return serde_json::json!({});
+    }
+    serde_json::from_str::<serde_json::Value>(arguments).ok()
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({"raw_arguments":arguments}))
 }
 
 /// Anthropic-wire content blocks for one message.
@@ -130,7 +160,7 @@ pub(crate) fn openai_messages(req: &ChatRequest) -> Vec<serde_json::Value> {
 /// Text-only messages keep the legacy plain-string shape byte-identically;
 /// image parts become `image` blocks with base64 source data.
 pub(crate) fn anthropic_content(m: &ChatMessage) -> serde_json::Value {
-    if !m.has_images() {
+    if !m.has_images() && m.tool_calls.is_empty() {
         return m.content.clone().into();
     }
     let mut blocks = Vec::with_capacity(m.images.len() + 1);
@@ -143,6 +173,12 @@ pub(crate) fn anthropic_content(m: &ChatMessage) -> serde_json::Value {
             "source": { "type": "base64", "media_type": image.mime_type, "data": image.data_b64 },
         }));
     }
+    for call in &m.tool_calls {
+        blocks.push(serde_json::json!({
+            "type": "tool_use", "id": call.id, "name": call.name,
+            "input": tool_input(&call.arguments),
+        }));
+    }
     serde_json::Value::Array(blocks)
 }
 
@@ -151,7 +187,7 @@ pub(crate) fn anthropic_content(m: &ChatMessage) -> serde_json::Value {
 /// Text-only messages keep the legacy single-text-part shape; image parts
 /// become `inline_data` parts after the text part.
 pub(crate) fn gemini_parts(m: &ChatMessage) -> Vec<serde_json::Value> {
-    if !m.has_images() {
+    if !m.has_images() && m.tool_calls.is_empty() {
         return vec![serde_json::json!({ "text": m.content })];
     }
     let mut parts = Vec::with_capacity(m.images.len() + 1);
@@ -162,6 +198,13 @@ pub(crate) fn gemini_parts(m: &ChatMessage) -> Vec<serde_json::Value> {
         parts.push(serde_json::json!({
             "inline_data": { "mime_type": image.mime_type, "data": image.data_b64 },
         }));
+    }
+    for call in &m.tool_calls {
+        let mut function = serde_json::json!({"name":call.name,"args":tool_input(&call.arguments)});
+        if let Some(id) = &call.id {
+            function["id"] = id.as_str().into();
+        }
+        parts.push(serde_json::json!({"functionCall":function}));
     }
     parts
 }
@@ -213,12 +256,63 @@ pub(crate) async fn provider_error(resp: reqwest::Response) -> LlmError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn cloudflare_required_fields_resolve_account_endpoint() {
+        let config: ProviderConfig = serde_json::from_value(serde_json::json!({
+            "account_id":"acct-01", "api_key":"test", "model":"model"
+        })).unwrap();
+        let mut config: ProviderConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        let def = crate::ProviderRegistry::new().get("cloudflare-workers-ai").unwrap();
+        assert_eq!(effective_base_url(def, &config).unwrap(), "https://api.cloudflare.com/client/v4/accounts/acct-01/ai/v1");
+        config.base_url = Some("https://example.org/v1/".into());
+        assert_eq!(effective_base_url(def, &config).unwrap(), "https://example.org/v1");
+    }
+
+    #[test]
+    fn openai_text_moves_into_plain_wire_content() {
+        let message = ChatMessage::text(Role::User, "hello");
+        let original = message.content.as_ptr();
+        let wire = openai_messages(None, vec![message]);
+        assert_eq!(wire[0], serde_json::json!({"role":"user","content":"hello"}));
+        assert_eq!(wire[0]["content"].as_str().unwrap().as_ptr(), original);
+    }
+
+    #[test]
+    fn mixed_parts_keep_order() {
+        let image_message = ChatMessage::with_images(
+            Role::User,
+            "",
+            vec![crate::types::ImagePart {
+                mime_type: "image/png".into(),
+                data_b64: "aGVsbG8=".into(),
+            }],
+        );
+        let wire = openai_messages(
+            None,
+            vec![
+                ChatMessage::text(Role::User, "A"),
+                image_message,
+                ChatMessage::text(Role::User, "B"),
+            ],
+        );
+        assert_eq!(wire[0]["content"], "A");
+        assert_eq!(
+            wire[1]["content"],
+            serde_json::json!([
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8="}},
+            ])
+        );
+        assert_eq!(wire[1]["content"][0]["image_url"]["url"], "data:image/png;base64,aGVsbG8=");
+        assert_eq!(wire[2]["content"], "B");
+    }
+
     fn request_with(tools: Vec<ToolSpec>) -> ChatRequest {
         ChatRequest {
             model: "m".to_string(),
             messages: Vec::new(),
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools,
         }

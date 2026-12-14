@@ -246,6 +246,50 @@ fn bone_frame_range_is_order_independent() {
 }
 
 #[test]
+fn unordered_tracks_keep_frame_bounds() {
+    let mut bones = Vec::new();
+    w_bone_key(&mut bones, "A", 30, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    w_bone_key(&mut bones, "B", 12, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    w_bone_key(&mut bones, "A", 3, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    let bytes = build_vmd(
+        SIGNATURE_0002,
+        "m",
+        &Sections {
+            bones: (&bones, 3),
+            ..Sections::empty()
+        },
+    );
+    let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
+
+    // Global bounds span both unordered tracks.
+    assert_eq!(motion.bone_frame_range(), Some((3, 30)));
+
+    // File order is preserved (not sorted/grouped): A30, B12, A3.
+    let tracks: Vec<(&str, u32)> = motion
+        .bones
+        .iter()
+        .map(|key| (key.name.as_str(), key.frame))
+        .collect();
+    assert_eq!(tracks, [("A", 30), ("B", 12), ("A", 3)]);
+
+    // Per-track bounds derived from the preserved keys.
+    let track_a: Vec<u32> = motion
+        .bones
+        .iter()
+        .filter(|key| key.name == "A")
+        .map(|key| key.frame)
+        .collect();
+    assert_eq!(track_a, [30, 3]);
+    let track_b: Vec<u32> = motion
+        .bones
+        .iter()
+        .filter(|key| key.name == "B")
+        .map(|key| key.frame)
+        .collect();
+    assert_eq!(track_b, [12]);
+}
+
+#[test]
 fn empty_motion_has_no_frame_range() {
     let bytes = build_vmd(SIGNATURE_0002, "m", &Sections::empty());
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");

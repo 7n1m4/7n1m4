@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::error::{AcpError, JSONRPC_METHOD_NOT_FOUND, JSONRPC_RESOURCE_NOT_FOUND};
 use crate::permission::{
     decide_permission, decide_prompt_decision, parse_permission_options, permission_result,
-    select_allow, select_deny, PermissionOutcome,
+    select_allow_once, select_deny, PermissionOutcome,
 };
 use crate::types::{
     AgentCapabilities, CloseSessionResult, ContentBlock, ContentChunk, DeleteSessionResult,
@@ -125,8 +125,10 @@ pub struct AcpAgentClient {
     /// human decision, keyed by the normalized request id.
     pending_permissions: Arc<Mutex<HashMap<String, PendingPermission>>>,
     /// Sessions the human approved for the rest of the session
-    /// (`AllowSession`). The agent re-asks; we answer `allow_*` without
-    /// prompting. Client-side approximation only — see
+    /// (`AllowSession`, granted only when a real `allow_once` option was
+    /// selected). The agent re-asks; we answer `allow_once` without
+    /// prompting, or `cancelled` when no `allow_once` is offered.
+    /// Client-side approximation only — see
     /// [`crate::PromptDecision::AllowSession`].
     session_allowlist: Arc<Mutex<HashSet<SessionId>>>,
     reader: Option<JoinHandle<()>>,
@@ -302,8 +304,8 @@ impl AcpAgentClient {
     /// The same `Arc` is handed out on every call, so an embedder can hold it
     /// for the client's lifetime and poll/`recv` it from a worker thread or
     /// drain it from a UI timer. The channel is bounded (capacity 8); when
-    /// it is full, new requests fail closed (reject-style answer) instead of
-    /// blocking the agent. When the client is dropped, the send half is
+    /// it is full, new requests fail closed (`reject_once` when offered,
+    /// otherwise `cancelled`) instead of blocking the agent. When the client is dropped, the send half is
     /// dropped and receivers observe `Disconnected`.
     ///
     /// Embedders that also want streaming prompt updates should use
@@ -316,13 +318,15 @@ impl AcpAgentClient {
     /// [`AcpAgentClient::permission_requests`].
     ///
     /// Maps `decision` onto the options the agent offered (see
-    /// [`crate::PromptDecision`]), writes the `session/request_permission`
-    /// reply to the agent's stdin, and — for
-    /// [`crate::PromptDecision::AllowSession`] — records the request's
-    /// session in an internal allowlist so subsequent requests from that
-    /// session are auto-allowed (the agent re-asks; we answer `allow_*`
-    /// without prompting — a client-side approximation of "allow for
-    /// session"; see [`crate::PromptDecision::AllowSession`]).
+    /// [`crate::PromptDecision`]: approvals select only `allow_once`,
+    /// rejections only `reject_once`, otherwise `cancelled`), writes the
+    /// `session/request_permission` reply to the agent's stdin, and — for
+    /// [`crate::PromptDecision::AllowSession`] when a real `allow_once`
+    /// option was selected — records the request's session in an internal
+    /// allowlist so subsequent requests from that session are auto-allowed
+    /// (the agent re-asks; we answer `allow_once` without prompting, or
+    /// `cancelled` when none is offered — a client-side approximation of
+    /// "allow for session"; see [`crate::PromptDecision::AllowSession`]).
     ///
     /// # Errors
     ///
@@ -347,7 +351,12 @@ impl AcpAgentClient {
             return Err(AcpError::UnknownPermissionRequest(request_id.to_string()));
         };
         let outcome = decide_prompt_decision(decision, &pending.options);
-        if matches!(decision, crate::types::PromptDecision::AllowSession) {
+        // Grant the session allowlist only for a real `allow_once` selection:
+        // a `cancelled` outcome (no such option offered) must never leave a
+        // stale grant that auto-allows later re-asks.
+        if matches!(decision, crate::types::PromptDecision::AllowSession)
+            && matches!(outcome, PermissionOutcome::Select(_))
+        {
             if let Ok(mut allowlist) = self.session_allowlist.lock() {
                 allowlist.insert(pending.session_id.clone());
             }
@@ -413,10 +422,13 @@ impl AcpAgentClient {
     ///
     /// Only one prompt may be in flight per session, exactly as with
     /// [`AcpAgentClient::prompt`]; a second concurrent call returns
-    /// [`AcpError::PromptInProgress`]. Callers are responsible for the
-    /// same cleanup [`AcpAgentClient::prompt`] does internally: drop the
-    /// receiver and call [`AcpAgentClient::close_session`] (or
-    /// [`AcpAgentClient::cancel`]) when abandoning a turn.
+    /// [`AcpError::PromptInProgress`]. Prefer
+    /// [`AcpAgentClient::prompt_with_updates`] when the embedder does not
+    /// need the raw receiver: it performs the same turn-only cleanup as
+    /// [`AcpAgentClient::prompt`] (subscription plus unanswered permission
+    /// requests for the session, never `session/close`). Explicit
+    /// [`AcpAgentClient::close_session`] remains the only path that sends
+    /// `session/close`.
     pub fn prompt_stream(
         &self,
         session_id: &str,
@@ -424,6 +436,90 @@ impl AcpAgentClient {
     ) -> Result<mpsc::Receiver<SessionEvent>, AcpError> {
         let (_, event_rx) = self.start_prompt(session_id, text)?;
         Ok(event_rx)
+    }
+
+    /// Starts a streamed prompt turn, invoking `on_update` for every
+    /// `session/update` as it arrives and returning the turn's
+    /// [`PromptResult`] once the agent answers `session/prompt`.
+    ///
+    /// This is the one bounded prompt drain ([`AcpAgentClient::prompt`]
+    /// delegates here with a no-op callback): the turn is capped by
+    /// [`AcpAgentClient::prompt_timeout`], on timeout the turn is
+    /// cancelled (`session/cancel`) and the pending request removed, and
+    /// every exit path removes only this turn's local subscription and
+    /// unanswered permission requests for the session before returning,
+    /// so another prompt for the session may start immediately. The
+    /// agent session and client stay live for follow-up prompts.
+    pub fn prompt_with_updates<F>(
+        &self,
+        session_id: &str,
+        text: &str,
+        mut on_update: F,
+    ) -> Result<PromptResult, AcpError>
+    where
+        F: FnMut(&SessionUpdate),
+    {
+        let (id, event_rx) = self.start_prompt(session_id, text)?;
+        let deadline = Instant::now() + self.prompt_timeout;
+        let mut updates: Vec<SessionUpdate> = Vec::new();
+        let prompt_response = loop {
+            let remaining = match deadline.checked_duration_since(Instant::now()) {
+                Some(remaining) => remaining,
+                None => {
+                    // Cancel before freeing the subscription slot: a
+                    // follow-up prompt must not register and then receive
+                    // this turn's late cancel.
+                    self.remove_pending(id);
+                    let _ = self.cancel(session_id);
+                    self.remove_turn_for_session(session_id);
+                    return Err(AcpError::Timeout {
+                        method: "session/prompt".to_string(),
+                        timeout: self.prompt_timeout,
+                    });
+                }
+            };
+            match event_rx.recv_timeout(remaining) {
+                Ok(SessionEvent::Update(update)) => {
+                    on_update(&update);
+                    updates.push(update);
+                }
+                Ok(SessionEvent::Finished(Ok(result))) => break result,
+                Ok(SessionEvent::Finished(Err(error))) => {
+                    self.remove_turn_for_session(session_id);
+                    return Err(error);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.remove_pending(id);
+                    let _ = self.cancel(session_id);
+                    self.remove_turn_for_session(session_id);
+                    return Err(AcpError::Timeout {
+                        method: "session/prompt".to_string(),
+                        timeout: self.prompt_timeout,
+                    });
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.remove_pending(id);
+                    self.remove_turn_for_session(session_id);
+                    return Err(AcpError::Closed);
+                }
+            }
+        };
+        self.remove_turn_for_session(session_id);
+        let stop_reason = prompt_response
+            .get("stopReason")
+            .and_then(Value::as_str)
+            .map(StopReason::from_wire)
+            .unwrap_or_else(|| StopReason::Other(String::new()));
+        let final_text = updates
+            .iter()
+            .filter_map(SessionUpdate::agent_text)
+            .collect::<String>();
+        Ok(PromptResult {
+            session_id: session_id.to_string(),
+            stop_reason,
+            final_text,
+            updates,
+        })
     }
 
     /// Shared prompt setup: registers the per-session subscription, inserts
@@ -573,63 +669,7 @@ impl AcpAgentClient {
     /// growing transcript) should use [`AcpAgentClient::prompt_stream`]
     /// instead.
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<PromptResult, AcpError> {
-        let (id, event_rx) = self.start_prompt(session_id, text)?;
-
-        let deadline = Instant::now() + self.prompt_timeout;
-        let mut updates: Vec<SessionUpdate> = Vec::new();
-        let prompt_response = loop {
-            let remaining = match deadline.checked_duration_since(Instant::now()) {
-                Some(remaining) => remaining,
-                None => {
-                    self.remove_pending(id);
-                    self.remove_subscription(session_id);
-                    return Err(AcpError::Timeout {
-                        method: "session/prompt".to_string(),
-                        timeout: self.prompt_timeout,
-                    });
-                }
-            };
-            match event_rx.recv_timeout(remaining) {
-                Ok(SessionEvent::Update(update)) => updates.push(update),
-                Ok(SessionEvent::Finished(Ok(result))) => break result,
-                Ok(SessionEvent::Finished(Err(error))) => {
-                    self.remove_subscription(session_id);
-                    return Err(error);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.remove_pending(id);
-                    self.remove_subscription(session_id);
-                    return Err(AcpError::Timeout {
-                        method: "session/prompt".to_string(),
-                        timeout: self.prompt_timeout,
-                    });
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.remove_pending(id);
-                    self.remove_subscription(session_id);
-                    return Err(AcpError::Closed);
-                }
-            }
-        };
-
-        self.remove_subscription(session_id);
-
-        let stop_reason = prompt_response
-            .get("stopReason")
-            .and_then(Value::as_str)
-            .map(StopReason::from_wire)
-            .unwrap_or_else(|| StopReason::Other(String::new()));
-        let final_text = updates
-            .iter()
-            .filter_map(SessionUpdate::agent_text)
-            .collect::<String>();
-
-        Ok(PromptResult {
-            session_id: session_id.to_string(),
-            stop_reason,
-            final_text,
-            updates,
-        })
+        self.prompt_with_updates(session_id, text, |_| {})
     }
 
     /// Cancels the in-flight turn of a session (`session/cancel`,
@@ -669,11 +709,11 @@ impl AcpAgentClient {
                 CloseSessionResult::AgentRefused(format!("agent does not support `{method}`"))
             }
             Err(other) => {
-                self.remove_subscription(session_id);
+                self.remove_session_local_state(session_id);
                 return Err(other);
             }
         };
-        self.remove_subscription(session_id);
+        self.remove_session_local_state(session_id);
         Ok(result)
     }
 
@@ -803,11 +843,11 @@ impl AcpAgentClient {
                 DeleteSessionResult::AgentRefused(message)
             }
             Err(other) => {
-                self.remove_subscription(session_id);
+                self.remove_session_local_state(session_id);
                 return Err(other);
             }
         };
-        self.remove_subscription(session_id);
+        self.remove_session_local_state(session_id);
         Ok(outcome)
     }
 
@@ -958,6 +998,29 @@ impl AcpAgentClient {
     fn remove_subscription(&self, session_id: &str) {
         if let Ok(mut subscriptions) = self.subscriptions.lock() {
             subscriptions.remove(session_id);
+        }
+    }
+
+    /// Turn-only cleanup: drop this turn's subscription and unanswered
+    /// permission requests for the session. Never sends `session/close`
+    /// and never touches the session allowlist grant, so the agent session
+    /// (and an `AllowSession` grant within it) stays live for follow-ups.
+    fn remove_turn_for_session(&self, session_id: &str) {
+        self.remove_subscription(session_id);
+        self.remove_pending_permissions_for_session(session_id);
+    }
+
+    /// Explicit-close cleanup: turn cleanup plus the allowlist grant.
+    fn remove_session_local_state(&self, session_id: &str) {
+        self.remove_turn_for_session(session_id);
+        if let Ok(mut allowlist) = self.session_allowlist.lock() {
+            allowlist.remove(session_id);
+        }
+    }
+
+    fn remove_pending_permissions_for_session(&self, session_id: &str) {
+        if let Ok(mut pending) = self.pending_permissions.lock() {
+            pending.retain(|_, entry| entry.session_id != session_id);
         }
     }
 
@@ -1462,13 +1525,14 @@ enum PermissionPlan {
 /// Decision order:
 ///
 /// 1. `Prompt` policy + session in the allow-for-session list → allow
-///    immediately (first `allow_*` option, else first option, else
-///    `cancelled`). The agent re-asks; we allow without prompting.
+///    immediately (`allow_once` when offered, else `cancelled`; never a
+///    permanent or positional fallback). The agent re-asks; we allow
+///    without prompting.
 /// 2. `Prompt` policy → enqueue the request for the human and stash the
 ///    reply context in `pending_permissions`. If the enqueue queue is full
 ///    or disconnected (or the pending-permissions lock is poisoned), the
-///    request fails closed: the first `reject_*` option, or the last option,
-///    or `cancelled`.
+///    request fails closed: the `reject_once` option when offered, else
+///    `cancelled`.
 /// 3. Anything else → the configured [`crate::PermissionPolicy`]
 ///    (unchanged `auto-*` semantics).
 fn plan_permission(
@@ -1492,17 +1556,25 @@ fn plan_permission(
 
     if policy == crate::types::PermissionPolicy::Prompt {
         if session_allowlisted {
-            // "Allow for session" approximation: silently allow this re-ask.
+            // "Allow for session" approximation: silently allow this re-ask
+            // with the single-use `allow_once` option only; anything else
+            // (including no options) cancels rather than selecting a
+            // permanent or positional option.
             return PermissionPlan::Immediate(
-                select_allow(&options)
-                    .or_else(|| options.first().map(|o| o.option_id.clone()))
+                select_allow_once(&options)
                     .map(PermissionOutcome::Select)
                     .unwrap_or(PermissionOutcome::Cancelled),
             );
         }
-        let request_id = normalize_response_id(reply_id)
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| reply_id.to_string());
+        // Opaque, process-wide unique delivery id: never the agent's raw
+        // wire id, so a re-ask reusing the same raw id after a cancelled
+        // turn can never collide with (or be answered as) a stale request.
+        // The raw id lives only in `PendingPermission.reply_id`.
+        static NEXT_REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+        let request_id = format!(
+            "acp-perm-{}",
+            NEXT_REQUEST_SEQ.fetch_add(1, Ordering::SeqCst)
+        );
         let request = PermissionRequest {
             request_id: request_id.clone(),
             session_id: session_id.clone(),
@@ -1591,29 +1663,112 @@ mod tests {
         );
         assert_eq!(plan, PermissionPlan::Enqueued);
         let request = rx.try_recv().expect("permission request enqueued");
-        assert_eq!(request.request_id, "9001");
+        assert_ne!(
+            request.request_id, "9001",
+            "delivery id must be opaque, never the raw wire id"
+        );
+        assert!(!request.request_id.is_empty());
         assert_eq!(request.session_id, "sess-1");
         assert_eq!(request.options.len(), 2);
         let stored = pending.lock().unwrap();
-        let entry = stored.get("9001").expect("pending permission stored");
+        let entry = stored
+            .get(&request.request_id)
+            .expect("pending permission stored under the opaque delivery id");
         assert_eq!(entry.session_id, "sess-1");
         assert_eq!(entry.reply_id, json!(9001));
     }
 
     #[test]
-    fn plan_permission_enqueue_normalizes_string_ids_like_responses() {
+    fn plan_permission_mints_unique_opaque_ids_per_delivery() {
         let (tx, rx, pending) = permission_test_args();
-        let plan = plan_permission(
-            crate::types::PermissionPolicy::Prompt,
-            false,
-            &tx,
-            &pending,
-            &json!(" 9002 "),
-            Some(&prompt_params("sess-1", json!({}))),
+        // Two deliveries carrying the same raw wire id (an agent re-ask
+        // after a cancelled turn) must get distinct opaque route keys.
+        for _ in 0..2 {
+            let plan = plan_permission(
+                crate::types::PermissionPolicy::Prompt,
+                false,
+                &tx,
+                &pending,
+                &json!(9001),
+                Some(&prompt_params("sess-1", json!({}))),
+            );
+            assert_eq!(plan, PermissionPlan::Enqueued);
+        }
+        let first = rx.try_recv().unwrap().request_id;
+        let second = rx.try_recv().unwrap().request_id;
+        assert_ne!(first, "9001");
+        assert_ne!(first, second, "each delivery needs its own route key");
+        let stored = pending.lock().unwrap();
+        assert!(stored.contains_key(&first));
+        assert!(stored.contains_key(&second));
+        assert_eq!(stored[&first].reply_id, json!(9001));
+        assert_eq!(stored[&second].reply_id, json!(9001));
+    }
+
+    #[test]
+    fn concurrent_permissions_resolve_once() {
+        // Mirrors `answer_permission`: remove once, then map the choice
+        // onto that request's own options; a second remove is unknown.
+        fn resolve(
+            pending: &Mutex<HashMap<String, PendingPermission>>,
+            request_id: &str,
+            decision: crate::types::PromptDecision,
+        ) -> Result<(Value, PermissionOutcome), AcpError> {
+            let entry = pending
+                .lock()
+                .unwrap()
+                .remove(request_id)
+                .ok_or_else(|| AcpError::UnknownPermissionRequest(request_id.to_string()))?;
+            let outcome = decide_prompt_decision(decision, &entry.options);
+            Ok((entry.reply_id, outcome))
+        }
+        let (tx, rx, pending) = permission_test_args();
+        let params = |session: &str, allow: &str, reject: &str| {
+            json!({
+                "sessionId": session,
+                "toolCall": {},
+                "options": [
+                    {"optionId": allow, "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": reject, "name": "Reject once", "kind": "reject_once"},
+                ],
+            })
+        };
+        for (wire_id, allow, reject) in [(2001u64, "allow-a", "reject-a"), (2002, "allow-b", "reject-b")] {
+            assert_eq!(
+                plan_permission(
+                    crate::types::PermissionPolicy::Prompt,
+                    false,
+                    &tx,
+                    &pending,
+                    &json!(wire_id),
+                    Some(&params("sess-1", allow, reject)),
+                ),
+                PermissionPlan::Enqueued
+            );
+        }
+        let first = rx.try_recv().unwrap().request_id;
+        let second = rx.try_recv().unwrap().request_id;
+        assert_ne!(first, second);
+        // Resolve second (Reject) before first (AllowOnce): each choice
+        // must land on its own request's reply id and options.
+        assert_eq!(
+            resolve(&pending, &second, crate::types::PromptDecision::Reject).unwrap(),
+            (json!(2002), PermissionOutcome::Select("reject-b".into()))
         );
-        assert_eq!(plan, PermissionPlan::Enqueued);
-        assert_eq!(rx.try_recv().unwrap().request_id, "9002");
-        assert!(pending.lock().unwrap().contains_key("9002"));
+        assert_eq!(
+            resolve(&pending, &first, crate::types::PromptDecision::AllowOnce).unwrap(),
+            (json!(2001), PermissionOutcome::Select("allow-a".into()))
+        );
+        for duplicate in [&second, &first] {
+            assert!(
+                matches!(
+                    resolve(&pending, duplicate, crate::types::PromptDecision::AllowOnce),
+                    Err(AcpError::UnknownPermissionRequest(id)) if id == **duplicate
+                ),
+                "already-resolved request must be rejected as unknown"
+            );
+        }
+        assert!(pending.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1661,6 +1816,31 @@ mod tests {
             "allowlisted sessions must not enqueue"
         );
         assert!(pending.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn plan_permission_allowlisted_session_without_allow_once_cancels() {
+        let (tx, _rx, _pending) = permission_test_args();
+        let plan = plan_permission(
+            crate::types::PermissionPolicy::Prompt,
+            true,
+            &tx,
+            &_pending,
+            &json!(9009),
+            Some(&json!({
+                "sessionId": "sess-1",
+                "toolCall": {},
+                "options": [
+                    {"optionId": "always-1", "name": "Allow always", "kind": "allow_always"},
+                    {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
+                ],
+            })),
+        );
+        assert_eq!(
+            plan,
+            PermissionPlan::Immediate(PermissionOutcome::Cancelled),
+            "an allowlisted re-ask without `allow_once` must cancel, never select `allow_always`"
+        );
     }
 
     #[test]

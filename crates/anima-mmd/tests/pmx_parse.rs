@@ -221,6 +221,17 @@ fn build_model(enc: u8, additional_uv: u8, morph_count: u32) -> Vec<u8> {
 }
 
 #[test]
+fn material_and_bone_indices_survive_parse() {
+    let bytes = build_model(ENC_UTF8, 4, 0);
+    let model = from_bytes(&bytes).expect("fixture must parse");
+
+    assert_eq!(model.faces, vec![[0, 1, 2]]);
+    assert_eq!(model.textures[0], "textures/body.png");
+    assert_eq!(model.materials[0].texture_index, 0);
+    assert_eq!(model.vertices[2].deform, Deform::Bdef1([1]));
+}
+
+#[test]
 fn parses_utf8_minimal_model() {
     let bytes = build_model(ENC_UTF8, 4, 0);
     let model = from_bytes(&bytes).expect("fixture must parse");

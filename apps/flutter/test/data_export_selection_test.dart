@@ -149,6 +149,29 @@ void main() {
     expect(ports.saveCalls, 1);
   });
 
+  testWidgets('domain toggles preserve export order after off/on cycles',
+      (tester) async {
+    await _pump(tester, client);
+    // Toggle last then first off and on; re-added entries must not move.
+    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _domain('characters'));
+    await _tap(tester, _domain('characters'));
+
+    for (final domain in _allowedDomains) {
+      expect(
+        tester.widget<CheckboxListTile>(_domain(domain)).value,
+        isTrue,
+        reason: '$domain must be reselected',
+      );
+    }
+
+    await _tap(tester, _key('data-export-vault'));
+
+    expect(client.collectCalls, 1);
+    expect(client.lastCollectedDomains, _allowedDomains);
+  });
+
   testWidgets('passes only the selected subset to the client verbatim',
       (tester) async {
     await _pump(tester, client);

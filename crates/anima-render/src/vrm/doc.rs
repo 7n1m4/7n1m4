@@ -172,9 +172,9 @@ pub struct Expressions1 {
     /// Preset expressions, keyed by preset name.
     #[serde(default)]
     pub preset: std::collections::HashMap<String, ExprPreset1>,
-    /// Custom expressions.
+    /// Custom expressions, keyed by the author's expression name.
     #[serde(default)]
-    pub custom: Vec<ExprCustom1>,
+    pub custom: std::collections::HashMap<String, ExprPreset1>,
 }
 
 /// One VRM 1.0 preset expression.
@@ -190,18 +190,6 @@ pub struct ExprPreset1 {
     /// Whether this preset overrides the look (`isBinary`).
     #[serde(default)]
     pub is_binary: bool,
-}
-
-/// One VRM 1.0 custom expression.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExprCustom1 {
-    /// Custom name.
-    #[serde(default)]
-    pub name: String,
-    /// Morph binds.
-    #[serde(default)]
-    pub morph_target_binds: Vec<MorphBind1>,
 }
 
 /// VRM 1.0 morph bind: node + target index.

@@ -252,4 +252,64 @@ mod tests {
         assert_eq!(tick3.entries[0].sound.as_deref(), Some("tick.wav"));
         assert!(has_dsl_payload(std::slice::from_ref(tick3)));
     }
+
+    #[test]
+    fn dispatch_isolates_named_groups() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::live2d_dsl::interpreter::DslVirtualMachine;
+        use crate::live2d_dsl::ports::Live2dPorts;
+
+        // Group `a` and group `b` each carry two distinct cues in order;
+        // `a`'s first entry chains into its own second entry, `b`'s first
+        // into its own, so dispatching `b` must emit only b's cues.
+        let motions = json!({
+            "a": [
+                {"Sound": "a.wav", "Expression": "a.exp", "NextMtn": "a:1"},
+                {"Sound": "a2.wav", "Expression": "a2.exp"}
+            ],
+            "b": [
+                {"Sound": "b.wav", "Expression": "b.exp", "NextMtn": "b:1"},
+                {"Sound": "b2.wav", "Expression": "b2.exp"}
+            ]
+        });
+        let groups = capture_dsl_groups(&motions);
+        assert_eq!(groups.len(), 2);
+        let a_sounds: Vec<&str> = groups
+            .iter()
+            .find(|g| g.name == "a")
+            .expect("a group")
+            .entries
+            .iter()
+            .filter_map(|e| e.sound.as_deref())
+            .collect();
+        assert_eq!(a_sounds, ["a.wav", "a2.wav"]);
+
+        let cues: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sound_cues = Arc::clone(&cues);
+        let expr_cues = Arc::clone(&cues);
+        let ports = Live2dPorts {
+            play_sound: Some(Arc::new(move |file, _| {
+                sound_cues
+                    .lock()
+                    .unwrap()
+                    .push(format!("sound:{file}"));
+            })),
+            apply_expression: Some(Arc::new(move |file| {
+                expr_cues.lock().unwrap().push(format!("expr:{file}"));
+            })),
+            // Pin the roll to the first eligible entry at each hop.
+            random: Some(Arc::new(|| 0.0)),
+            ..Default::default()
+        };
+        let mut vm = DslVirtualMachine::new(ports);
+        vm.load_groups(groups);
+        vm.dispatch("b");
+
+        let recorded = cues.lock().unwrap();
+        assert_eq!(
+            *recorded,
+            ["sound:b.wav", "expr:b.exp", "sound:b2.wav", "expr:b2.exp"]
+        );
+    }
 }

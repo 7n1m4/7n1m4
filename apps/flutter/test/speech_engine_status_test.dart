@@ -21,6 +21,24 @@ void main() {
       expect(status.label, isNot(contains('playing')));
     });
 
+    test('unavailable engine drops loaded notes', () {
+      final loadedA = EngineLifecycleStatus.fromReply(<String, dynamic>{
+        'providerId': 'kokoro-local',
+        'loaded': true,
+        'note': 'daemon-native Kokoro synthesizer handle built',
+      });
+      final unavailableB = EngineLifecycleStatus.fromReply(<String, dynamic>{
+        'providerId': 'unavailable-engine',
+        'loaded': false,
+      });
+      expect(loadedA.loaded, isTrue);
+      expect(unavailableB.providerId, 'unavailable-engine');
+      expect(unavailableB.loaded, isFalse);
+      expect(unavailableB.label, 'Runs on device');
+      expect(unavailableB.detail, unavailableB.label);
+      expect(unavailableB.detail, isNot(contains(loadedA.note)));
+    });
+
     test('loaded:true (kokoro-local) reads as daemon loaded', () {
       final status = EngineLifecycleStatus.fromReply(<String, dynamic>{
         'providerId': 'kokoro-local',

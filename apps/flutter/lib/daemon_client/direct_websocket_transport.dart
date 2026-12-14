@@ -49,8 +49,8 @@ class DirectWebSocketTransport implements DaemonTransport {
   final StreamController<Object> _errors = StreamController<Object>.broadcast();
   bool _connected = false;
 
-  /// First handshake failure seen on the stream; [connect] rethrows it typed.
-  WebSocketChannelException? _handshakeFailure;
+  int _generation = 0;
+  bool _pending = false;
 
   @override
   Stream<String> get messages => _messages.stream;
@@ -63,7 +63,9 @@ class DirectWebSocketTransport implements DaemonTransport {
 
   @override
   Future<void> connect(Uri endpoint) async {
-    await close();
+    final generation = ++_generation;
+    await _detach();
+    if (generation != _generation) return;
     // Plain `ws://` (loopback) needs no CA. A remote `wss://` endpoint MUST
     // have the daemon-minted CA: without it a fallback to the default
     // platform-trusted channel could leak the auth token to an impostor.
@@ -86,8 +88,11 @@ class DirectWebSocketTransport implements DaemonTransport {
               ..connectionTimeout = const Duration(seconds: 10),
           );
     _channel = channel;
-    _subscription = channel.stream.listen(
+    _pending = true;
+    WebSocketChannelException? handshakeFailure;
+    final subscription = channel.stream.listen(
       (event) {
+        if (!identical(_channel, channel)) return;
         if (event is String) {
           if (!_messages.isClosed) _messages.add(event);
         } else {
@@ -97,19 +102,21 @@ class DirectWebSocketTransport implements DaemonTransport {
         }
       },
       onError: (Object error) {
+        if (!identical(_channel, channel)) return;
         _connected = false;
         if (error is WebSocketChannelException &&
-            error.inner is HandshakeException &&
-            _handshakeFailure == null) {
-          _handshakeFailure = error;
+            error.inner is HandshakeException) {
+          handshakeFailure ??= error;
         }
         if (!_errors.isClosed) _errors.add(error);
       },
       onDone: () {
+        if (!identical(_channel, channel)) return;
         _connected = false;
         if (!_errors.isClosed) _errors.add(const TransportClosed());
       },
     );
+    _subscription = subscription;
 
     // `connect` returns before the handshake finishes. Publishing connected
     // here would make the client send auth into a dead socket and report a
@@ -117,14 +124,23 @@ class DirectWebSocketTransport implements DaemonTransport {
     try {
       await channel.ready;
     } on WebSocketChannelException catch (e) {
+      if (!identical(_channel, channel)) return;
       if (e.inner is! HandshakeException) rethrow;
-      _handshakeFailure ??= e;
+      handshakeFailure ??= e;
+    } finally {
+      if (identical(_channel, channel)) {
+        _pending = false;
+      } else {
+        // The adapter cannot drain a close until the handshake settles.
+        await subscription.cancel();
+        await channel.sink.close();
+      }
     }
+    if (!identical(_channel, channel)) return;
     // A locally minted CA the client does not trust is a pairing problem, not
     // a broken network: say so instead of "could not reach the daemon".
-    final handshake = _handshakeFailure;
+    final handshake = handshakeFailure;
     if (handshake != null) {
-      _handshakeFailure = null;
       final inner = handshake.inner;
       throw GatewayCaException(
         'The daemon\'s TLS certificate was not trusted. Re-check the CA '
@@ -132,7 +148,6 @@ class DirectWebSocketTransport implements DaemonTransport {
         '${inner is HandshakeException ? inner.message : inner}).',
       );
     }
-    if (!identical(_channel, channel)) return; // closed while awaiting ready
     _connected = true;
   }
 
@@ -148,12 +163,22 @@ class DirectWebSocketTransport implements DaemonTransport {
   }
 
   @override
-  Future<void> close() async {
-    await _subscription?.cancel();
-    _subscription = null;
-    _connected = false;
-    await _channel?.sink.close();
+  Future<void> close() {
+    ++_generation;
+    return _detach();
+  }
+
+  Future<void> _detach() async {
+    final channel = _channel;
+    final subscription = _subscription;
+    final pending = _pending;
     _channel = null;
+    _subscription = null;
+    _pending = false;
+    _connected = false;
+    if (pending) return; // The in-flight connect owns its eventual cleanup.
+    await subscription?.cancel();
+    await channel?.sink.close();
   }
 
   @override

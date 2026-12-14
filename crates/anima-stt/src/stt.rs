@@ -300,13 +300,15 @@ pub(crate) fn spawn_ws_pump(
     tokio::spawn(async move {
         // Handshake frame sent before any audio (e.g. aliyun StartTranscription).
         if let Some(text) = pre_text {
-            let _ = sink.send(Message::Text(text)).await;
+            if sink.send(Message::Text(text)).await.is_err() {
+                return;
+            }
         }
         if let Some(mut started_rx) = started_rx {
-            // Hold audio until the server acknowledges the session, or proceed
-            // if the subscription was already set.
-            if !*started_rx.borrow() {
-                let _ = started_rx.wait_for(|v| *v).await;
+            // A dropped gate means rejection, timeout or EOF. Never flush
+            // queued speech to a socket that has not acknowledged startup.
+            if started_rx.wait_for(|v| *v).await.is_err() {
+                return;
             }
         }
         let mut audio_rx = audio_rx;
@@ -333,20 +335,37 @@ pub(crate) fn spawn_ws_pump(
 
     // Reader task.
     tokio::spawn(async move {
-        while let Some(msg) = read.next().await {
+        let mut pending = started_tx;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            let msg = if pending.is_some() {
+                match tokio::time::timeout_at(deadline, read.next()).await {
+                    Ok(msg) => msg,
+                    Err(_) => {
+                        let _ = events_tx.send(SttEvent::Error {
+                            message: "transcription startup timed out".into(),
+                        });
+                        break;
+                    }
+                }
+            } else {
+                read.next().await
+            };
+            let Some(msg) = msg else { break };
             match msg {
                 Ok(Message::Text(text)) => {
-                    let text = text.to_string();
                     let output = parse(&text);
-                    if output.started {
-                        if let Some(tx) = &started_tx {
+                    let rejected = pending.is_some()
+                        && matches!(output.event, Some(SttEvent::Error { .. }));
+                    if output.started && !rejected {
+                        if let Some(tx) = pending.take() {
                             let _ = tx.send(true);
                         }
                     }
                     if let Some(event) = output.event {
                         let _ = events_tx.send(event);
                     }
-                    if output.completed {
+                    if rejected || output.completed {
                         // Session is done; the read half ends and the WS closes.
                         break;
                     }
@@ -369,6 +388,42 @@ pub(crate) fn spawn_ws_pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejected_aliyun_start_releases_full_queue_without_pcm() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("start".into()));
+            ws.send(Message::Text(r#"{"header":{"status":40000001}}"#.into())).await.unwrap();
+            // Keep the socket open until the client drops it.
+            while let Some(Ok(frame)) = ws.next().await {
+                assert!(!frame.is_binary());
+            }
+        });
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let channels = stream_channels(true);
+        for _ in 0..channels.stream.audio_tx.capacity() {
+            channels.stream.send_pcm(&[1]).await.unwrap();
+        }
+        let mut stream = spawn_ws_pump(ws, channels, WsPumpConfig {
+            close_message: "stop".into(),
+            parse: aliyun::parse_aliyun_message,
+            pre_text: Some("start".into()),
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            assert!(matches!(stream.events.recv().await, Ok(SttEvent::Error { .. })));
+            assert!(matches!(stream.send_pcm(&[2]).await, Err(SttError::Finished)));
+            stream.finish().await.unwrap();
+            server.await.unwrap();
+        }).await.unwrap();
+    }
 
     #[test]
     fn wav_header_is_well_formed() {
@@ -394,6 +449,26 @@ mod tests {
             u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize,
             wav.len() - 8
         );
+    }
+
+    #[test]
+    fn chunked_pcm_preserves_wav_payload() {
+        let first = vec![-32768i16, -100, -1];
+        let second = vec![1i16, 100, 32767];
+        let mut joined = first.clone();
+        joined.extend_from_slice(&second);
+        let wav = wav_bytes(&joined, crate::SAMPLE_RATE_HZ);
+        assert_eq!(wav.len(), 44 + joined.len() * 2);
+        assert_eq!(
+            u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
+            joined.len() * 2
+        );
+        assert_eq!(&wav[44..], joined.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>().as_slice());
+        for (i, &sample) in joined.iter().enumerate() {
+            assert_eq!(i16::from_le_bytes([wav[44 + i * 2], wav[45 + i * 2]]), sample);
+        }
+        assert_eq!(&joined[..first.len()], first.as_slice());
+        assert_eq!(&joined[first.len()..], second.as_slice());
     }
 
     #[test]

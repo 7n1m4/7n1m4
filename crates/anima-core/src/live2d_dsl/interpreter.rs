@@ -969,6 +969,44 @@ mod tests {
     }
 
     #[test]
+    fn delayed_motion_precedes_variable_change() {
+        let rec = Rec::new(0.0);
+        let mut vm = vm_with(
+            vec![
+                grp(
+                    "Delayed",
+                    vec![DslEntry {
+                        // `delay` is an unrecognized verb preserved as a
+                        // Noop so the sequencer keeps it ahead of `wave`.
+                        command: Some("delay 250;start_mtn wave".to_string()),
+                        next_mtn: Some("Assign".to_string()),
+                        ..Default::default()
+                    }],
+                ),
+                grp(
+                    "Assign",
+                    vec![DslEntry {
+                        var_floats: vec![vf2("x", "assign 2")],
+                        ..Default::default()
+                    }],
+                ),
+            ],
+            &rec,
+        );
+        vm.vars.set("x", 0.0);
+        vm.dispatch("Delayed");
+        let groups: Vec<String> = rec
+            .motions
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.group.clone())
+            .collect();
+        assert_eq!(groups, vec!["wave".to_string()]);
+        assert_eq!(vm.vars.get("x"), 2.0);
+    }
+
+    #[test]
     fn vm_language_preference() {
         let rec = Rec::new(0.0);
         let mut vm = vm_with(

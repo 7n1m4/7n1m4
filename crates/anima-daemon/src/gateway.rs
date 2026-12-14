@@ -345,14 +345,13 @@ fn acp_agent_spec(value: &serde_json::Value, deadline: &McpAcpDeadline) -> anima
 
 /// Run one streamed prompt turn on a registered session (wave61 F2 wiring).
 ///
-/// Drains `prompt_stream` to completion: every `session/update` is
-/// published as a gateway event (`acp.update`) and collected for the reply,
-/// and the terminal `Finished` resolves the turn exactly like
-/// `AcpAgentClient::prompt` does (updates in wire order, concatenated
-/// agent text, stop reason from the prompt response). The stream has no
-/// built-in timeout, so the receive is bounded by the worker deadline:
-/// on expiry the turn is cancelled through the registry and the call
-/// errors the same way `prompt`'s timeout does.
+/// Delegates to the client's callback-based streamed prompt, which reuses
+/// `prompt`'s bounded drain (client prompt timeout, cancel on timeout,
+/// pending removed) and publishes every `session/update` as a gateway
+/// event (`acp.update`) while collecting it for the reply. Turn cleanup
+/// is local-only (subscription + unanswered permission requests); the
+/// agent session and registry handle stay live for follow-up prompts.
+/// The worker deadline still bounds the call from the outside.
 fn prompt_via_stream(
     registry: &Arc<anima_acp::AcpClientRegistry>,
     session_id: &str,
@@ -360,7 +359,19 @@ fn prompt_via_stream(
     deadline: &McpAcpDeadline,
     publisher: &EventPublisher,
 ) -> Result<(anima_acp::PromptResult, Vec<serde_json::Value>), String> {
-    prompt_via_stream_impl(registry, session_id, prompt_text, deadline, publisher)
+    let client = registry.client_for(session_id).map_err(|e| e.to_string())?;
+    let mut wire_updates: Vec<serde_json::Value> = Vec::new();
+    let result = client.prompt_with_updates(session_id, prompt_text, |update| {
+        let kind = update.update_kind();
+        let text = update.agent_text();
+        publisher.acp_update(session_id, kind, text);
+        wire_updates.push(serde_json::json!({ "kind": kind, "text": text }));
+    });
+    if deadline.expired() {
+        return Err("MCP/ACP handler exceeded server deadline".to_string());
+    }
+    let result = result.map_err(|e| e.to_string())?;
+    Ok((result, wire_updates))
 }
 
 /// Wire shape for a `session/update` collected during load/resume setup:
@@ -416,102 +427,6 @@ fn acp_cwd(value: &serde_json::Value) -> Option<std::path::PathBuf> {
         .get("cwd")
         .and_then(|v| v.as_str())
         .map(std::path::PathBuf::from)
-}
-
-fn prompt_via_stream_impl(
-    registry: &Arc<anima_acp::AcpClientRegistry>,
-    session_id: &str,
-    prompt_text: &str,
-    deadline: &McpAcpDeadline,
-    publisher: &EventPublisher,
-) -> Result<(anima_acp::PromptResult, Vec<serde_json::Value>), String> {
-    let events = registry
-        .prompt_stream(session_id, prompt_text)
-        .map_err(|e| e.to_string())?;
-    // `prompt_stream` leaves cleanup to the embedder (unlike `prompt`,
-    // which removes its subscription internally): closing the session here
-    // drops local routing so the next turn on this handle can register.
-    // `close_session` has its own handle semantics on the client, so go through the
-    // owning client it hands out.
-    let client = registry.client_for(session_id).map_err(|e| e.to_string())?;
-    let prompt_timeout = anima_acp::DEFAULT_PROMPT_TIMEOUT;
-    let hard_deadline = Instant::now() + prompt_timeout;
-    let mut updates: Vec<anima_acp::SessionUpdate> = Vec::new();
-    let mut wire_updates: Vec<serde_json::Value> = Vec::new();
-    // Exit paths cancel first so a stalled agent stops producing updates
-    // for the abandoned turn, then close + drop the receiver to release
-    // the subscription (see above).
-    let response = loop {
-        if deadline.expired() {
-            let _ = registry.cancel(session_id);
-            let _ = client.close_session(session_id);
-            drop(events);
-            return Err("MCP/ACP handler exceeded server deadline".to_string());
-        }
-        let remaining = hard_deadline.checked_duration_since(Instant::now());
-        let Some(remaining) = remaining.filter(|r| !r.is_zero()) else {
-            let _ = registry.cancel(session_id);
-            let _ = client.close_session(session_id);
-            drop(events);
-            return Err(anima_acp::AcpError::Timeout {
-                method: "session/prompt".to_string(),
-                timeout: prompt_timeout,
-            }
-            .to_string());
-        };
-        match events.recv_timeout(remaining.min(Duration::from_millis(200))) {
-            Ok(anima_acp::SessionEvent::Update(update)) => {
-                publisher.acp_update(session_id, update.update_kind(), update.agent_text());
-                wire_updates.push(serde_json::json!({
-                    "kind": update.update_kind(),
-                    "text": update.agent_text(),
-                }));
-                updates.push(update);
-            }
-            Ok(anima_acp::SessionEvent::Finished(Ok(result))) => break result,
-            Ok(anima_acp::SessionEvent::Finished(Err(error))) => {
-                let _ = client.close_session(session_id);
-                drop(events);
-                return Err(error.to_string());
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = client.close_session(session_id);
-                drop(events);
-                return Err(anima_acp::AcpError::Closed.to_string());
-            }
-        }
-    };
-    // Release the subscription before replying so an immediate follow-up
-    // prompt on this handle registers cleanly. The mock/real agent may
-    // refuse `session/close` or not implement it; routing is dropped
-    // either way.
-    let _ = client.close_session(session_id);
-    drop(events);
-    // `StopReason::from_wire` is crate-private; map the five wire strings
-    // here and keep anything else verbatim as `Other`.
-    let stop_reason = match response.get("stopReason").and_then(|v| v.as_str()) {
-        Some("end_turn") => anima_acp::StopReason::EndTurn,
-        Some("max_tokens") => anima_acp::StopReason::MaxTokens,
-        Some("max_turn_requests") => anima_acp::StopReason::MaxTurnRequests,
-        Some("refusal") => anima_acp::StopReason::Refusal,
-        Some("cancelled") => anima_acp::StopReason::Cancelled,
-        Some(other) => anima_acp::StopReason::Other(other.to_string()),
-        None => anima_acp::StopReason::Other(String::new()),
-    };
-    let final_text = updates
-        .iter()
-        .filter_map(anima_acp::SessionUpdate::agent_text)
-        .collect::<String>();
-    Ok((
-        anima_acp::PromptResult {
-            session_id: session_id.to_string(),
-            stop_reason,
-            final_text,
-            updates,
-        },
-        wire_updates,
-    ))
 }
 
 /// Per-call check for mutating-verb opt-ins in `config.json`.
@@ -1091,10 +1006,13 @@ impl Gateway {
     ) -> anima_channel::RendererHandlers {
         // Wave61 F2 wiring: permission requests enqueued by `Prompt`-policy
         // agents land on the registry fan-out receiver; drain it (one-time
-        // take — the registry creates it on first spawn) into gateway events
-        // so a client can answer via `acp.answer_permission`. The publisher
-        // captures this bind's clone; rebinds share the same bus, and the
-        // take-once receiver means later binds spawn no extra thread.
+        // take — the registry creates the receiver eagerly in `new()`, so
+        // the first take is always `Some` even before any spawn and events
+        // queue until the first bind) into gateway events so a client can
+        // answer via `acp.answer_permission` with the delivered opaque id.
+        // The publisher captures this bind's clone; rebinds share the same
+        // bus, and the take-once receiver means later binds spawn no extra
+        // thread.
         if let Some(events) = acp_registry.take_permission_events() {
             let publisher = publisher.clone();
             let _ = std::thread::Builder::new()
@@ -2527,12 +2445,12 @@ impl Gateway {
                             .and_then(|v| v.as_array())
                             .map(|arr| {
                                 arr.iter()
-                                    .filter_map(|x| x.as_f64().map(|n| n as f32))
+                                    .filter_map(|x| {
+                                        x.as_f64().map(|n| n as f32).filter(|n| n.is_finite())
+                                    })
                                     .take(JOURNAL_EMBEDDING_MAX_DIM)
                                     .collect()
                             });
-                        let has_embedding =
-                            embedding.as_ref().map(|v| !v.is_empty()).unwrap_or(false);
                         let svc = core
                             .journal_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
@@ -2542,19 +2460,10 @@ impl Gateway {
                             "summary" => anima_core::memory::JournalKind::Summary,
                             _ => anima_core::memory::JournalKind::Note,
                         };
-                        let id = if has_embedding {
-                            svc.append_with_embedding_scoped(
-                                kind_enum,
-                                &content,
-                                embedding.unwrap_or_default(),
-                                &scope,
-                            )
-                        } else {
-                            match kind {
-                                "milestone" => svc.append_milestone_scoped(&content, &scope),
-                                "dream" => svc.append_dream_gate_outcome_scoped(&content, &scope),
-                                _ => svc.append_note_scoped(&content, &scope),
-                            }
+                        let id = match embedding.filter(|v| !v.is_empty()) {
+                            Some(vector) => svc
+                                .append_with_embedding_scoped(kind_enum, &content, vector, &scope),
+                            None => svc.append_scoped(kind_enum, &content, &scope),
                         }
                         .map_err(|e| e.to_string())?;
                         Ok(serde_json::json!({
@@ -7169,6 +7078,139 @@ mod tests {
         assert_eq!(b_deltas, 1, "B's pump must not relay A's delta");
     }
 
+    #[test]
+    fn cancelled_generation_does_not_leak_deltas() {
+        let _turn_guard = lock_chat_turns();
+        use anima_channel::wire::{ChatCancelReply, ChatSendReply};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        struct CancelThenLeakMock {
+            arrived: mpsc::Sender<()>,
+            gate: Arc<tokio::sync::Semaphore>,
+        }
+        #[async_trait::async_trait]
+        impl anima_llm::ChatProvider for CancelThenLeakMock {
+            fn id(&self) -> &str {
+                "cancel-leak-gate"
+            }
+            async fn models(&self) -> Result<Vec<anima_llm::ModelInfo>, anima_llm::LlmError> {
+                Ok(vec![])
+            }
+            async fn stream(
+                &self,
+                _req: anima_llm::ChatRequest,
+            ) -> Result<anima_llm::ChatStream, anima_llm::LlmError> {
+                // Capture the turn before signalling the test, which can
+                // immediately cancel A and close its gate.
+                let first_turn = !self.gate.is_closed();
+                self.arrived.send(()).expect("test is waiting for the turn");
+                if first_turn {
+                    self.gate.acquire().await.expect_err("gate closed after cancellation");
+                    Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(anima_llm::ChatChunk::text("A-LEAK")),
+                        Ok(anima_llm::ChatChunk::finish("stop")),
+                    ])))
+                } else {
+                    Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(anima_llm::ChatChunk::text("B-ONLY")),
+                        Ok(anima_llm::ChatChunk::finish("stop")),
+                    ])))
+                }
+            }
+        }
+
+        let (gateway, _tmp) = isolated_gateway();
+        let (arrived, started) = mpsc::channel();
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let svc = gateway.core.chat_service().unwrap();
+        svc.providers.lock().unwrap().insert(
+            "cancel-leak-gate".to_string(),
+            Arc::new(CancelThenLeakMock {
+                arrived,
+                gate: gate.clone(),
+            }),
+        );
+        anima_store::ProviderRepo::new(gateway.core.db().unwrap())
+            .upsert(&anima_store::StoredProvider {
+                id: "cancel-leak-gate".to_string(),
+                kind: anima_store::ProviderKind::OpenAiCompatible,
+                config: serde_json::json!({ "model": "test" }),
+                enabled: true,
+                updated_at: 0,
+                instance_id: String::new(),
+                label: String::new(),
+                is_primary: false,
+            })
+            .unwrap();
+
+        let lane = gateway.publisher().bus().new_lane();
+        lane.subscribe(anima_channel::EventTopic::ALL);
+        gateway.publisher().bus().register_lane(&lane);
+
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let send = handlers.get("chat.send").unwrap();
+        let cancel = handlers.get("chat.cancel").unwrap();
+
+        let start_turn = |session: &str, content: &str| {
+            let reply = send(
+                "chat.send",
+                &serde_json::json!({ "sessionId": session, "content": content }),
+            )
+            .expect("send turn");
+            let ack: ChatSendReply = serde_json::from_value(reply).expect("chat.send ack");
+            assert!(ack.accepted);
+            assert_eq!(ack.session_id, session);
+            assert!(!ack.message_id.is_empty());
+            started
+                .recv_timeout(Duration::from_secs(5))
+                .expect("provider started");
+            ack.message_id
+        };
+        let a_id = start_turn("A", "a");
+        let reply = cancel("chat.cancel", &serde_json::json!({ "sessionId": "A" }))
+            .expect("cancel running A");
+        let ack: ChatCancelReply = serde_json::from_value(reply).expect("chat.cancel ack");
+        assert!(ack.cancelled);
+        gate.close();
+        let b_id = start_turn("B", "b");
+        assert_ne!(a_id, b_id);
+
+        // Both providers have started. Each turn holds its permit until its
+        // event pump exits, so draining now includes even the last late delta.
+        chat_runtime().block_on(async {
+            let _permits = tokio::time::timeout(
+                Duration::from_secs(5),
+                CHAT_TURNS.acquire_many(CHAT_MAX_CONCURRENT_TURNS as u32),
+            )
+            .await
+            .expect("both turns finished")
+            .expect("turn semaphore open");
+        });
+        let deltas: Vec<_> = lane
+            .drain()
+            .into_iter()
+            .filter_map(|event| match event.data {
+                anima_channel::EventPayload::TokenDelta(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas.len(), 3, "unexpected or missing deltas: {deltas:?}");
+        let cancelled = &deltas[0];
+        assert_eq!(cancelled.session_id, "A");
+        assert!(cancelled.final_ && cancelled.delta.is_empty());
+        assert_eq!(cancelled.reason.as_deref(), Some("cancelled"));
+        for d in &deltas[1..] {
+            assert_eq!(d.session_id, "B");
+            assert_eq!(d.message_id, b_id);
+        }
+        assert!(!deltas[1].final_);
+        assert_eq!(deltas[1].delta, "B-ONLY");
+        assert!(deltas[2].final_ && deltas[2].delta.is_empty());
+        assert_eq!(deltas[2].reason.as_deref(), Some("complete"));
+    }
+
     /// Turn the shared codec fixture into an execution proof: replay its
     /// request through the REAL `chat.send` handler and compare the handler's
     /// reply plus the REAL published token deltas against the golden frames.
@@ -9309,7 +9351,10 @@ import sys
 import json
 
 mode = sys.argv[1]
-SESSION_ID = "sess-mock-1"
+# Distinct session per agent process (argv[2] when given) so two agents in
+# one registry never share a handle; the permission wire id stays 9001.
+SESSION_ID = "sess-mock-" + (sys.argv[2] if len(sys.argv) > 2 else "1")
+closed_sessions = set()
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -9342,6 +9387,9 @@ while True:
     elif method == "session/prompt":
         sid = msg["params"]["sessionId"]
         text = msg["params"]["prompt"][0]["text"]
+        if sid in closed_sessions:
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32002, "message": "session closed"}})
+            continue
         if mode == "perm_read":
             send({
                 "jsonrpc": "2.0",
@@ -9412,6 +9460,7 @@ while True:
             },
         })
     elif method == "session/close":
+        closed_sessions.add(msg["params"]["sessionId"])
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif method == "session/delete":
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
@@ -9507,6 +9556,218 @@ while True:
         )
         .expect_err("unknown session cancel must error");
         assert!(err.contains("no-such-session"), "{err}");
+    }
+
+    /// Same-connection regression over the production channel socket: ONE
+    /// WebSocket authenticates, subscribes `acp.event`, sends `acp.run`
+    /// (prompt policy) without blocking, receives the permission event
+    /// BEFORE the run reply, answers `allow_session` by the opaque
+    /// delivered id on that same socket, and matches both replies by
+    /// client `id` in either order. The session then stays live for a
+    /// second prompt with no second question, a second distinct agent
+    /// (same local wire permission id) routes its reject correctly, and
+    /// the mock rejects prompts after an explicit close.
+    #[test]
+    fn acp_permission_flow_same_connection_survives_turns_and_routes_agents() {
+        if !python3_available() {
+            eprintln!("skipping test: python3 is not available on this system");
+            return;
+        }
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let status = get_json(&gateway);
+        assert_eq!(
+            status["bound"], true,
+            "production bind must be live: {status}"
+        );
+        let port = gateway
+            .inner
+            .lock()
+            .unwrap()
+            .server
+            .as_ref()
+            .expect("bound server handle")
+            .port();
+        assert_ne!(port, 0, "ephemeral bind must report a real port");
+        let token = status["authToken"]
+            .as_str()
+            .expect("auth token")
+            .to_string();
+        let url = format!("ws://127.0.0.1:{port}/ws");
+        let mut client =
+            anima_channel::GatewayClient::connect_with_timeout(&url, None, Duration::from_secs(10))
+                .expect("connect to production channel socket");
+        client.authenticate(&token).expect("auth");
+        let subscribed = client
+            .subscribe(&[anima_channel::EventTopic::AcpEvent])
+            .expect("subscribe acp.event");
+        assert!(subscribed
+            .topics
+            .contains(&anima_channel::EventTopic::AcpEvent));
+
+        // Multiplexed single-socket expect: send run tagged id=1, read
+        // frames until the permission event arrives, send answer tagged
+        // id=2, then collect both replies by id in whichever order the
+        // server emits them (run finishes only after the answer lands,
+        // so answer-ack normally lands first, but neither is assumed).
+        fn send_rpc(
+            client: &mut anima_channel::GatewayClient,
+            action: &str,
+            payload: serde_json::Value,
+            id: u64,
+        ) {
+            client
+                .send_frame(&anima_channel::GatewayClientFrame::Rpc {
+                    action: action.to_string(),
+                    payload: Some(payload),
+                    id: Some(serde_json::json!(id)),
+                })
+                .expect("send rpc frame on the one socket");
+        }
+        fn run_and_answer(
+            client: &mut anima_channel::GatewayClient,
+            agent_suffix: &str,
+            decision: &str,
+            expected_session: &str,
+            expected_final: &str,
+        ) -> String {
+            send_rpc(
+                client,
+                "acp.run",
+                serde_json::json!({
+                    "command": "python3",
+                    "args": ["-c", ACP_MOCK_AGENT, "perm_read", agent_suffix],
+                    "prompt": "please read",
+                    "permission_policy": "prompt",
+                    "prompt_timeout": 10,
+                    "timeout": 5,
+                }),
+                1,
+            );
+            let (session_id, request_id) = loop {
+                match client.read_frame().expect("read frame on the one socket") {
+                    anima_channel::GatewayServerFrame::Event { data, .. } => {
+                        let anima_channel::EventPayload::AcpEvent(data) = data else {
+                            continue;
+                        };
+                        if data.kind == anima_channel::AcpEventKind::Permission {
+                            break (
+                                data.session_id,
+                                data.request_id.expect("permission request id"),
+                            );
+                        }
+                    }
+                    anima_channel::GatewayServerFrame::Rpc { id, .. } => {
+                        panic!("run reply (id={id:?}) arrived before its permission event")
+                    }
+                    other => panic!("unexpected frame before permission: {other:?}"),
+                }
+            };
+            assert_eq!(session_id, expected_session);
+            assert_ne!(
+                request_id, "9001",
+                "delivered id must be opaque, never the raw wire id"
+            );
+            send_rpc(
+                client,
+                "acp.answer_permission",
+                serde_json::json!({ "requestId": request_id, "decision": decision }),
+                2,
+            );
+            let mut run_reply = None;
+            let mut ack_reply = None;
+            while run_reply.is_none() || ack_reply.is_none() {
+                match client.read_frame().expect("read reply on the one socket") {
+                    anima_channel::GatewayServerFrame::Rpc {
+                        action,
+                        ok,
+                        data,
+                        error,
+                        id: Some(echo),
+                    } if echo == serde_json::json!(1) => {
+                        assert_eq!(action, "acp.run");
+                        assert!(ok, "run failed: {error:?}");
+                        run_reply = data;
+                    }
+                    anima_channel::GatewayServerFrame::Rpc {
+                        action,
+                        ok,
+                        data,
+                        error,
+                        id: Some(echo),
+                    } if echo == serde_json::json!(2) => {
+                        assert_eq!(action, "acp.answer_permission");
+                        assert!(ok, "answer failed: {error:?}");
+                        ack_reply = data;
+                    }
+                    anima_channel::GatewayServerFrame::Event { .. } => continue,
+                    other => panic!("unexpected frame while collecting replies: {other:?}"),
+                }
+            }
+            let ack = ack_reply.expect("answer ack collected by id");
+            assert_eq!(ack["ok"], true);
+            assert_eq!(ack["requestId"], request_id);
+            let result = run_reply.expect("run reply collected by id");
+            assert_eq!(result["sessionId"], expected_session);
+            assert_eq!(result["finalText"], expected_final);
+            request_id
+        }
+
+        let request_id1 =
+            run_and_answer(&mut client, "1", "allow_session", "sess-mock-1", "allow-1");
+
+        // Second prompt on the same handle/socket: the allowlist grant
+        // survives turn cleanup, so no second permission question arrives;
+        // a stray permission event here would desync the rpc() below.
+        let second = client
+            .rpc(
+                "acp.prompt",
+                Some(serde_json::json!({
+                    "sessionId": "sess-mock-1",
+                    "prompt": "please read again",
+                    "prompt_timeout": 10,
+                })),
+            )
+            .expect("second prompt on same connection");
+        assert_eq!(second["finalText"], "allow-1");
+
+        // Agent 2: distinct session, same local wire permission id.
+        let request_id2 = run_and_answer(&mut client, "2", "reject", "sess-mock-2", "reject-1");
+        assert_ne!(
+            request_id2, request_id1,
+            "route keys must be unique per delivery"
+        );
+
+        // Already-answered id is unknown now (no stale grants).
+        let err = client
+            .rpc(
+                "acp.answer_permission",
+                Some(serde_json::json!({ "requestId": request_id1, "decision": "allow_once" })),
+            )
+            .expect_err("replayed permission id must error");
+        assert!(err.to_string().contains("pending"), "{err}");
+
+        // Explicit close drops the handle; the mock also rejects any
+        // further prompt on the closed session.
+        let closed = client
+            .rpc(
+                "acp.close_session",
+                Some(serde_json::json!({ "sessionId": "sess-mock-1" })),
+            )
+            .expect("explicit close");
+        assert_eq!(closed["acknowledged"], true);
+        let err = client
+            .rpc(
+                "acp.prompt",
+                Some(serde_json::json!({
+                    "sessionId": "sess-mock-1",
+                    "prompt": "after close",
+                    "prompt_timeout": 10,
+                })),
+            )
+            .expect_err("prompt after close must error");
+        assert!(err.to_string().contains("sess-mock-1"), "{err}");
+        let _ = client.close();
     }
 
     #[test]
@@ -11670,6 +11931,82 @@ while True:
             "search rows are content-only"
         );
         assert_eq!(reply["truncated"], false);
+    }
+
+    #[tokio::test]
+    async fn journal_append_reaches_prompt_with_one_query_embedding() {
+        use anima_core::memory::embedding::{Embedder, EmbeddingError};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct QueryOnly(AtomicUsize);
+        #[async_trait::async_trait]
+        impl Embedder for QueryOnly {
+            async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+                assert_eq!(texts, &["garden"]);
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(vec![vec![1.0, 0.0]])
+            }
+        }
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+        append(
+            "journal.append",
+            &serde_json::json!({"content":"garden herbs"}),
+        )
+        .unwrap();
+        let embedder = Arc::new(QueryOnly(AtomicUsize::new(0)));
+        let retrieval = gateway.core.retrieval_service(embedder.clone()).unwrap();
+        let lexical = retrieval
+            .build_prompt_block("garden", 6, 0.25)
+            .await
+            .unwrap();
+        assert!(lexical.contains("garden herbs"));
+        assert_eq!(embedder.0.load(Ordering::Relaxed), 0);
+        append(
+            "journal.append",
+            &serde_json::json!({"content":"sunflower pact", "embedding":[1.0, 0.0]}),
+        )
+        .unwrap();
+        let prompt = retrieval
+            .build_prompt_block("garden", 6, 0.25)
+            .await
+            .unwrap();
+        assert!(prompt.contains("sunflower pact"));
+        assert!(prompt.contains("garden herbs"));
+        assert_eq!(embedder.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn journal_append_indexes_scoped_text_and_precomputed_vectors() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+        let db = gateway.core.db().unwrap();
+        let index = anima_store::MemoryEmbeddingRepo::new(db.clone());
+        let scope = anima_store::SummaryScope {
+            character_id: Some("hero".into()),
+            universe_id: Some("story".into()),
+        };
+        for (text, vector) in [("Miso", vec![0.5_f32, 0.25]), ("garden", vec![])] {
+            let mut payload =
+                serde_json::json!({"content":text, "character_id":"hero", "universe_id":"story"});
+            if !vector.is_empty() {
+                payload["embedding"] = serde_json::json!(vector);
+            }
+            let reply = append("journal.append", &payload).unwrap();
+            let rows = index.list_for_prompt(1, None, &scope).unwrap();
+            assert_eq!(rows[0].id, reply["id"].as_str().unwrap());
+            assert_eq!(rows[0].vector, vector);
+            assert_eq!(rows[0].content, text);
+        }
+        assert_eq!(index.count().unwrap(), 2);
+        assert!(index
+            .list_for_prompt(2, None, &Default::default())
+            .unwrap()
+            .is_empty());
+        assert_eq!(index.list_missing_sources().unwrap()[0].content, "garden");
     }
 
     #[test]

@@ -42,7 +42,9 @@ import sys
 import json
 
 mode = sys.argv[1]
-SESSION_ID = "sess-mock-1"
+# Optional argv[2] overrides the session id suffix (registry collision
+# test needs distinct sessions per agent); default unchanged.
+SESSION_ID = "sess-mock-" + (sys.argv[2] if len(sys.argv) > 2 else "1")
 
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
@@ -344,7 +346,11 @@ fn prompt_policy_enqueues_permission_request_and_reject_is_delivered() {
 
     assert_eq!(request.session_id, "sess-mock-1");
     assert_eq!(request.options.len(), 2);
-    assert!(request.request_id.parse::<u64>().is_ok());
+    assert!(
+        !request.request_id.is_empty() && request.request_id.parse::<u64>().is_err(),
+        "delivery request_id must be the opaque minted id, never the raw numeric wire id: {}",
+        request.request_id
+    );
     assert_eq!(request.tool_call["toolCallId"], "tc-1");
     assert_eq!(
         result.final_text, "reject-1",
@@ -440,6 +446,127 @@ fn registry_reuses_spawned_client_and_answers_permissions() {
     registry.clear();
 }
 
+/// Registry collision regression: two agents (distinct sessions) both
+/// use raw JSON-RPC id 9001, agent A reuses 9001 on turn 2. Decisions
+/// are keyed by the delivered request's session_id, so misrouting to
+/// the wrong agent fails per-agent assertions. Delivered ids are
+/// consumed opaquely (never parsed). A stale replay of A's answered
+/// turn-1 id must fail unknown and not consume turn 2.
+#[test]
+fn registry_permission_ids_never_collide_or_replay() {
+    require_python3!();
+    let registry = Arc::new(AcpClientRegistry::new());
+    let spec_for = |suffix: &str| {
+        let mut spec = AcpAgentSpec::new(
+            "python3",
+            vec![
+                "-c".into(),
+                MOCK_AGENT.into(),
+                "perm_read".into(),
+                suffix.into(),
+            ],
+        );
+        spec.permission_policy = PermissionPolicy::Prompt;
+        spec.request_timeout = Duration::from_secs(5);
+        spec.prompt_timeout = Duration::from_secs(5);
+        spec
+    };
+    let events = registry
+        .take_permission_events()
+        .expect("eager receiver before spawn");
+    assert!(registry.take_permission_events().is_none());
+    let session_a = registry
+        .create_session(&spec_for("a"), None)
+        .expect("create A");
+    let session_b = registry
+        .create_session(&spec_for("b"), None)
+        .expect("create B");
+    assert_ne!(session_a, session_b);
+    let answerer_a = session_a.clone();
+    let answerer_b = session_b.clone();
+
+    // Answerer: decide by session — A turns AllowOnce, B Reject.
+    // Before answering A's second delivery, replay A's stale turn-1 id.
+    let answerer = {
+        let registry = Arc::clone(&registry);
+        std::thread::spawn(move || {
+            let mut a_turns = 0usize;
+            let mut a1_id: Option<String> = None;
+            let mut stale: Option<anima_acp::AcpError> = None;
+            let mut seen: Vec<String> = Vec::new();
+            for _ in 0..3 {
+                let request = events
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("timed out waiting for registry permission event");
+                let decision = if request.session_id == answerer_a {
+                    a_turns += 1;
+                    if a_turns == 1 {
+                        a1_id = Some(request.request_id.clone());
+                        PromptDecision::AllowOnce
+                    } else {
+                        let stale_id = a1_id.take().expect("A turn1 recorded");
+                        stale = Some(
+                            registry
+                                .answer_permission(&stale_id, PromptDecision::AllowOnce)
+                                .expect_err("stale forwarded id must be rejected"),
+                        );
+                        PromptDecision::Reject
+                    }
+                } else {
+                    assert_eq!(request.session_id, answerer_b);
+                    PromptDecision::Reject
+                };
+                registry
+                    .answer_permission(&request.request_id, decision)
+                    .expect("registry answer_permission failed");
+                seen.push(request.request_id);
+            }
+            (seen, stale)
+        })
+    };
+    let prompt_on = |registry: &Arc<AcpClientRegistry>, session: &str, text: &str| {
+        let registry = Arc::clone(registry);
+        let session = session.to_string();
+        let text = text.to_string();
+        std::thread::spawn(move || registry.prompt(&session, &text))
+    };
+    let pa = prompt_on(&registry, &session_a, "read A1");
+    let pb = prompt_on(&registry, &session_b, "read B1");
+    let ra = pa
+        .join()
+        .expect("prompt A panicked")
+        .expect("prompt A failed");
+    let rb = pb
+        .join()
+        .expect("prompt B panicked")
+        .expect("prompt B failed");
+    let pa2 = prompt_on(&registry, &session_a, "read A2");
+    let ra2 = pa2
+        .join()
+        .expect("prompt A2 panicked")
+        .expect("prompt A2 failed");
+    let (seen, stale) = answerer.join().expect("answerer panicked");
+
+    // Per-agent outcomes by session, no set comparison.
+    assert_eq!(ra.final_text, "allow-1", "agent A turn1 allowed");
+    assert_eq!(rb.final_text, "reject-1", "agent B rejected");
+    assert_eq!(
+        ra2.final_text, "reject-1",
+        "agent A turn2 rejected (stale replay did not apply)"
+    );
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[0] != seen[1] && seen[0] != seen[2] && seen[1] != seen[2],
+        "delivered ids distinct: {seen:?}"
+    );
+    let stale = stale.expect("stale answer attempted");
+    assert!(
+        matches!(&stale, anima_acp::AcpError::UnknownPermissionRequest(id) if seen.contains(id)),
+        "stale reports a delivered id verbatim: {stale:?}"
+    );
+    registry.clear();
+}
+
 #[test]
 fn answer_permission_with_unknown_request_id_fails() {
     require_python3!();
@@ -515,6 +642,21 @@ fn cancel_and_close_session_round_trip() {
         .close_session(&session)
         .expect("close_session failed");
     assert_eq!(closed, CloseSessionResult::AgentAcknowledged);
+}
+
+#[test]
+fn prompt_after_same_session_cancel() {
+    let client = spawn_mock("basic", PermissionPolicy::Prompt);
+    let session = initialize_and_session(&client);
+
+    client.cancel(&session).expect("cancel failed");
+
+    let result = client
+        .prompt(&session, "hi again")
+        .expect("prompt after cancel failed");
+    assert_eq!(result.stop_reason, StopReason::EndTurn);
+    assert_eq!(result.final_text, "Hello world");
+    assert_eq!(result.updates.len(), 2);
 }
 
 #[test]

@@ -169,19 +169,17 @@ fn parse_config(raw: &str) -> Option<ChannelConfig> {
 
 /// Rewrite `path` with a fresh token, preserving a usable hostname if present.
 fn heal_in_place(path: &Path, raw: &str) -> Result<ChannelConfig, ConfigError> {
-    let hostname = serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .and_then(|v| {
-            v.get("hostname")
-                .and_then(|h| h.as_str())
-                .map(str::to_string)
-        })
-        .filter(|h| !h.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_HOSTNAME.to_string());
+    let config = serde_json::from_str::<serde_json::Value>(raw).ok();
+    let hostname = config
+        .as_ref()
+        .and_then(|v| v.get("hostname")?.as_str())
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .unwrap_or(DEFAULT_HOSTNAME)
+        .to_owned();
 
-    let tls_config = serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
-        .and_then(|v| v.get("tlsConfig").cloned())
+    let tls_config = config
+        .and_then(|mut v| v.get_mut("tlsConfig").map(serde_json::Value::take))
         .filter(|v| !v.is_null());
     // Healing drops `allowActions` (fail-closed): a config that could not be
     // parsed must not keep executing mutating verbs on a fresh token.
@@ -296,11 +294,13 @@ mod tests {
     fn empty_auth_token_regenerates_token() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        fs::write(&path, r#"{ "hostname": "127.0.0.1", "authToken": "" }"#).unwrap();
+        fs::write(&path, r#"{ "hostname": " 127.0.0.2  ", "authToken": "" }"#).unwrap();
 
         let cfg = load_or_heal(&path).unwrap();
         assert!(!cfg.auth_token.is_empty());
         assert_eq!(cfg.auth_token.len(), 36);
+        assert_eq!(cfg.hostname, "127.0.0.2");
+        assert_eq!(load_or_heal(&path).unwrap(), cfg);
     }
 
     #[test]

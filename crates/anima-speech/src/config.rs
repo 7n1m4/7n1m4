@@ -173,13 +173,29 @@ fn merged_base_url(
     def: Option<&'static TtsProviderDef>,
 ) -> Option<String> {
     cfg.base_url
-        .clone()
-        .or_else(|| {
-            def.map(|d| d.default_base_url.to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .map(|s| s.trim().to_string())
+        .as_deref()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| def.map(|d| d.default_base_url).filter(|s| !s.is_empty()))
+        .map(str::to_owned)
+}
+
+#[test]
+fn blank_aivis_url_keeps_its_own_endpoint() {
+    let def = find_tts_provider("aivis-speech");
+    let default = "http://localhost:10101/";
+    for (base_url, expected) in [
+        (None, default),
+        (Some(""), default),
+        (Some("  \t"), default),
+        (Some(" https://example.org/ "), "https://example.org/"),
+    ] {
+        let cfg = TtsProviderConfig {
+            base_url: base_url.map(str::to_owned),
+            ..Default::default()
+        };
+        assert_eq!(merged_base_url(&cfg, def).as_deref(), Some(expected));
+    }
 }
 
 fn merged_model(cfg: &TtsProviderConfig, def: Option<&'static TtsProviderDef>) -> Option<String> {

@@ -344,6 +344,15 @@ mod tests {
         assert!(!store.snapshot().contains_key("x"));
     }
 
+    #[test]
+    fn consecutive_assignments_update_condition() {
+        let mut store = ReactiveVarStore::from(|| 0.0);
+        assert!(store.execute_mutation(&vf2("x", "assign 1")));
+        assert!(!store.evaluate_condition(&vf1("x", "greater 2")));
+        assert!(store.execute_mutation(&vf2("x", "assign 3")));
+        assert!(store.evaluate_condition(&vf1("x", "greater 2")));
+    }
+
     // TS pin: var-store.test.ts:48-54 —
     // L50 `expect(new ReactiveVarStore(() => 0).randInt(20, 25)).toBe(20)`;
     // L51 `expect(new ReactiveVarStore(() => 0.999999).randInt(20, 25)).toBe(25)`;

@@ -224,4 +224,76 @@ void main() {
       );
     },
   );
+
+  test(
+    'dart STMM fresh server summary reconciles across days over stale day one',
+    () async {
+      final (client, transport) = await _connectedClient();
+      addTearDown(client.dispose);
+
+      Map<String, dynamic> replyFrame(List<Map<String, dynamic>> summaries) =>
+          <String, dynamic>{
+            'action': 'stmm.list',
+            'ok': true,
+            'data': <String, dynamic>{'summaries': summaries},
+          };
+
+      const staleDayOne = <String, dynamic>{
+        'id': 'summary-1',
+        'day': '2026-11-25',
+        'content': 'Stale day one',
+        'source_session_ids': <String>['s1'],
+        'token_estimate': 3,
+        'created_at': 1764000000000000,
+      };
+      const distinctDayTwo = <String, dynamic>{
+        'id': 'summary-2',
+        'day': '2026-11-26',
+        'content': 'Distinct day two',
+        'source_session_ids': <String>['s2'],
+        'token_estimate': 4,
+        'created_at': 1764086400000000,
+      };
+      const freshDayOne = <String, dynamic>{
+        'id': 'summary-1',
+        'day': '2026-11-25',
+        'content': 'Fresh day one',
+        'source_session_ids': <String>['s3'],
+        'token_estimate': 3,
+        'created_at': 1764000060000000,
+      };
+
+      final staleList = client.stmmList();
+      _deliverFixtureReply(
+        transport,
+        replyFrame(const [staleDayOne, distinctDayTwo]),
+        _lastRequest(transport),
+      );
+      expect(await staleList, const [staleDayOne, distinctDayTwo]);
+
+      final freshList = client.stmmList();
+      _deliverFixtureReply(
+        transport,
+        replyFrame(const [freshDayOne, distinctDayTwo]),
+        _lastRequest(transport),
+      );
+      final reconciled = await freshList;
+
+      expect(
+        reconciled,
+        const [freshDayOne, distinctDayTwo],
+        reason: 'the fresh server row replaces stale day one only',
+      );
+      expect(
+        reconciled.where((row) => row['day'] == '2026-11-25').single,
+        freshDayOne,
+        reason: 'day-one identity survives with fresh content and precedence',
+      );
+      expect(
+        reconciled.where((row) => row['day'] == '2026-11-26').single,
+        distinctDayTwo,
+        reason: 'distinct day-two identity is retained unchanged',
+      );
+    },
+  );
 }

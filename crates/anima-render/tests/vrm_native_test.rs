@@ -363,6 +363,52 @@ fn vrm_native_lip_sync_is_independent_and_survives_emotion_switch() {
     assert_eq!(harness.state().released.load(Ordering::SeqCst), 3);
 }
 
+#[path = "support/minimal_vrm.rs"]
+mod minimal_vrm;
+
+#[test]
+fn expression_and_lipsync_reset_independently() {
+    let file = minimal_vrm::expression_fixture();
+    let mut harness = Harness::new();
+    let mut renderer = VrmNativeRenderer::create(harness.take());
+    let (handle, _) = renderer.load(file.path().to_str().unwrap()).unwrap();
+    assert_eq!(renderer.lip_preset(handle).as_deref(), Some("aa"));
+    let settled_pose = |renderer: &mut VrmNativeRenderer, smile: f32, speech: f32| {
+        // The emotion fade takes 500 ms. Each tick is capped at 100 ms.
+        for _ in 0..5 {
+            renderer.render(handle, 0.1).unwrap();
+        }
+        let frame = renderer.render(handle, 0.1).unwrap();
+        let vertex = frame.geometry.vertices[0];
+        assert!((renderer.preset_weight(handle, "happy") - smile).abs() < 1e-5);
+        assert!((renderer.preset_weight(handle, "aa") - speech).abs() < 1e-5);
+        assert!((vertex.x - 0.25 * smile).abs() < 1e-5);
+        assert!((vertex.y - 0.5 * speech).abs() < 1e-5);
+    };
+    let set_smile = |renderer: &mut VrmNativeRenderer, weight| {
+        renderer.set_emotion(handle, "happy", "emotion", weight, CueStamp::default()).unwrap();
+    };
+    settled_pose(&mut renderer, 0.0, 0.0);
+    set_smile(&mut renderer, 1.0);
+    renderer.set_lip_sync(handle, 0.8).unwrap();
+    settled_pose(&mut renderer, 1.0, 0.8);
+    set_smile(&mut renderer, 0.0);
+    settled_pose(&mut renderer, 0.0, 0.8);
+    assert!((renderer.lip_sync(handle).unwrap() - 0.8).abs() < 1e-6);
+    set_smile(&mut renderer, 1.0);
+    settled_pose(&mut renderer, 1.0, 0.8);
+    renderer.set_lip_sync(handle, 0.0).unwrap();
+    settled_pose(&mut renderer, 1.0, 0.0);
+    let (tag, _, intensity, _) = renderer.emotion(handle).unwrap();
+    assert_eq!(tag, "happy");
+    assert!((intensity - 1.0).abs() < 1e-6);
+    set_smile(&mut renderer, 0.0);
+    settled_pose(&mut renderer, 0.0, 0.0);
+    renderer.dispose(handle).unwrap();
+    assert_eq!(harness.state().registered.load(Ordering::SeqCst), 2);
+    assert_eq!(harness.state().released.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn vrm_native_missing_or_corrupt_file_fails_loudly() {
     let mut harness = Harness::new();

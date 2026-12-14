@@ -78,6 +78,35 @@ void main() {
       expect(rec.played.length, 1);
     });
 
+    test('Stop drops queued audio before fresh playback', () async {
+      final rec = _Recorder()..gated = true;
+      final player = PcmPlayer(queuedPlay: rec.play);
+      addTearDown(player.dispose);
+
+      player.enqueue(_pcm(10)); // A: starts now, gated.
+      player.enqueue(_pcm(20)); // B: queued behind A.
+      await _pump();
+      expect(rec.played.length, 1);
+      expect(player.queuedCount, 1);
+
+      await player.stopQueue();
+      expect(player.queuedCount, 0);
+
+      player.enqueue(_pcm(30)); // C: fresh generation must play.
+      await _pump();
+      expect(rec.played.length, 2);
+      expect(rec.played[0].sublist(44), _pcm(10));
+      expect(rec.played[1].sublist(44), _pcm(30));
+
+      for (final g in rec.gates) {
+        if (!g.isCompleted) g.complete();
+      }
+      await _pump();
+      await _pump();
+      expect(rec.played.length, 2);
+      expect(player.queuedCount, 0);
+    });
+
     test('empty or invalid chunks are dropped, never thrown', () async {
       final rec = _Recorder();
       final player = PcmPlayer(queuedPlay: rec.play);

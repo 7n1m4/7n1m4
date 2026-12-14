@@ -192,6 +192,56 @@ void main() {
     expect(find.text(invalidMessage), findsNothing);
   });
 
+  testWidgets('pending chat edit retains second change before saving', (
+    tester,
+  ) async {
+    final client = FakeChatClient()
+      ..settingsToLoad = Map<String, dynamic>.from(validSettings);
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(screen(client));
+    await tester.pumpAndSettle();
+
+    // Edit one field and leave it unsaved.
+    await tester.ensureVisible(
+      find.byKey(const Key('chat-stream-idle-timeout-ms')),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('chat-stream-idle-timeout-ms')),
+      '120000',
+    );
+    await tester.pumpAndSettle();
+
+    // Toggle another setting, then change a third, all before saving.
+    final tile = find.byKey(const Key('chat-combine-system-messages'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: tile, matching: find.byType(Switch)));
+    await tester.pumpAndSettle();
+
+    await tapKey(tester, const Key('chat-send-mode'));
+    await tester.tap(find.text('Ctrl+Enter').last);
+    await tester.pumpAndSettle();
+
+    await revealSave(tester);
+    saveButton(tester).onPressed!();
+    await tester.pump();
+
+    final written = client.lastSettingsWritten;
+    expect(written, isNotNull);
+    expect(
+      written!['streamIdleTimeoutMs'],
+      120000,
+      reason: 'the pending first edit survives later toggles',
+    );
+    expect(written['combineSystemMessages'], isTrue);
+    expect(written['sendMode'], 'ctrl-enter');
+    expect(written['suggestMode'], 'double-enter');
+    expect(written['showDirectorNotes'], isTrue);
+    expect(written['futureKey'], 'keep-me');
+  });
+
   testWidgets('a settings.changed event reloads live daemon state', (
     tester,
   ) async {

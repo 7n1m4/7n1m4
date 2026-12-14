@@ -220,6 +220,67 @@ void main() {
         findsNothing,
       );
     });
+
+    testWidgets(
+      'earlier sticker expires while later sticker remains',
+      (tester) async {
+        final t0 = DateTime(2026, 1, 1, 12);
+        var clock = t0;
+        final store = StickerPlacementStore(
+          now: () => clock,
+          random: math.Random(7),
+        );
+        final earlier = store.spawn(
+          'a',
+          x: 10,
+          y: 10,
+          duration: const Duration(seconds: 10),
+        );
+        clock = t0.add(const Duration(seconds: 5));
+        final later = store.spawn(
+          'b',
+          x: 200,
+          y: 200,
+          duration: const Duration(seconds: 10),
+        );
+        await pumpOverlay(
+          tester,
+          store,
+          sweepInterval: kStickerSweepInterval,
+        );
+        expect(tester.widgetList(find.byType(Positioned)).length, greaterThanOrEqualTo(2));
+        expect(
+          find.byKey(
+            ValueKey<String>('sticker-placement-${earlier.instanceId}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            ValueKey<String>('sticker-placement-${later.instanceId}'),
+          ),
+          findsOneWidget,
+        );
+
+        // Past the earlier expiry (t0+10s) but before the later (t0+15s).
+        clock = t0.add(const Duration(seconds: 11));
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(store.placements, <dynamic>[later]);
+        expect(
+          find.byKey(
+            ValueKey<String>('sticker-placement-${earlier.instanceId}'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(
+            ValueKey<String>('sticker-placement-${later.instanceId}'),
+          ),
+          findsOneWidget,
+        );
+      },
+    );
   });
 
   group('stage spawn wiring', () {

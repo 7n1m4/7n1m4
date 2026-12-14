@@ -123,6 +123,40 @@ fn ffi_session_loads_ticks_and_serializes() {
 }
 
 #[test]
+fn disposing_one_session_preserves_other() {
+    let first = SpineSession::load(SKELETON_JSON.as_bytes(), false, ATLAS)
+        .expect("first synthetic skeleton should load");
+    let second = SpineSession::load(SKELETON_JSON.as_bytes(), false, ATLAS)
+        .expect("second synthetic skeleton should load");
+    assert!(first.set_animation(0, "idle", true));
+    assert!(second.set_animation(0, "idle", true));
+
+    for _ in 0..30 {
+        first.update(1.0 / 60.0);
+        second.update(1.0 / 60.0);
+    }
+    let before_dispose = second.collect_draws();
+    assert!(!before_dispose.vertices.is_empty());
+
+    drop(first);
+
+    for _ in 0..30 {
+        second.update(1.0 / 60.0);
+    }
+    let after_dispose = second.collect_draws();
+    assert!(!after_dispose.vertices.is_empty());
+    assert_eq!(after_dispose.draws.len(), 1);
+    let moved = before_dispose
+        .vertices
+        .iter()
+        .zip(after_dispose.vertices.iter())
+        .any(|(a, b)| (a.x - b.x).abs() > 1e-4 || (a.y - b.y).abs() > 1e-4);
+    assert!(moved, "second session should keep animating after first is disposed");
+
+    drop(second);
+}
+
+#[test]
 fn ffi_session_reports_errors_cleanly() {
     // NB: spine-cpp's JSON parser is assert-driven on malformed bytes (in
     // debug builds), so exercise the graceful error path instead: a

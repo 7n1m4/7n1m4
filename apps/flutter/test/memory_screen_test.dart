@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -9,7 +11,102 @@ import 'support/fakes.dart';
 RpcReply _ok(String action, Object? data) =>
     RpcReply(action: action, ok: true, data: data);
 
+class _ScopedMemoryClient extends FakeChatClient {
+  final heldJournal = Completer<RpcReply>();
+  final scopes = <String>[];
+
+  @override
+  Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
+    final character = payload?['character_id'] as String? ?? '';
+    switch (action) {
+      case 'vault.status':
+        return _ok(action, <String, dynamic>{'stats': <String, dynamic>{}});
+      case 'stmm.list':
+        return _ok(action, <String, dynamic>{'summaries': []});
+      case 'journal.search':
+        scopes.add('journal:$character');
+        if (character == 'A') return heldJournal.future;
+        return _ok(action, <String, dynamic>{
+          'entries': <Map<String, dynamic>>[{'content': 'entry $character'}],
+        });
+      case 'retrieval.status':
+        return _ok(action, <String, dynamic>{'available': false});
+      case 'event_log.recent':
+        return _ok(action, <String, dynamic>{'events': []});
+      case 'echo.list':
+        scopes.add('echo:$character');
+        return _ok(action, <String, dynamic>{
+          'chips': <Map<String, dynamic>>[
+            {
+              'id': 'chip-1',
+              'character_id': character,
+              'chip_json': '{"content":"chip $character","type":"mood"}',
+            },
+          ],
+        });
+      default:
+        return _ok(action, <String, dynamic>{});
+    }
+  }
+}
+
 void main() {
+  testWidgets('changing scope during journal search keeps chips and entries together', (
+    tester,
+  ) async {
+    final client = _ScopedMemoryClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: MemoryScreen(client: client)));
+    await tester.pumpAndSettle();
+    final scope = find.byKey(const Key('memory-character-scope'));
+    await tester.enterText(scope, 'A');
+    final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final pending = refresh.onRefresh();
+    await tester.pump();
+    expect(client.scopes.last, 'journal:A');
+    await tester.enterText(scope, 'B');
+    await tester.pump(const Duration(milliseconds: 300));
+    client.heldJournal.complete(_ok('journal.search', <String, dynamic>{
+      'entries': <Map<String, dynamic>>[{'content': 'entry A'}],
+    }));
+    await pending;
+    await tester.pumpAndSettle();
+    expect(client.scopes, containsAllInOrder(['journal:A', 'echo:A', 'journal:B', 'echo:B']));
+    expect(find.text('chip B'), findsOneWidget);
+    expect(find.text('entry B'), findsOneWidget);
+    expect(find.text('entry A'), findsNothing);
+  });
+
+  testWidgets('repeated scope changes discard stale A search for latest C', (
+    tester,
+  ) async {
+    final client = _ScopedMemoryClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: MemoryScreen(client: client)));
+    await tester.pumpAndSettle();
+    final scope = find.byKey(const Key('memory-character-scope'));
+    await tester.enterText(scope, 'A');
+    final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final pending = refresh.onRefresh();
+    await tester.pump();
+    expect(client.scopes.last, 'journal:A');
+    await tester.enterText(scope, 'B');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.enterText(scope, 'C');
+    await tester.pump(const Duration(milliseconds: 350));
+    client.heldJournal.complete(_ok('journal.search', <String, dynamic>{
+      'entries': <Map<String, dynamic>>[{'content': 'entry A'}],
+    }));
+    await pending;
+    await tester.pumpAndSettle();
+    expect(find.text('chip C'), findsOneWidget);
+    expect(find.text('entry C'), findsOneWidget);
+    expect(find.text('entry A'), findsNothing);
+    expect(find.text('entry B'), findsNothing);
+    expect(find.text('chip A'), findsNothing);
+    expect(find.text('chip B'), findsNothing);
+  });
+
   testWidgets('stmm rebuild today invokes client and shows status', (tester) async {
     final client = FakeChatClient();
     client.onCall = (action, _) {

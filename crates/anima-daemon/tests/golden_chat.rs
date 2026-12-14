@@ -77,6 +77,36 @@ fn golden_chat_persona_fixture_joins_in_fixed_order() {
 }
 
 #[test]
+fn cancelled_turn_history_before_next_send() {
+    let profile = tempdir().unwrap();
+    let svc = CoreService::open(Some(profile.path().to_path_buf()));
+    assert!(svc.available());
+    // First (stub) turn: persists only the user message, no assistant reply.
+    let first = svc.chat_send("golden-sess", "first").unwrap();
+    assert_eq!(first.role, "user");
+    assert_eq!(first.content, "first");
+    let _ = svc.chat_cancel("golden-sess");
+    // Durable history before the next send must carry no stale assistant turn.
+    let db = svc.db().unwrap();
+    let before = MessageRepo::new(db.clone()).list("golden-sess").unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].content, "first");
+    assert!(
+        before.iter().all(|m| m.role == "user"),
+        "cancelled turn left a stale assistant message: {before:?}"
+    );
+    // Second send succeeds against the same session.
+    let second = svc.chat_send("golden-sess", "second").unwrap();
+    assert_eq!(second.role, "user");
+    assert_eq!(second.content, "second");
+    let after = MessageRepo::new(db).list("golden-sess").unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(after[0].content, "first");
+    assert_eq!(after[1].content, "second");
+    assert!(after.iter().all(|m| m.role == "user"));
+}
+
+#[test]
 fn golden_chat_cancel_unknown_session_is_honest() {
     let profile = tempdir().unwrap();
     let svc = CoreService::open(Some(profile.path().to_path_buf()));

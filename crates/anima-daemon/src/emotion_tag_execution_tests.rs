@@ -234,6 +234,157 @@ async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
     );
 }
 
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn cues_stay_with_tagged_turn() {
+    let _turn_guard = crate::gateway::lock_chat_turns();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_dir = tmp.path().join("server-channel");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    let config_path = config_dir.join("config.json");
+    let mut config = anima_channel::ChannelConfig::healed();
+    config.allow_actions = Some(true);
+    fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).expect("config.json");
+    let core = CoreService::open(Some(tmp.path().to_path_buf()));
+    assert!(core.available(), "isolated core must be available");
+    let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
+
+    struct QueuedProvider {
+        responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+    }
+    #[async_trait::async_trait]
+    impl anima_llm::ChatProvider for QueuedProvider {
+        fn id(&self) -> &str {
+            "queued-v27"
+        }
+        async fn models(&self) -> Result<Vec<anima_llm::ModelInfo>, anima_llm::LlmError> {
+            Ok(vec![])
+        }
+        async fn stream(
+            &self,
+            _req: anima_llm::ChatRequest,
+        ) -> Result<anima_llm::ChatStream, anima_llm::LlmError> {
+            let text = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("queued response");
+            let chunks = vec![
+                Ok(anima_llm::ChatChunk::text(text)),
+                Ok(anima_llm::ChatChunk::finish("stop")),
+            ];
+            Ok(Box::pin(futures_util::stream::iter(chunks)))
+        }
+    }
+
+    let session_id = "sess-cues-stay-v27";
+    core.ensure_chat_session(session_id).expect("seed session");
+    let svc = core.chat_service().expect("chat service");
+    svc.providers.lock().unwrap().insert(
+        "queued-v27".to_string(),
+        Arc::new(QueuedProvider {
+            responses: std::sync::Mutex::new(
+                [ACT_MARKER.to_string(), "hello".to_string()]
+                    .into_iter()
+                    .collect(),
+            ),
+        }),
+    );
+    anima_store::ProviderRepo::new(core.db().expect("db"))
+        .upsert(&anima_store::StoredProvider {
+            id: "queued-v27".to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config: json!({ "model": "act-model" }),
+            enabled: true,
+            updated_at: 0,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: false,
+        })
+        .expect("provider row");
+
+    let lane = publisher.bus().new_lane();
+    lane.subscribe(EventTopic::ALL);
+    publisher.bus().register_lane(&lane);
+
+    let count_cues = |events: &[GatewayEvent]| {
+        events
+            .iter()
+            .filter(|e| e.topic == EventTopic::EmotionTag)
+            .count()
+    };
+    let has_terminal = |events: &[GatewayEvent]| {
+        events.iter().any(|e| match &e.data {
+            EventPayload::TokenDelta(d) => d.final_,
+            _ => false,
+        })
+    };
+    let run_turn = |content: &str| {
+        let payload = json!({ "sessionId": session_id, "content": content });
+        let reply = handlers
+            .get("chat.send")
+            .expect("chat.send registered")("chat.send", &payload)
+            .expect("real chat.send must ack");
+        let ack: ChatSendReply = serde_json::from_value(reply).expect("typed ack");
+        assert!(ack.accepted, "real handler must accept the turn");
+        ack
+    };
+
+    // Tagged turn first: happy cue arrives with it.
+    let _ack1 = run_turn("emit the cue");
+    let mut tagged: Vec<GatewayEvent> = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tagged.extend(lane.drain());
+            if has_terminal(&tagged) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("tagged turn must terminate within 5s");
+    assert_eq!(count_cues(&tagged), 1, "tagged turn carries the happy cue");
+    let cue = tagged
+        .iter()
+        .find_map(|e| match &e.data {
+            EventPayload::EmotionTag(d) => Some(d),
+            _ => None,
+        })
+        .expect("tagged turn cue");
+    assert_eq!(cue.tag, "happy");
+    assert_eq!(cue.session_id.as_deref(), Some(session_id));
+
+    // Plain follow-up turn: no cue leaks or repeats into it.
+    let _ack2 = run_turn("hello");
+    let mut plain: Vec<GatewayEvent> = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            plain.extend(lane.drain());
+            if has_terminal(&plain) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("plain turn must terminate within 5s");
+    assert_eq!(
+        count_cues(&plain),
+        0,
+        "cue must stay with the tagged turn, not the plain hello turn: {plain:?}"
+    );
+    assert_eq!(
+        count_cues(&tagged) + count_cues(&plain),
+        1,
+        "exactly one cue across both turns"
+    );
+}
 /// Presence/status reuse the same untagged `event` frame schema as the ACT cue
 /// above (topic + flat data + bus-minted seq/ts_ms), so the identical
 /// real-handler → real-bus → golden-frame proof applies to them unchanged.

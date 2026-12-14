@@ -139,6 +139,7 @@ class LiveSessionRelayClient {
   String? _unavailableReason;
   void Function()? _detachListener;
   int _mintCounter = 0;
+  int _generation = 0;
 
   /// Upstream Bidi frames for the active session, filtered by sessionId.
   Stream<LiveSessionFrame> get frames => _frames.stream;
@@ -187,6 +188,7 @@ class LiveSessionRelayClient {
   }) async {
     if (_isActive) return _state;
 
+    final generation = ++_generation;
     final id = sessionId ?? _mintSessionId();
     _sessionId = id;
     _transition(LiveSessionState.connecting);
@@ -201,6 +203,7 @@ class LiveSessionRelayClient {
           'topics': <String>[EventTopic.liveSessionFrame.wireName],
         },
       );
+      if (generation != _generation) return LiveSessionState.closed;
       if (!subscribe.ok) {
         return _markUnavailable(
           subscribe.error?.message ?? 'event.subscribe failed.',
@@ -214,15 +217,20 @@ class LiveSessionRelayClient {
           if (setup != null) 'setup': setup,
         },
       );
+      if (generation != _generation) {
+        // Close may have reached the daemon before this session existed.
+        // Only retire the old id, leaving the shared frame topic alone.
+        if (reply.ok && _sessionId != id) await _closeSession(id);
+        return LiveSessionState.closed;
+      }
       if (!reply.ok) {
         return _markUnavailable(
           reply.error?.message ?? 'live_session.connect failed.',
         );
       }
-    } on DaemonClientException catch (e) {
-      return _markUnavailable(e.message);
     } on Object catch (e) {
-      return _markUnavailable('$e');
+      if (generation != _generation) return LiveSessionState.closed;
+      return _markUnavailable(e is DaemonClientException ? e.message : '$e');
     }
 
     _transition(LiveSessionState.connected);
@@ -237,55 +245,59 @@ class LiveSessionRelayClient {
     final id = _sessionId;
     if (_state != LiveSessionState.connected || id == null) return false;
     if (message.trim().isEmpty) return false;
+    final generation = _generation;
 
     try {
       final reply = await _client.call(
         'live_session.send',
         payload: <String, dynamic>{'sessionId': id, 'message': message},
       );
+      if (generation != _generation) return false;
       if (!reply.ok) {
         _markUnavailable(reply.error?.message ?? 'live_session.send failed.');
         return false;
       }
       return true;
-    } on DaemonClientException catch (e) {
-      _markUnavailable(e.message);
-      return false;
     } on Object catch (e) {
-      _markUnavailable('$e');
+      if (generation == _generation) {
+        _markUnavailable(e is DaemonClientException ? e.message : '$e');
+      }
       return false;
     }
   }
 
-  /// Tears the session down: `live_session.close` (idempotent daemon-side),
-  /// best-effort `event.unsubscribe`, then local detach. Never throws; a
-  /// failed close RPC still ends in [LiveSessionState.closed] locally.
-  /// Streams stay open so the client can connect again afterwards.
-  Future<void> close() async {
-    final id = _sessionId;
-    if (id != null && _state != LiveSessionState.closed) {
-      try {
-        await _client.call(
-          'live_session.close',
-          payload: <String, dynamic>{'sessionId': id},
-        );
-      } on Object {
-        // Close is best-effort: unsubscribe and local detach still run.
-      }
-      try {
-        await _client.call(
-          'event.unsubscribe',
-          payload: <String, dynamic>{
-            'topics': <String>[EventTopic.liveSessionFrame.wireName],
-          },
-        );
-      } on Object {
-        // A dead socket cannot unsubscribe; local detach is authoritative.
-      }
+  Future<void> _closeSession(String id) async {
+    try {
+      await _client.call(
+        'live_session.close',
+        payload: <String, dynamic>{'sessionId': id},
+      );
+    } on Object {
+      // The session may already be gone or the socket disconnected.
     }
+  }
+
+  /// Detach synchronously so a new session can start during remote cleanup.
+  Future<void> close() async {
+    if (_state == LiveSessionState.closed) return;
+    final generation = ++_generation;
+    final id = _sessionId;
     _detach();
     _sessionId = null;
     _transition(LiveSessionState.closed);
+    if (id == null) return;
+    await _closeSession(id);
+    if (generation != _generation) return;
+    try {
+      await _client.call(
+        'event.unsubscribe',
+        payload: <String, dynamic>{
+          'topics': <String>[EventTopic.liveSessionFrame.wireName],
+        },
+      );
+    } on Object {
+      // A dead socket cannot unsubscribe. Local detach is authoritative.
+    }
   }
 
   /// [close] plus closes the broadcast streams. Terminal for this instance.
@@ -297,6 +309,7 @@ class LiveSessionRelayClient {
   }
 
   LiveSessionState _markUnavailable(String reason) {
+    ++_generation;
     _detach();
     _sessionId = null;
     _transition(LiveSessionState.unavailable, reason);

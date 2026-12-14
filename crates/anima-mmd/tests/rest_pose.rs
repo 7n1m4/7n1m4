@@ -280,6 +280,21 @@ fn deform_expansion_bdef1_bdef2_bdef4_sdef() {
 }
 
 #[test]
+fn blended_rest_pose_preserves_weights() {
+    let model = parse_fixture();
+    let engine = RestPoseEngine::build(&model);
+    let data = engine.vertex_bytes();
+    let base = VERTEX_STRIDE;
+    let position: [f32; 3] = std::array::from_fn(|i| {
+        f32::from_le_bytes(data[base + i * 4..base + i * 4 + 4].try_into().unwrap())
+    });
+    assert_eq!(position, [-1.0, 0.0, 0.0]);
+    let (joints, weights) = joint_weights(data, 1);
+    assert_eq!(joints, [0, 1, 0, 0]);
+    assert_eq!(weights, [0.25, 0.75, 0.0, 0.0]);
+}
+
+#[test]
 fn primitives_split_by_material_with_shared_vertex_buffer() {
     let model = parse_fixture();
     let engine = RestPoseEngine::build(&model);

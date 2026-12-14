@@ -54,6 +54,31 @@ void main() {
     expect(find.text('Open settings'), findsOneWidget);
   });
 
+  testWidgets('configuring missing model clears nudge on refresh', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ChatProviderNudge(provider: 'chosen', model: ''),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('chat-provider-nudge')), findsOneWidget);
+    expect(find.text('No chat provider configured'), findsOneWidget);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ChatProviderNudge(provider: 'chosen', model: 'model-a'),
+        ),
+      ),
+    );
+    expect(find.byKey(const Key('chat-provider-nudge')), findsNothing);
+    expect(find.text('No chat provider configured'), findsNothing);
+    expect(find.text('Open settings'), findsNothing);
+  });
+
   testWidgets('configured-provider hides', (tester) async {
     await tester.pumpWidget(
       const MaterialApp(

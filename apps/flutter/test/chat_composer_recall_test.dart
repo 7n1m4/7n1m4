@@ -133,6 +133,29 @@ void main() {
     expect(controller.input.text, 'same');
   });
 
+  test('editing recalled text preserves history: alpha unchanged after '
+      'recalling alpha, editing beta recall to gamma, and recalling again',
+      () async {
+    final client = _client();
+    addTearDown(client.dispose);
+    final controller =
+        await _controllerWithHistory(client, ['alpha', 'beta']);
+    addTearDown(controller.dispose);
+
+    expect(controller.recallPrevious(), isTrue);
+    expect(controller.input.text, 'beta');
+    expect(controller.recallPrevious(), isTrue);
+    expect(controller.input.text, 'alpha');
+
+    expect(controller.recallNext(), isTrue);
+    expect(controller.input.text, 'beta');
+
+    controller.input.text = 'gamma';
+
+    expect(controller.recallPrevious(), isTrue);
+    expect(controller.input.text, 'alpha');
+  });
+
   test('empty history is a no-op', () async {
     final client = _client();
     addTearDown(client.dispose);

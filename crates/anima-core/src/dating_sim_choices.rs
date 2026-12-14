@@ -296,6 +296,13 @@ That's my answer."#;
     }
 
     #[test]
+    fn malformed_middle_choice_preserves_valid_order() {
+        let raw = r#"{"subtitle":"Hi","topics":["Stay",42,"Go"]}"#;
+        let out = parse_narrative(raw).unwrap();
+        assert_eq!(out.choices, ["Stay", "Go"]);
+    }
+
+    #[test]
     fn parse_choices_without_braces_returns_explicit_error() {
         let err = parse_choices("Here are four great options, no JSON at all.").unwrap_err();
         assert_eq!(err.to_string(), "No JSON object found in response");

@@ -368,6 +368,49 @@ mod tests {
     }
 
     #[test]
+    fn card_metadata_update_preserves_siblings() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let created = call(
+            &fixture,
+            "cards.create",
+            serde_json::to_value(CardCreateRequest {
+                name: "Metadata Card".to_string(),
+                document: card_document("Metadata Card"),
+            })
+            .unwrap(),
+        );
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let reply = call(
+            &fixture,
+            "cards.metadata.set",
+            serde_json::json!({ "id": &id, "liked": true, "bookmarked": false }),
+        );
+        assert_eq!(
+            reply,
+            serde_json::json!({ "id": &id, "liked": true, "bookmarked": false })
+        );
+
+        let meta = call(&fixture, "cards.metadata", serde_json::json!({ "id": &id }));
+        let meta: CardMetadataReply = serde_json::from_value(meta).unwrap();
+        assert_eq!(meta.id, id);
+        assert!(meta.liked, "liked must reflect the metadata update");
+        assert!(!meta.bookmarked, "bookmarked must reflect the metadata update");
+
+        let got = call(&fixture, "cards.get", serde_json::json!({ "id": &id }));
+        let card = got["card"]
+            .as_object()
+            .expect("full-fidelity card document");
+        assert_eq!(card["data"]["name"], "Metadata Card");
+        assert_eq!(card["data"]["description"], "full fidelity description");
+        assert_eq!(card["data"]["personality"], "curious");
+        assert_eq!(card["data"]["extensions"]["airi"]["model"], "vrm");
+        assert_eq!(card["data"]["extensions"]["airi"]["outfits"][1], "formal");
+        assert_eq!(card["data"]["unknown_extension"]["nested"][2], 3);
+    }
+
+    #[test]
     fn cards_outfits_set_creates_airi_on_legacy_card_and_rejects_bad_payloads() {
         let fixture = isolated_gateway();
         enable_actions(&fixture);

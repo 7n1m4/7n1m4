@@ -136,6 +136,59 @@ void main() {
     expect(find.widgetWithText(ListTile, 'Beta session'), findsOneWidget);
   });
 
+  testWidgets('clearing filter keeps deleted session absent', (tester) async {
+    final client = _SessionsUiClient();
+    addTearDown(client.dispose);
+    final sessions = <Map<String, dynamic>>[
+      <String, dynamic>{'id': 'alpha', 'title': 'Alpha session'},
+      <String, dynamic>{'id': 'beta', 'title': 'Beta session'},
+    ];
+    client.onCall = (action, payload) {
+      client.actions.add(action);
+      if (action == 'sessions.list') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'sessions': List<Map<String, dynamic>>.from(sessions),
+            'truncated': false,
+          },
+        );
+      }
+      if (action == 'sessions.delete') {
+        sessions.removeWhere((s) => s['id'] == payload?['sessionId']);
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'deleted': true},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: SessionsScreen(client: client)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    await tester.enterText(find.byKey(const Key('sessions-filter')), 'Beta');
+    await tester.pump();
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Delete session'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byKey(const Key('sessions-filter')), '');
+    await tester.pump();
+
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsNothing);
+  });
+
   testWidgets('a filter with no matches reports no matches', (tester) async {
     await _pump(tester);
     await tester.enterText(find.byKey(const Key('sessions-filter')), 'missing');
@@ -265,6 +318,43 @@ void main() {
     await tester.pump();
 
     expect(find.widgetWithText(ListTile, 'Gamma session'), findsNothing);
+  });
+
+  testWidgets('a failed refresh releases the stale page lock for retry', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final stale = Completer<RpcReply>();
+    client.onCall = (action, payload) {
+      if (action == 'sessions.list') {
+        if (payload?['cursor'] != null) throw _DeferredReply(stale.future);
+        return RpcReply(
+          action: action,
+          ok: false,
+          error: const RpcError(code: 'rpc', message: 'Refresh failed'),
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    final more = find.byKey(const Key('sessions-load-more'));
+    await tester.drag(find.byType(ListView), const Offset(0, -1000));
+    await tester.pumpAndSettle();
+    tester.widget<TextButton>(more).onPressed!();
+    await tester.pump();
+    await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+    stale.complete(const RpcReply(
+      action: 'sessions.list',
+      ok: true,
+      data: {'sessions': [{'id': 'stale', 'title': 'Stale'}]},
+    ));
+    await tester.pumpAndSettle();
+    client.onCall = null;
+    await tester.drag(find.byType(ListView), const Offset(0, -1000));
+    await tester.pumpAndSettle();
+    tester.widget<TextButton>(more).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.text('Stale'), findsNothing);
+    expect(find.text('Gamma session'), findsOneWidget);
   });
 
   testWidgets('session subtitle shows wire timestamps in Vue date format', (

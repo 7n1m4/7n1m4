@@ -228,6 +228,35 @@ void main() {
     expect(find.text('a loud milestone'), findsOneWidget);
   });
 
+  testWidgets('pending search respects kind changed before completion', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final held = Completer<RpcReply>();
+    client.heldSearches['lantern'] = held;
+    await _scrollTo(tester, const Key('memory-search'));
+    await tester.enterText(find.byKey(const Key('memory-search')), 'lantern');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.calls.last.payload?['query'], 'lantern');
+    final dropdown = tester.widget<DropdownButton<String>>(
+      find.byType(DropdownButton<String>).last,
+    );
+    dropdown.onChanged!('milestone');
+    await tester.pump();
+    held.complete(const RpcReply(
+      action: 'journal.search',
+      ok: true,
+      data: <String, dynamic>{
+        'entries': <Map<String, dynamic>>[
+          {'id': 'a', 'kind': 'note', 'content': 'lantern note'},
+          {'id': 'b', 'kind': 'milestone', 'content': 'lantern milestone'},
+        ],
+      },
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('lantern milestone'), findsOneWidget);
+    expect(find.text('lantern note'), findsNothing);
+  });
   testWidgets('failed search surfaces the daemon error', (tester) async {
     final client = await _pump(tester);
     client.searchFails = true;

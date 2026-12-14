@@ -104,6 +104,27 @@ class FakeTransport implements DaemonTransport {
 }
 
 void main() {
+  test('consecutive journal scopes remain independent', () async {
+    final (client, fake) = await _connectedClient();
+    addTearDown(client.dispose);
+
+    final first = client.journalSearch(universeId: 'u1');
+    final universe = _lastRequest(fake);
+    expect(universe['payload'], {
+      'query': '', 'limit': 50, 'universe_id': 'u1',
+    });
+    _reply(fake, universe, {'entries': []});
+    await first;
+
+    final second = client.journalSearch(characterId: 'c2');
+    final character = _lastRequest(fake);
+    expect(character['payload'], {
+      'query': '', 'limit': 50, 'character_id': 'c2',
+    });
+    _reply(fake, character, {'entries': []});
+    await second;
+  });
+
   test('journalSearch sends scope and decodes scoped columns', () async {
     final (client, fake) = await _connectedClient();
     addTearDown(client.dispose);

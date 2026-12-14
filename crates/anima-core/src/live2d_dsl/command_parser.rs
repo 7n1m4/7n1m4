@@ -452,4 +452,33 @@ mod tests {
         };
         assert!(*enabled);
     }
+
+    #[test]
+    fn chained_motion_and_costume_options() {
+        let cmds = parse_command_chain(Some("start_mtn wave;change_cos 2"));
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(
+            cmds.iter().map(DslCommand::kind).collect::<Vec<_>>(),
+            ["start_mtn", "change_cos"]
+        );
+        let DslCommand::StartMtn { target, raw } = &cmds[0] else {
+            panic!("expected start_mtn");
+        };
+        assert_eq!(target.group, "wave");
+        assert_eq!(target.lane, None);
+        assert_eq!(target.item, None);
+        assert_eq!(target.raw, "wave");
+        assert_eq!(raw, "start_mtn wave");
+        let DslCommand::ChangeCos {
+            model_file,
+            index,
+            raw,
+        } = &cmds[1]
+        else {
+            panic!("expected change_cos");
+        };
+        assert_eq!(model_file, "");
+        assert_eq!(*index, Some(2));
+        assert_eq!(raw, "change_cos 2");
+    }
 }

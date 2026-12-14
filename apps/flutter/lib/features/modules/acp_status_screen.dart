@@ -48,7 +48,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   String _permissionPolicy = 'prompt';
   final List<AcpEventData> _pendingPermissions = <AcpEventData>[];
   final Map<String, String> _permissionErrors = <String, String>{};
-  String? _answeringId;
+  final Set<String> _answeringIds = <String>{};
   late final void Function() _unsubscribePermission;
   late final StreamSubscription<DaemonStatus> _statusSub;
   bool _connected = false;
@@ -126,8 +126,8 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
 
   Future<void> _answerPermission(AcpEventData data, String decision) async {
     final requestId = data.requestId!;
+    if (!_answeringIds.add(requestId)) return;
     setState(() {
-      _answeringId = requestId;
       _permissionErrors.remove(requestId);
     });
     try {
@@ -138,14 +138,12 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       if (!mounted) return;
       if (!result.ok) {
         setState(() {
-          _answeringId = null;
           _permissionErrors[requestId] =
               'The daemon did not accept this answer. Please retry.';
         });
         return;
       }
       setState(() {
-        _answeringId = null;
         _pendingPermissions.removeWhere((p) => p.requestId == requestId);
         _permissionErrors.remove(requestId);
         _status = decision == 'reject'
@@ -158,14 +156,12 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       if (!mounted) return;
       if (error.message.contains('no pending permission request')) {
         setState(() {
-          _answeringId = null;
           _pendingPermissions.removeWhere((p) => p.requestId == requestId);
           _permissionErrors.remove(requestId);
           _status = 'That request was already answered or timed out.';
         });
       } else {
         setState(() {
-          _answeringId = null;
           _permissionErrors[requestId] = userSafeConnectionError(
             error,
             context: 'acp.answer_permission',
@@ -175,18 +171,19 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
-        _answeringId = null;
         _permissionErrors[requestId] = userSafeConnectionError(
           error,
           context: 'acp.answer_permission',
         );
       });
+    } finally {
+      if (mounted) setState(() => _answeringIds.remove(requestId));
     }
   }
 
   Widget _pendingPermissionCard(AcpEventData data, int index) {
     final requestId = data.requestId!;
-    final busy = _answeringId == requestId || !_connected;
+    final busy = _answeringIds.contains(requestId) || !_connected;
     final kind = _toolKind(data);
     final rawInput = _toolRawInput(data);
     final optionNames = (data.options ?? const <Map<String, dynamic>>[])
@@ -194,6 +191,12 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
         .whereType<String>()
         .where((n) => n.isNotEmpty)
         .toList(growable: false);
+    // The daemon cancels an approval whose options offer no allow_once,
+    // so the Allow actions stay visible but disabled; Reject still ends it.
+    final allowDisabled =
+        !(data.options ?? const <Map<String, dynamic>>[]).any(
+          (o) => o['kind'] == 'allow_once',
+        );
     final error = _permissionErrors[requestId];
     return Card(
       child: Padding(
@@ -221,6 +224,13 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
               Text(
                 'Agent options: ${optionNames.map((n) => '"$n"').join(', ')}',
               ),
+            if (allowDisabled)
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'No one-time approval offered. Only Reject is available.',
+                ),
+              ),
             if (rawInput != null) Text(rawInput),
             if (error != null)
               Padding(
@@ -241,13 +251,13 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
               runSpacing: 8,
               children: <Widget>[
                 FilledButton(
-                  onPressed: busy
+                  onPressed: busy || allowDisabled
                       ? null
                       : () => unawaited(_answerPermission(data, 'allow_once')),
                   child: const Text('Allow once'),
                 ),
                 OutlinedButton(
-                  onPressed: busy
+                  onPressed: busy || allowDisabled
                       ? null
                       : () =>
                             unawaited(_answerPermission(data, 'allow_session')),

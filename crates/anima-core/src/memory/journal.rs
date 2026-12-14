@@ -8,11 +8,9 @@
 //! immutable once written: this module deliberately exposes no update or
 //! delete operations.
 //!
-//! The embedding column is write-path only here: callers may attach a
-//! precomputed vector via [`TextJournalService::append_with_embedding`], and
-//! entries default to `NULL`. The semantic index (backfill, search, hybrid
-//! retrieval) is lane ②'s (`airi-core::memory` retrieval side); this module
-//! does not embed or search.
+//! The repository indexes every append atomically for lexical recall. A
+//! precomputed vector supplied via [`TextJournalService::append_with_embedding`]
+//! also enables semantic matching without a provider call on write.
 
 use anima_store::{Database, JournalRepo, JournalScope, StoredJournalEntry};
 use anyhow::Result;
@@ -243,5 +241,36 @@ mod tests {
             .map(|e| e.content)
             .collect();
         assert_eq!(recent, vec!["note 4".to_string(), "note 3".to_string()]);
+    }
+
+    #[test]
+    fn mixed_journal_kinds_filter_by_scope() {
+        let (_dir, service) = journal();
+        let scope_a = JournalScope {
+            character_id: Some("char-a".to_string()),
+            universe_id: Some("uni-a".to_string()),
+        };
+        let scope_b = JournalScope {
+            character_id: Some("char-b".to_string()),
+            universe_id: Some("uni-b".to_string()),
+        };
+        service
+            .append_scoped(JournalKind::Note, "a note", &scope_a)
+            .unwrap();
+        service
+            .append_scoped(JournalKind::Milestone, "a milestone", &scope_a)
+            .unwrap();
+        service
+            .append_scoped(JournalKind::Note, "b distractor", &scope_b)
+            .unwrap();
+
+        let entries = service.repo.search_scoped(&scope_a, 10).unwrap();
+        assert_eq!(entries.len(), 2);
+        let mut kinds: Vec<&str> = entries.iter().map(|e| e.kind.as_str()).collect();
+        kinds.sort_unstable();
+        assert_eq!(kinds, vec!["milestone", "note"]);
+        let mut contents: Vec<&str> = entries.iter().map(|e| e.content.as_str()).collect();
+        contents.sort_unstable();
+        assert_eq!(contents, vec!["a milestone", "a note"]);
     }
 }

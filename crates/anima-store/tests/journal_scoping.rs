@@ -65,6 +65,52 @@ fn legacy_null_rows_returned_by_unfiltered_search() {
 }
 
 #[test]
+fn legacy_and_scoped_filters_apply_before_limit() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("limit-order.sqlite");
+    let db = Database::open(&path).expect("open db");
+    let repo = JournalRepo::new(db);
+
+    let legacy_id = repo.append("note", "legacy row", None).expect("append legacy");
+    let scope_a = JournalScope {
+        character_id: Some("char-1".to_string()),
+        universe_id: Some("uni-1".to_string()),
+    };
+    let scope_b = JournalScope {
+        character_id: Some("char-2".to_string()),
+        universe_id: Some("uni-1".to_string()),
+    };
+    let id_a = repo
+        .append_scoped("note", "row a", None, &scope_a)
+        .expect("append a");
+    let id_b = repo
+        .append_scoped("note", "row b", None, &scope_b)
+        .expect("append b");
+
+    // Unfiltered, limit 1 takes the newest row (B). A limit-then-filter
+    // implementation would then test only B against scope A and return
+    // nothing; filtering first must instead surface A.
+    let unfiltered = repo
+        .search_scoped(&JournalScope::all(), 1)
+        .expect("search all limit 1");
+    assert_eq!(unfiltered.len(), 1);
+    assert_eq!(unfiltered[0].id, id_b);
+
+    let filtered_a = repo.search_scoped(&scope_a, 1).expect("search a limit 1");
+    assert_eq!(filtered_a.len(), 1);
+    assert_eq!(filtered_a[0].id, id_a);
+
+    // Legacy NULL row is excluded by the Some filter, included unfiltered.
+    assert_ne!(legacy_id, id_a);
+    let all = repo
+        .search_scoped(&JournalScope::all(), 10)
+        .expect("search all");
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().any(|row| row.id == legacy_id));
+    assert!(filtered_a.iter().all(|row| row.id == id_a));
+}
+
+#[test]
 fn migration_preserves_rows_with_none_scopes() {
     let dir = tempdir().expect("tempdir");
     let path = dir.path().join("migrate.sqlite");

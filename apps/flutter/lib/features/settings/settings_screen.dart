@@ -705,9 +705,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
             labelText: 'Language code',
             errorText: _languageError,
           ),
-          onChanged: (_) {
-            _dirtySections.add(_SettingsSection.general);
-            if (_languageError != null) setState(() => _languageError = null);
+          onChanged: (text) {
+            _languageError = null;
+            _edit(_SettingsSection.general, 'language', text);
           },
         ),
         if (_translatedSettingsTitle != null)
@@ -1239,7 +1239,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           enabled: enabled,
           controller: _tint,
           decoration: const InputDecoration(labelText: 'Background tint'),
-          onChanged: (_) => _dirtySections.add(_SettingsSection.controlStrip),
+          onChanged: (text) =>
+              _edit(_SettingsSection.controlStrip, 'backgroundTint', text),
         ),
         const SizedBox(height: 8),
         const Text('Buttons', style: TextStyle(fontWeight: FontWeight.bold)),

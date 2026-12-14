@@ -43,7 +43,7 @@ use anima_llm::{
 };
 use anima_store::{
     CardRepo, Database, MessageRepo, ProviderRepo, SessionRepo, SettingsRepo, StoredMessage,
-    StoredSession, SummaryRepo,
+    StoredSession, StoredSummary, SummaryRepo,
 };
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
@@ -51,14 +51,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::cards::{parse_card_json, AiriEternalRecord, AiriExtension};
-use crate::compaction::{
-    cap_winnow_survivors_to_budget, estimate_message_list_tokens, extract_compaction_message_text,
-    CompactionMessage, MessageContent, WINNOW_TARGET_BUDGET_RATIO,
-};
+use crate::compaction::{estimate_tokens, WINNOW_TARGET_BUDGET_RATIO};
 use crate::grounding::{assemble, GroundingBlock, GroundingBudget, SemanticMemoryItem};
 use crate::memory::embedding::{Embedder, EmbeddingClient};
 use crate::memory::retrieval::MemoryRetrieval;
-use crate::memory::short_term::session_scope;
+use crate::memory::short_term::{prompt_summary_matches, session_scope};
 use crate::memory::EchoService;
 use crate::memory::ShortTermMemoryService;
 use crate::recent_topics::{score_recent_topics, RecentTopicsInput};
@@ -366,28 +363,27 @@ fn split_tool_name(name: &str) -> (Option<&str>, &str) {
 /// non-text tools stay usable. A tool-level failure is prefixed so the model
 /// sees it instead of the turn silently dropping the call.
 fn tool_result_text(result: &anima_mcp::McpToolResult) -> String {
-    let mut out = result.text();
-    if let Some(structured) = &result.structured_content {
-        if !out.is_empty() {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    if result.is_error {
+        out.push_str("tool error: ");
+    }
+    for (index, block) in result.content.iter().enumerate() {
+        if index > 0 {
             out.push('\n');
         }
-        out.push_str(&structured.to_string());
+        match block {
+            anima_mcp::McpToolContent::Text(text) => out.push_str(text),
+            anima_mcp::McpToolContent::Other { content_type, raw } => {
+                write!(out, "[{content_type}] {raw}").unwrap();
+            }
+        }
     }
-    if out.is_empty() {
-        out = result
-            .content
-            .iter()
-            .map(|block| match block {
-                anima_mcp::McpToolContent::Text(text) => text.clone(),
-                anima_mcp::McpToolContent::Other { content_type, raw } => {
-                    format!("[{content_type}] {raw}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-    }
-    if result.is_error {
-        out = format!("tool error: {out}");
+    if let Some(structured) = &result.structured_content {
+        if !result.content.is_empty() {
+            out.push('\n');
+        }
+        write!(out, "{structured}").unwrap();
     }
     out
 }
@@ -886,7 +882,7 @@ impl ChatService {
     ) -> Result<StreamOutcome> {
         let session_id = self.ensure_session(session_id.unwrap_or(""), text).await?;
         self.register_cancel(&session_id, &cancel);
-        if !trigger_only {
+        let current_user_id = if !trigger_only {
             let user_message = StoredMessage {
                 id: new_id(),
                 session_id: session_id.clone(),
@@ -900,7 +896,47 @@ impl ChatService {
                 },
             };
             self.messages.insert(&user_message)?;
-        }
+            Some(user_message.id)
+        } else {
+            None
+        };
+
+        let preset = self
+            .active_airi_extension()
+            .and_then(|card| card.generation)
+            .filter(|generation| generation.enabled)
+            .unwrap_or_default();
+        let target = preset
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(provider_id);
+        // Never forward credentials or an endpoint from a different provider.
+        let config = if target == provider_id {
+            config
+        } else if self.provider(target).is_some() || target == "llama-cpp-local" {
+            ProviderConfig::default()
+        } else {
+            let rows = ProviderRepo::new(self.db.clone()).list()?;
+            crate::providers::resolve_provider_selection(|_| None, &rows, target, "")
+                .with_context(|| format!("card provider unavailable: {target}"))?
+                .config
+        };
+        let model = preset
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                (target != provider_id)
+                    .then_some(config.model.as_deref())
+                    .flatten()
+                    .filter(|m| !m.trim().is_empty())
+            })
+            .unwrap_or(model);
+        let provider_id = target;
+        let known = preset.known.unwrap_or_default();
 
         // VLM forward hop (TS `chat.ts` forward mode): describe each image
         // attachment with the turn provider and inject the analysis as
@@ -917,10 +953,7 @@ impl ChatService {
         };
 
         let history = self.messages.list(&session_id)?;
-        // Bound only the prompt copy. The pure compaction helpers cannot fail,
-        // so this never aborts the turn, and `history` is borrowed, never
-        // mutated — every persisted row stays exactly where it was.
-        let messages = cap_prompt_history(&history);
+        let messages = cap_prompt_history(&history, current_user_id.as_deref());
         let system = self
             .build_system_prompt_with_persona(
                 &session_id,
@@ -929,6 +962,7 @@ impl ChatService {
                 persona,
                 scene_hint,
                 vlm_analysis.as_deref(),
+                history,
             )
             .await?;
         let mut tools = if tools_enabled {
@@ -949,17 +983,19 @@ impl ChatService {
             tools.retain(|spec| spec.name != OPENROUTER_WEB_SEARCH_TOOL);
             tools.push(openrouter_web_search_spec());
         }
+        let model = model.to_string();
         self.run_stream(
             session_id,
             assistant_message_id.map(str::to_string),
             provider_id,
             config,
             ChatRequest {
-                model: model.to_string(),
+                model,
                 messages,
                 system,
-                temperature: None,
-                max_tokens: None,
+                temperature: known.temperature,
+                top_p: known.top_p,
+                max_tokens: known.token_limit(),
                 tools,
             },
             cancel,
@@ -1095,8 +1131,8 @@ impl ChatService {
         {
             Ok(selection) => selection.unwrap_or_default(),
             Err(err) => {
-                tracing::warn!("retrieval embedder: chat-provider settings unreadable ({err:#}); using defaults");
-                ChatProviderSettings::default()
+                tracing::warn!("retrieval embedder: chat-provider settings unreadable ({err:#})");
+                return None;
             }
         };
         let resolution = crate::providers::resolve_provider_selection(
@@ -1115,6 +1151,7 @@ impl ChatService {
     /// then the daemon-owned A2UI instruction (when requested) and grounding.
     /// `build_system_prompt` stays the pure grounding builder so continuity
     /// tests exercise it unchanged.
+    #[allow(clippy::too_many_arguments)]
     async fn build_system_prompt_with_persona(
         &self,
         session_id: &str,
@@ -1123,9 +1160,10 @@ impl ChatService {
         persona: &str,
         scene_hint: Option<&str>,
         vlm_analysis: Option<&str>,
+        history: Vec<StoredMessage>,
     ) -> Result<Option<String>> {
         let grounding = self
-            .build_system_prompt_inner(session_id, query, a2ui, vlm_analysis)
+            .build_system_prompt_inner(session_id, query, a2ui, vlm_analysis, history)
             .await?;
         let base = join_system_sections(persona, grounding.as_deref());
         match format_scene_hint_block(scene_hint) {
@@ -1151,7 +1189,8 @@ impl ChatService {
         query: &str,
         a2ui: bool,
     ) -> Result<Option<String>> {
-        self.build_system_prompt_inner(session_id, query, a2ui, None)
+        let history = self.messages.list(session_id)?;
+        self.build_system_prompt_inner(session_id, query, a2ui, None, history)
             .await
     }
 
@@ -1161,17 +1200,41 @@ impl ChatService {
         query: &str,
         a2ui: bool,
         vlm_analysis: Option<&str>,
+        history: Vec<StoredMessage>,
     ) -> Result<Option<String>> {
         let now_ms = now_ms();
         let days = recent_utc_day_keys(now_ms / 1000);
         // Continuity is best-effort: a locked/busy summary store must never
-        // abort a turn or discard the user's message.
-        let context = ShortTermMemoryService::new(self.db.clone())
-            .build_context(&days)
-            .unwrap_or_else(|err| {
-                tracing::warn!("short-term memory grounding skipped: {err:#}");
-                String::new()
-            });
+        // abort a turn or discard the user's message. One session lookup
+        // and one scoped summary load feed both continuity and recent
+        // topics. A missing dimension (unknown/unscoped session) admits
+        // only global (NULL) rows for that dimension — never every row.
+        let scope = self
+            .sessions
+            .get(session_id)
+            .ok()
+            .flatten()
+            .map(|s| session_scope(&s))
+            .unwrap_or_default();
+        let summaries = SummaryRepo::new(self.db.clone());
+        let mut day_rows: Vec<Vec<StoredSummary>> = Vec::with_capacity(days.len());
+        for day in &days {
+            match summaries.list_by_day(day) {
+                Ok(rows) => day_rows.push(
+                    rows.into_iter()
+                        .filter(|row| prompt_summary_matches(&scope, row))
+                        .collect(),
+                ),
+                Err(err) => {
+                    tracing::warn!(
+                        "short-term memory grounding: summary read failed for {day}: {err:#}"
+                    );
+                    day_rows.push(Vec::new());
+                }
+            }
+        }
+        let stmm = ShortTermMemoryService::new(self.db.clone());
+        let context = stmm.build_context_from_day_rows(&days, &day_rows);
         // VLM forward analysis leads the grounding blocks (TS grounding
         // order), ahead of continuity; `assemble` applies the budget to it
         // like any other block. Turn-scoped: never persisted.
@@ -1203,15 +1266,14 @@ impl ChatService {
         // (chat.ts:790). Best-effort throughout: no provider, an empty index,
         // or a locked DB just skips the block and never aborts the turn.
         // Retrieved text is untrusted; `assemble` applies the 7000-char budget.
-        // shortcut: memory_embeddings has no character/universe column yet, so
-        // a shared index can surface another card's text; scoping needs a store
-        // schema change (tracked in airi-at80). The card gate still bounds who
-        // gets retrieval at all.
         if self.grounding_memory_enabled() {
             if let Some(embedder) = self.retrieval_embedder() {
                 let retrieval = MemoryRetrieval::new(self.db.clone(), embedder);
                 let min_score = retrieval_min_score(self.active_airi_extension().as_ref());
-                match retrieval.search(query, None, RETRIEVAL_TOP_K).await {
+                match retrieval
+                    .search_scoped(query, None, RETRIEVAL_TOP_K, &scope)
+                    .await
+                {
                     Ok(hits) => {
                         // Map hits straight into grounding items: wrapping
                         // `build_prompt_block` text would nest its header
@@ -1239,53 +1301,33 @@ impl ChatService {
         // TS injects topics only for cards that opt in (chat.ts:841). Both
         // topic sources are best-effort for the same reason as continuity.
         if self.grounding_topics_enabled() {
-            let turns: Vec<String> = self
-                .messages
-                .list(session_id)
-                .unwrap_or_else(|err| {
-                    tracing::warn!("recent-topics grounding: message list failed for session {session_id}: {err:#}");
-                    Vec::new()
-                })
+            let turns: Vec<String> = history
                 .into_iter()
                 .filter(|m| m.role == "user" || m.role == "assistant")
                 .map(|m| m.content)
                 .collect();
-            let summaries = SummaryRepo::new(self.db.clone());
             let mut summary_texts = Vec::new();
             // `days` and TS's `stmBlocks` are newest-first: index 0 gets the
-            // best distance, so the newest day must be scored first.
-            // Summaries have no character column; scope known rows to this
-            // session and keep legacy rows with no source list.
-            for day in &days {
-                match summaries.list_by_day(day) {
-                    Ok(rows) => summary_texts.extend(
-                        rows.into_iter()
-                            .filter(|s| {
-                                s.source_session_ids.is_empty()
-                                    || s.source_session_ids.iter().any(|id| id == session_id)
-                            })
-                            .map(|s| s.content),
-                    ),
-                    Err(err) => {
-                        tracing::warn!(
-                            "recent-topics grounding: summary read failed for {day}: {err:#}"
-                        )
-                    }
-                }
+            // best distance, so the newest day must be scored first. Reuses
+            // the scoped rows loaded for continuity above; additionally
+            // keep only rows distilled from this session (or legacy rows
+            // with no source list).
+            for rows in day_rows {
+                summary_texts.extend(
+                    rows.into_iter()
+                        .filter(|s| {
+                            s.source_session_ids.is_empty()
+                                || s.source_session_ids.iter().any(|id| id == session_id)
+                        })
+                        .map(|s| s.content),
+                );
             }
             // Echo chips (R-047 §4): the daemon store exists, so feed the
             // session's character chips into recent-topics. Phrases come
             // from each chip's `content` field when present (the TS shape),
             // else the raw payload; failures degrade to no chips.
             let echo_chips = {
-                let character_id = self
-                    .sessions
-                    .get(session_id)
-                    .ok()
-                    .flatten()
-                    .map(|s| session_scope(&s))
-                    .and_then(|scope| scope.character_id)
-                    .unwrap_or_default();
+                let character_id = scope.character_id.clone().unwrap_or_default();
                 if character_id.is_empty() {
                     Vec::new()
                 } else {
@@ -1293,6 +1335,15 @@ impl ChatService {
                         .list(&character_id)
                         .unwrap_or_default()
                         .into_iter()
+                        .filter(|chip| match &scope.universe_id {
+                            // No universe in scope: admit only global chips.
+                            None => chip.universe_id.is_none(),
+                            // Universe supplied: match it or a global chip.
+                            Some(universe_id) => {
+                                chip.universe_id.is_none()
+                                    || chip.universe_id.as_deref() == Some(universe_id.as_str())
+                            }
+                        })
                         .filter_map(|chip| {
                             serde_json::from_str::<serde_json::Value>(&chip.chip_json)
                                 .ok()
@@ -1372,6 +1423,7 @@ impl ChatService {
             messages,
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools: Vec::new(),
         };
@@ -1395,6 +1447,7 @@ impl ChatService {
             messages,
             system: Some(A2UI_SYSTEM_PROMPT.to_string()),
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools: Vec::new(),
         };
@@ -1730,10 +1783,6 @@ impl ChatService {
         let config_for_title = config.clone();
         let model_for_title = request.model.clone();
         let client = self.resolve_client(provider_id, config).await?;
-        // Empty unless the turn opted in (every send path defaults to off), so
-        // the loop below is a single pass with no tool calls. Only the tools
-        // are taken: `system` (A2UI + grounding, set by the send path) stays.
-        let specs: Vec<ToolSpec> = request.tools.clone();
 
         let mut content = String::new();
         let mut finish_reason: Option<String> = None;
@@ -1755,18 +1804,13 @@ impl ChatService {
                     cancel,
                 )
                 .await?;
-            let Some((round, reason)) = round else {
+            let Some((mut round, reason)) = round else {
                 stopped = true;
                 break;
             };
             content.push_str(&round.content);
-            // The answer is a round with no tool calls; a round that also
-            // produced text is final regardless of the provider's wording.
+            // A tool request may also contain a streamed text preamble.
             if round.calls.is_empty() {
-                finish_reason = reason.or(Some("stop".to_string()));
-                break;
-            }
-            if !round.content.is_empty() {
                 finish_reason = reason.or(Some("stop".to_string()));
                 break;
             }
@@ -1781,41 +1825,29 @@ impl ChatService {
             }
             rounds += 1;
             self.set_status(session_id, ChatStatus::WaitingOnTool);
-            // The assistant turn that asked for the calls has to be in the
-            // re-issued history before the `tool` results that answer it.
-            request.messages.push(ChatMessage {
-                role: Role::Assistant,
-                content: round.content.clone(),
-                tool_call_id: None,
-                images: Vec::new(),
-            });
-            for call in &round.calls {
-                if cancel.load(Ordering::SeqCst) {
-                    stopped = true;
-                    break;
+            // Hosted search has no client result and must not leave an orphan call.
+            round
+                .calls
+                .retain(|call| call.name != OPENROUTER_WEB_SEARCH_TOOL);
+            if !round.calls.is_empty() || !round.content.is_empty() {
+                let mut assistant = ChatMessage::text(Role::Assistant, round.content);
+                assistant.tool_calls = round.calls;
+                request.messages.push(assistant);
+                let index = request.messages.len() - 1;
+                for i in 0..request.messages[index].tool_calls.len() {
+                    if cancel.load(Ordering::SeqCst) {
+                        stopped = true;
+                        break;
+                    }
+                    let call = &request.messages[index].tool_calls[i];
+                    let result = self
+                        .run_tool_call(&call.name, &call.arguments, &request.tools)
+                        .await;
+                    let mut message = ChatMessage::text(Role::Tool, result);
+                    message.tool_call_id = call.id.clone();
+                    request.messages.push(message);
                 }
-                // Hosted OpenRouter search is executed provider-side: a
-                // returned call for it must never reach `run_tool_call`.
-                // Skip the client round-trip; the next request re-issues
-                // with the same hosted spec.
-                if call.name == OPENROUTER_WEB_SEARCH_TOOL {
-                    tracing::debug!(
-                        "hosted {OPENROUTER_WEB_SEARCH_TOOL} call returned provider-side; skipping client tool round"
-                    );
-                    continue;
-                }
-                let result = self
-                    .run_tool_call(&call.name, &call.arguments, &specs)
-                    .await;
-                request.messages.push(ChatMessage {
-                    role: Role::Tool,
-                    content: result,
-                    tool_call_id: call.id.clone(),
-                    images: Vec::new(),
-                });
             }
-            // Every re-issued request advertises the same tools.
-            request.tools = specs.clone();
             if stopped {
                 break;
             }
@@ -1909,13 +1941,15 @@ impl ChatService {
                 role: Role::System,
                 content: "You write short, specific conversation titles. Reply with a 3-5 word title for this conversation. No quotes, no trailing punctuation, no preamble.".to_string(),
                 tool_call_id: None,
-            images: Vec::new(),
+                tool_calls: Vec::new(),
+                images: Vec::new(),
             },
             ChatMessage {
                 role: Role::User,
                 content: format!("Reply with a 3-5 word title for this conversation.\n\n{transcript}"),
                 tool_call_id: None,
-            images: Vec::new(),
+                tool_calls: Vec::new(),
+                images: Vec::new(),
             },
         ];
         let request = ChatRequest {
@@ -1923,6 +1957,7 @@ impl ChatService {
             messages,
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: Some(32),
             tools: Vec::new(),
         };
@@ -2021,6 +2056,7 @@ impl ChatService {
                 role,
                 content: m.content.clone(),
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             });
         }
@@ -2035,6 +2071,7 @@ impl ChatService {
                 role: Role::System,
                 content: instruction,
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             });
         }
@@ -2044,6 +2081,7 @@ impl ChatService {
             messages,
             system: None,
             temperature,
+            top_p: None,
             max_tokens: Some(max_tokens),
             tools: Vec::new(),
         };
@@ -2102,17 +2140,20 @@ impl ChatService {
                     role: Role::System,
                     content: system,
                     tool_call_id: None,
+                    tool_calls: Vec::new(),
                     images: Vec::new(),
                 },
                 ChatMessage {
                     role: Role::User,
                     content: user,
                     tool_call_id: None,
+                    tool_calls: Vec::new(),
                     images: Vec::new(),
                 },
             ],
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: Some(1024),
             tools: Vec::new(),
         };
@@ -2187,6 +2228,7 @@ impl ChatService {
             )],
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: Some(1024),
             tools: Vec::new(),
         };
@@ -2278,10 +2320,12 @@ impl ChatService {
                 role: Role::User,
                 content: "run the tool".to_string(),
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             }],
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools,
         };
@@ -2572,7 +2616,7 @@ fn llama_cpp_provider(local_llm: Option<&SettingsRepo>) -> Result<Arc<dyn ChatPr
              settings/local-llm.modelPath"
         );
     }
-    Ok(Arc::new(anima_local_llm::LlamaChatProvider::new(
+    Ok(anima_local_llm::LlamaChatProvider::shared(
         anima_local_llm::LocalLlmConfig {
             model_path,
             context_size: stored.context_size,
@@ -2581,7 +2625,7 @@ fn llama_cpp_provider(local_llm: Option<&SettingsRepo>) -> Result<Arc<dyn ChatPr
             gpu_layers: stored.gpu_layers,
             seed: anima_local_llm::DEFAULT_SEED,
         },
-    )))
+    ))
 }
 
 /// Drain a streaming chat provider into a single completion string.
@@ -2720,40 +2764,45 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// pure helpers so the request stays under [`HISTORY_PROMPT_TOKEN_THRESHOLD`];
 /// only the returned vector is affected, never `history` or its store rows.
 ///
-/// The last row is the current user turn just inserted by the caller: it is
-/// pinned unconditionally, even when it alone exceeds the budget, so the
-/// provider always receives the question. Winnowing applies only to the older
-/// prefix. Rows with unsupported roles (imported JSONL sessions can carry
-/// arbitrary role strings) are dropped *before* costing, so they cannot evict
-/// real history from the budget.
-fn cap_prompt_history(history: &[StoredMessage]) -> Vec<ChatMessage> {
-    let Some((current, older)) = history.split_last() else {
-        return Vec::new();
-    };
-    let as_candidate = |msg: &StoredMessage| CompactionMessage {
-        role: msg.role.clone(),
-        content: MessageContent::Text(msg.content.clone()),
-    };
-    let candidates: Vec<CompactionMessage> = older
-        .iter()
-        .filter(|msg| chat_role(&msg.role).is_some())
-        .map(as_candidate)
-        .collect();
-    let kept = if estimate_message_list_tokens(&candidates) > HISTORY_PROMPT_TOKEN_THRESHOLD {
-        cap_winnow_survivors_to_budget(
-            &candidates,
-            0,
-            Some(HISTORY_PROMPT_TOKEN_THRESHOLD),
-            WINNOW_TARGET_BUDGET_RATIO,
-        )
+/// Only the newly inserted user id may bypass the budget. Trigger-only turns
+/// have no such id, so even their last assistant message is costed normally.
+fn cap_prompt_history(
+    history: &[StoredMessage],
+    current_user_id: Option<&str>,
+) -> Vec<ChatMessage> {
+    let mut current = None;
+    let mut total = 0;
+    let mut candidates = Vec::new();
+    for msg in history {
+        let Some(role) = chat_role(&msg.role) else {
+            continue;
+        };
+        if current_user_id == Some(msg.id.as_str()) {
+            current = Some((role, msg.content.as_str()));
+            continue;
+        }
+        let cost = estimate_tokens(&msg.content);
+        total += cost;
+        candidates.push((role, msg.content.as_str(), cost));
+    }
+    let mut remaining = if total > HISTORY_PROMPT_TOKEN_THRESHOLD {
+        (HISTORY_PROMPT_TOKEN_THRESHOLD as f64 * WINNOW_TARGET_BUDGET_RATIO) as usize
     } else {
-        candidates
+        total
     };
-    let mut messages: Vec<ChatMessage> = kept.into_iter().filter_map(to_chat_message).collect();
-    // Pin the current turn outside the winnow; `send_message_inner` guarantees
-    // it is the user's question, so it must always reach the provider.
-    if let Some(message) = to_chat_message(as_candidate(current)) {
-        messages.push(message);
+    let mut messages = Vec::new();
+    for (role, content, cost) in candidates.into_iter().rev() {
+        if cost <= remaining {
+            messages.push(history_message(role, content));
+            remaining -= cost;
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    messages.reverse();
+    if let Some((role, content)) = current {
+        messages.push(history_message(role, content));
     }
     messages
 }
@@ -2770,15 +2819,14 @@ fn chat_role(role: &str) -> Option<Role> {
     }
 }
 
-/// Map a compaction candidate back into an LLM chat message, skipping
-/// unrecognized roles.
-fn to_chat_message(message: CompactionMessage) -> Option<ChatMessage> {
-    Some(ChatMessage {
-        role: chat_role(&message.role)?,
-        content: extract_compaction_message_text(Some(&message)),
+fn history_message(role: Role, content: &str) -> ChatMessage {
+    ChatMessage {
+        role,
+        content: content.to_owned(),
         tool_call_id: None,
+        tool_calls: Vec::new(),
         images: Vec::new(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -2786,8 +2834,8 @@ mod tests {
     use super::*;
     use crate::cards::{AiriCard, AiriCardExtensions};
     use crate::memory::embedding::EmbeddingError;
-    use crate::memory::retrieval::MemoryIndexer;
     use anima_llm::{ChatChunk, ChatStream, ModelInfo};
+    use anima_store::{JournalRepo, JournalScope};
     use anima_store::{StoredSummary, SummaryRepo};
     use async_trait::async_trait;
     use tempfile::tempdir;
@@ -2809,6 +2857,28 @@ mod tests {
         text: String,
         calls: Vec<anima_llm::ToolCall>,
         fail: bool,
+    }
+
+    /// Seed one scoped summary row for today (prompt-window day [0]).
+    fn seed_scoped_summary(
+        db: &Database,
+        content: &str,
+        character_id: Option<&str>,
+        universe_id: Option<&str>,
+        source_session_ids: Vec<String>,
+    ) {
+        SummaryRepo::new(db.clone())
+            .insert(&StoredSummary {
+                id: new_id(),
+                day: recent_utc_day_keys(now_ms() / 1000)[0].clone(),
+                content: content.to_string(),
+                source_session_ids,
+                token_estimate: 4,
+                created_at: now_ms(),
+                character_id: character_id.map(str::to_string),
+                universe_id: universe_id.map(str::to_string),
+            })
+            .unwrap();
     }
 
     impl Round {
@@ -3076,11 +3146,9 @@ mod tests {
         }
     }
 
-    async fn seed_semantic_memory(db: &Database) {
-        let embedder: Arc<dyn Embedder> = Arc::new(ConstantEmbedder);
-        MemoryIndexer::new(db.clone(), embedder)
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
+    fn seed_semantic_memory(db: &Database) {
+        JournalRepo::new(db.clone())
+            .append("note", "The user's cat is named Miso", Some(&[1.0, 0.0]))
             .unwrap();
     }
 
@@ -3189,6 +3257,7 @@ mod tests {
                     role: Role::User,
                     content: "ping".to_string(),
                     tool_call_id: None,
+                    tool_calls: Vec::new(),
                     images: Vec::new(),
                 }],
                 Arc::new(AtomicBool::new(false)),
@@ -3203,6 +3272,48 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, "assistant");
         assert_eq!(messages[0].content, "pong");
+    }
+
+    #[tokio::test]
+    async fn split_stream_reconciles_persisted_text() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        let service = ChatService::new(db);
+        let mut rx = service.subscribe();
+        service.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["hel", "lo"])),
+        );
+
+        let outcome = service
+            .send_message(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.content, "hello");
+        let messages = anima_store::MessageRepo::new(verify_db)
+            .list(&outcome.session_id)
+            .unwrap();
+        let assistant: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .collect();
+        assert_eq!(assistant.len(), 1);
+        assert_eq!(assistant[0].content, "hello");
+        let deltas: Vec<String> = drain_events(&mut rx)
+            .iter()
+            .filter_map(|ev| match ev {
+                ChatEvent::Delta { delta, .. } => Some(delta.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas.concat(), "hello");
     }
 
     #[tokio::test]
@@ -3250,6 +3361,7 @@ mod tests {
             role: Role::User,
             content: "another question".to_string(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         }];
         let streamed = service
@@ -3629,6 +3741,183 @@ mod tests {
         );
     }
 
+    // Wave63 slices 19/22: the prompt must scope continuity AND recent
+    // topics by the session's character/universe (NULL/global rows pass;
+    // a scoped row needs each dimension equal or NULL; an unknown session
+    // admits only fully-global rows), preserving the source-session
+    // filter for topics.
+    #[tokio::test]
+    async fn build_system_prompt_scopes_summaries_by_character_and_universe() {
+        let (_dir, db) = test_db();
+        enable_grounding_topics(&db);
+        let service = ChatService::new(db.clone());
+        let session = service.new_session_with_title("Scoped prompt").unwrap();
+        SessionRepo::new(db.clone())
+            .update(
+                &session.id,
+                None,
+                Some(&serde_json::json!({
+                    "characterId": "hero",
+                    "universeId": "u1",
+                })),
+            )
+            .unwrap();
+        // Distinctive bigrams so each row would surface as a topic if leaked.
+        seed_scoped_summary(
+            &db,
+            "alphaorchid heroalpha",
+            Some("hero"),
+            Some("u1"),
+            vec![],
+        );
+        seed_scoped_summary(&db, "globalwillow sharedglobal", None, None, vec![]);
+        seed_scoped_summary(
+            &db,
+            "bravomirror herobravo",
+            Some("hero"),
+            Some("u2"),
+            vec![],
+        );
+        seed_scoped_summary(
+            &db,
+            "charlieharbor villaincharlie",
+            Some("villain"),
+            Some("u1"),
+            vec![],
+        );
+        seed_scoped_summary(
+            &db,
+            "deltaforeign otherdelta",
+            Some("hero"),
+            Some("u1"),
+            vec!["someone-else".to_string()],
+        );
+        let prompt = service
+            .build_system_prompt(&session.id, "anything", false)
+            .await
+            .unwrap()
+            .expect("scoped prompt");
+        assert!(
+            prompt.contains("alphaorchid heroalpha"),
+            "A present: {prompt}"
+        );
+        assert!(
+            prompt.contains("globalwillow sharedglobal"),
+            "global present: {prompt}"
+        );
+        assert!(
+            prompt.contains("[RECENT TOPICS]"),
+            "topics enabled: {prompt}"
+        );
+        assert!(prompt.contains("alphaorchid"), "A topics present: {prompt}");
+        assert!(
+            prompt.contains("globalwillow"),
+            "global topics present: {prompt}"
+        );
+        assert!(
+            !prompt.contains("bravomirror"),
+            "same character/other universe absent: {prompt}"
+        );
+        assert!(
+            !prompt.contains("charlieharbor"),
+            "other character/same universe absent: {prompt}"
+        );
+        // Continuity still carries the scoped row (source filter is topics-only)...
+        assert!(
+            prompt.contains("deltaforeign otherdelta"),
+            "continuity keeps scoped row: {prompt}"
+        );
+        // ...but its bigram must not surface as a recent topic.
+        let topics_section = prompt
+            .split("[RECENT TOPICS]")
+            .nth(1)
+            .expect("topics section present");
+        assert!(
+            !topics_section.contains("deltaforeign"),
+            "foreign-source row excluded from topics: {prompt}"
+        );
+
+        let unknown = service
+            .build_system_prompt("no-such-session", "anything", false)
+            .await
+            .unwrap()
+            .expect("unknown-session prompt");
+        assert!(
+            unknown.contains("globalwillow sharedglobal"),
+            "unknown: global present: {unknown}"
+        );
+        assert!(
+            unknown.contains("globalwillow"),
+            "unknown: global topics present: {unknown}"
+        );
+        assert!(
+            !unknown.contains("alphaorchid"),
+            "unknown: scoped A absent: {unknown}"
+        );
+        assert!(
+            !unknown.contains("bravomirror"),
+            "unknown: B absent: {unknown}"
+        );
+        assert!(
+            !unknown.contains("charlieharbor"),
+            "unknown: C absent: {unknown}"
+        );
+        assert!(
+            !unknown.contains("deltaforeign"),
+            "unknown: foreign row absent: {unknown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn build_system_prompt_echo_chips_scoped_to_session_universe() {
+        let (_dir, db) = test_db();
+        enable_grounding_topics(&db);
+        let service = ChatService::new(db.clone());
+        let session = service.new_session_with_title("Echo universe").unwrap();
+        SessionRepo::new(db.clone())
+            .update(
+                &session.id,
+                None,
+                Some(&serde_json::json!({
+                    "characterId": "hero",
+                    "universeId": "u1",
+                })),
+            )
+            .unwrap();
+        for (id, content, universe_id) in [
+            ("chip-a", "kiwilanterns", Some("u1")),
+            ("chip-g", "mangotimbres", None),
+            ("chip-b", "papayashoals", Some("u2")),
+        ] {
+            EchoService::new(db.clone())
+                .upsert(&crate::memory::EchoChip {
+                    id: id.to_string(),
+                    character_id: "hero".to_string(),
+                    chip_json: serde_json::json!({ "content": content }).to_string(),
+                    universe_id: universe_id.map(str::to_string),
+                    created_at: 0,
+                })
+                .unwrap();
+        }
+        let prompt = service
+            .build_system_prompt(&session.id, "anything", false)
+            .await
+            .unwrap()
+            .expect("echo universe prompt");
+        assert!(
+            prompt.contains("kiwilanterns"),
+            "same-universe chip present: {prompt}"
+        );
+        assert!(
+            prompt.contains("mangotimbres"),
+            "global chip present: {prompt}"
+        );
+        assert!(
+            !prompt.contains("papayashoals"),
+            "other-universe chip absent: {prompt}"
+        );
+    }
+
     #[tokio::test]
     async fn continuity_read_is_best_effort_when_summary_store_fails() {
         let (_dir, db) = test_db();
@@ -3760,7 +4049,7 @@ mod tests {
         for (name, extension) in cases {
             let (_dir, db) = test_db();
             set_active_airi(&db, extension);
-            seed_semantic_memory(&db).await;
+            seed_semantic_memory(&db);
             let mut service = ChatService::new(db);
             service.set_retrieval_embedder(Arc::new(ConstantEmbedder));
             let system = service
@@ -3808,7 +4097,7 @@ mod tests {
     async fn opted_in_card_injects_semantic_block_before_recent_topics() {
         let (_dir, db) = test_db();
         enable_grounding_memory(&db);
-        seed_semantic_memory(&db).await;
+        seed_semantic_memory(&db);
         let embedder: Arc<dyn Embedder> = Arc::new(ConstantEmbedder);
         let mut service = ChatService::new(db.clone());
         service.set_retrieval_embedder(embedder);
@@ -3845,7 +4134,7 @@ mod tests {
         let (_dir, db) = test_db();
         // Topics opt in; memory does not.
         enable_grounding_topics(&db);
-        seed_semantic_memory(&db).await;
+        seed_semantic_memory(&db);
         let embedder: Arc<dyn Embedder> = Arc::new(ConstantEmbedder);
         let mut service = ChatService::new(db.clone());
         service.set_retrieval_embedder(embedder);
@@ -3944,13 +4233,11 @@ mod tests {
             },
         );
         let embedder: Arc<dyn Embedder> = Arc::new(SplitEmbedder);
-        MemoryIndexer::new(db.clone(), embedder.clone())
-            .index_journal_entry("j1", "The cat is named Miso")
-            .await
+        JournalRepo::new(db.clone())
+            .append("note", "The cat is named Miso", Some(&[1.0, 0.0]))
             .unwrap();
-        MemoryIndexer::new(db.clone(), embedder.clone())
-            .index_journal_entry("j2", "utterly unrelated zephyr")
-            .await
+        JournalRepo::new(db.clone())
+            .append("note", "utterly unrelated zephyr", Some(&[0.0, 1.0]))
             .unwrap();
         let mut service = ChatService::new(db);
         service.set_retrieval_embedder(embedder);
@@ -3984,9 +4271,8 @@ mod tests {
             },
         );
         let embedder: Arc<dyn Embedder> = Arc::new(SplitEmbedder);
-        MemoryIndexer::new(db.clone(), embedder.clone())
-            .index_journal_entry("j1", "The cat is named Miso")
-            .await
+        JournalRepo::new(db.clone())
+            .append("note", "The cat is named Miso", Some(&[1.0, 0.0]))
             .unwrap();
         let mut service = ChatService::new(db);
         service.set_retrieval_embedder(embedder);
@@ -4003,10 +4289,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scoped_journal_grounding_survives_full_continuity_budget() {
+        let (_dir, db) = test_db();
+        enable_grounding_memory(&db);
+        let mut service = ChatService::new(db.clone());
+        service.set_retrieval_embedder(Arc::new(ConstantEmbedder));
+        let session = service.new_session_with_title("Scoped journal").unwrap();
+        SessionRepo::new(db.clone())
+            .update(
+                &session.id,
+                None,
+                Some(&serde_json::json!({
+                    "characterId":"b", "universeId":"story"
+                })),
+            )
+            .unwrap();
+        let journal = JournalRepo::new(db.clone());
+        let scope = JournalScope {
+            character_id: Some("b".into()),
+            universe_id: Some("story".into()),
+        };
+        journal
+            .append_scoped("note", "sunflower pact", Some(&[1.0, 0.0]), &scope)
+            .unwrap();
+        journal
+            .append_scoped("note", "garden herbs", None, &scope)
+            .unwrap();
+        for (character, universe, text) in [
+            ("a", "story", "garden secret"),
+            ("b", "other", "garden private"),
+        ] {
+            journal
+                .append_scoped(
+                    "note",
+                    text,
+                    Some(&[1.0, 0.0]),
+                    &JournalScope {
+                        character_id: Some(character.into()),
+                        universe_id: Some(universe.into()),
+                    },
+                )
+                .unwrap();
+        }
+        anima_store::MemoryEmbeddingRepo::new(db.clone())
+            .upsert(&anima_store::MemoryEmbeddingRecord {
+                id: "orphan".into(),
+                kind: "journal".into(),
+                content: "garden orphan".into(),
+                vector: vec![1.0, 0.0],
+                created_at: now_ms(),
+            })
+            .unwrap();
+        for day in recent_utc_day_keys(now_ms() / 1000) {
+            SummaryRepo::new(db.clone())
+                .insert(&StoredSummary {
+                    id: new_id(),
+                    day,
+                    content: "continuity ".repeat(320),
+                    source_session_ids: vec![],
+                    token_estimate: 900,
+                    created_at: now_ms(),
+                    character_id: None,
+                    universe_id: None,
+                })
+                .unwrap();
+        }
+        let prompt = service
+            .build_system_prompt(&session.id, "garden", false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(prompt.contains("continuity"));
+        assert!(prompt.contains("sunflower pact"));
+        assert!(prompt.contains("garden herbs"));
+        assert!(!prompt.contains("garden private"));
+        assert!(!prompt.contains("garden secret"));
+        assert!(!prompt.contains("garden orphan"));
+    }
+
+    #[tokio::test]
     async fn semantic_grounding_emits_a_single_header() {
         let (_dir, db) = test_db();
         enable_grounding_memory(&db);
-        seed_semantic_memory(&db).await;
+        seed_semantic_memory(&db);
         let mut service = ChatService::new(db);
         service.set_retrieval_embedder(Arc::new(ConstantEmbedder));
 
@@ -4030,7 +4395,7 @@ mod tests {
     async fn embedding_failure_does_not_abort_the_turn() {
         let (_dir, db) = test_db();
         enable_grounding_memory(&db);
-        seed_semantic_memory(&db).await;
+        seed_semantic_memory(&db);
         let mut service = ChatService::new(db);
         service.set_retrieval_embedder(Arc::new(BrokenEmbedder));
         let (client, requests) = MockChatClient::recording(&["reply"]);
@@ -4239,6 +4604,56 @@ mod tests {
             "cancelled turn must not persist an assistant message"
         );
         assert_eq!(messages[0].role, "user");
+    }
+
+    #[tokio::test]
+    async fn trigger_only_budgets_the_assistant_tail() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        let (client, requests) = MockChatClient::recording(&["reply"]);
+        service.register_client("mock", Arc::new(client));
+        let session = service.new_session_with_title("Trigger budget").unwrap();
+        let repo = MessageRepo::new(db);
+        for (role, tokens, created_at) in [("user", 11900, 1), ("assistant", 5000, 2)] {
+            repo.insert(&StoredMessage {
+                id: new_id(),
+                session_id: session.id.clone(),
+                role: role.into(),
+                content: "x".repeat(4 * tokens),
+                created_at,
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
+        }
+        service
+            .send_message_with_attachments(
+                Some(&session.id),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                true,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let recorded = requests.lock().unwrap();
+        let messages = &recorded[0].messages;
+        assert_eq!(messages.last().unwrap().role, Role::Assistant);
+        assert!(
+            messages
+                .iter()
+                .map(|m| estimate_tokens(&m.content))
+                .sum::<usize>()
+                <= HISTORY_PROMPT_TOKEN_THRESHOLD
+        );
     }
 
     #[tokio::test]
@@ -4972,6 +5387,24 @@ mod tests {
         .await
         .expect("llama-cpp-local resolves from settings");
         assert_eq!(client.id(), "llama-cpp-local");
+        let resolve = || {
+            resolve_provider(
+                &providers,
+                &registry,
+                "llama-cpp-local",
+                ProviderConfig::default(),
+                Some(&settings),
+            )
+        };
+        let same = resolve().await.unwrap();
+        assert!(Arc::ptr_eq(&client, &same));
+        let mut updated = settings
+            .get::<LocalLlmSettings>(LocalLlmSettings::KEY)
+            .unwrap()
+            .unwrap();
+        updated.context_size *= 2;
+        settings.set(LocalLlmSettings::KEY, &updated).unwrap();
+        assert!(!Arc::ptr_eq(&client, &resolve().await.unwrap()));
     }
 
     #[tokio::test]
@@ -5220,6 +5653,81 @@ mod tests {
         assert_eq!(request.messages.last().unwrap().content, "final question");
     }
 
+    #[test]
+    fn mixed_mcp_result_retains_every_block() {
+        use anima_mcp::McpToolContent::{Other, Text};
+        let result = anima_mcp::McpToolResult {
+            content: vec![
+                Text("photo".into()),
+                Other {
+                    content_type: "image".into(),
+                    raw: serde_json::json!({"type":"image","data":"YWJj","mimeType":"image/png"}),
+                },
+                Other {
+                    content_type: "resource".into(),
+                    raw: serde_json::json!({"type":"resource","uri":"file:///photo"}),
+                },
+            ],
+            structured_content: Some(serde_json::json!({"score":42})),
+            is_error: false,
+        };
+        let rendered = tool_result_text(&result);
+        assert!(rendered.starts_with("photo\n[image] "));
+        assert!(rendered.contains("YWJj"));
+        assert!(rendered.contains("file:///photo"));
+        assert!(rendered.ends_with(r#"{"score":42}"#));
+    }
+
+    #[tokio::test]
+    async fn card_preset_routes_and_samples_only_when_enabled() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        let (client, requests) = MockChatClient::scripting(vec![Round::text("reply")]);
+        service.register_client("target", Arc::new(client));
+        let (caller, original) = MockChatClient::scripting(vec![Round::text("reply")]);
+        service.register_client("caller", Arc::new(caller));
+        let session = service.new_session_with_title("Preset").unwrap();
+        set_active_airi(
+            &db,
+            serde_json::from_value(serde_json::json!({
+                "generation": {"enabled":true,"provider":"target","model":"custom",
+                    "known":{"temperature":0.2,"topP":0.7,"maxTokens":512}}
+            }))
+            .unwrap(),
+        );
+        let send = || {
+            service.send_message(
+                Some(&session.id),
+                "caller",
+                ProviderConfig::default(),
+                "base",
+                "hi",
+            )
+        };
+        send().await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert!(original.lock().unwrap().is_empty());
+
+        let cards = CardRepo::new(db);
+        let card = cards.get("card-1").unwrap().unwrap();
+        let mut document: serde_json::Value = serde_json::from_str(&card.document).unwrap();
+        document["extensions"]["airi"]["generation"]["enabled"] = false.into();
+        assert!(cards.update("card-1", &document.to_string(), "Test card").unwrap());
+        send().await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model, "custom");
+        assert_eq!(requests[0].temperature, Some(0.2));
+        assert_eq!(requests[0].top_p, Some(0.7));
+        assert_eq!(requests[0].max_tokens, Some(512));
+        let original = original.lock().unwrap();
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].model, "base");
+        assert_eq!(original[0].temperature, None);
+        assert_eq!(original[0].top_p, None);
+        assert_eq!(original[0].max_tokens, None);
+    }
+
     fn tool_specs() -> Vec<ToolSpec> {
         vec![ToolSpec::new(
             "srv::echo",
@@ -5306,7 +5814,10 @@ mod tests {
         // No MCP server is configured, so the call resolves to an error string
         // the model can see; the loop shape is what this test pins.
         let (client, requests) = MockChatClient::scripting(vec![
-            Round::tool("srv::echo", r#"{"text":"hi"}"#),
+            Round {
+                text: "Checking. ".into(),
+                ..Round::tool("srv::echo", r#"{"text":"hi"}"#)
+            },
             Round::text("done"),
         ]);
         service.register_client("mock", Arc::new(client));
@@ -5316,7 +5827,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(outcome.content, "done");
+        assert_eq!(outcome.content, "Checking. done");
         let recorded = requests.lock().unwrap();
         assert_eq!(recorded.len(), 2, "the request must be re-issued once");
         let second = &recorded[1];
@@ -5326,7 +5837,11 @@ mod tests {
             .iter()
             .find(|m| m.role == Role::Assistant)
             .expect("assistant tool-call turn missing");
-        assert!(assistant.content.is_empty());
+        assert_eq!(assistant.content, "Checking. ");
+        let call = &assistant.tool_calls[0];
+        assert_eq!(call.id.as_deref(), Some("call-1"));
+        assert_eq!(call.name, "srv::echo");
+        assert_eq!(call.arguments, r#"{"text":"hi"}"#);
         let tool = second
             .messages
             .iter()

@@ -393,7 +393,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       if (bytes.isEmpty) {
         throw const FormatException('Daemon returned empty audio.');
       }
-      final (pcm, sampleRate) = await _pcmForPlayback(bytes);
+      final (pcm, sampleRate) = WavPcmSource.forPlayback(bytes);
       await _ports.play(pcm, sampleRate: sampleRate);
       if (!mounted) return;
       setState(() => _status = 'Played ${bytes.length} bytes of audio.');
@@ -403,25 +403,6 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     } finally {
       if (mounted) setState(() => _synthBusy = false);
     }
-  }
-
-  /// WAV replies decode through [WavPcmSource] and repack to PCM16 (mono
-  /// first channel via the interleaved decode); other bytes are raw PCM16.
-  Future<(Uint8List, int)> _pcmForPlayback(Uint8List bytes) async {
-    final isWav =
-        bytes.length >= 12 &&
-        String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
-        String.fromCharCodes(bytes.sublist(8, 12)) == 'WAVE';
-    if (!isWav) return (bytes, 24000);
-    final source = WavPcmSource.fromBytes(bytes);
-    final samples = await source.open().toList();
-    final out = Uint8List(samples.length * 2);
-    final view = ByteData.sublistView(out);
-    for (var i = 0; i < samples.length; i++) {
-      final clamped = samples[i].clamp(-1.0, 1.0);
-      view.setInt16(i * 2, (clamped * 32767.0).round(), Endian.little);
-    }
-    return (out, source.sampleRate);
   }
 
   Future<void> _pickAndTranscribe() async {

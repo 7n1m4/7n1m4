@@ -204,6 +204,25 @@ pub mod shading {
             );
             assert_eq!(out, [0, 0, 0, 0]);
         }
+
+        #[test]
+        fn lit_fragments_straddle_alpha_cutoff() {
+            let mut p = params();
+            p.alpha_cutoff = 0.5;
+            let sample = Sample {
+                u: 0.0,
+                v: 0.0,
+                normal: [0.0, 0.0, 1.0],
+                depth: 0.0,
+            };
+            let below = shade_fragment(Some(&p), &sample, [1.0, 1.0, 1.0, 0.49]);
+            let above = shade_fragment(Some(&p), &sample, [1.0, 1.0, 1.0, 0.51]);
+            let opaque = shade_fragment(Some(&p), &sample, [1.0, 1.0, 1.0, 1.0]);
+            assert_eq!(below, [0, 0, 0, 0]);
+            assert!(above[3] > 0, "above cutoff should be visible: {above:?}");
+            assert_eq!(&above[..3], &opaque[..3]);
+            assert!(opaque[0] > 0, "lit shading should be visible: {opaque:?}");
+        }
     }
 }
 

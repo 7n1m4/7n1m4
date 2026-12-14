@@ -3,6 +3,7 @@
 // Runtime lifecycle and sink semantics with fully synthetic assets and a
 // recording backend: no GPU, no daemon, no model bytes on disk.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,29 @@ void main() {
 
       expect(backend.disposed, hasLength(1));
       expect(runtime.snapshot.status, ModelStageStatus.none);
+    },
+  );
+
+  test(
+    'clearing during load disposes late backend',
+    () async {
+      final entered = Completer<void>();
+      final gate = Completer<void>();
+      backend.onLoad = (_) async {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      final pending = runtime.load(_vrm(asset.path));
+      await entered.future;
+      await runtime.clear();
+      gate.complete();
+      await pending;
+
+      expect(backend.loaded, hasLength(1));
+      expect(backend.disposed, hasLength(1));
+      expect(backend.disposed.single.id, 'recording-vrm-0');
+      expect(runtime.snapshot.status, ModelStageStatus.none);
+      expect(runtime.snapshot.handle, isNull);
     },
   );
 

@@ -106,21 +106,22 @@ impl ChatProvider for AnthropicClient {
         // Anthropic: system is a top-level field; messages are user/assistant only.
         let system = common::effective_system(&req);
         let mut messages = Vec::new();
+        let mut results = Vec::new();
         for m in common::non_system_messages(&req) {
             match m.role {
                 Role::Tool => {
                     // Map tool results to Anthropic's tool_result content blocks.
-                    let tool_use_id = m.tool_call_id.clone().unwrap_or_default();
-                    messages.push(serde_json::json!({
-                        "role": "user",
-                        "content": [{
-                            "type": "tool_result",
-                            "tool_use_id": tool_use_id,
-                            "content": m.content,
-                        }],
+                    results.push(serde_json::json!({
+                        "type": "tool_result",
+                        "tool_use_id": m.tool_call_id,
+                        "content": common::anthropic_content(m),
                     }));
                 }
                 role => {
+                    if !results.is_empty() {
+                        messages.push(serde_json::json!({"role":"user", "content":results}));
+                        results.clear();
+                    }
                     messages.push(serde_json::json!({
                         "role": role.as_openai_str(), // "user" | "assistant"
                         "content": common::anthropic_content(m),
@@ -129,6 +130,9 @@ impl ChatProvider for AnthropicClient {
             }
         }
 
+        if !results.is_empty() {
+            messages.push(serde_json::json!({"role":"user", "content":results}));
+        }
         let mut body = serde_json::Map::new();
         body.insert("model".into(), req.model.clone().into());
         body.insert(
@@ -142,6 +146,9 @@ impl ChatProvider for AnthropicClient {
         }
         if let Some(t) = req.temperature {
             body.insert("temperature".into(), t.into());
+        }
+        if let Some(p) = req.top_p {
+            body.insert("top_p".into(), p.into());
         }
         if !req.tools.is_empty() {
             let mut tools = Vec::with_capacity(req.tools.len());
@@ -199,7 +206,14 @@ impl ChatProvider for AnthropicClient {
                                 .and_then(|n| n.as_str())
                                 .unwrap_or_default()
                                 .to_owned();
-                            tool_blocks.insert(index, (id, name));
+                            let input = block.and_then(|b| b.get("input"))
+                                .filter(|v| v.as_object().is_some_and(|obj| !obj.is_empty()))
+                                .map(ToString::to_string).unwrap_or_default();
+                            tool_blocks.insert(index, (id.clone(), name.clone()));
+                            return Ok(Some(ChatChunk {
+                                tool_calls: vec![ToolCall { id: Some(id), name, arguments: input }],
+                                ..Default::default()
+                            }));
                         }
                         Ok(None)
                     }
@@ -247,7 +261,7 @@ impl ChatProvider for AnthropicClient {
                             .to_owned();
                         Err(LlmError::Provider(msg))
                     }
-                    // message_start / content_block_start / content_block_stop /
+                    // message_start / content_block_stop /
                     // message_stop / ping — no user-visible payload.
                     _ => Ok(None),
                 }

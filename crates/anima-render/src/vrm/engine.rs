@@ -144,6 +144,8 @@ pub struct Engine {
     rest_t: Vec<[f32; 3]>,
     rest_r: Vec<Quat>,
     rest_s: Vec<[f32; 3]>,
+    /// Matrix nodes use identity TRS as the controller delta over this base.
+    rest_matrix: Vec<Option<Mat4>>,
     /// Canonical humanoid bone → node index.
     bones: HashMap<String, usize>,
     mtoon: Vec<MtoonParams>,
@@ -219,8 +221,7 @@ impl Engine {
         let mut rest_t = vec![[0.0f32; 3]; node_count];
         let mut rest_r = vec![Quat::IDENTITY; node_count];
         let mut rest_s = vec![[1.0f32; 3]; node_count];
-        let mut rest_matrix = vec![Mat4::IDENTITY; node_count];
-        let mut is_matrix = vec![false; node_count];
+        let mut rest_matrix = vec![None; node_count];
         for node in doc.gltf.nodes() {
             let i = node.index();
             match node.transform() {
@@ -234,19 +235,14 @@ impl Engine {
                     rest_s[i] = scale;
                 }
                 gltf::scene::Transform::Matrix { matrix } => {
-                    rest_matrix[i] = Mat4::from_gltf_matrix(matrix);
-                    is_matrix[i] = true;
+                    rest_matrix[i] = Some(Mat4::from_gltf_matrix(matrix));
                 }
             }
         }
         // Compose rest worlds (topological order).
         let mut world_rest = vec![Mat4::IDENTITY; node_count];
         for &i in &topo_order {
-            let local = if is_matrix[i] {
-                rest_matrix[i]
-            } else {
-                Mat4::compose(rest_t[i], rest_r[i], rest_s[i])
-            };
+            let local = rest_matrix[i].unwrap_or_else(|| Mat4::compose(rest_t[i], rest_r[i], rest_s[i]));
             world_rest[i] = match parents[i] {
                 Some(p) => world_rest[p].mul(local),
                 None => local,
@@ -295,14 +291,14 @@ impl Engine {
                 indices: geom.indices,
                 morphs: geom
                     .morphs
-                    .iter()
+                    .into_iter()
                     .map(|slot| super::morph::MorphTarget {
                         mesh: geom.mesh,
                         primitive: geom.primitive,
                         target: 0,
-                        preset: slot.preset.clone(),
-                        position_deltas: slot.position_deltas.clone(),
-                        normal_deltas: slot.normal_deltas.clone(),
+                        preset: slot.preset,
+                        position_deltas: slot.position_deltas,
+                        normal_deltas: slot.normal_deltas,
                         weight: 0.0,
                     })
                     .collect(),
@@ -520,6 +516,7 @@ impl Engine {
             rest_t,
             rest_r,
             rest_s,
+            rest_matrix,
             bones,
             mtoon,
             material_textures,
@@ -582,6 +579,10 @@ impl Engine {
     /// Raw vertex floats (stride 16 f32/vertex) of primitive `index`.
     pub fn vertex_floats(&self, index: usize) -> Option<&[f32]> {
         self.primitives.get(index).map(|p| p.work.as_slice())
+    }
+
+    pub(crate) fn indices(&self, index: usize) -> &[u32] {
+        &self.primitives[index].indices
     }
 
     /// u32 index list of primitive `index`.
@@ -671,18 +672,12 @@ impl Engine {
         let lip_weight = self.lip_sync.tick(dt);
         let _ = self.expressions.tick(dt);
         let blink_weight = self.idle.blink_weight();
-        for raw in self.blink_raw.clone() {
-            self.expressions.apply_external(&raw, blink_weight);
+        for raw in &self.blink_raw {
+            self.expressions.apply_external(raw, blink_weight);
         }
-        if let Some(first) = self.lip_raw.first().cloned() {
-            self.expressions.apply_external(&first, lip_weight);
+        if let Some(first) = self.lip_raw.first() {
+            self.expressions.apply_external(first, lip_weight);
         }
-        let morph_weights: HashMap<String, f32> = self
-            .expressions
-            .tick(0.0)
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect();
 
         // ---- Pose deltas ---------------------------------------------------
         let mut cur_r = self.rest_r.clone();
@@ -776,15 +771,20 @@ impl Engine {
 
         // ---- Re-skin + blend morphs -----------------------------------------
         for prim in &mut self.primitives {
-            reskin_primitive(prim, &world, &joint_mats, &morph_weights);
+            reskin_primitive(prim, &world, &joint_mats, &self.expressions);
         }
+    }
+
+    fn local_transform(&self, i: usize, t: [f32; 3], r: Quat, s: [f32; 3]) -> Mat4 {
+        let trs = Mat4::compose(t, r, s);
+        self.rest_matrix[i].map_or(trs, |base| base.mul(trs))
     }
 
     /// Compose world matrices for every node from local TRS arrays.
     fn compose_world(&self, cur_t: &[[f32; 3]], cur_r: &[Quat], cur_s: &[[f32; 3]]) -> Vec<Mat4> {
         let mut world = vec![Mat4::IDENTITY; self.node_count];
         for &i in &self.topo_order {
-            let local = Mat4::compose(cur_t[i], cur_r[i], cur_s[i]);
+            let local = self.local_transform(i, cur_t[i], cur_r[i], cur_s[i]);
             world[i] = match self.parents[i] {
                 Some(p) => world[p].mul(local),
                 None => local,
@@ -836,8 +836,9 @@ impl Engine {
             let mut m_frame = Mat4::IDENTITY; // chain-parent frame (local F)
             for i in 0..chain.joints.len() {
                 let j = chain.joints[i];
+                let local = self.local_transform(j, cur_t[j], cur_r[j], cur_s[j]);
                 if i == 0 {
-                    m_frame = m_frame.mul(Mat4::compose(cur_t[j], cur_r[j], cur_s[j]));
+                    m_frame = m_frame.mul(local);
                     continue;
                 }
                 let parent = chain.joints[i - 1];
@@ -846,7 +847,7 @@ impl Engine {
                     .normalized();
                 let pred = m_frame
                     .rotation()
-                    .rotate_vec(Vec3::from_array(cur_t[j]))
+                    .rotate_vec(local.translation())
                     .normalized();
                 let delta_f = Quat::from_to(pred, desired);
                 let parent_rot = m_frame.rotation();
@@ -857,7 +858,7 @@ impl Engine {
                 let t = m_frame.translation();
                 let s = column_scales(&m_frame);
                 m_frame = Mat4::compose(t.to_array(), parent_rot.mul(delta_f), s);
-                m_frame = m_frame.mul(Mat4::compose(cur_t[j], cur_r[j], cur_s[j]));
+                m_frame = m_frame.mul(local);
             }
         }
         chains
@@ -899,18 +900,13 @@ fn reskin_primitive(
     prim: &mut PrimitiveWork,
     world: &[Mat4],
     joint_mats: &[Mat4],
-    morph_weights: &HashMap<String, f32>,
+    expressions: &ExpressionEngine,
 ) {
     let stride = 16usize;
     let mesh_world = prim.mesh_node.map(|n| world[n]);
-    let weights_for: Vec<(bool, f32)> = prim
-        .morphs
-        .iter()
-        .map(|m| {
-            let w = morph_weights.get(&m.preset).copied().unwrap_or(0.0);
-            (w.abs() > 1e-4, w)
-        })
-        .collect();
+    for morph in &mut prim.morphs {
+        morph.weight = expressions.weight(&morph.preset);
+    }
 
     for vi in 0..prim.vertex_count {
         let base = vi * stride;
@@ -949,8 +945,9 @@ fn reskin_primitive(
 
         let mut p = p_skin;
         let mut n = n_skin;
-        for (morph, &(active, weight)) in prim.morphs.iter().zip(weights_for.iter()) {
-            if !active {
+        for morph in &prim.morphs {
+            let weight = morph.weight;
+            if weight.abs() <= 1e-4 {
                 continue;
             }
             if let (Some(pd), Some(nd)) =
@@ -1048,6 +1045,40 @@ mod engine_tests {
     #[test]
     fn missing_model_errors() {
         assert!(Engine::load("definitely/does/not/exist.vrm").is_err());
+    }
+
+    #[test]
+    fn successive_expressions_update_weights() {
+        let Some(path) = bundled_model() else {
+            eprintln!("bundled AvatarSample_A.vrm not found; skipping");
+            return;
+        };
+        let mut engine = Engine::load(&path).expect("load bundled model");
+        let happy_preset = engine.emotion_map["happy"].keys().next().cloned().expect("happy preset");
+        let sad_preset = engine.emotion_map["sad"].keys().next().cloned().expect("sad preset");
+
+        engine.set_expression_weight("happy", 1.0);
+        for _ in 0..40 {
+            engine.tick(16.0);
+        }
+        let happy_before = engine.expression_weight(&happy_preset);
+        assert!((happy_before - 1.0).abs() < 1e-3, "happy settled at {happy_before}");
+
+        engine.set_expression_weight("sad", 1.0);
+        for _ in 0..6 {
+            engine.tick(16.0);
+        }
+        let happy_mid = engine.expression_weight(&happy_preset);
+        let sad_mid = engine.expression_weight(&sad_preset);
+        assert!(happy_mid < happy_before && happy_mid > 0.0, "happy mid-tradeoff {happy_mid} vs {happy_before}");
+        assert!(sad_mid > 0.0 && sad_mid < 1.0, "sad mid-tradeoff {sad_mid}");
+
+        for _ in 0..40 {
+            engine.tick(16.0);
+        }
+        assert!(engine.expression_weight(&happy_preset) < happy_mid, "happy keeps falling");
+        assert!(engine.expression_weight(&sad_preset) > sad_mid, "sad keeps rising");
+        assert!((engine.expression_weight(&sad_preset) - 1.0).abs() < 1e-3);
     }
 }
 

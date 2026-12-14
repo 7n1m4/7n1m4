@@ -109,6 +109,59 @@ void main() {
     expect(decoded.decision, 'allow_once');
   });
 
+  test('Reversed permission replies correlate by request', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final resultA = client.acpAnswerPermission(
+      requestId: 'req-a',
+      decision: 'allow_once',
+    );
+    final resultB = client.acpAnswerPermission(
+      requestId: 'req-b',
+      decision: 'deny',
+    );
+    await _pump();
+
+    final frameA = jsonDecode(fake.sent[fake.sent.length - 2]) as Map<String, dynamic>;
+    final frameB = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frameA['payload'], {'requestId': 'req-a', 'decision': 'allow_once'});
+    expect(frameB['payload'], {'requestId': 'req-b', 'decision': 'deny'});
+    expect(frameA['id'], isNot(frameB['id']));
+
+    void reply(Map<String, dynamic> frame, String requestId, String decision) {
+      fake.receive(
+        jsonEncode(<String, dynamic>{
+          'type': 'rpc',
+          'action': 'acp.answer_permission',
+          'ok': true,
+          'data': <String, dynamic>{
+            'ok': true,
+            'requestId': requestId,
+            'decision': decision,
+          },
+          'id': frame['id'],
+        }),
+      );
+    }
+
+    reply(frameB, 'req-b', 'deny');
+    reply(frameA, 'req-a', 'allow_once');
+
+    final decodedA = await resultA;
+    final decodedB = await resultB;
+    expect(decodedA.requestId, 'req-a');
+    expect(decodedA.decision, 'allow_once');
+    expect(decodedB.requestId, 'req-b');
+    expect(decodedB.decision, 'deny');
+  });
+
   test('acpAnswerPermission promotes an error reply', () async {
     final fake = ScriptedTransport();
     final client = DaemonClient(

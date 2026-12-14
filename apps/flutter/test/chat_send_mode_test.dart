@@ -234,6 +234,51 @@ void main() {
     }
   });
 
+  testWidgets('Changing send mode preserves multiline draft', (tester) async {
+    var mode = 'enter';
+    final sends = <String>[];
+    final client = _client(mode, sends);
+    addTearDown(client.dispose);
+    client.onCall = (action, payload) {
+      if (action == 'settings.get') {
+        final settings = payload?['section'] == 'chat'
+            ? <String, dynamic>{'sendMode': mode}
+            : <String, dynamic>{};
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'settings': settings},
+        );
+      }
+      if (action == 'chat.send') {
+        sends.add((payload?['content'] as String?) ?? '');
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    final input = await _pump(tester, client);
+    input.text = 'one\ntwo';
+
+    mode = 'ctrl-enter';
+    client.emitEvent(const GatewayEventFrame(
+      topic: EventTopic.settingsChanged,
+      rawTopic: 'settings.changed',
+      data: <String, dynamic>{'section': 'chat'},
+    ));
+    await tester.pumpAndSettle();
+
+    expect(input.text, 'one\ntwo');
+    await _enter(tester);
+    expect(sends, isEmpty);
+    expect(input.text, 'one\ntwo');
+    await _enter(tester, modifiers: <LogicalKeyboardKey>{LogicalKeyboardKey.controlLeft});
+    expect(sends, <String>['one\ntwo']);
+  });
+
   testWidgets('sendMode is read-only from Flutter', (tester) async {
     final writes = <String>[];
     final sends = <String>[];

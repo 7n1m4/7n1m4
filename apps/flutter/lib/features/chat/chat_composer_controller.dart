@@ -191,6 +191,7 @@ class ChatComposerController extends ChangeNotifier {
 
   /// Context settings loaded from daemon `settings.get('chat')`.
   Map<String, dynamic> _contextSettings = <String, dynamic>{};
+  int _settingsGeneration = 0;
 
   /// Context settings with `settings.get` semantics.
   Map<String, dynamic> get contextSettings => _contextSettings;
@@ -270,6 +271,7 @@ class ChatComposerController extends ChangeNotifier {
   }
 
   bool _sending = false;
+  bool _preparing = false;
 
   /// Send that currently owns the Stop lock. Pinned so Stop cancels its turn
   /// even after the user switches sessions, and cleared on finish/cancel/fail
@@ -340,15 +342,8 @@ class ChatComposerController extends ChangeNotifier {
   /// A turn is in flight: the text field is locked and the button is Stop.
   bool get isComposing => _sending;
 
-  /// The daemon has a turn `chat.cancel` can stop.
+  /// Stop also owns the local preparation phase, before a daemon turn exists.
   bool get canStop => _sending;
-
-  /// Nothing queued to send: the button is Stop, not Send
-  /// (`WhisperComposerBar.onSubmit`).
-  bool get showStop => canStop && !hasContent;
-
-  bool get hasContent =>
-      _input.text.trim().isNotEmpty || attachments.isNotEmpty;
 
   /// Last send/cancel failure, or null. The view renders it verbatim.
   String? get error => _error;
@@ -366,20 +361,30 @@ class ChatComposerController extends ChangeNotifier {
   /// Load context settings and the daemon-owned active selection. Ignores
   /// failures: an unreachable selection RPC leaves automatic selection intact.
   Future<void> loadContextSettings() async {
+    final generation = ++_settingsGeneration;
+    final serial = _sendSerial;
     try {
-      _contextSettings = await _client.settingsGet('chat');
-      if (_disposed) return;
+      final settings = await _client.settingsGet('chat');
+      if (_disposed || generation != _settingsGeneration) return;
+      _contextSettings = settings;
       _notify();
     } catch (_) {
-      // ignore
+      // The provider selection can still refresh independently.
+    }
+    if (_disposed || generation != _settingsGeneration || serial != _sendSerial) {
+      return;
     }
     await _refreshActiveSelection();
   }
 
   Future<void> _refreshActiveSelection() async {
+    final serial = _sendSerial;
+    final generation = _settingsGeneration;
     try {
       final settings = await _client.settingsGet('chat-provider');
-      if (_disposed) return;
+      if (_disposed || serial != _sendSerial || generation != _settingsGeneration) {
+        return;
+      }
       _activeProvider = (settings['activeProvider'] ?? '').toString();
       _activeModel = (settings['activeModel'] ?? '').toString();
       _notify();
@@ -388,13 +393,17 @@ class ChatComposerController extends ChangeNotifier {
     }
   }
 
+  bool _ownsPreparation(int serial) =>
+      !_disposed && _sending && _preparing && serial == _sendSerial;
+
   /// Read the active card from the daemon's own selection and card store.
   /// Best-effort: an older daemon without these reads keeps the legacy payload.
   /// The selection read stays per-send; the card document is cached by id so
   /// repeated sends on the same card do not re-fetch it.
-  Future<void> _refreshPersona() async {
+  Future<void> _refreshPersona(int serial) async {
     try {
       final settings = await _client.settingsGet('cards');
+      if (!_ownsPreparation(serial)) return;
       final id = settings['activeCardId'] ?? settings['active_card_id'];
       if (id is! String || id.isEmpty) {
         _persona = null;
@@ -402,9 +411,12 @@ class ChatComposerController extends ChangeNotifier {
         return;
       }
       if (id == _personaCardId) return;
-      _persona = personaFromCardDocument(await _client.cardsGet(id));
+      final card = await _client.cardsGet(id);
+      if (!_ownsPreparation(serial)) return;
+      _persona = personaFromCardDocument(card);
       _personaCardId = id;
     } on Object {
+      if (!_ownsPreparation(serial)) return;
       _persona = null;
       _personaCardId = null;
     }
@@ -555,6 +567,7 @@ class ChatComposerController extends ChangeNotifier {
   void finishTurn({String? turnId}) {
     if (!_sending) return;
     if (turnId != null && turnId.isNotEmpty && _activeTurnId != turnId) return;
+    _preparing = false;
     _sending = false;
     _activeTurnId = null;
     _clearEarlyFrames();
@@ -721,7 +734,8 @@ class ChatComposerController extends ChangeNotifier {
     if (_sending) return null;
     final attachmentPayload = _buildAttachmentPayload();
     if (attachmentPayload == null && attachments.isNotEmpty) return null;
-    final text = _input.text.trim();
+    final draft = _input.text;
+    final text = draft.trim();
     if (text.isEmpty &&
         (attachmentPayload == null || attachmentPayload.isEmpty)) {
       return null;
@@ -737,22 +751,32 @@ class ChatComposerController extends ChangeNotifier {
       _fail('Not connected to the daemon.');
       return null;
     }
-    final appendedToRecall = _rememberSentText(text);
     _error = null;
     _sending = true;
+    _preparing = true;
     _activeSendSessionId = sendSessionId;
     _activeSendGeneration = sendGeneration;
     _activeTurnId = null;
     final sendSerial = ++_sendSerial;
     _clearEarlyFrames();
-    _input.clear();
+    _notify();
     await _refreshActiveSelection();
-    onMessageCommitted?.call(text);
+    if (!_ownsPreparation(sendSerial)) return null;
+    await _refreshPersona(sendSerial);
+    if (!_ownsPreparation(sendSerial)) return null;
+
+    // Keep the original draft intact until dispatch. A session switch parks
+    // it under the original key and must never commit a bubble in the new tab.
+    _preparing = false;
+    final appendedToRecall = _rememberSentText(text);
+    if (_draftKey == draftKey && _input.text == draft) {
+      _input.clear();
+    } else if (_drafts.read(draftKey) == draft) {
+      _drafts.write(draftKey, '');
+    }
+    if (_sessionGeneration == sendGeneration) onMessageCommitted?.call(text);
     _notify();
     try {
-      // Inside the same guard as the RPC: a card-read failure must never
-      // strand _sending with no error path.
-      await _refreshPersona();
       final persona = _persona;
       // Legacy clients must round-trip: no card means no new wire field,
       // and attachments stay absent on text-only sends.
@@ -767,6 +791,7 @@ class ChatComposerController extends ChangeNotifier {
       // snake_case here left the session unset so Stop cancelled nothing.
       final sid = ack.sessionId;
       final mid = ack.messageId;
+      if (_disposed || sendSerial != _sendSerial || !_sending) return mid;
       // A first delta teaches a no-session chat the ack's own id, so that
       // adoption is not a switch. A deliberately chosen different session is,
       // even when the send had no pinned session id.
@@ -777,10 +802,7 @@ class ChatComposerController extends ChangeNotifier {
         if (sid.isNotEmpty) _sessionId = sid;
         // Bind only the newest send's ack. The serial rejects an earlier
         // turn's late ack regardless of ack arrival order.
-        if (sendSerial == _sendSerial &&
-            !_disposed &&
-            _sending &&
-            mid.isNotEmpty) {
+        if (mid.isNotEmpty) {
           _activeTurnId = mid;
           _flushEarlyFrames(mid);
         }
@@ -802,10 +824,11 @@ class ChatComposerController extends ChangeNotifier {
       _notify();
       return mid;
     } on Object catch (e) {
+      if (_disposed || sendSerial != _sendSerial || !_sending) return null;
       _forgetSentText(appended: appendedToRecall, text: text);
       _fail(
         e is DaemonClientException ? e.message : 'Could not send message: $e',
-        draft: text,
+        draft: draft,
         draftKey: draftKey,
       );
       return null;
@@ -818,6 +841,13 @@ class ChatComposerController extends ChangeNotifier {
   /// turn intact.
   Future<bool> stopGeneration() async {
     _error = null;
+    if (_preparing) {
+      // No RPC has started. Invalidate it synchronously, even if another
+      // send begins before the old settings or card read completes.
+      finishTurn();
+      if (_input.text.isEmpty) unawaited(restoreDraft());
+      return true;
+    }
     _notify();
     final session = _activeSendSessionId ?? _sessionId ?? '';
     // The session generation does not change on a same-session cancel/resend,

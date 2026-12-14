@@ -444,6 +444,88 @@ mod tests {
         assert_eq!(summaries[0]["created_at"], 20);
     }
 
+    // Contract: repeated mixed batches (one update of an existing id plus
+    // one new id) stay idempotent — each id lists exactly once, holding the
+    // latest values, never duplicates.
+    #[test]
+    fn repeated_mixed_upsert_lists_unique_blocks() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let handlers = verbs(&fixture);
+        let upsert = handlers.get("stmm.upsert").unwrap();
+
+        let seed = upsert(
+            "stmm.upsert",
+            &serde_json::json!({
+                "blocks": [{
+                    "id": "block-a",
+                    "day": "2026-11-10",
+                    "content": "A original",
+                    "sourceSessionIds": ["s1"],
+                    "tokenEstimate": 1,
+                    "createdAt": 10
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(seed["upserted"], 1);
+
+        let mixed = serde_json::json!({
+            "blocks": [
+                {
+                    "id": "block-a",
+                    "day": "2026-11-10",
+                    "content": "A updated",
+                    "sourceSessionIds": ["s2"],
+                    "tokenEstimate": 2,
+                    "createdAt": 20
+                },
+                {
+                    "id": "block-b",
+                    "day": "2026-11-10",
+                    "content": "B new",
+                    "sourceSessionIds": ["s3"],
+                    "tokenEstimate": 3,
+                    "createdAt": 30
+                }
+            ]
+        });
+        for _ in 0..2 {
+            let reply = upsert("stmm.upsert", &mixed).unwrap();
+            assert_eq!(reply["upserted"], 2);
+        }
+
+        let listed =
+            handlers.get("stmm.list").unwrap()("stmm.list", &serde_json::json!({ "limit": 10 }))
+                .unwrap();
+        let summaries = listed["summaries"].as_array().unwrap();
+        assert_eq!(summaries.len(), 2, "each block must list exactly once");
+        let mut ids: Vec<&str> = summaries
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["block-a", "block-b"]);
+
+        let a = summaries
+            .iter()
+            .find(|s| s["id"] == "block-a")
+            .expect("block-a stored");
+        assert_eq!(a["content"], "A updated");
+        assert_eq!(a["token_estimate"], 2);
+        assert_eq!(a["created_at"], 20);
+        assert_eq!(a["source_session_ids"], serde_json::json!(["s2"]));
+
+        let b = summaries
+            .iter()
+            .find(|s| s["id"] == "block-b")
+            .expect("block-b stored");
+        assert_eq!(b["content"], "B new");
+        assert_eq!(b["token_estimate"], 3);
+        assert_eq!(b["created_at"], 30);
+        assert_eq!(b["source_session_ids"], serde_json::json!(["s3"]));
+    }
+
     // Contract: the whole eight-frame STMM authority trace replays against the
     // REAL handlers. Every reply is compared byte-for-byte to the fixture with
     // zero normalization, so field renames or casing drift fail the test.

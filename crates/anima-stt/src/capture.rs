@@ -520,6 +520,39 @@ mod tests {
         assert_eq!(seq.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
+    #[test]
+    fn uneven_ingest_retains_tail_and_levels() {
+        let (tx, mut rx) = broadcast::channel(4);
+        let level = Arc::new(Mutex::new(AudioLevel::default()));
+        let seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut acc = Vec::new();
+        ingest_samples(&[0.25f32, 0.25], |s| s, 1, &mut acc, 4, &tx, &level, &seq);
+        assert_eq!(acc, vec![0.25, 0.25]);
+        assert!(rx.try_recv().is_err());
+        ingest_samples(
+            &[0.5f32, 0.5, 0.5, 0.5],
+            |s| s,
+            1,
+            &mut acc,
+            4,
+            &tx,
+            &level,
+            &seq,
+        );
+        let chunk = rx.try_recv().expect("crossing batch emits one chunk");
+        assert_eq!(chunk.samples, vec![8192, 8192, 16384, 16384]);
+        assert!((chunk.peak - 0.5).abs() < 1e-6);
+        assert!((chunk.rms - 0.15625f32.sqrt()).abs() < 1e-6);
+        assert_eq!(chunk.seq, 0);
+        assert_eq!(acc, vec![0.5, 0.5]);
+        assert!(rx.try_recv().is_err());
+        let lv = *level.lock().unwrap();
+        assert_eq!(lv.seq, chunk.seq);
+        assert_eq!(lv.peak, chunk.peak);
+        assert_eq!(lv.rms, chunk.rms);
+        assert_eq!(seq.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
     /// Hardware smoke: starts real capture for ~1 s if an input device exists.
     /// Skips (passes) on machines without a capture device (e.g. CI VMs).
     #[test]

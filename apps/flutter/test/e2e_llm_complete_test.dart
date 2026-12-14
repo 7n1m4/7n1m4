@@ -158,6 +158,49 @@ void main() {
     expect(decoded.model, 'claude-sonnet-4');
   });
 
+  test('Optional completion fields do not leak across replies', () async {
+    final (client, fake) = await _connectedClient();
+
+    Future<LlmCompleteResult> reply(
+      Map<String, dynamic> data,
+    ) async {
+      final pending = client.llmComplete(
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'Hi'},
+        ],
+      );
+      await _pump();
+      final frame =
+          jsonDecode(fake.sent.last) as Map<String, dynamic>;
+      _replyOk(fake, frame, data);
+      return pending;
+    }
+
+    final rich = await reply(<String, dynamic>{
+      'text': '{"reply":"rich"}',
+      'json': <String, dynamic>{'reply': 'rich'},
+      'finishReason': 'stop',
+      'providerId': 'openai',
+      'model': 'gpt-4o-mini',
+    });
+    expect(rich.text, '{"reply":"rich"}');
+    expect(rich.json, <String, dynamic>{'reply': 'rich'});
+    expect(rich.finishReason, 'stop');
+    expect(rich.providerId, 'openai');
+    expect(rich.model, 'gpt-4o-mini');
+
+    final minimal = await reply(<String, dynamic>{
+      'text': 'plain',
+      'providerId': 'anthropic',
+      'model': 'claude-sonnet-4',
+    });
+    expect(minimal.text, 'plain');
+    expect(minimal.json, isNull);
+    expect(minimal.finishReason, isNull);
+    expect(minimal.providerId, 'anthropic');
+    expect(minimal.model, 'claude-sonnet-4');
+  });
+
   test('llmComplete promotes rpc error reply to DaemonClientException',
       () async {
     final (client, fake) = await _connectedClient();

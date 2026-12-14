@@ -83,6 +83,10 @@ class _RecordingCardsClient extends FakeChatClient {
         final id = (p?['id'] as String?) ?? '';
         final found = cards.where((c) => c['id'] == id);
         return <String, dynamic>{'card': found.isEmpty ? null : found.first};
+      case 'cards.outfits.set':
+        final card = cards.singleWhere((card) => card['id'] == p?['id']);
+        card['extensions']['airi']['outfits'] = p!['outfits'];
+        return {'id': card['id'], 'outfits': p['outfits']};
       case 'cards.metadata':
       case 'cards.metadata.set':
         return <String, dynamic>{
@@ -377,6 +381,111 @@ void main() {
     ]);
     await _scrollToTop(tester, find.text('Saved "Card One" (card-1)'));
     expect(find.text('Saved "Card One" (card-1)'), findsOneWidget);
+  });
+
+  testWidgets('edit survives refresh with selection intact', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 3200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = await _pump(tester);
+    client.cards.add(<String, dynamic>{
+      'id': 'card-2',
+      'name': 'Card Two',
+    });
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pumpAndSettle();
+    final row = find.widgetWithText(ListTile, 'Card Two');
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    await tester.enterText(_detailNameField(), 'Iris');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    final update = client.payloadsFor('cards.update').single!;
+    expect(update['id'], 'card-2');
+    expect(update['name'], 'Iris');
+    expect(client.cards[1]['name'], 'Iris');
+
+    await tester.ensureVisible(find.byIcon(Icons.refresh));
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved "Iris" (card-2)'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(_detailNameField()).controller!.text,
+      'Iris',
+    );
+    expect(find.byKey(const ValueKey('card-detail-card-2')), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Iris'), findsOneWidget);
+    expect(find.text('card-2'), findsWidgets);
+  });
+
+  testWidgets('outfit selection survives reopen and keeps unsaved card edits', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    client.cards.single['extensions'] = <String, dynamic>{
+      'airi': <String, dynamic>{
+        'outfits': <Map<String, dynamic>>[
+          {'id': 'a', 'defaultEnabled': true},
+          {'id': 'b', 'texture': 'blue'},
+        ],
+      },
+    };
+    await _openCard(tester);
+    final choice = find.byKey(const Key('outfit-b'));
+    await _scrollTo(tester, choice);
+    final editor = tester.widget<TextField>(_detailDocumentField()).controller!;
+    final draft = jsonDecode(editor.text) as Map<String, dynamic>;
+    draft['privateEdit'] = 'still drafting';
+    editor.text = jsonEncode(draft);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    final sent = client.payloadsFor('cards.outfits.set').single!;
+    expect(sent['outfits'], [
+      {'id': 'a', 'defaultEnabled': false},
+      {'id': 'b', 'texture': 'blue', 'defaultEnabled': true},
+    ]);
+    final updated = jsonDecode(editor.text) as Map<String, dynamic>;
+    expect(updated['privateEdit'], 'still drafting');
+    expect(updated['extensions']['airi']['outfits'], sent['outfits']);
+    expect(client.cards.single.containsKey('privateEdit'), isFalse);
+    // Reopen from storage with no selection retained by the old screen.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: CardsScreen(client: client))),
+    );
+    await tester.pumpAndSettle();
+    await _openCard(tester);
+    await _scrollTo(tester, choice);
+    expect(
+      find.descendant(of: choice, matching: find.byIcon(Icons.check)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('selection cannot drop an unreadable outfit from the card', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    client.cards.single['extensions'] = <String, dynamic>{
+      'airi': <String, dynamic>{
+        'outfits': <Object>[
+          <String, dynamic>{'id': 'a'},
+          'unknown entry',
+          <String, dynamic>{'id': 'b'},
+        ],
+      },
+    };
+    await _openCard(tester);
+    final choice = find.byKey(const Key('outfit-b'));
+    await _scrollTo(tester, choice);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(client.payloadsFor('cards.outfits.set'), isEmpty);
+    final error = find.text('Fix and save the outfit list before selecting an outfit.');
+    await _scrollToTop(tester, error);
+    expect(error, findsOneWidget);
   });
 
   testWidgets('save rejects an empty name before the wire', (tester) async {

@@ -37,30 +37,20 @@ pub fn parse_jsonl_tail(
 ) -> std::io::Result<Vec<serde_json::Value>> {
     let mut file = fs::File::open(path)?;
     let len = file.seek(SeekFrom::End(0))?;
-    file.seek(SeekFrom::Start(len.saturating_sub(tail_bytes)))?;
-    let mut buf = String::new();
-    file.read_to_string(&mut buf)?;
-    // A fragment cut mid-line by the seek is not valid JSON.
-    let start = len as usize - buf.len();
-    let lines: Vec<&str> = if start == 0 {
-        buf.lines().collect()
-    } else {
-        match buf.find('\n') {
-            Some(i) => buf[i + 1..].lines().collect(),
-            None => Vec::new(),
-        }
-    };
+    // Include one byte of lookbehind. Discard through the first newline
+    // before decoding, keeping the entire first row at an exact boundary.
+    let start = len.saturating_sub(tail_bytes);
+    let offset = start.saturating_sub(1);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = Vec::new();
+    file.take(len - offset).read_to_end(&mut buf)?;
+    let mut lines = buf.split(|&byte| byte == b'\n');
+    if start != 0 {
+        lines.next();
+    }
     let mut rows: Vec<serde_json::Value> = lines
-        .into_iter()
         .rev()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                serde_json::from_str(trimmed).ok()
-            }
-        })
+        .filter_map(|line| serde_json::from_slice(line).ok())
         .take(cap)
         .collect();
     rows.reverse();
@@ -109,6 +99,24 @@ mod tests {
         assert_eq!(rows[4]["ts_ms"], 99);
         assert_eq!(rows[0]["ts_ms"], 95);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tail_handles_split_utf8_and_exact_row_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let prefix = "\"水\"\n";
+        let rows = "{\"ts_ms\":1}\n{\"ts_ms\":2}\n";
+        fs::write(&path, format!("{prefix}{rows}")).unwrap();
+        for start in [2, 3, prefix.len()] {
+            let bytes = (prefix.len() + rows.len() - start) as u64;
+            let tail = parse_jsonl_tail(&path, 2, bytes).unwrap();
+            assert_eq!(
+                tail,
+                [serde_json::json!({"ts_ms":1}), serde_json::json!({"ts_ms":2})]
+            );
+        }
+        assert!(parse_jsonl_tail(&path, 2, 0).unwrap().is_empty());
     }
 
     #[test]

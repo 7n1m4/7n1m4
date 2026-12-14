@@ -3148,6 +3148,71 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_media_frames_decode() {
+        // event (with media metadata) / reply (with media metadata) / event (without)
+        let frames = [
+            r#"{"type":"event","topic":"token.delta","id":"evt-1","data":{"session_id":"s-1","message_id":"m-1","delta":"hi","index":0,"final":false,"seq":1,"ts_ms":10,"media":{"mimeType":"image/png","url":"file:///a.png","fileName":"a.png"}}}"#,
+            r#"{"type":"rpc","action":"chat.send","ok":true,"id":"turn-9","data":{"sessionId":"s-1","messageId":"m-1","media":{"mimeType":"audio/wav","url":"file:///b.wav"}}}"#,
+            r#"{"type":"event","topic":"lip_sync.rms","data":{"actor_id":"actor-1","level":0.5,"seq":2,"ts_ms":20}}"#,
+            r#"{"type":"rpc","action":"runtime.ping","ok":true,"id":7,"data":{"pong":true,"time":10,"uptimeSeconds":2}}"#,
+        ];
+        let decoded: Vec<GatewayServerFrame> = frames
+            .iter()
+            .map(|raw| serde_json::from_str(raw).unwrap())
+            .collect();
+        // Frame 0: event with id + media metadata in data.
+        match &decoded[0] {
+            GatewayServerFrame::Event { topic, id, data } => {
+                assert_eq!(*topic, EventTopic::TokenDelta);
+                assert_eq!(id.as_ref(), Some(&json!("evt-1")));
+                let value = serde_json::to_value(data).unwrap();
+                // EventPayload is untagged/typed, so unknown `media` is dropped on
+                // decode; the caller-visible metadata on this frame is id+seq.
+                assert_eq!(value["seq"], json!(1));
+                assert_eq!(value["session_id"], json!("s-1"));
+            }
+            other => panic!("frame 0: expected event, got {other:?}"),
+        }
+        // Frame 1: rpc reply with id + media metadata preserved verbatim in data.
+        match &decoded[1] {
+            GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+                assert_eq!(action, "chat.send");
+                assert!(*ok && error.is_none());
+                assert_eq!(id.as_ref(), Some(&json!("turn-9")));
+                let data = data.as_ref().unwrap();
+                assert_eq!(data["media"]["mimeType"], json!("audio/wav"));
+                assert_eq!(data["media"]["url"], json!("file:///b.wav"));
+                assert_eq!(data["sessionId"], json!("s-1"));
+            }
+            other => panic!("frame 1: expected rpc, got {other:?}"),
+        }
+        // Frame 2: event without id / media metadata.
+        match &decoded[2] {
+            GatewayServerFrame::Event { topic, id, data } => {
+                assert_eq!(*topic, EventTopic::LipSyncRms);
+                assert_eq!(*id, None);
+                let value = serde_json::to_value(data).unwrap();
+                assert_eq!(value["actor_id"], json!("actor-1"));
+                assert_eq!(value["level"], json!(0.5));
+                assert!(value.get("media").is_none());
+            }
+            other => panic!("frame 2: expected event, got {other:?}"),
+        }
+        // Frame 3: rpc reply with numeric id, no media metadata.
+        match &decoded[3] {
+            GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+                assert_eq!(action, "runtime.ping");
+                assert!(*ok && error.is_none());
+                assert_eq!(id.as_ref(), Some(&json!(7)));
+                let data = data.as_ref().unwrap();
+                assert_eq!(data["pong"], json!(true));
+                assert!(data.get("media").is_none());
+            }
+            other => panic!("frame 3: expected rpc, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn emotion_tag_carries_kind_and_optional_duration() {
         for (kind, wire) in [
             (CueKind::Emotion, "emotion"),

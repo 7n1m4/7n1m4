@@ -25,8 +25,10 @@ class StageScenesScreen extends StatefulWidget {
     this.imagePicker = _pickImage,
     this.imagePickerAvailable,
     this.onChanged,
+    this.onSelectionChanged,
   });
 
+  /// The host loads the library and applies any daemon selection before opening.
   final StageSceneStore store;
 
   /// Card whose scene is being edited; null edits the library-wide default.
@@ -47,6 +49,9 @@ class StageScenesScreen extends StatefulWidget {
   /// re-read the active background.
   final VoidCallback? onChanged;
 
+  /// Only selection edits (including removal of the active scene) reach this.
+  final ValueChanged<String?>? onSelectionChanged;
+
   static Future<String?> _pickImage() async {
     final files = await FilePicker.pickFiles(type: FileType.image);
     if (files.isEmpty) return null;
@@ -58,36 +63,18 @@ class StageScenesScreen extends StatefulWidget {
 }
 
 class _StageScenesScreenState extends State<StageScenesScreen> {
-  bool _loaded = false;
   String? _error;
   bool _busy = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  String? get _selection => widget.cardId == null
+      ? widget.store.activeId
+      : widget.store.activeForCard(widget.cardId!);
 
-  Future<void> _load() async {
-    try {
-      await widget.store.load();
-      if (!mounted) return;
-      setState(() {
-        _loaded = true;
-        _error = null;
-      });
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _loaded = true;
-        _error = error is StageSceneException
-            ? error.message
-            : 'The scene library could not be loaded.';
-      });
-    }
-  }
-
-  Future<void> _mutate(Future<Object?> Function() action) async {
+  Future<void> _mutate(
+    Future<Object?> Function() action, {
+    bool editsSelection = false,
+  }) async {
+    final previous = _selection;
     setState(() {
       _busy = true;
       _error = null;
@@ -96,6 +83,9 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
       await action();
       if (!mounted) return;
       widget.onChanged?.call();
+      if (editsSelection && previous != _selection) {
+        widget.onSelectionChanged?.call(_selection);
+      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
@@ -112,9 +102,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Scenes')),
-      body: !_loaded
-          ? const Center(child: CircularProgressIndicator())
-          : Padding(
+      body: Padding(
               padding: const EdgeInsets.all(12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -159,6 +147,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                                     () => widget.store.deactivate(
                                       cardId: widget.cardId,
                                     ),
+                                    editsSelection: true,
                                   ),
                                 ),
                         child: const Text('Clear active'),
@@ -209,6 +198,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                                             : () => unawaited(_mutate(
                                                   () => widget.store
                                                       .activate(entry.id, cardId: widget.cardId),
+                                                  editsSelection: true,
                                                 )),
                                         child: const Text('Activate'),
                                       ),
@@ -220,6 +210,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                                           : () => unawaited(_mutate(
                                                 () => widget.store
                                                     .remove(entry.id),
+                                                editsSelection: active,
                                               )),
                                     ),
                                   ],

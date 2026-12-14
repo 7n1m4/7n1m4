@@ -129,6 +129,27 @@ void main() {
     expect(jsonDecode(exported), card);
   });
 
+  test('cardsExport fallback preserves multiline Unicode text exactly',
+      () async {
+    final fake = ScriptedTransport();
+    final client = _client(fake);
+    await _connect(client, fake);
+
+    const text = '雪\ncafé';
+    final result = client.cardsExport('card-unicode');
+    await _pump();
+    final frame = _requestFrame(fake);
+    _expectExportFrame(frame, 'card-unicode');
+
+    _replyOk(fake, frame['id'], <String, dynamic>{
+      'json': null,
+      'card': <String, dynamic>{'description': text},
+    });
+
+    final exported = jsonDecode(await result) as Map<String, dynamic>;
+    expect(exported['description'], text);
+  });
+
   test('cardsExport returns pngBase64 when json and card are unusable',
       () async {
     final fake = ScriptedTransport();

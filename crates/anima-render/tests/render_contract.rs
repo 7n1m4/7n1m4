@@ -120,6 +120,41 @@ fn contract_loads_renders_and_disposes_releasing_texture() {
 }
 
 #[test]
+fn two_frames_release_resources_once() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bundle = dir.path().join("model.bundle");
+    std::fs::write(&bundle, encode_bundle()).expect("write bundle");
+
+    let state = Box::into_raw(Box::new(RegistryState {
+        next: AtomicU32::new(1),
+        released: AtomicU32::new(0),
+    })) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    let handle: airi_render_handle = backend
+        .load(bundle.to_str().unwrap())
+        .expect("synthetic spine bundle should load through the contract");
+    assert_ne!(handle.id, 0);
+    assert_ne!(handle.texture_id, u32::MAX);
+
+    for _ in 0..2 {
+        let frame = backend.render(handle, 1.0 / 60.0).expect("render");
+        assert!(!frame.geometry.vertices.is_empty());
+        assert!(!frame.geometry.indices.is_empty());
+        assert_eq!(frame.geometry.draws.len(), 2);
+    }
+
+    backend.dispose(handle).expect("dispose");
+    backend.dispose(handle).expect("dispose is idempotent");
+    let raw = state as *mut RegistryState;
+    let s = unsafe { &*raw };
+    assert_eq!(s.released.load(Ordering::SeqCst), 1, "texture released once");
+
+    drop(backend);
+    unsafe { drop(Box::from_raw(raw)) };
+}
+
+#[test]
 fn contract_rejects_a_backend_kind_without_a_native_renderer_loudly() {
     // Live2D is reserved: its compiled backend fails loudly with "Cubism Core
     // not present" instead of an empty frame. VRM, Spine and MMD have native

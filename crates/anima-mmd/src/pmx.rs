@@ -620,6 +620,212 @@ mod tests {
         assert_eq!(model.encoding, PmxEncoding::Utf16Le);
     }
 
+    /// Both string encodings with the model name `猫`, under mixed 1/2/4-byte
+    /// index widths. The widths are asserted through the indices they decode
+    /// (faces, deform, texture/toon, bone parent, every morph offset kind):
+    /// `MmdModel` does not retain the header width bytes, so a wrong width
+    /// shows up as a misread index or a truncated parse.
+    #[test]
+    fn encodings_with_mixed_index_widths() {
+        fn put_index(buf: &mut Vec<u8>, width: u8, value: i32) {
+            match width {
+                1 => buf.extend_from_slice(&(value as i8).to_le_bytes()),
+                2 => buf.extend_from_slice(&(value as i16).to_le_bytes()),
+                _ => buf.extend_from_slice(&value.to_le_bytes()),
+            }
+        }
+        fn put_index_u(buf: &mut Vec<u8>, width: u8, value: u32) {
+            match width {
+                1 => buf.push(value as u8),
+                2 => buf.extend_from_slice(&(value as u16).to_le_bytes()),
+                _ => buf.extend_from_slice(&value.to_le_bytes()),
+            }
+        }
+        fn put_floats(buf: &mut Vec<u8>, values: &[f32]) {
+            for value in values {
+                put_f32(buf, *value);
+            }
+        }
+
+        // (vertex, texture, material, bone, morph, rigid-body) widths.
+        let width_sets: [[u8; 6]; 3] = [
+            [1, 2, 4, 1, 2, 4],
+            [2, 4, 1, 2, 4, 1],
+            [4, 1, 2, 4, 1, 2],
+        ];
+        for encoding in [UTF8, UTF16LE] {
+            for [vertex_w, texture_w, material_w, bone_w, morph_w, rigid_w] in width_sets {
+                let mut buf = Vec::new();
+                buf.extend_from_slice(b"PMX ");
+                put_f32(&mut buf, 2.0);
+                buf.push(8);
+                buf.push(encoding);
+                buf.push(0);
+                for size in [vertex_w, texture_w, material_w, bone_w, morph_w, rigid_w] {
+                    buf.push(size);
+                }
+                put_string(&mut buf, encoding, "猫");
+                put_string(&mut buf, encoding, "");
+                put_string(&mut buf, encoding, "");
+                put_string(&mut buf, encoding, "");
+
+                // One BDEF1 vertex pointing at bone 0.
+                put_count(&mut buf, 1);
+                put_floats(&mut buf, &[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 0.5, 0.5]);
+                buf.push(DEFORM_BDEF1);
+                put_index(&mut buf, bone_w, 0);
+                put_f32(&mut buf, 0.0);
+
+                // One face, all indices 0.
+                put_count(&mut buf, 3);
+                for _ in 0..3 {
+                    put_index_u(&mut buf, vertex_w, 0);
+                }
+
+                put_count(&mut buf, 1);
+                put_string(&mut buf, encoding, "t.png");
+
+                // One material with no textures (toon by index).
+                put_count(&mut buf, 1);
+                put_string(&mut buf, encoding, "");
+                put_string(&mut buf, encoding, "");
+                put_floats(&mut buf, &[1.0, 1.0, 1.0, 1.0]);
+                put_floats(&mut buf, &[0.0, 0.0, 0.0]);
+                put_f32(&mut buf, 5.0);
+                put_floats(&mut buf, &[0.1, 0.1, 0.1]);
+                buf.push(0);
+                put_floats(&mut buf, &[0.0, 0.0, 0.0, 1.0]);
+                put_f32(&mut buf, 1.0);
+                put_index(&mut buf, texture_w, -1);
+                put_index(&mut buf, texture_w, -1);
+                buf.push(0); // sphere mode
+                buf.push(0); // toon mode: texture index
+                put_index(&mut buf, texture_w, -1);
+                put_string(&mut buf, encoding, "");
+                put_count(&mut buf, 0);
+
+                // One bone with no parent and an offset tail.
+                put_count(&mut buf, 1);
+                put_string(&mut buf, encoding, "root");
+                put_string(&mut buf, encoding, "");
+                put_floats(&mut buf, &[0.0, 1.0, 0.0]);
+                put_index(&mut buf, bone_w, -1);
+                buf.extend_from_slice(&0i32.to_le_bytes());
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                put_floats(&mut buf, &[0.0, 0.5, 0.0]);
+
+                // Five morphs, one offset each, covering group / vertex /
+                // bone / UV / material index widths.
+                put_count(&mut buf, 5);
+                let morph_types = [
+                    crate::model::morph_types::GROUP,
+                    crate::model::morph_types::VERTEX,
+                    crate::model::morph_types::BONE,
+                    crate::model::morph_types::UV,
+                    crate::model::morph_types::MATERIAL,
+                ];
+                for morph_type in morph_types {
+                    put_string(&mut buf, encoding, "");
+                    put_string(&mut buf, encoding, "");
+                    buf.push(0); // panel
+                    buf.push(morph_type);
+                    put_count(&mut buf, 1);
+                    match morph_type {
+                        crate::model::morph_types::GROUP => {
+                            put_index(&mut buf, morph_w, 0);
+                            put_f32(&mut buf, 1.0);
+                        }
+                        crate::model::morph_types::VERTEX => {
+                            put_index_u(&mut buf, vertex_w, 0);
+                            put_floats(&mut buf, &[1.0, 0.0, 0.0]);
+                        }
+                        crate::model::morph_types::BONE => {
+                            put_index(&mut buf, bone_w, 0);
+                            put_floats(&mut buf, &[0.0, 1.0, 0.0]);
+                            put_floats(&mut buf, &[0.0, 0.0, 0.0, 1.0]);
+                        }
+                        crate::model::morph_types::UV => {
+                            put_index_u(&mut buf, vertex_w, 0);
+                            put_floats(&mut buf, &[0.5, 0.0, 0.0, 0.0]);
+                        }
+                        _ => {
+                            put_index(&mut buf, material_w, -1);
+                            buf.push(0); // mode
+                            put_floats(
+                                &mut buf,
+                                &[
+                                    1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 5.0, 0.1, 0.1, 0.1, 0.0,
+                                    0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                                    1.0, 1.0, 1.0,
+                                ],
+                            );
+                        }
+                    }
+                }
+
+                let model = parse(&buf).unwrap_or_else(|e| {
+                    panic!(
+                        "encoding {encoding}, widths v{vertex_w} t{texture_w} m{material_w} \
+                         b{bone_w} morph{morph_w} rigid{rigid_w} must parse: {e:?}"
+                    )
+                });
+                assert_eq!(model.name, "猫");
+                assert_eq!(
+                    model.encoding,
+                    if encoding == UTF8 {
+                        PmxEncoding::Utf8
+                    } else {
+                        PmxEncoding::Utf16Le
+                    }
+                );
+                assert_eq!(model.vertices[0].position, [1.0, 2.0, 3.0]);
+                assert_eq!(model.vertices[0].deform, Deform::Bdef1([0]));
+                assert_eq!(model.faces, [[0, 0, 0]]);
+                assert_eq!(model.textures, ["t.png"]);
+                assert_eq!(model.materials[0].texture_index, -1);
+                assert_eq!(model.materials[0].sphere_texture_index, -1);
+                assert_eq!(model.materials[0].toon, MmdToon::Index(-1));
+                assert_eq!(model.bones[0].parent_index, -1);
+                assert_eq!(
+                    model.morphs[0].offsets,
+                    [MmdMorphOffset::Group {
+                        morph_index: 0,
+                        weight: 1.0
+                    }]
+                );
+                assert!(matches!(
+                    &model.morphs[1].offsets[0],
+                    MmdMorphOffset::Vertex {
+                        vertex_index: 0,
+                        offset: [1.0, 0.0, 0.0]
+                    }
+                ));
+                assert!(matches!(
+                    &model.morphs[2].offsets[0],
+                    MmdMorphOffset::Bone {
+                        bone_index: 0,
+                        position: [0.0, 1.0, 0.0],
+                        ..
+                    }
+                ));
+                assert!(matches!(
+                    &model.morphs[3].offsets[0],
+                    MmdMorphOffset::Uv {
+                        vertex_index: 0,
+                        offset: [0.5, 0.0, 0.0, 0.0]
+                    }
+                ));
+                assert!(matches!(
+                    &model.morphs[4].offsets[0],
+                    MmdMorphOffset::Material {
+                        material_index: -1,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
     #[test]
     fn parse_rejects_bad_signature() {
         let mut bytes = minimal_pmx(1);

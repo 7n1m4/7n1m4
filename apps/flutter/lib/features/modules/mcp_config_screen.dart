@@ -684,7 +684,7 @@ class _McpEditDialogState extends State<_McpEditDialog> {
   @override
   Widget build(BuildContext context) {
     final keys = _controllers.keys.toList()..sort();
-    return AlertDialog(
+    final dialog = AlertDialog(
       title: Text('Edit ${widget.server.name}'),
       content: SizedBox(
         width: double.maxFinite,
@@ -742,5 +742,6 @@ class _McpEditDialogState extends State<_McpEditDialog> {
         ),
       ],
     );
+    return PopScope<bool>(canPop: !_saving, child: dialog);
   }
 }

@@ -231,6 +231,32 @@ fn unauthorized_maps_to_unauthorized_variant() {
 }
 
 #[test]
+fn headerless_429_does_not_reuse_another_routes_reset() {
+    let mut server = Server::new();
+    let _user = server
+        .mock("GET", "/users/@me")
+        .with_status(200)
+        .with_header("x-ratelimit-reset-after", "30")
+        .with_body(r#"{"id":"42","username":"bot"}"#)
+        .create();
+    let _limited = server
+        .mock("POST", "/channels/123/messages")
+        .with_status(429)
+        .with_body("{}")
+        .create();
+    let mut c = client(&server);
+    c.get_current_bot_user().unwrap();
+    let Err(DiscordError::RateLimited { retry_after, .. }) = c.send_message("123", "hi") else {
+        panic!("expected RateLimited");
+    };
+    assert_eq!(retry_after, Duration::from_secs(1));
+    assert_eq!(
+        c.last_rate_limit().unwrap().reset_after,
+        Some(Duration::from_secs(30))
+    );
+}
+
+#[test]
 fn rate_limit_body_maps_to_typed_rate_limited() {
     let mut server = Server::new();
     let _mock = server

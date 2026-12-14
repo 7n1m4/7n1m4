@@ -408,27 +408,7 @@ pub fn resolve_provider_selection(
     let active_provider = active_provider.trim();
     if !active_provider.is_empty() {
         let provider = rows.iter().find(|p| p.enabled && p.id == active_provider)?;
-        let config: ProviderConfig = match serde_json::from_value(provider.config.clone()) {
-            Ok(c) => c,
-            Err(err) => {
-                tracing::warn!(
-                    provider_id = %provider.id,
-                    error = %err,
-                    "stored provider config failed to deserialize; using empty config"
-                );
-                ProviderConfig::default()
-            }
-        };
-        let model = if active_model.trim().is_empty() {
-            config.model.clone().unwrap_or_default()
-        } else {
-            active_model.trim().to_string()
-        };
-        return Some(ProviderResolution {
-            id: provider.id.clone(),
-            config,
-            model,
-        });
+        return Some(resolve_stored(provider, active_model));
     }
     if let Some(id) = env(ENV_PROVIDER) {
         let id = id.trim().to_string();
@@ -444,7 +424,11 @@ pub fn resolve_provider_selection(
         }
     }
     let provider = rows.iter().find(|p| p.enabled)?;
-    let config: ProviderConfig = match serde_json::from_value(provider.config.clone()) {
+    Some(resolve_stored(provider, ""))
+}
+
+fn resolve_stored(provider: &StoredProvider, active_model: &str) -> ProviderResolution {
+    let config: ProviderConfig = match serde::Deserialize::deserialize(&provider.config) {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!(
@@ -455,12 +439,16 @@ pub fn resolve_provider_selection(
             ProviderConfig::default()
         }
     };
-    let model = config.model.clone().unwrap_or_default();
-    Some(ProviderResolution {
+    let model = if active_model.trim().is_empty() {
+        config.model.clone().unwrap_or_default()
+    } else {
+        active_model.trim().to_owned()
+    };
+    ProviderResolution {
         id: provider.id.clone(),
         config,
         model,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -863,6 +851,29 @@ mod tests {
         let migrated = migrate_legacy_provider_credential_keys(&legacy).unwrap();
         assert_eq!(migrated.len(), 1);
         assert!(migrated.contains_key("openai:*"));
+    }
+
+    #[test]
+    fn switching_instances_resolves_selected_model() {
+        let mut a = row(
+            "provider-a",
+            true,
+            serde_json::json!({ "model": "model-a" }),
+        );
+        a.instance_id = "a".to_string();
+        let mut b = row(
+            "provider-b",
+            true,
+            serde_json::json!({ "model": "model-b" }),
+        );
+        b.instance_id = "b".to_string();
+        let rows = [a, b];
+        let first = resolve_provider_selection(empty_env, &rows, "provider-a", "").unwrap();
+        assert_eq!(first.id, "provider-a");
+        assert_eq!(first.model, "model-a");
+        let second = resolve_provider_selection(empty_env, &rows, "provider-b", "").unwrap();
+        assert_eq!(second.id, "provider-b");
+        assert_eq!(second.model, "model-b");
     }
 
     #[test]

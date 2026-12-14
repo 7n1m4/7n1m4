@@ -97,6 +97,9 @@ class _SessionsGoldenPeer {
   int _handled = 0;
   int _deletes = 0;
 
+  /// Last session id the daemon accepted via `sessions.activate`.
+  String? activeId;
+
   List<String> get actions => requests
       .where((frame) => frame['type'] == 'rpc')
       .map((frame) => frame['action'] as String)
@@ -153,6 +156,12 @@ class _SessionsGoldenPeer {
       case 'sessions.import':
         rows.add(_row(_importedId, 'Round v29 imported'));
         return importGolden;
+      case 'sessions.activate':
+        final activateId =
+            (payload as Map<String, dynamic>?)?['session_id'] as String? ??
+            '';
+        activeId = activateId;
+        return <String, dynamic>{'session_id': activateId};
       case 'sessions.delete':
         _deletes++;
         final id =
@@ -372,6 +381,94 @@ void main() {
       await _scrollToList(tester);
       expect(find.widgetWithText(ListTile, 'Round v29 imported'), findsNothing);
       expect(peer.deletes, 2);
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  testWidgets(
+    'consecutive switches activate final session',
+    (tester) async {
+      final coreGolden = _read('core_status.reply.json');
+      final vaultGolden = _read('vault_status.reply.json');
+      final subscribeGolden = _read('event_subscribe.reply.json');
+      final importGolden = _read('sessions.import.reply.json');
+      final deleteGolden = _read('sessions.delete.reply.json');
+      final deleteRequestGolden = _read('sessions.delete.request.json');
+
+      const secondId = 'sess-v29-second';
+      final transport = ScriptedTransport();
+      final peer = _SessionsGoldenPeer(
+        transport,
+        coreGolden: coreGolden,
+        vaultGolden: vaultGolden,
+        subscribeGolden: subscribeGolden,
+        importGolden: importGolden,
+        deleteGolden: deleteGolden,
+        deleteRequestGolden: deleteRequestGolden,
+      )..rows.add(_row(secondId, 'Round v29 second'));
+      final client = DaemonClient(
+        transportFactory: () => transport,
+        authTimeout: const Duration(seconds: 5),
+        rpcTimeout: const Duration(seconds: 5),
+        heartbeatInterval: const Duration(hours: 1),
+      );
+      addTearDown(client.dispose);
+
+      final connecting = client.connect(
+        const ConnectionSettings(authToken: 'tok'),
+      );
+      await tester.pump();
+      transport.receive('{"type":"auth","ok":true}');
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await connecting;
+      await peer.drain(() => tester.pump());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: SessionsScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      await _scrollToList(tester);
+      expect(find.widgetWithText(ListTile, 'Round v29 seed'), findsOneWidget);
+      expect(
+        find.widgetWithText(ListTile, 'Round v29 second'),
+        findsOneWidget,
+      );
+
+      Finder activateButton(String title) => find.descendant(
+        of: find.widgetWithText(ListTile, title),
+        matching: find.byTooltip('Activate session'),
+      );
+
+      // First -> second -> first: each tap is a real sessions.activate RPC.
+      for (final (title, id) in <(String, String)>[
+        ('Round v29 seed', _seedId),
+        ('Round v29 second', secondId),
+        ('Round v29 seed', _seedId),
+      ]) {
+        await _tap(tester, activateButton(title));
+        await peer.drain(() => tester.pump());
+        await tester.pumpAndSettle();
+        await _scrollToTop(tester);
+        expect(find.text('Activated session $id'), findsOneWidget);
+        expect(peer.activeId, id);
+        await _scrollToList(tester);
+      }
+
+      expect(peer.activeId, _seedId, reason: 'final switch wins');
+      final activatePayloads = peer.requests
+          .where((frame) => frame['action'] == 'sessions.activate')
+          .map((frame) => frame['payload'])
+          .toList(growable: false);
+      expect(activatePayloads, <Map<String, dynamic>>[
+        <String, dynamic>{'session_id': _seedId},
+        <String, dynamic>{'session_id': secondId},
+        <String, dynamic>{'session_id': _seedId},
+      ]);
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

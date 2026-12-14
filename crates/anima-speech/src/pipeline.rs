@@ -49,6 +49,11 @@ pub struct SpeechPipeline {
     cache: AsyncMutex<SpeechAudioCache>,
     sink: Arc<dyn SpeechSinkFactory>,
     events: broadcast::Sender<SpeechEvent>,
+    /// Single linearization point for sink ownership. Replacement,
+    /// cancellation, and the final commit (`Started` + `sink.play`) all
+    /// happen while holding this lock, so a turn either commits while it
+    /// is still the installed owner or never reaches the sink. Ownership
+    /// identity is the per-turn `abort` allocation (`Arc::ptr_eq`).
     current: Mutex<Option<CurrentPlayback>>,
     counter: AtomicU64,
     cache_enabled: AtomicBool,
@@ -94,18 +99,101 @@ impl SpeechPipeline {
     /// Emits `SpeechEvent::Aborted` when something was actually aborted. A sentence that
     /// already finished naturally is not reported as aborted.
     pub fn cancel_current(&self) -> Option<SentenceId> {
-        let current = self
-            .current
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()?;
-        if current.done.load(Ordering::Relaxed) {
-            return None;
-        }
-        current.abort.store(true, Ordering::Relaxed);
-        self.sink.stop();
+        // Linearization point: take the slot, flag abort, and stop the sink
+        // while holding `current`. A concurrent commit either already
+        // finished (then this stop silences it) or runs after the slot is
+        // gone and fails its owner check — it can never append late. The
+        // `Aborted` broadcast goes out after the lock is released.
+        let current = {
+            let mut guard = self.current.lock().unwrap_or_else(|p| p.into_inner());
+            let taken = guard.take()?;
+            if taken.done.load(Ordering::Relaxed) {
+                return None;
+            }
+            taken.abort.store(true, Ordering::Relaxed);
+            self.sink.stop();
+            taken
+        };
         let _ = self.events.send(SpeechEvent::Aborted {});
         Some(current.sentence_id)
+    }
+
+    /// Install this turn as the current owner *before* synthesis begins,
+    /// so cancellation (and a newer `speak`) can see and invalidate this
+    /// pending turn. Replacement is linearized under `current`: the
+    /// previous owner's abort is flagged and the sink stopped while the
+    /// lock is held, before the new slot is installed — a previous owner
+    /// racing to commit either finished first (then stopped here) or will
+    /// fail its owner check under the same lock.
+    fn reserve_current(
+        &self,
+        sentence_id: SentenceId,
+        abort: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
+    ) {
+        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(previous) = current.take() {
+            if !previous.done.load(Ordering::Relaxed) {
+                previous.abort.store(true, Ordering::Relaxed);
+                self.sink.stop();
+            }
+        }
+        *current = Some(CurrentPlayback {
+            sentence_id,
+            abort,
+            done,
+        });
+    }
+
+    /// True while the current slot still belongs to this turn (identity =
+    /// the shared `abort` allocation). Cheap pre-check so a superseded
+    /// turn bails before decode; the authoritative check is inline in
+    /// [`Self::commit_play`].
+    fn is_owner(&self, abort: &Arc<AtomicBool>) -> bool {
+        let current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        current
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.abort, abort))
+    }
+
+    /// Release the current slot if it still belongs to this turn (error
+    /// path, so a later cancel does not misreport it). A newer owner's
+    /// slot is left untouched.
+    fn clear_current(&self, abort: &Arc<AtomicBool>) {
+        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        if current
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.abort, abort))
+        {
+            *current = None;
+        }
+    }
+
+    /// Final commit, linearized under `current`: re-verify ownership,
+    /// emit `Started`, and hand the source to the sink — all while holding
+    /// the lock, so `cancel_current`/`reserve_current` cannot interleave
+    /// between the check and `play`. Ordering is contractual: `Started`
+    /// always precedes sink playback. `play` is synchronous (commit, not
+    /// an await), so no lock is ever held across an await point.
+    /// Returns `Ok(false)` when this turn is no longer the owner.
+    fn commit_play(
+        &self,
+        abort: &Arc<AtomicBool>,
+        sentence_id: &SentenceId,
+        source: BoxedSource,
+    ) -> Result<bool, SpeechError> {
+        let current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        let is_owner = current
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(&c.abort, abort));
+        if !is_owner {
+            return Ok(false);
+        }
+        let _ = self.events.send(SpeechEvent::Started {
+            sentence_id: sentence_id.clone(),
+        });
+        self.sink.play(source, sentence_id)?;
+        Ok(true)
     }
 
     /// Synthesize `text` and play it. Barge-in: any in-flight sentence is cancelled first.
@@ -128,6 +216,9 @@ impl SpeechPipeline {
         let sentence_id = self.next_sentence_id();
         let abort = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
+        // Reserve ownership before synthesis: from here on this turn is
+        // visible to `cancel_current` and supersedeable by a newer `speak`.
+        self.reserve_current(sentence_id.clone(), Arc::clone(&abort), Arc::clone(&done));
 
         let result = self
             .synthesize_and_play(
@@ -141,16 +232,9 @@ impl SpeechPipeline {
             .await;
 
         match result {
-            Ok(()) => {
-                let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
-                *current = Some(CurrentPlayback {
-                    sentence_id: sentence_id.clone(),
-                    abort,
-                    done,
-                });
-                Ok(sentence_id)
-            }
+            Ok(()) => Ok(sentence_id),
             Err(err) => {
+                self.clear_current(&abort);
                 let _ = self.events.send(SpeechEvent::Error {
                     message: truncate(&err.to_string(), 512),
                 });
@@ -230,8 +314,10 @@ impl SpeechPipeline {
             }
         };
 
-        if abort.load(Ordering::Relaxed) {
-            // Cancelled while synthesizing: nothing of this sentence may play.
+        // Cheap bail before decode: a cancelled/superseded pending turn
+        // skips straight to settling. The authoritative ownership check
+        // is inside `commit_play`, under the `current` lock.
+        if !self.is_owner(&abort) {
             return Ok(());
         }
 
@@ -239,15 +325,25 @@ impl SpeechPipeline {
             SpeechError::Decode(format!("cannot decode synthesized audio: {err}"))
         })?;
 
-        let tap_events = self.events.clone();
-        let source: BoxedSource = Box::new(AmplitudeTap::new(decoder, tap_events, 50, abort, done));
+        if !self.is_owner(&abort) {
+            return Ok(());
+        }
 
-        // Started is emitted once the source is ready to be consumed, not when the
-        // network call begins — consumers syncing mouth/lips care about audible start.
-        let _ = self.events.send(SpeechEvent::Started {
-            sentence_id: sentence_id.clone(),
-        });
-        self.sink.play(source, &sentence_id)?;
+        let tap_events = self.events.clone();
+        let source: BoxedSource = Box::new(AmplitudeTap::new(
+            decoder,
+            tap_events,
+            50,
+            Arc::clone(&abort),
+            done,
+        ));
+
+        // Commit wins or loses atomically against cancel/replace: if this
+        // turn is still the owner, `Started` fires and the sink appends
+        // under the lock; otherwise nothing plays and no `Started` fires.
+        // A cancellation landing after a successful commit is handled by
+        // `cancel_current` stopping the sink.
+        self.commit_play(&abort, &sentence_id, source)?;
         Ok(())
     }
 }

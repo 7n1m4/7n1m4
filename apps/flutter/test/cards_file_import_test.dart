@@ -225,6 +225,48 @@ void main() {
     await _expectStatusText(tester, 'The selected file is not valid JSON.');
   });
 
+  testWidgets('a valid import recovers from a malformed JSON file', (
+    tester,
+  ) async {
+    final client = _RecordingCardsClient();
+    addTearDown(client.dispose);
+    var picks = 0;
+    await _pumpWithFile(
+      tester,
+      client,
+      pickFile: () async {
+        picks++;
+        if (picks == 1) {
+          return CardFileSelection(
+            name: 'broken.json',
+            bytes: Uint8List.fromList(utf8.encode('{')),
+          );
+        }
+        return CardFileSelection(
+          name: 'iris.json',
+          bytes: Uint8List.fromList(
+            utf8.encode('{"name":"Iris","spec":"chara_card_v2"}'),
+          ),
+        );
+      },
+    );
+
+    await _tapImportFile(tester);
+    expect(client.importPayloads, isEmpty);
+
+    await _tapImportFile(tester);
+
+    expect(client.importPayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{
+        'card': <String, dynamic>{
+          'name': 'Iris',
+          'spec': 'chara_card_v2',
+        },
+      },
+    ]);
+    await _expectStatusText(tester, 'Imported "Imported File Card" as card-2');
+  });
+
   testWidgets('a JSON array file is rejected before the wire', (tester) async {
     final client = _RecordingCardsClient();
     addTearDown(client.dispose);

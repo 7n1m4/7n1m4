@@ -142,6 +142,41 @@ void main() {
     }
   });
 
+  testWidgets('retry after failed load saves once', (tester) async {
+    final client = _FailingSettingsClient()
+      ..failingSections = <String>{...sections}
+      ..settingsToLoad = <String, dynamic>{'language': 'en'};
+    addTearDown(client.dispose);
+    final writes = <Map<String, dynamic>>[];
+    client.onSet = (section, settings) {
+      if (section == 'general') writes.add(settings);
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+
+    await tester.pumpWidget(screen(client));
+    await tester.pumpAndSettle();
+    await reveal(tester, 'Save general');
+    expect(saveButton(tester, 'Save general').onPressed, isNull);
+    expect(writes, isEmpty);
+
+    client.failingSections = <String>{};
+    client.emitStatus(DaemonConnectionState.reconnecting);
+    await tester.pump();
+    client.emitStatus(DaemonConnectionState.connected);
+    await tester.pumpAndSettle();
+
+    expect(saveButton(tester, 'Save general').onPressed, isNotNull);
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Language code'),
+      'ja',
+    );
+    saveButton(tester, 'Save general').onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(writes, hasLength(1));
+    expect(writes.single['language'], 'ja');
+  });
+
   testWidgets('a reconnect reloads the general section', (tester) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
@@ -270,6 +305,26 @@ void main() {
       expect(find.text('Captions settings saved.'), findsNothing);
     });
   });
+
+  for (final (save, label, field, edit) in [
+    ('Save general', 'General Preferences', 'Language code', 'fr'),
+    ('Save floating controls', 'Floating Controls', 'Background tint', '#111111'),
+  ]) {
+    testWidgets('$field clears the previous save confirmation', (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      client.settingsToLoad = {'language': 'en', 'backgroundTint': '#444444'};
+      await tester.pumpWidget(screen(client));
+      await tester.pumpAndSettle();
+      saveButton(tester, save).onPressed!();
+      await tester.pumpAndSettle();
+      final status = find.text('$label settings saved.');
+      expect(status, findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextField, field), edit);
+      await tester.pump();
+      expect(status, findsNothing);
+    });
+  }
 
   group('control-strip section', () {
     testWidgets('edits the docked edge and preserves the button catalog', (

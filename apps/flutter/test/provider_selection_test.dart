@@ -4,6 +4,8 @@
 // `settings/chat-provider` section through settings.get/settings.set. The
 // client holds only transient UI state; no selection is stored locally.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -17,10 +19,15 @@ class _SelectionClient extends FakeChatClient {
       <({String action, Map<String, dynamic>? payload})>[];
   late final RpcReply Function(String action, Map<String, dynamic>? payload) handler;
   Map<String, dynamic>? saved;
+  Completer<RpcReply>? heldOpenAi;
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
     calls.add((action: action, payload: payload));
+    if (action == 'providers.models' &&
+        payload?['providerId'] == 'p-openai' && heldOpenAi != null) {
+      return heldOpenAi!.future;
+    }
     return handler(action, payload);
   }
 
@@ -224,6 +231,85 @@ void main() {
     );
     final modelsCall = client.calls.firstWhere((c) => c.action == 'providers.models');
     expect(modelsCall.payload, <String, dynamic>{'providerId': 'p-openai'});
+    expect(find.text('picked-model'), findsWidgets);
+  });
+
+  testWidgets('provider switch refreshes selected model from new provider', (
+    tester,
+  ) async {
+    final client = await _pump(tester, active: const <String, dynamic>{});
+    client.heldOpenAi = Completer<RpcReply>()
+      ..complete(_ok('providers.models', <String, dynamic>{
+        'providerId': 'p-openai',
+        'models': <Map<String, dynamic>>[
+          <String, dynamic>{'id': 'model-a'},
+        ],
+      }));
+    DropdownButtonFormField<String> field(String label) => tester
+        .widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        )
+        .firstWhere((d) => d.decoration.labelText == label);
+
+    DropdownButton<String> modelDropdown() => tester.widget<DropdownButton<String>>(
+      find.descendant(
+        of: find.byWidget(field('Model for chat')),
+        matching: find.byType(DropdownButton<String>),
+      ),
+    );
+    field('Provider for chat').onChanged!('p-openai');
+    await tester.pumpAndSettle();
+    expect(modelDropdown().items!.map((item) => item.value), [null, 'model-a']);
+    field('Model for chat').onChanged!('model-a');
+    await tester.pump();
+    expect(modelDropdown().value, 'model-a');
+
+    field('Provider for chat').onChanged!('p-anthropic');
+    await tester.pumpAndSettle();
+
+    expect(
+      client.calls
+          .where((c) => c.action == 'providers.models')
+          .map((c) => c.payload?['providerId']),
+      containsAllInOrder(<String>['p-openai', 'p-anthropic']),
+    );
+    final models = modelDropdown();
+    expect(models.value, isNull);
+    expect(models.items!.map((item) => item.value), [null, 'picked-model']);
+    field('Model for chat').onChanged!('picked-model');
+    await tester.pumpAndSettle();
+    expect(modelDropdown().value, 'picked-model');
+  });
+
+  testWidgets('a late model failure cannot replace the selected provider result', (
+    tester,
+  ) async {
+    final client = await _pump(tester, active: {});
+    final held = client.heldOpenAi = Completer<RpcReply>();
+    DropdownButtonFormField<String> field(String label) => tester
+        .widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        )
+        .firstWhere((d) => d.decoration.labelText == label);
+    field('Provider for chat').onChanged!('p-openai');
+    await tester.pump();
+    field('Provider for chat').onChanged!('p-anthropic');
+    await tester.pumpAndSettle();
+    held.complete(const RpcReply(
+      action: 'providers.models',
+      ok: false,
+      error: RpcError(code: 'rpc_bad_payload', message: 'failed'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('The daemon could not complete the request.'), findsNothing);
+    final models = find.ancestor(
+      of: find.text('Model for chat'),
+      matching: find.byType(DropdownButtonFormField<String>),
+    );
+    await Scrollable.ensureVisible(tester.element(models), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(models);
+    await tester.pumpAndSettle();
     expect(find.text('picked-model'), findsWidgets);
   });
 

@@ -378,7 +378,18 @@ fn message_and_session_bytes(db: &anima_store::Database) -> Result<(u64, u64, u6
     })
 }
 
-fn memory_domain_bytes(db: &anima_store::Database) -> Result<(u64, u64)> {
+/// Row counts used by vault status, separate from the serialized domain totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaultRowCounts {
+    /// Individual messages, excluding sessions.
+    pub messages: u64,
+    /// Daily summaries.
+    pub summaries: u64,
+    /// Journal entries, excluding standalone embeddings.
+    pub journal_entries: u64,
+}
+
+fn memory_domain_bytes(db: &anima_store::Database) -> Result<(u64, u64, u64, u64)> {
     db.with_connection(|conn| {
         let (a, ab): (u64, u64) = conn.query_row(
             "select count(*), coalesce(sum(length(content) + length(source_session_ids)), 0) from summaries",
@@ -395,7 +406,7 @@ fn memory_domain_bytes(db: &anima_store::Database) -> Result<(u64, u64)> {
             [],
             |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
         )?;
-        Ok((a + b + c, ab + bb + cb))
+        Ok((a, b, c, ab + bb + cb))
     })
 }
 
@@ -445,8 +456,16 @@ fn count_card_files(dir: &Path, count: &mut u64, bytes: &mut u64) {
 /// Compute per-domain stats for the vault. `card_dirs` are scanned for card
 /// files (characters domain); pass an empty slice to skip that scan.
 pub fn stats(db: &anima_store::Database, card_dirs: &[PathBuf]) -> Result<VaultStats> {
-    let (sessions, _messages, chat_bytes) = message_and_session_bytes(db)?;
-    let (memory_count, memory_bytes) = memory_domain_bytes(db)?;
+    stats_with_counts(db, card_dirs).map(|(stats, _)| stats)
+}
+
+/// Collect the domain totals and their component counts in one pass.
+pub fn stats_with_counts(
+    db: &anima_store::Database,
+    card_dirs: &[PathBuf],
+) -> Result<(VaultStats, VaultRowCounts)> {
+    let (sessions, messages, chat_bytes) = message_and_session_bytes(db)?;
+    let (summaries, journal_entries, embeddings, memory_bytes) = memory_domain_bytes(db)?;
     let (provider_count, provider_bytes) = provider_domain_bytes(db)?;
     let (card_count, card_bytes) = card_domain_bytes(card_dirs);
 
@@ -458,7 +477,7 @@ pub fn stats(db: &anima_store::Database, card_dirs: &[PathBuf]) -> Result<VaultS
         },
         DomainStats {
             id: "memory".into(),
-            count: memory_count,
+            count: summaries + journal_entries + embeddings,
             bytes: memory_bytes,
         },
         DomainStats {
@@ -479,11 +498,18 @@ pub fn stats(db: &anima_store::Database, card_dirs: &[PathBuf]) -> Result<VaultS
     ];
     let total_bytes = domains.iter().map(|d| d.bytes).sum();
     let total_count = domains.iter().map(|d| d.count).sum();
-    Ok(VaultStats {
-        domains,
-        total_bytes,
-        total_count,
-    })
+    Ok((
+        VaultStats {
+            domains,
+            total_bytes,
+            total_count,
+        },
+        VaultRowCounts {
+            messages,
+            summaries,
+            journal_entries,
+        },
+    ))
 }
 
 #[derive(Serialize)]

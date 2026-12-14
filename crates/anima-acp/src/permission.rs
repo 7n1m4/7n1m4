@@ -18,12 +18,17 @@
 //!   the session in a client-side allowlist: subsequent requests from that
 //!   session are auto-allowed (an approximation of "allow for session" — see
 //!   [`PromptDecision`](crate::PromptDecision)). If the enqueue queue is full
-//!   or the receiver is gone, the request fails closed (reject-style
-//!   selection, same shape as [`decide_permission`]'s `Prompt` arm).
+//!   or the receiver is gone, the request fails closed: the single-use
+//!   `reject_once` option when offered, otherwise protocol-level
+//!   `cancelled` (never a permanent or allow option).
 //! * [`PermissionPolicy::AutoRead`] — allow when the tool call is read-like,
 //!   otherwise reject. Read-like means the tool call's `kind` is `read`
 //!   (case-insensitive) or its `title` contains `read` (case-insensitive).
-//!   The Electron service had no equivalent check at all.
+//!   The Electron service had no equivalent check at all. A read-like call
+//!   is allowed only via `allow_once` (never a permanent approval such as
+//!   `allow_always`); a non-read call is rejected only via `reject_once`.
+//!   When the suitable single-use option is not offered, the answer is
+//!   `cancelled`.
 //! * [`PermissionPolicy::AutoAll`] — allow everything: first `allow_*`
 //!   option, or the first option when no allow option is offered
 //!   (matching Electron's `|| options[0]` fallback).
@@ -40,7 +45,8 @@ use crate::types::{PermissionOption, PermissionPolicy, PromptDecision};
 pub(crate) enum PermissionOutcome {
     /// Select the given option id.
     Select(String),
-    /// Protocol-level `outcome: "cancelled"` (agent offered no options).
+    /// Protocol-level `outcome: "cancelled"` (agent offered no options, or
+    /// no suitable single-use option for a fail-closed path).
     Cancelled,
 }
 
@@ -63,8 +69,8 @@ pub(crate) fn decide_permission(
             .unwrap_or(PermissionOutcome::Cancelled),
         PermissionPolicy::AutoRead => {
             if is_read_tool(tool_call) {
-                select_allow(options)
-                    .or_else(|| options.first().map(|o| o.option_id.clone()))
+                // Never a permanent approval: only `allow_once`, else cancel.
+                select_allow_once(options)
                     .map(PermissionOutcome::Select)
                     .unwrap_or(PermissionOutcome::Cancelled)
             } else {
@@ -82,12 +88,12 @@ pub(crate) fn decide_permission(
 /// Maps a human [`PromptDecision`] to a [`PermissionOutcome`] against the
 /// options the agent actually offered.
 ///
-/// `AllowOnce`/`AllowSession` select the first `allow_*` option, falling
-/// back to the first option when the agent offered none (same fallback as
-/// [`PermissionPolicy::AutoAll`]); `Reject` selects the first `reject_*`
-/// option, falling back to the last option (same fallback as
-/// [`PermissionPolicy::Prompt`] historically). An empty option list always
-/// yields `cancelled`.
+/// `AllowOnce`/`AllowSession` select only the `allow_once` option;
+/// `Reject` selects only the `reject_once` option. When that single-use
+/// option is not offered (including an empty option list), the outcome is
+/// `cancelled` — a human choice is never silently mapped to a permanent
+/// (`allow_always`/`reject_always`) or opposite-kind option, nor to the
+/// first/last option by position.
 pub(crate) fn decide_prompt_decision(
     decision: PromptDecision,
     options: &[PermissionOption],
@@ -96,8 +102,7 @@ pub(crate) fn decide_prompt_decision(
         return PermissionOutcome::Cancelled;
     }
     match decision {
-        PromptDecision::AllowOnce | PromptDecision::AllowSession => select_allow(options)
-            .or_else(|| options.first().map(|o| o.option_id.clone()))
+        PromptDecision::AllowOnce | PromptDecision::AllowSession => select_allow_once(options)
             .map(PermissionOutcome::Select)
             .unwrap_or(PermissionOutcome::Cancelled),
         PromptDecision::Reject => select_deny(options)
@@ -107,6 +112,10 @@ pub(crate) fn decide_prompt_decision(
 }
 
 /// First option whose `kind` starts with `allow`, in wire order.
+///
+/// Used by [`PermissionPolicy::AutoAll`] only; fail-closed paths must use
+/// [`select_allow_once`] instead so a permanent approval is never selected
+/// silently.
 pub(crate) fn select_allow(options: &[PermissionOption]) -> Option<String> {
     options
         .iter()
@@ -114,13 +123,29 @@ pub(crate) fn select_allow(options: &[PermissionOption]) -> Option<String> {
         .map(|o| o.option_id.clone())
 }
 
-/// First option whose `kind` starts with `reject`, else the last option
-/// (mirrors the Electron user-deny fallback of `options[options.length - 1]`).
+/// First option whose `kind` is exactly `allow_once`, in wire order.
+///
+/// Mirrors [`select_allow`] for the peer client implementation: human
+/// approvals and the `auto-read` allow path must resolve to this single-use
+/// option, never to `allow_always` (or any other `allow_*`) by position.
+pub(crate) fn select_allow_once(options: &[PermissionOption]) -> Option<String> {
+    options
+        .iter()
+        .find(|o| o.kind == "allow_once")
+        .map(|o| o.option_id.clone())
+}
+
+/// First option whose `kind` is exactly `reject_once`, in wire order.
+///
+/// Returns `None` when no single-use denial is offered; callers map that to
+/// `cancelled`. Never falls back to the last option, a permanent
+/// `reject_always`, or an allow option — the Electron
+/// `options[options.length - 1]` deny fallback could silently approve a
+/// rejection when the last option was an allow.
 pub(crate) fn select_deny(options: &[PermissionOption]) -> Option<String> {
     options
         .iter()
-        .find(|o| o.kind.starts_with("reject"))
-        .or_else(|| options.last())
+        .find(|o| o.kind == "reject_once")
         .map(|o| o.option_id.clone())
 }
 
@@ -205,6 +230,14 @@ mod tests {
         ]
     }
 
+    fn opt(option_id: &str, kind: &str) -> PermissionOption {
+        PermissionOption {
+            option_id: option_id.into(),
+            name: option_id.into(),
+            kind: kind.into(),
+        }
+    }
+
     #[test]
     fn auto_all_picks_first_allow() {
         let out = decide_permission(
@@ -246,57 +279,82 @@ mod tests {
     }
 
     #[test]
-    fn decide_prompt_decision_allow_once_picks_first_allow() {
+    fn decide_prompt_decision_allow_once_picks_allow_once() {
         let out = decide_prompt_decision(PromptDecision::AllowOnce, &opts());
         assert_eq!(out, PermissionOutcome::Select("allow-1".into()));
     }
 
     #[test]
-    fn decide_prompt_decision_allow_session_picks_first_allow() {
+    fn decide_prompt_decision_allow_session_picks_allow_once() {
         let out = decide_prompt_decision(PromptDecision::AllowSession, &opts());
         assert_eq!(out, PermissionOutcome::Select("allow-1".into()));
     }
 
     #[test]
-    fn decide_prompt_decision_reject_picks_first_reject() {
+    fn decide_prompt_decision_reject_picks_reject_once() {
         let out = decide_prompt_decision(PromptDecision::Reject, &opts());
         assert_eq!(out, PermissionOutcome::Select("reject-1".into()));
     }
 
     #[test]
-    fn decide_prompt_decision_allow_without_allow_option_falls_back_to_first() {
-        let options = vec![
-            PermissionOption {
-                option_id: "first".into(),
-                name: "First".into(),
-                kind: "reject_once".into(),
-            },
-            PermissionOption {
-                option_id: "last".into(),
-                name: "Last".into(),
-                kind: "reject_always".into(),
-            },
-        ];
-        let out = decide_prompt_decision(PromptDecision::AllowOnce, &options);
-        assert_eq!(out, PermissionOutcome::Select("first".into()));
+    fn decide_prompt_decision_allow_without_allow_once_cancels() {
+        for decision in [PromptDecision::AllowOnce, PromptDecision::AllowSession] {
+            let options = vec![opt("first", "reject_once"), opt("last", "reject_always")];
+            let out = decide_prompt_decision(decision, &options);
+            assert_eq!(out, PermissionOutcome::Cancelled);
+        }
     }
 
     #[test]
-    fn decide_prompt_decision_reject_without_reject_option_falls_back_to_last() {
+    fn decide_prompt_decision_reject_without_reject_once_cancels() {
+        let options = vec![opt("first", "allow_once"), opt("last", "allow_always")];
+        let out = decide_prompt_decision(PromptDecision::Reject, &options);
+        assert_eq!(out, PermissionOutcome::Cancelled);
+    }
+
+    #[test]
+    fn allow_picks_allow_once_when_allow_always_comes_first() {
         let options = vec![
-            PermissionOption {
-                option_id: "first".into(),
-                name: "First".into(),
-                kind: "allow_once".into(),
-            },
-            PermissionOption {
-                option_id: "last".into(),
-                name: "Last".into(),
-                kind: "allow_always".into(),
-            },
+            opt("always", "allow_always"),
+            opt("once", "allow_once"),
+            opt("reject", "reject_once"),
+        ];
+        for decision in [PromptDecision::AllowOnce, PromptDecision::AllowSession] {
+            let out = decide_prompt_decision(decision, &options);
+            assert_eq!(out, PermissionOutcome::Select("once".into()));
+        }
+        assert_eq!(select_allow_once(&options), Some("once".into()));
+    }
+
+    #[test]
+    fn allow_with_only_allow_always_cancels() {
+        let options = vec![opt("always", "allow_always"), opt("reject", "reject_once")];
+        for decision in [PromptDecision::AllowOnce, PromptDecision::AllowSession] {
+            let out = decide_prompt_decision(decision, &options);
+            assert_eq!(out, PermissionOutcome::Cancelled);
+        }
+    }
+
+    #[test]
+    fn reject_picks_reject_once_when_reordered() {
+        // `reject_once` first and an allow last: the old last-option
+        // fallback would have approved; exact-kind selection must not.
+        let options = vec![
+            opt("no", "reject_once"),
+            opt("no-always", "reject_always"),
+            opt("yes-always", "allow_always"),
         ];
         let out = decide_prompt_decision(PromptDecision::Reject, &options);
-        assert_eq!(out, PermissionOutcome::Select("last".into()));
+        assert_eq!(out, PermissionOutcome::Select("no".into()));
+        assert_eq!(select_deny(&options), Some("no".into()));
+    }
+
+    #[test]
+    fn reject_with_only_reject_always_cancels() {
+        let options = vec![opt("yes", "allow_once"), opt("no-always", "reject_always")];
+        let out = decide_prompt_decision(PromptDecision::Reject, &options);
+        assert_eq!(out, PermissionOutcome::Cancelled);
+        assert_eq!(select_deny(&options), None);
     }
 
     #[test]
@@ -318,21 +376,65 @@ mod tests {
     }
 
     #[test]
-    fn deny_falls_back_to_last_option_when_no_reject_kind() {
+    fn prompt_fail_closed_cancels_when_no_reject_once() {
         let options = vec![
-            PermissionOption {
-                option_id: "only-allow".into(),
-                name: "Only".into(),
-                kind: "allow_once".into(),
-            },
-            PermissionOption {
-                option_id: "also-allow".into(),
-                name: "Also".into(),
-                kind: "allow_always".into(),
-            },
+            opt("only-allow", "allow_once"),
+            opt("also-allow", "allow_always"),
         ];
         let out = decide_permission(PermissionPolicy::Prompt, &json!({}), &options);
-        assert_eq!(out, PermissionOutcome::Select("also-allow".into()));
+        assert_eq!(out, PermissionOutcome::Cancelled);
+    }
+
+    #[test]
+    fn prompt_fail_closed_picks_reject_once_when_reordered() {
+        let options = vec![
+            opt("yes-always", "allow_always"),
+            opt("no", "reject_once"),
+            opt("yes", "allow_once"),
+        ];
+        let out = decide_permission(PermissionPolicy::Prompt, &json!({}), &options);
+        assert_eq!(out, PermissionOutcome::Select("no".into()));
+    }
+
+    #[test]
+    fn auto_read_never_selects_permanent_approval() {
+        let options = vec![opt("always", "allow_always"), opt("no", "reject_once")];
+        let out = decide_permission(
+            PermissionPolicy::AutoRead,
+            &json!({"kind": "read"}),
+            &options,
+        );
+        assert_eq!(out, PermissionOutcome::Cancelled);
+    }
+
+    #[test]
+    fn auto_read_picks_allow_once_when_reordered() {
+        let options = vec![
+            opt("always", "allow_always"),
+            opt("no", "reject_once"),
+            opt("once", "allow_once"),
+        ];
+        let out = decide_permission(
+            PermissionPolicy::AutoRead,
+            &json!({"kind": "read"}),
+            &options,
+        );
+        assert_eq!(out, PermissionOutcome::Select("once".into()));
+    }
+
+    #[test]
+    fn auto_read_denial_without_reject_once_cancels() {
+        let options = vec![
+            opt("yes", "allow_once"),
+            opt("no-always", "reject_always"),
+            opt("yes-always", "allow_always"),
+        ];
+        let out = decide_permission(
+            PermissionPolicy::AutoRead,
+            &json!({"kind": "edit"}),
+            &options,
+        );
+        assert_eq!(out, PermissionOutcome::Cancelled);
     }
 
     #[test]

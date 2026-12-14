@@ -74,6 +74,25 @@ class _FakeMicInput implements MicInput, MicReasonProbe {
   }
 }
 
+class _DelayedClient extends FakeChatClient {
+  _DelayedClient(this.action);
+
+  final String action;
+  final pending = Completer<RpcReply>();
+  final requested = Completer<void>();
+  final calls = <String>[];
+
+  @override
+  Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) {
+    calls.add(action);
+    if (action == this.action && !requested.isCompleted) {
+      requested.complete();
+      return pending.future;
+    }
+    return Future.value(RpcReply(action: action, ok: true));
+  }
+}
+
 class _Harness {
   _Harness(this.fake, this.relay, this.controller, this.player);
 
@@ -313,6 +332,50 @@ void main() {
     expect(await h.controller.sendText('late'), isFalse);
   });
 
+  test('Restart discards queued old session events', () async {
+    final h = _harness();
+    addTearDown(() async {
+      await h.controller.dispose();
+      await h.relay.dispose();
+      h.fake.dispose();
+    });
+
+    final lines = <LiveTranscriptLine>[];
+    final sub = h.controller.transcripts.listen(lines.add);
+    addTearDown(sub.cancel);
+
+    expect(await h.controller.start(), LiveSessionState.connected);
+    final oldId = h.relay.sessionId!;
+    // Queue an old-session event but stop before the async stream delivers it.
+    _inject(
+      h.fake,
+      oldId,
+      jsonEncode(<String, dynamic>{
+        'serverContent': <String, dynamic>{
+          'outputTranscription': <String, dynamic>{'text': 'old words'},
+        },
+      }),
+    );
+    await h.controller.stop();
+    expect(await h.controller.start(), LiveSessionState.connected);
+    final newId = h.relay.sessionId!;
+    expect(newId, isNot(oldId));
+    expect(await h.controller.sendText('new'), isTrue);
+    _inject(
+      h.fake,
+      newId,
+      jsonEncode(<String, dynamic>{
+        'serverContent': <String, dynamic>{
+          'outputTranscription': <String, dynamic>{'text': 'new words'},
+        },
+      }),
+    );
+    await _pump();
+    await _pump();
+
+    expect(lines.map((l) => l.text), <String>['new words']);
+  });
+
   test('unavailable connect surfaces reason and stops queue', () async {
     final h = _harness(connectOk: false);
     addTearDown(() async {
@@ -328,6 +391,85 @@ void main() {
   });
 
   group('mic voice slice B', () {
+    for (final action in ['event.subscribe', 'live_session.connect']) {
+      test('stop during $action cannot resurrect capture', () async {
+        final fake = _DelayedClient(action);
+        final relay = LiveSessionRelayClient(client: fake);
+        final mic = _FakeMicInput();
+        final controller = LiveSessionController(
+          client: relay, mic: mic, player: _QueuePlayer(),
+        );
+        addTearDown(() async {
+          await controller.dispose();
+          await relay.dispose();
+          fake.dispose();
+          await mic.chunks.close();
+        });
+        final starting = controller.start();
+        await fake.requested.future;
+        final stopping = controller.stop();
+        expect(relay.sessionId, isNull);
+        await stopping;
+        fake.pending.complete(RpcReply(action: action, ok: true));
+        expect(await starting, LiveSessionState.closed);
+        expect(controller.micActive, isFalse);
+        expect(mic.started, isFalse);
+        expect(relay.state, LiveSessionState.closed);
+        if (action == 'event.subscribe') {
+          expect(fake.calls, isNot(contains('live_session.connect')));
+        }
+        expect(await controller.start(), LiveSessionState.connected);
+        expect(controller.micActive, isTrue);
+      });
+    }
+
+    for (final audio in [false, true]) {
+      test('old ${audio ? 'audio' : 'text'} failure leaves restart active', () async {
+        final fake = _DelayedClient('live_session.send');
+        final relay = LiveSessionRelayClient(client: fake);
+        final mic = _FakeMicInput();
+        final controller = LiveSessionController(
+          client: relay, mic: mic, player: _QueuePlayer(),
+        );
+        addTearDown(() async {
+          await controller.dispose();
+          await relay.dispose();
+          fake.dispose();
+          await mic.chunks.close();
+        });
+        await controller.start();
+        final oldId = relay.sessionId;
+        Future<bool>? sending;
+        if (audio) {
+          mic.chunks.add(MicChunk(
+            pcm16Bytes: Uint8List(2), sampleRate: 16000, channels: 1,
+          ));
+        } else {
+          sending = controller.sendText('old');
+        }
+        await fake.requested.future;
+        final stopping = controller.stop();
+        final restarting = controller.start();
+        await stopping;
+        expect(await restarting, LiveSessionState.connected);
+        expect(relay.sessionId, isNot(oldId));
+        expect(fake.calls.where((a) => a.startsWith('live_session.')), [
+          'live_session.connect', 'live_session.send', 'live_session.send',
+          'live_session.close', 'live_session.connect',
+        ]);
+        if (audio) {
+          fake.pending.completeError(StateError('old socket closed'));
+        } else {
+          fake.pending.complete(const RpcReply(action: 'live_session.send', ok: false));
+          expect(await sending, isFalse);
+        }
+        await _pump();
+        expect(controller.state, LiveSessionState.connected);
+        expect(controller.micActive, isTrue);
+        expect(relay.state, LiveSessionState.connected);
+        expect(await controller.sendText('new'), isTrue);
+      });
+    }
     test('mic chunks forward as audio payloads while connected', () async {
       final mic = _FakeMicInput();
       final h = _harness(mic: mic);

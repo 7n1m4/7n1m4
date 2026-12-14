@@ -214,15 +214,13 @@ async fn vault_status_golden_execution_replays_through_real_handler() {
         );
     }
 
-    // Real seeded counters are strictly positive before any projection.
+    // Check the seeded counters before projecting them onto the golden values.
     assert!(
         stats["chats"]["sessions"].as_u64().unwrap_or(0) > 0,
         "chat.send must mint a real session count"
     );
-    assert!(
-        stats["memory"]["summaries"].as_u64().unwrap_or(0) > 0,
-        "journal.append must mint a real memory count"
-    );
+    assert_eq!(stats["memory"]["journalEntries"], 1);
+    assert_eq!(stats["memory"]["summaries"], 0);
     assert!(stored_messages > 0);
 
     // Invariant: every leaf under `stats` is a process-minted u32 metric from

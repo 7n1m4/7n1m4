@@ -486,6 +486,46 @@ mod tests {
     }
 
     #[test]
+    fn short_pause_keeps_bursts_together() {
+        let mut h = VadHysteresis::new(VadConfig::default());
+        let mut starts = 0;
+        let mut ends = Vec::new();
+        let collect = |events: Vec<VadEvent>, starts: &mut usize, ends: &mut Vec<u64>| {
+            for e in events {
+                match e {
+                    VadEvent::SpeechStart => *starts += 1,
+                    VadEvent::SpeechEnd { segment_ms } => ends.push(segment_ms),
+                    VadEvent::Speaking(_) => {}
+                }
+            }
+        };
+        // Burst 1: 3 voiced frames.
+        for _ in 0..3 {
+            let ev = h.update(0.9, FRAME_MS);
+            collect(ev, &mut starts, &mut ends);
+        }
+        // One silent frame: a short pause well below the 300 ms min silence.
+        let ev = h.update(0.0, FRAME_MS);
+        collect(ev, &mut starts, &mut ends);
+        assert!(h.is_speaking());
+        // Burst 2: 2 voiced frames.
+        for _ in 0..2 {
+            let ev = h.update(0.9, FRAME_MS);
+            collect(ev, &mut starts, &mut ends);
+        }
+        // Long trailing silence: 10 frames = 320 ms >= 300 ms min silence.
+        for _ in 0..10 {
+            let ev = h.update(0.0, FRAME_MS);
+            collect(ev, &mut starts, &mut ends);
+        }
+        assert_eq!(starts, 1);
+        // Segment includes both bursts and the internal pause (6 frames),
+        // but excludes trailing silence.
+        assert_eq!(ends, vec![6 * FRAME_MS]);
+        assert!(!h.is_speaking());
+    }
+
+    #[test]
     fn speech_ends_after_min_silence_and_reports_segment() {
         let cfg = VadConfig::default(); // 300 ms min silence
         let mut h = VadHysteresis::new(cfg);

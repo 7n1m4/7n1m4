@@ -89,4 +89,52 @@ void main() {
       expect(accepted.map((f) => f.seq).toList(), <int>[0, 1]);
     },
   );
+
+  test('Speech resumes after silence with ordered frames', () async {
+    final engine = _MemoryEngine(<double>[]);
+    final controller = LipSyncController(actorId: 'pet', engine: engine);
+    addTearDown(controller.dispose);
+
+    // Sink-side mock mouth state, guarded exactly like the real sink: a
+    // frame with seq <= lastSeq is stale and must not move the mouth.
+    double mouthLevel = 0;
+    int? lastSeq;
+    final accepted = <LipSyncRmsData>[];
+    void apply(LipSyncRmsData frame) {
+      if (lastSeq != null && frame.seq <= lastSeq!) return;
+      lastSeq = frame.seq;
+      mouthLevel = frame.level;
+      accepted.add(frame);
+    }
+
+    final sub = controller.frames.listen(apply);
+    addTearDown(sub.cancel);
+
+    Future<void> feedLevel(double level) => controller.feed(
+      MemoryPcmSource(
+        sampleRate: 100,
+        channels: 1,
+        // 5 samples @100 Hz == one 50 ms window/frame.
+        samples: List<double>.filled(5, level),
+      ),
+    );
+
+    await feedLevel(0.8); // loud
+    expect(mouthLevel, 0.8);
+    await feedLevel(0); // silence closes the mouth
+    expect(mouthLevel, 0);
+    await feedLevel(0.8); // speech resumes
+    expect(mouthLevel, 0.8);
+
+    // A stale (replay/reordered) frame arriving after the resume must be
+    // dropped without snapping the mouth shut.
+    apply(
+      const LipSyncRmsData(actorId: 'pet', level: 0, seq: 0, tsMs: 0),
+    );
+
+    expect(accepted.map((f) => f.seq).toList(), <int>[0, 1, 2]);
+    expect(accepted.map((f) => f.level).toList(), <double>[0.8, 0, 0.8]);
+    expect(lastSeq, 2);
+    expect(mouthLevel, 0.8);
+  });
 }

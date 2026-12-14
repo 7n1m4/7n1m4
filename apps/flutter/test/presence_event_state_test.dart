@@ -176,6 +176,41 @@ void main() {
     expect(state.snapshot.coreHealth!.seq, 101);
   });
 
+  test('status survives a second presence update', () async {
+    final (client, fake) = await _connectedClient();
+    addTearDown(client.dispose);
+    final state = PresenceEventState();
+    addTearDown(state.dispose);
+    final binding = PresenceEventStateBinding(client: client, state: state);
+    addTearDown(binding.dispose);
+
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":7,"state":"online","subject":"user-42",'
+      '"ts_ms":1700000000500}}',
+    );
+    await _pump();
+    fake.receive(
+      '{"type":"event","topic":"status.changed","data":'
+      '{"core_available":true,"seq":100,"store_available":true,'
+      '"store_health":"ok","ts_ms":1700000000700}}',
+    );
+    await _pump();
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":8,"state":"away","subject":"user-42",'
+      '"ts_ms":1700000000900}}',
+    );
+    await _pump();
+
+    expect(state.snapshot.presenceOf('user-42')!.state, 'away');
+    expect(state.snapshot.presenceOf('user-42')!.seq, 8);
+    expect(state.snapshot.presenceOf('user-42')!.tsMs, 1700000000900);
+    expect(state.snapshot.coreHealth!.storeHealth, 'ok');
+    expect(state.snapshot.coreHealth!.seq, 100);
+    expect(state.snapshot.coreHealth!.tsMs, 1700000000700);
+  });
+
   test('missing or malformed payloads leave state empty', () async {
     final (client, fake) = await _connectedClient();
     addTearDown(client.dispose);

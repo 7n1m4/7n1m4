@@ -162,6 +162,27 @@ mod tests {
     }
 
     #[test]
+    fn mapped_material_changes_shading() {
+        // Same shaded fragment (normal away from the key light) for both;
+        // only the material mapping / diffuse differs.
+        let sample = Sample {
+            u: 0.0,
+            v: 0.0,
+            normal: [0.0, 0.0, -1.0],
+            depth: 0.0,
+        };
+        let mut mapped = material();
+        mapped.base_color = [1.0, 0.0, 0.0, 1.0];
+        let mapped_out = shade_fragment(Some(&mapped), &sample, mapped.base_color);
+        let unmapped_out = shade_fragment(None, &sample, [1.0, 1.0, 1.0, 1.0]);
+        // SHADE band: red diffuse * 0.5 shade colour vs plain white base.
+        assert_eq!(mapped_out, [128, 0, 0, 255]);
+        assert_eq!(unmapped_out, [255, 255, 255, 255]);
+        assert_eq!(unmapped_out[1] - mapped_out[1], 255);
+        assert_eq!(unmapped_out[0] - mapped_out[0], 127);
+    }
+
+    #[test]
     fn missing_material_returns_base() {
         let out = shade_fragment(
             None,

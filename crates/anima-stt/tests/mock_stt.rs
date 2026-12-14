@@ -77,6 +77,35 @@ async fn model_override_is_forwarded() {
 }
 
 #[tokio::test]
+async fn transcription_model_overrides_are_isolated() {
+    let (base_url_a, captured_a) = serve_once(r#"{"text":"transcript a"}"#);
+    let (base_url_b, captured_b) = serve_once(r#"{"text":"transcript b"}"#);
+    let client_a = OpenAiTranscribeClient::new(&base_url_a, None).with_model("model-a");
+    let client_b = OpenAiTranscribeClient::new(&base_url_b, None).with_model("model-b");
+
+    let text_a = client_a
+        .transcribe_pcm(SttRequest::from_pcm(vec![0; 1600]))
+        .await
+        .expect("model-a transcription must succeed");
+    let text_b = client_b
+        .transcribe_pcm(SttRequest::from_pcm(vec![0; 1600]))
+        .await
+        .expect("model-b transcription must succeed");
+
+    assert_eq!(text_a, "transcript a");
+    assert_eq!(text_b, "transcript b");
+
+    let req_a = captured_a.recv_timeout(Duration::from_secs(10)).unwrap();
+    let req_b = captured_b.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(req_a.body_contains(b"name=\"model\""));
+    assert!(req_a.body_contains(b"model-a"));
+    assert!(!req_a.body_contains(b"model-b"));
+    assert!(req_b.body_contains(b"name=\"model\""));
+    assert!(req_b.body_contains(b"model-b"));
+    assert!(!req_b.body_contains(b"model-a"));
+}
+
+#[tokio::test]
 async fn http_error_maps_to_provider_error() {
     let (base_url, _captured) =
         common::serve_once_with(401, "Unauthorized", r#"{"error":"bad api key"}"#);

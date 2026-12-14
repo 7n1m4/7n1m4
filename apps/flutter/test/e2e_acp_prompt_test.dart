@@ -113,6 +113,67 @@ void main() {
     expect(await result, data);
   });
 
+  test('Sequential prompts preserve session and scope policy', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    Future<Map<String, dynamic>> prompt({
+      String? permissionPolicy,
+    }) async {
+      final pending = permissionPolicy == null
+          ? client.acpPrompt(command: 'opencode', prompt: 'next')
+          : client.acpPrompt(
+              command: 'opencode',
+              prompt: 'next',
+              permissionPolicy: permissionPolicy,
+            );
+      await _pump();
+      final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+      expect(frame['action'], 'acp.prompt');
+      fake.receive(
+        jsonEncode(<String, dynamic>{
+          'type': 'rpc',
+          'action': 'acp.prompt',
+          'ok': true,
+          'data': <String, dynamic>{
+            'sessionId': 'sess-42',
+            'stopReason': 'end_turn',
+            'finalText': 'ok',
+            'updateCount': 1,
+          },
+          'id': frame['id'],
+        }),
+      );
+      return <String, dynamic>{
+        'payload': frame['payload'],
+        'result': await pending,
+      };
+    }
+
+    final first = await prompt(permissionPolicy: 'auto-read');
+    expect(
+      (first['payload'] as Map<String, dynamic>)['permission_policy'],
+      'auto-read',
+    );
+    expect((first['result'] as Map<String, dynamic>)['sessionId'], 'sess-42');
+
+    final second = await prompt();
+    final payload = second['payload'] as Map<String, dynamic>;
+    // No policy supplied on the second call: the first call's policy does
+    // not leak through; the wrapper's default applies instead.
+    expect(payload['permission_policy'], 'auto-all');
+    expect(
+      (second['result'] as Map<String, dynamic>)['sessionId'],
+      (first['result'] as Map<String, dynamic>)['sessionId'],
+    );
+  });
+
   test(
       'acpPrompt omits empty optionals, defaults permission_policy, '
       'and decodes a non-map reply to an empty map', () async {

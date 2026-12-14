@@ -149,6 +149,47 @@ void main() {
     expect(find.text(invalidMessage), findsNothing);
   });
 
+  testWidgets(
+    'corrected captions retain sibling values: invalid numeric input then valid',
+    (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      client.settingsToLoad = <String, dynamic>{
+        'enabled': true,
+        'fontSize': 201,
+        'opacity': 20,
+        'docking': 'bottom',
+        'followStageVisibility': true,
+        'followStagePosition': true,
+        'layoutMode': 'single',
+        'resetTrigger': 0,
+        'headTetheredCaptionEnabled': false,
+        'headTetheredCaptionOffset': <String, dynamic>{'x': 0.0, 'y': -15.0},
+        'headTetheredCaptionFollowStrength': 100.0,
+      };
+
+      await tester.pumpWidget(screen(client));
+      await tester.pumpAndSettle();
+
+      final fontSize = find.byKey(const ValueKey<String>('Font size (%)'));
+      await tester.ensureVisible(fontSize);
+      await tester.pumpAndSettle();
+      await tester.enterText(fontSize, '.');
+      await tester.pumpAndSettle();
+      await tester.enterText(fontSize, '120');
+      await tester.pumpAndSettle();
+      await revealSave(tester);
+      saveButton(tester).onPressed!();
+      await tester.pump();
+
+      final written = client.lastSettingsWritten;
+      expect(written, isNotNull, reason: 'corrected draft is saved');
+      expect(written!['fontSize'], 120, reason: 'valid correction saved');
+      expect(written['opacity'], 20, reason: 'sibling value retained');
+      expect(find.text(invalidMessage), findsNothing);
+    },
+  );
+
   group('pure captions value helpers', () {
     test('sanitized error never echoes a bad value', () {
       final result = validateCaptions(<String, dynamic>{

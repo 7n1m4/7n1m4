@@ -23,11 +23,9 @@
 //!
 //! All file writes go through a sibling `<file>.tmp-<pid>` + rename, so a
 //! crash never leaves a truncated canonical file. Private key files are
-//! written `0600`. Renewal policy: the server
-//! certificate is re-minted on every call whose SAN sidecar differs from the
-//! requested domain set; the CA itself is reused indefinitely (mkcert's
-//! model). Expiry is calendar-based (365 days for the leaf, 10 years for the
-//! CA); re-minting on SAN drift also refreshes the leaf's validity window.
+//! written `0600`. The leaf is renewed on SAN drift or when its key, validity
+//! period or signature no longer checks out. Expiry is calendar-based (365
+//! days for the leaf, 10 years for the CA).
 //!
 //! ## Why a sidecar instead of parsing the cert
 //!
@@ -280,10 +278,40 @@ fn ca_cert_matches_key(ca_pem: &str, key: &KeyPair) -> bool {
     cert_spki == key.subject_public_key_info().as_slice()
 }
 
+// The sidecar tracks SAN changes. Independently verify the on-disk leaf's
+// key, issuance by this local CA, server usage and current validity window.
+fn reusable_leaf(cert_path: &Path, key_path: &Path, ca_pem: &str) -> Option<(String, String)> {
+    if !cert_path.is_file() || !key_path.is_file() {
+        return None;
+    }
+    let cert_pem = fs::read_to_string(cert_path).ok()?;
+    let key_pem = fs::read_to_string(key_path).ok()?;
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let pair = rustls::sign::CertifiedKey::from_der(
+        rustls_certs(&cert_pem),
+        rustls_key(&key_pem)?,
+        &provider,
+    )
+    .ok()?;
+    let leaf = rustls::server::ParsedCertificate::try_from(pair.cert.first()?).ok()?;
+    let mut roots = rustls::RootCertStore::empty();
+    let ca = rustls_pemfile::certs(&mut ca_pem.as_bytes()).next()?.ok()?;
+    roots.add(ca).ok()?;
+    rustls::client::verify_server_cert_signed_by_trust_anchor(
+        &leaf,
+        &roots,
+        &[],
+        rustls::pki_types::UnixTime::now(),
+        provider.signature_verification_algorithms.all,
+    )
+    .ok()?;
+    Some((cert_pem, key_pem))
+}
+
 /// Get a usable certificate set for `domains`, minting what is missing or
 /// stale. The CA is reused when both CA files exist and parse; otherwise a
 /// new CA is minted. The leaf is re-minted whenever the SAN sidecar differs
-/// from `domains` (or the cert files are absent).
+/// from `domains` or the stored leaf and key fail validation.
 pub fn get_or_create_certs(dir: &Path, domains: &[String]) -> Result<CertBundle, CertsError> {
     fs::create_dir_all(dir)?;
 
@@ -345,18 +373,17 @@ pub fn get_or_create_certs(dir: &Path, domains: &[String]) -> Result<CertBundle,
     };
 
     // --- Leaf: reuse when SANs match -----------------------------------------
-    let stale_domains = sidecar_domains(dir).map(|d| d != domains).unwrap_or(true);
-    let cert_files_ok = cert_path.is_file() && key_path.is_file();
-
-    if !stale_domains && cert_files_ok && !ca_generated {
-        return Ok(CertBundle {
-            cert_pem: fs::read_to_string(&cert_path)?,
-            key_pem: fs::read_to_string(&key_path)?,
-            ca_cert_pem,
-            domains,
-            generated: false,
-            ca_generated,
-        });
+    if !ca_generated && sidecar_domains(dir).as_ref() == Some(&domains) {
+        if let Some((cert_pem, key_pem)) = reusable_leaf(&cert_path, &key_path, &ca_cert_pem) {
+            return Ok(CertBundle {
+                cert_pem,
+                key_pem,
+                ca_cert_pem,
+                domains,
+                generated: false,
+                ca_generated,
+            });
+        }
     }
 
     // --- Leaf: mint ----------------------------------------------------------
@@ -492,6 +519,35 @@ mod tests {
         assert!(!second.ca_generated);
         assert_eq!(first.ca_cert_pem, second.ca_cert_pem);
         assert_eq!(first.cert_pem, second.cert_pem);
+    }
+
+    #[test]
+    fn expired_or_corrupt_leaf_is_renewed_without_rotating_ca() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let domains = vec!["localhost".to_string()];
+        let first = get_or_create_certs(dir, &domains).unwrap();
+        let ca_pem = fs::read_to_string(dir.join(CA_KEY_FILE)).unwrap();
+        let ca_key = KeyPair::from_pem(&ca_pem).unwrap();
+        let issuer = rcgen::Issuer::new(ca_params().unwrap(), ca_key);
+        let key = KeyPair::from_pem(&first.key_pem).unwrap();
+        let mut expired = CertificateParams::new(domains.clone()).unwrap();
+        expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let cert = expired.signed_by(&key, &issuer).unwrap();
+        for (file, contents) in [
+            (CERT_FILE, cert.pem()),
+            (CERT_FILE, "malformed".to_owned()),
+            (KEY_FILE, KeyPair::generate().unwrap().serialize_pem()),
+        ] {
+            fs::write(dir.join(file), contents).unwrap();
+            let renewed = get_or_create_certs(dir, &domains).unwrap();
+            assert!(renewed.generated);
+            assert_eq!(renewed.ca_cert_pem, first.ca_cert_pem);
+            let reloaded = get_or_create_certs(dir, &domains).unwrap();
+            assert!(!reloaded.generated);
+            assert_eq!(reloaded.cert_pem, renewed.cert_pem);
+        }
     }
 
     #[test]

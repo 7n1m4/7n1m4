@@ -69,16 +69,21 @@ class _DataScreenState extends State<DataScreen> {
     try {
       final vault = await widget.client.vaultStatus();
       final sessions = await widget.client.sessionsList();
-      final policy = await widget.client.vaultSecretKeyPolicy();
       if (!mounted) return;
       setState(() {
         _vault = vault;
         _sessions
           ..clear()
           ..addAll(sessions);
-        _secretKeyPolicy = policy;
+        _secretKeyPolicy = null;
       });
       _loadVaultAvailability(vault);
+      try {
+        final policy = await widget.client.vaultSecretKeyPolicy();
+        if (mounted) setState(() => _secretKeyPolicy = policy);
+      } on DaemonClientException {
+        // Older daemons lack this optional policy description.
+      }
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {

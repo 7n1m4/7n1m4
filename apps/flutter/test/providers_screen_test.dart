@@ -313,6 +313,71 @@ void main() {
     expect(find.textContaining('Saved provider'), findsNothing);
   });
 
+  testWidgets('retrying failed save keeps one provider row', (tester) async {
+    final client = await _pump(tester);
+    var saveAttempts = 0;
+    var saved = false;
+    client.handler = (action, _) {
+      if (action == 'providers.save') {
+        saveAttempts++;
+        if (saveAttempts == 1) return _err(action, 'transient save failure');
+        saved = true;
+        return _ok(action, <String, dynamic>{'ok': true, 'id': 'p-openai'});
+      }
+      if (action == 'providers.list') {
+        return _ok(action, <String, dynamic>{
+          'providers': saved
+              ? <Map<String, dynamic>>[_seededProvider()]
+              : <Map<String, dynamic>>[],
+        });
+      }
+      if (action == 'providers.registry') {
+        return _ok(action, <String, dynamic>{
+          'version': 1,
+          'providers': _registryProviders(),
+        });
+      }
+      if (action == 'providers.models') {
+        return _ok(action, <String, dynamic>{
+          'providerId': 'p-openai',
+          'models': <Map<String, dynamic>>[],
+        });
+      }
+      return _ok(action, <String, dynamic>{'ok': true});
+    };
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Provider ID'),
+      'p-openai',
+    );
+    await selectKind(tester, 'OpenAI');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(saveAttempts, 1);
+    expect(find.textContaining('Saved provider'), findsNothing);
+
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(saveAttempts, 2);
+    expect(
+      client.calls.where((c) => c.action == 'providers.save'),
+      hasLength(2),
+    );
+    final status = find.text('Saved provider p-openai');
+    await revealStatus(tester, status);
+    expect(status, findsOneWidget);
+
+    final row = find.text(
+      'open-ai-compatible · gpt · https://api.openai.com/v1 · enabled',
+    );
+    await reveal(tester, row);
+    expect(row, findsOneWidget);
+  });
+
   testWidgets('delete writes through providers.delete and refreshes the list', (
     tester,
   ) async {

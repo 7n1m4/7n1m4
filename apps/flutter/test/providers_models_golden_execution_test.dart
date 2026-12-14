@@ -81,7 +81,7 @@ class _ProvidersGoldenPeer {
 
   final ScriptedTransport transport;
   final Map<String, dynamic> listGolden;
-  final Map<String, dynamic> modelsGolden;
+  Map<String, dynamic> modelsGolden;
 
   /// Every emitted rpc request frame, in wire order.
   final List<Map<String, dynamic>> requests = <Map<String, dynamic>>[];
@@ -235,6 +235,79 @@ void main() {
 
       // No injected secret anywhere in the widget tree.
       expect(find.textContaining(_secretCanary), findsNothing);
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  testWidgets(
+    'empty providers.models replay clears prior models',
+    (tester) async {
+      final modelsGolden = _read('providers.models.reply.json');
+      final listGolden = _listWithCanary(_read('providers_list.reply.json'));
+      final transport = ScriptedTransport();
+      final peer = _ProvidersGoldenPeer(
+        transport,
+        listGolden: listGolden,
+        modelsGolden: modelsGolden,
+      );
+      final client = DaemonClient(
+        transportFactory: () => transport,
+        authTimeout: const Duration(seconds: 5),
+        rpcTimeout: const Duration(seconds: 5),
+        heartbeatInterval: const Duration(hours: 1),
+      );
+      addTearDown(client.dispose);
+
+      final connecting = client.connect(
+        const ConnectionSettings(authToken: 'tok'),
+      );
+      await tester.pump();
+      transport.receive('{"type":"auth","ok":true}');
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await connecting;
+      await peer.drain(() => tester.pump());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ProvidersScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+
+      final modelsButton = find.widgetWithText(OutlinedButton, 'Models');
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pump();
+      await tester.ensureVisible(modelsButton);
+      await tester.pumpAndSettle();
+      await tester.tap(modelsButton);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-4o'), findsOneWidget);
+
+      // Empty replay for the same provider: the populated list must be
+      // replaced, not retained, leaving the provider with no model tiles.
+      peer.modelsGolden = <String, dynamic>{
+        'providerId': 'openai',
+        'models': <dynamic>[],
+      };
+      await tester.ensureVisible(modelsButton);
+      await tester.pumpAndSettle();
+      await tester.tap(modelsButton);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+
+      expect(find.text('gpt-4o'), findsNothing);
+      expect(find.widgetWithText(ListTile, 'gpt-4o'), findsNothing);
+      expect(
+        tester.widget<OutlinedButton>(modelsButton).onPressed,
+        isNotNull,
+        reason: 'empty replay must finish loading back to the idle state',
+      );
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

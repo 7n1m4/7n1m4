@@ -112,7 +112,7 @@ class _Harness {
   final _ReplayPeer peer;
 }
 
-/// Boot a real client (auth -> core.status -> four event.subscribe RPCs).
+/// Boot a real client and verify independent subscriptions to built-in topics.
 Future<_Harness> _bootClient(WidgetTester tester) async {
   final transport = ScriptedTransport();
   final client = DaemonClient(
@@ -135,14 +135,20 @@ Future<_Harness> _bootClient(WidgetTester tester) async {
   await connecting;
   await peer.drain(micro);
   expect(client.snapshot.state, DaemonConnectionState.connected);
-  expect(
-    transport.sent
-        .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
-        .where((frame) => frame['action'] == 'event.subscribe')
-        .length,
-    4,
-    reason: 'the client subscribes to its four built-in topics',
-  );
+  final topics = <String>{};
+  for (final request in peer.subscriptions) {
+    if (request['action'] != 'event.subscribe') continue;
+    final requested = request['payload']['topics'] as List;
+    expect(requested, hasLength(1), reason: 'subscribe independently');
+    topics.add(requested.single as String);
+  }
+  expect(topics, containsAll(<String>[
+    EventTopic.tokenDelta.wireName,
+    EventTopic.settingsChanged.wireName,
+    EventTopic.presenceChanged.wireName,
+    EventTopic.statusChanged.wireName,
+    EventTopic.acpEvent.wireName,
+  ]));
   return _Harness(client, transport, peer);
 }
 
@@ -303,4 +309,70 @@ void main() {
       // under FakeAsync; proof assertions complete before teardown.
     },
   );
+
+  testWidgets('latest emotion wins on the same stage', (tester) async {
+    final state = StageRenderState(actorId: 'character-7');
+    addTearDown(state.dispose);
+    final harness = await _bootClient(tester);
+    final binding = StageRenderStateBinding(client: harness.client, state: state);
+    await harness.peer.drain(() => tester.pump());
+    await _pumpBadge(tester, state);
+    final fixture = _readJson(_eventFile);
+    final data = fixture['data'] as Map<String, dynamic>;
+    var received = 0;
+    final off = harness.client.onEvent((event) {
+      if (event.topic == EventTopic.emotionTag) received++;
+    });
+    addTearDown(off);
+
+    Future<bool> deliver(String tag, int seq) async {
+      final previous = state.cue;
+      harness.transport.receive(jsonEncode(<String, dynamic>{
+        ...fixture,
+        'data': <String, dynamic>{
+          ...data,
+          'tag': tag,
+          'seq': seq,
+          'ts_ms': 1700000000200 + seq,
+        },
+      }));
+      await harness.peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      return !identical(previous, state.cue);
+    }
+
+    expect(await deliver('happy', 42), isTrue);
+    expect(state.cue!.seq, 42);
+    expect(find.text('emotion happy'), findsOneWidget);
+    expect(await deliver('sad', 43), isTrue);
+
+    expect(state.cue, isNotNull);
+    expect(state.cue!.tag, 'sad');
+    expect(state.cue!.seq, 43);
+    expect(state.cueChannel, StageCueChannel.emotion);
+    expect(find.text('emotion sad'), findsOneWidget);
+    expect(find.text('emotion happy'), findsNothing);
+
+    // Replaying the superseded happy cue must not resurrect it.
+    expect(await deliver('happy', 42), isFalse);
+    expect(received, 3);
+    expect(state.cue!.tag, 'sad');
+    expect(state.cue!.seq, 43);
+    expect(find.text('emotion sad'), findsOneWidget);
+    expect(find.text('emotion happy'), findsNothing);
+
+    var closed = false;
+    final closing = binding.dispose().then((_) async {
+      await harness.client.disconnect();
+      harness.transport.dispose();
+      closed = true;
+    });
+    for (var pass = 0; !closed && pass < 8; pass++) {
+      await harness.peer.drain(() => tester.pump());
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(closed, isTrue, reason: 'unsubscribe and disconnect must complete');
+    await closing;
+  });
 }

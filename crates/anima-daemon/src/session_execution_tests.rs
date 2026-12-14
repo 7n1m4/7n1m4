@@ -314,3 +314,100 @@ fn sessions_golden_execution_drives_real_handlers_and_store() {
     );
     assert!(fresh_sessions.get(&fork_id).expect("still gone").is_none());
 }
+
+#[test]
+fn activated_fork_isolates_source_history() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (core, handlers) = isolated_daemon(&tmp);
+    let session_id = "sess-fork-fixture";
+    core.ensure_chat_session(session_id)
+        .expect("seed source session");
+    let db = core.db().expect("db");
+    let sessions = anima_store::SessionRepo::new(db.clone());
+    let messages = anima_store::MessageRepo::new(db.clone());
+    for (id, role, content) in [
+        ("fork-fixture-m1", "user", "fixture prompt"),
+        ("fork-fixture-m2", "assistant", "fixture reply"),
+    ] {
+        messages
+            .insert(&anima_store::StoredMessage {
+                id: id.to_string(),
+                session_id: session_id.to_string(),
+                role: role.to_string(),
+                content: content.to_string(),
+                created_at: 1,
+                metadata: json!({}),
+            })
+            .expect("seed source message");
+    }
+    let source_before: Vec<(String, String)> = messages
+        .list(session_id)
+        .expect("source messages before fork")
+        .iter()
+        .map(|m| (m.role.clone(), m.content.clone()))
+        .collect();
+    assert_eq!(source_before.len(), 2);
+
+    let forked = handlers.get("sessions.fork").expect("sessions.fork registered")(
+        "sessions.fork",
+        &json!({ "session_id": session_id, "at_index": 2 }),
+    )
+    .expect("fork fixture session");
+    let fork_id = forked["session_id"]
+        .as_str()
+        .expect("fork id")
+        .to_string();
+    assert_ne!(fork_id, session_id);
+
+    let activated = handlers
+        .get("sessions.activate")
+        .expect("sessions.activate registered")(
+        "sessions.activate",
+        &json!({ "session_id": &fork_id }),
+    )
+    .expect("activate fork");
+    assert_eq!(activated, json!({ "ok": true, "session_id": &fork_id }));
+
+    messages
+        .insert(&anima_store::StoredMessage {
+            id: "fork-only-m1".to_string(),
+            session_id: fork_id.clone(),
+            role: "user".to_string(),
+            content: "fork-only text".to_string(),
+            created_at: 2,
+            metadata: json!({}),
+        })
+        .expect("append to activated fork");
+
+    let source_after: Vec<(String, String)> = messages
+        .list(session_id)
+        .expect("source messages after fork append")
+        .iter()
+        .map(|m| (m.role.clone(), m.content.clone()))
+        .collect();
+    assert_eq!(
+        source_after, source_before,
+        "appending to the activated fork must leave source history unchanged"
+    );
+    assert!(
+        !source_after.iter().any(|(_, c)| c == "fork-only text"),
+        "source must not contain fork-only text"
+    );
+    assert!(sessions.get(&fork_id).expect("fork query").is_some());
+
+    let fork_contents: Vec<String> = messages
+        .list(&fork_id)
+        .expect("fork messages")
+        .iter()
+        .map(|m| m.content.clone())
+        .collect();
+    assert_eq!(
+        fork_contents,
+        vec![
+            "fixture prompt".to_string(),
+            "fixture reply".to_string(),
+            "fork-only text".to_string()
+        ],
+        "activated fork includes copied prefix plus fork-only text"
+    );
+}

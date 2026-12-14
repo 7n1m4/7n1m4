@@ -317,6 +317,30 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_choices_cross_mood_boundary() {
+        // Near the strict Max precondition (intimacy > 80 && tension > 80):
+        // both metrics start just below it, in High (tension > 60 only).
+        let mut v = Variables {
+            intimacy: 78.0,
+            tension: 78.0,
+            ..Variables::default()
+        };
+        assert_eq!(v.mood(), MoodState::High);
+
+        // First positive choice crosses into Max.
+        v.apply_delta(Variable::Intimacy, 5.0);
+        v.apply_delta(Variable::Tension, 5.0);
+        assert_eq!((v.intimacy, v.tension), (83.0, 83.0));
+        assert_eq!(v.mood(), MoodState::Max);
+
+        // Second positive choice would overshoot 100; both metrics clamp.
+        v.apply_delta(Variable::Intimacy, 30.0);
+        v.apply_delta(Variable::Tension, 30.0);
+        assert_eq!((v.intimacy, v.tension), (100.0, 100.0));
+        assert_eq!(v.mood(), MoodState::Max);
+    }
+
+    #[test]
     fn tick_timer_floors_at_zero_and_fires_at_zero() {
         let mut v = Variables::default();
         v.set(Variable::Timer, 10.0);

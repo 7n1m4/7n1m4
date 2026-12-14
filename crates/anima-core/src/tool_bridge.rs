@@ -562,17 +562,9 @@ fn quote_word_keys(s: &str) -> String {
 
 fn object_literal_fallback(arguments_text: &str, args: &mut Map<String, Value>) {
     let trimmed = arguments_text.trim();
-    let mut cleaned = trimmed.to_string();
-    if let Some(rest) = cleaned.strip_prefix('{') {
-        cleaned = rest.to_string();
-    }
-    if let Some(rest) = cleaned.strip_suffix('}') {
-        cleaned = rest.to_string();
-    }
-    cleaned = quote_word_keys(&cleaned).replace('\'', "\"");
-    if trimmed.starts_with('{') && !cleaned.ends_with('}') {
-        cleaned.push_str("\"}");
-    }
+    let inner = trimmed.strip_prefix('{').unwrap_or(trimmed);
+    let inner = inner.strip_suffix('}').unwrap_or(inner);
+    let cleaned = quote_word_keys(inner).replace('\'', "\"");
     let wrapped = format!("{{{cleaned}}}");
     if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&wrapped) {
         for (k, v) in parsed {
@@ -581,9 +573,13 @@ fn object_literal_fallback(arguments_text: &str, args: &mut Map<String, Value>) 
     }
 }
 
-/// Decode a raw bridge argument string into key/value pairs, with an
-/// object-literal fallback when no key/value pair is found.
+/// Decode JSON objects intact before trying loose key/value and object literals.
 pub fn parse_bridge_arguments(arguments_text: &str) -> Map<String, Value> {
+    if arguments_text.trim_start().starts_with('{') {
+        if let Ok(args) = serde_json::from_str(arguments_text) {
+            return args;
+        }
+    }
     let mut args = Map::new();
     let mut from = 0;
     while let Some(m) = next_kv(arguments_text, from) {
@@ -709,7 +705,7 @@ mod tests {
             } => {
                 assert_eq!(tool_name, "query_db");
                 assert_eq!(
-                    serde_json::from_str::<Value>(&arguments_text).unwrap(),
+                    Value::Object(parse_bridge_arguments(&arguments_text)),
                     json!({"sql": "SELECT 1"})
                 );
                 assert_eq!(matched_text, input);
@@ -769,6 +765,12 @@ mod tests {
     }
 
     #[test]
+    fn preserves_assignments_inside_json_strings_and_nested_values() {
+        let args = json!({"sql": "SELECT * WHERE id=1", "params": [{"id": 1}]});
+        assert_eq!(Value::Object(parse_bridge_arguments(&args.to_string())), args);
+    }
+
+    #[test]
     fn parses_numeric_and_boolean_arguments() {
         let args = parse_bridge_arguments("count=5, price=19.99, available=true, archived=false");
         assert_eq!(args["count"].as_f64(), Some(5.0));
@@ -798,6 +800,15 @@ mod tests {
         assert_eq!(
             Value::Object(args),
             json!({"query": "test query", "limit": 10.0})
+        );
+    }
+
+    #[test]
+    fn fragmented_escaped_braces_in_arguments() {
+        let args = parse_bridge_arguments(r#"{"payload": "before \" } after"}"#);
+        assert_eq!(
+            Value::Object(args),
+            json!({"payload": "before \" } after"})
         );
     }
 

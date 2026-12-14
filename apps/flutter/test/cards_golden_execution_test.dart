@@ -70,6 +70,7 @@ class _CardsGoldenPeer {
     required this.emptyList,
     required this.updateReply,
     required this.deleteReply,
+    this.rejectUpdateWith,
   });
 
   final ScriptedTransport transport;
@@ -81,6 +82,10 @@ class _CardsGoldenPeer {
   final Map<String, dynamic> emptyList;
   final Map<String, dynamic> updateReply;
   final Map<String, dynamic> deleteReply;
+
+  /// When set, `cards.update` is rejected with this error message and the
+  /// stored card is left untouched (no `_updated` flip).
+  final String? rejectUpdateWith;
 
   int _handled = 0;
   bool _created = false;
@@ -105,6 +110,25 @@ class _CardsGoldenPeer {
         final id = decoded['id'];
         if (action == null || id == null) continue;
         requests.add(decoded);
+        if (action == 'cards.update' && rejectUpdateWith != null) {
+          final parsed = ServerFrame.parse(
+            jsonEncode(<String, dynamic>{
+              'type': 'rpc',
+              'action': action,
+              'ok': false,
+              'id': id,
+              'error': <String, dynamic>{
+                'code': 'card.conflict',
+                'message': rejectUpdateWith,
+              },
+            }),
+          );
+          expect(parsed.parseError, isNull, reason: '$action reply must parse');
+          expect(parsed.reply!.ok, isFalse, reason: '$action must be rejected');
+          expect(parsed.reply!.error!.message, rejectUpdateWith);
+          transport.receive(jsonEncode(parsed.raw));
+          continue;
+        }
         final data = _dataFor(action, decoded['payload']);
         // Production codec, not a test-side map assignment.
         final parsed = ServerFrame.parse(_replyFrame(action, id, data));
@@ -382,6 +406,132 @@ void main() {
     },
   );
 
+  testWidgets(
+    'failed cards.update after golden create keeps the original persisted card',
+    (tester) async {
+      final createReply = _read('cards.create.reply.json');
+      final getGolden = _read('cards.get.reply.json');
+      final listGolden = _read('cards.list.reply.json');
+      final updateGolden = _read('cards.update.reply.json');
+      final deleteGolden = _read('cards.delete.reply.json');
+      final emptyList = <String, dynamic>{
+        'cards': <dynamic>[],
+        'truncated': false,
+      };
+      final transport = ScriptedTransport();
+      final peer = _CardsGoldenPeer(
+        transport,
+        createReply: createReply,
+        getAfterCreate: getGolden,
+        // Never reached: a rejected update must not flip the stored card.
+        getAfterUpdate: getGolden,
+        listGolden: listGolden,
+        listAfterUpdate: listGolden,
+        emptyList: emptyList,
+        updateReply: updateGolden,
+        deleteReply: deleteGolden,
+        rejectUpdateWith: 'card-7 was modified elsewhere',
+      );
+      final client = DaemonClient(
+        transportFactory: () => transport,
+        authTimeout: const Duration(seconds: 5),
+        rpcTimeout: const Duration(seconds: 5),
+        heartbeatInterval: const Duration(hours: 1),
+      );
+      addTearDown(client.dispose);
+      final connecting = client.connect(
+        const ConnectionSettings(authToken: 'tok'),
+      );
+      await tester.pump();
+      transport.receive('{"type":"auth","ok":true}');
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await connecting;
+      await peer.drain(() => tester.pump());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: CardsScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+
+      // Successful create (same golden payload as the CRUD replay above).
+      await tester.enterText(_createNameField(), 'Aria');
+      await tester.enterText(
+        _createDocumentField(),
+        jsonEncode(<String, dynamic>{
+          'data': <String, dynamic>{'name': 'Aria'},
+          'spec': 'chara_card_v2',
+        }),
+      );
+      await _reveal(tester, find.widgetWithText(FilledButton, 'Create'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Create'));
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      await _scrollToTop(tester, find.text('Created "Aria" as card-7'));
+      expect(find.text('Created "Aria" as card-7'), findsOneWidget);
+
+      // Rejected rename: the daemon refuses cards.update.
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Save'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      final originalName =
+          tester.widget<TextField>(_detailNameField()).controller!.text;
+      await tester.enterText(_detailNameField(), 'Aria v2');
+      await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      expect(peer.actions, contains('cards.update'));
+      await _scrollToTop(tester, find.text('card-7 was modified elsewhere'));
+      expect(find.text('card-7 was modified elsewhere'), findsOneWidget);
+      expect(find.text('Saved "Aria v2" (card-7)'), findsNothing);
+      expect(find.widgetWithText(ListTile, 'Aria v2'), findsNothing);
+
+      // The original persisted data survives: re-opening the card re-reads
+      // the golden get reply, so the detail form shows the untouched name
+      // and document rather than the rejected rename.
+      final ariaRow = find.widgetWithText(ListTile, 'Aria');
+      await _reveal(tester, ariaRow);
+      await tester.tap(ariaRow);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        _detailNameField(),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      // The golden v2 document stores its name under data. The editor's
+      // top-level name must no longer contain the rejected draft.
+      final nameField = tester.widget<TextField>(_detailNameField());
+      expect(nameField.controller!.text, originalName);
+      final documentField = tester.widget<TextField>(
+        find.descendant(
+          of: find.ancestor(
+            of: find.widgetWithText(FilledButton, 'Save'),
+            matching: find.byType(Card),
+          ),
+          matching: find.widgetWithText(TextField, 'Card JSON document'),
+        ),
+      );
+      final persisted =
+          jsonDecode(documentField.controller!.text) as Map<String, dynamic>;
+      expect(persisted, <String, dynamic>{
+        ...(getGolden['card'] as Map<String, dynamic>),
+        'id': 'card-7',
+      });
+      expect(persisted['data']['name'], 'Aria');
+    },
+  );
   test(
     'golden cards.create/update/delete payloads go on the wire byte-for-field',
     () async {

@@ -139,6 +139,21 @@ mod tests {
     use crate::stt::s16le_bytes;
 
     #[test]
+    fn short_wav_has_exact_rate_and_count() {
+        let samples = [-12_345i16, 0, 23_456];
+        let wav = wav_bytes(&samples, 16_000);
+        let rate = u32::from_le_bytes(wav[24..28].try_into().unwrap());
+        assert_eq!(rate, 16_000);
+        let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
+        assert_eq!(data_len / 2, samples.len());
+        let decoded: Vec<i16> = wav[44..44 + data_len]
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        assert_eq!(decoded, samples);
+    }
+
+    #[test]
     fn wav_blob_is_uploaded_as_audio_wav() {
         let samples = vec![0i16; 1600];
         let wav = wav_bytes(&samples, crate::SAMPLE_RATE_HZ);

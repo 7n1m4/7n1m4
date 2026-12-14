@@ -89,6 +89,51 @@ void main() {
     expect(find.byKey(const Key('chat-timestamp-1')), findsNothing);
   });
 
+  testWidgets('History refresh renders timestamps only on timed turns', (
+    tester,
+  ) async {
+    final createdMs = DateTime(2024, 3, 15, 15, 5).millisecondsSinceEpoch;
+    final expected = DateFormat.jm('en_US').format(
+      DateTime.fromMillisecondsSinceEpoch(createdMs),
+    );
+    final client = _TimestampClient();
+    addTearDown(client.dispose);
+    final key = GlobalKey<ChatScreenState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en', 'US'),
+        home: Scaffold(
+          body: ChatScreen(
+            client: client,
+            initialSessionId: 's1',
+            key: key,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    client.turns = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'role': 'user',
+        'content': 'refreshed timed turn',
+        'createdAt': createdMs,
+      },
+      <String, dynamic>{'role': 'user', 'content': 'refreshed untimed turn'},
+    ];
+    await key.currentState!.reload();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    expect(find.text('refreshed timed turn'), findsOneWidget);
+    expect(find.text('refreshed untimed turn'), findsOneWidget);
+    final stamped = find.byKey(const Key('chat-timestamp-0'));
+    expect(stamped, findsOneWidget);
+    expect(tester.widget<Text>(stamped).data, expected);
+    expect(find.byKey(const Key('chat-timestamp-1')), findsNothing);
+  });
+
   // Empty content skips the GenUI parser, which does not settle under the
   // widget-test fake async; it isolates the assistant branch of
   // _messageFromHistory, which must carry createdAt just like user turns.

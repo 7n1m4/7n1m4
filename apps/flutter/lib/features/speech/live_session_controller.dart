@@ -104,18 +104,17 @@ ParsedLiveFrame parseLiveFrame(String message) {
 /// (TS :934-948 semantics). A null mic keeps the text-only slice A path.
 class LiveSessionController {
   LiveSessionController({
-    LiveSessionRelayClient? client,
+    this._client,
     PcmPlayer? player,
-    MicInput? mic,
-    void Function(LiveSessionState state)? onStateChanged,
-    void Function(LiveTranscriptLine line)? onTranscript,
-  }) : _client = client,
-       _player = player ?? PcmPlayer(),
-       _mic = mic,
-       _onStateChanged = onStateChanged,
-       _onTranscript = onTranscript;
+    this._mic,
+    this._onStateChanged,
+    this._onTranscript,
+  }) : _player = player ?? PcmPlayer();
 
-  LiveSessionRelayClient? _client;
+  final LiveSessionRelayClient? _client;
+  int _generation = 0;
+  Future<void>? _stopping;
+  Future<void>? _captureCleanup;
   final PcmPlayer _player;
   final void Function(LiveSessionState)? _onStateChanged;
   final void Function(LiveTranscriptLine)? _onTranscript;
@@ -155,15 +154,14 @@ class LiveSessionController {
         ? _client?.unavailableReason
         : _unavailableReason;
     if (!_states.isClosed) _states.add(next);
-    _onStateChanged?.call(next);
     if (next == LiveSessionState.connected) {
       _startMic();
-    }
-    if (next == LiveSessionState.unavailable ||
+    } else if (next == LiveSessionState.unavailable ||
         next == LiveSessionState.closed) {
-      unawaited(_player.stopQueue());
-      _stopMicStreamEnd();
+      ++_generation;
+      _captureCleanup = _stopCapture();
     }
+    _onStateChanged?.call(next);
   }
 
   /// Connect (or no-op when already connected/connecting). Never throws.
@@ -173,22 +171,36 @@ class LiveSessionController {
       _emitState(LiveSessionState.unavailable);
       return _state;
     }
-    if (_state == LiveSessionState.connected ||
-        _state == LiveSessionState.connecting) {
+    final stopping = _stopping;
+    if (stopping == null &&
+        (_state == LiveSessionState.connected ||
+            _state == LiveSessionState.connecting)) {
       return _state;
     }
+    final generation = ++_generation;
+    if (stopping != null) await stopping;
+    if (generation != _generation) return _state;
     await _cancelSubs();
-    _stateSub = client.stateStream.listen(_emitState);
-    _pcmSub = client.pcmChunks.listen(
-      (chunk) => _player.enqueue(chunk.bytes, sampleRate: chunk.sampleRate),
-    );
-    _frameSub = client.frames.listen(_onFrame);
+    await _captureCleanup;
+    if (generation != _generation) return _state;
+    _captureCleanup = null;
+    _stateSub = client.stateStream.listen((next) {
+      if (generation == _generation && next != _state) _emitState(next);
+    });
+    _pcmSub = client.pcmChunks.listen((chunk) {
+      if (generation == _generation) {
+        _player.enqueue(chunk.bytes, sampleRate: chunk.sampleRate);
+      }
+    });
+    _frameSub = client.frames.listen((frame) {
+      if (generation == _generation) _onFrame(frame);
+    });
     try {
       final result = await client.connect(setup: buildLiveSetupMessage());
-      if (result != _state) _emitState(result);
+      if (generation == _generation && result != _state) _emitState(result);
       return _state;
     } on Object {
-      _emitState(LiveSessionState.unavailable);
+      if (generation == _generation) _emitState(LiveSessionState.unavailable);
       return _state;
     }
   }
@@ -198,30 +210,48 @@ class LiveSessionController {
   /// TS :934-948 order on stop: end the audio stream first
   /// ([buildAudioStreamEndPayload] while still connected), then stop the
   /// mic, clear playback, and close the session.
-  Future<void> stop() async {
+  Future<void> stop() {
+    // Invalidate callbacks before awaiting the end marker. A restart waits
+    // for teardown so it cannot share the old capture or relay connection.
+    ++_generation;
+    return _stopping ??= _stop().whenComplete(() {
+      _stopping = null;
+    });
+  }
+
+  Future<void> _stop() async {
+    // Cancel a pending subscribe/connect before its continuation can run.
+    final connecting = _client?.state == LiveSessionState.connecting;
+    final closing = connecting ? _client?.close() : null;
     await _sendAudioStreamEnd();
-    await _stopMic();
-    await _player.stopQueue();
-    try {
-      await _client?.close();
-    } on Object {
-      // Fail-soft: local state still lands in closed below.
-    }
     await _cancelSubs();
-    _emitState(LiveSessionState.closed);
+    await (_captureCleanup ?? _stopCapture());
+    await (closing ?? _client?.close());
+    _state = LiveSessionState.closed;
+    if (!_states.isClosed) _states.add(_state);
+    _onStateChanged?.call(_state);
   }
 
   /// Send one text turn. Returns false (never throws) when not connected.
-  Future<bool> sendText(String text) async {
+  Future<bool> sendText(String text) {
+    if (text.trim().isEmpty) return Future.value(false);
+    return _send(buildTextPayload(text));
+  }
+
+  Future<bool> _send(Map<String, dynamic> payload) async {
     final client = _client;
-    if (client == null || text.trim().isEmpty) return false;
-    if (_state != LiveSessionState.connected) return false;
+    if (client == null || _stopping != null ||
+        _state != LiveSessionState.connected) {
+      return false;
+    }
+    final generation = _generation;
     try {
-      final ok = await client.send(jsonEncode(buildTextPayload(text)));
+      final ok = await client.send(jsonEncode(payload));
+      if (generation != _generation) return false;
       if (!ok) _emitState(LiveSessionState.unavailable);
       return ok;
     } on Object {
-      _emitState(LiveSessionState.unavailable);
+      if (generation == _generation) _emitState(LiveSessionState.unavailable);
       return false;
     }
   }
@@ -231,23 +261,12 @@ class LiveSessionController {
   void _startMic() {
     final mic = _mic;
     if (mic == null || _micSub != null) return;
-    _micSub = mic.start().listen(_onMicChunk);
-  }
-
-  void _onMicChunk(MicChunk chunk) {
-    if (_state != LiveSessionState.connected) return;
-    final client = _client;
-    if (client == null || chunk.pcm16Bytes.isEmpty) return;
-    unawaited(
-      client
-          .send(jsonEncode(buildAudioPayload(chunk.pcm16Bytes)))
-          .then((ok) {
-            if (!ok) _emitState(LiveSessionState.unavailable);
-          })
-          .onError((Object _, StackTrace _) {
-            _emitState(LiveSessionState.unavailable);
-          }),
-    );
+    final generation = _generation;
+    _micSub = mic.start().listen((chunk) {
+      if (generation == _generation && chunk.pcm16Bytes.isNotEmpty) {
+        unawaited(_send(buildAudioPayload(chunk.pcm16Bytes)));
+      }
+    });
   }
 
   /// Client-initiated stream end: only while still connected, before close.
@@ -262,27 +281,18 @@ class LiveSessionController {
     }
   }
 
-  /// Server-initiated teardown: stop capture without a stream-end send;
-  /// the transport is already gone.
-  void _stopMicStreamEnd() {
+  Future<void> _stopCapture() async {
     final sub = _micSub;
     _micSub = null;
-    unawaited(_stopMicCancel(sub));
-  }
-
-  Future<void> _stopMicCancel(StreamSubscription<MicChunk>? sub) async {
-    await sub?.cancel();
-    try {
-      await _mic?.stop();
-    } on Object {
-      // Fail-soft: capture is considered stopped.
+    if (sub != null) {
+      await sub.cancel();
+      try {
+        await _mic?.stop();
+      } on Object {
+        // Fail-soft: capture is considered stopped.
+      }
     }
-  }
-
-  Future<void> _stopMic() async {
-    final sub = _micSub;
-    _micSub = null;
-    await _stopMicCancel(sub);
+    await _player.stopQueue();
   }
 
   void _onFrame(LiveSessionFrame frame) {
@@ -307,14 +317,15 @@ class LiveSessionController {
   }
 
   Future<void> _cancelSubs() async {
-    await _frameSub?.cancel();
-    await _pcmSub?.cancel();
-    await _stateSub?.cancel();
+    final frames = _frameSub;
+    final pcm = _pcmSub;
+    final states = _stateSub;
     _frameSub = null;
     _pcmSub = null;
     _stateSub = null;
-    await _micSub?.cancel();
-    _micSub = null;
+    await frames?.cancel();
+    await pcm?.cancel();
+    await states?.cancel();
   }
 
   /// Terminal: close session, cancel subs, close streams, dispose player.

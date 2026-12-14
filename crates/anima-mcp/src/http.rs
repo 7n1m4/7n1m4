@@ -491,21 +491,11 @@ impl McpHttpClient {
             return self.read_sse_response(id, method, response);
         }
 
-        if status == reqwest::StatusCode::ACCEPTED {
-            // 202 with no body: legal for notifications only, but tolerate
-            // an empty body here rather than choke on a spec-compliant peer.
-            let body = response.text().unwrap_or_default();
-            if body.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            return self.parse_json_response(&body);
-        }
-
-        if content_type.contains(JSON_CONTENT_TYPE) {
+        if status == reqwest::StatusCode::ACCEPTED || content_type.contains(JSON_CONTENT_TYPE) {
             let body = response.text().map_err(|e| {
                 McpError::Transport(format!("failed to read response body for `{method}`: {e}"))
             })?;
-            return self.parse_json_response(&body);
+            return Self::parse_json_response(id, &body);
         }
 
         Err(McpError::Protocol(format!(
@@ -513,13 +503,14 @@ impl McpHttpClient {
         )))
     }
 
-    fn parse_json_response(&self, body: &str) -> Result<Value, McpError> {
-        let trimmed = body.trim();
-        if trimmed.is_empty() {
-            return Ok(Value::Null);
-        }
-        let response: Value = serde_json::from_str(trimmed)
+    fn parse_json_response(id: u64, body: &str) -> Result<Value, McpError> {
+        let response: Value = serde_json::from_str(body)
             .map_err(|e| McpError::Protocol(format!("response body is not valid JSON: {e}")))?;
+        if response.get("id").and_then(normalize_response_id) != Some(id) {
+            return Err(McpError::Protocol(format!(
+                "missing or mismatched response id for request {id}"
+            )));
+        }
         response_to_result(&response)
     }
 
@@ -710,6 +701,25 @@ fn bearer_header_value(token: &str) -> HeaderValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_response_must_match_the_request_before_reading_result_or_error() {
+        for body in [
+            r#"{"id":999,"result":true}"#,
+            r#"{"result":true}"#,
+            r#"{"id":999,"error":{"code":-32601,"message":"wrong request"}}"#,
+            "",
+        ] {
+            assert!(matches!(
+                McpHttpClient::parse_json_response(3, body),
+                Err(McpError::Protocol(_))
+            ));
+        }
+        assert_eq!(
+            McpHttpClient::parse_json_response(3, r#"{"id":"3","result":true}"#).unwrap(),
+            Value::Bool(true)
+        );
+    }
 
     fn client_with_token(token: &str) -> Result<McpHttpClient, McpError> {
         McpHttpClient::connect_with_auth("http://127.0.0.1:1/mcp", Some(token))

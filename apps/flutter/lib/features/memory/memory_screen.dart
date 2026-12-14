@@ -84,6 +84,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
   String? _error;
   String? _status;
   Timer? _searchDebounce;
+  Timer? _scopeDebounce;
 
   late final LatestOperation<_LoadedMemory?> _loadOperation =
       LatestOperation<_LoadedMemory?>(onBusyChange: _onBusyChange);
@@ -120,6 +121,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _scopeDebounce?.cancel();
     _searchOperation.dispose();
     _loadOperation.dispose();
     _appendController.dispose();
@@ -133,27 +135,35 @@ class _MemoryScreenState extends State<MemoryScreen> {
     super.dispose();
   }
 
+  void _scopeChanged(String _) {
+    _loadOperation.invalidate();
+    _searchOperation.invalidate();
+    _scopeDebounce?.cancel();
+    setState(() {
+      _entries = const [];
+      _chips = const [];
+    });
+    _scopeDebounce = Timer(const Duration(milliseconds: 300), _load);
+  }
+
   Future<void> _load() {
+    _scopeDebounce?.cancel();
     return _loadOperation.request(
       () async {
+        final character = _characterScopeController.text.trim();
+        final universe = _universeScopeController.text.trim();
         final vault = await widget.client.vaultStatus();
         if (vault == null) return null;
         // Each read is a real daemon verb; no data is fabricated client-side.
         final summaries = await widget.client.stmmList();
         final entries = await widget.client.journalSearch(
-          characterId: _characterScopeController.text.trim().isEmpty
-              ? null
-              : _characterScopeController.text.trim(),
-          universeId: _universeScopeController.text.trim().isEmpty
-              ? null
-              : _universeScopeController.text.trim(),
+          characterId: character.isEmpty ? null : character,
+          universeId: universe.isEmpty ? null : universe,
         );
         final retrieval = await widget.client.retrievalStatus();
         final settings = await widget.client.settingsGet('general');
         final events = await widget.client.eventLogRecent();
-        final chips = await widget.client.echoList(
-          _characterScopeController.text.trim(),
-        );
+        final chips = await widget.client.echoList(character);
         return _LoadedMemory(
           vault,
           summaries,
@@ -767,6 +777,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
             TextField(
               key: const Key('memory-character-scope'),
               controller: _characterScopeController,
+              onChanged: _scopeChanged,
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
                 labelText: 'Character id (scope)',
@@ -776,6 +787,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
             TextField(
               key: const Key('memory-universe-scope'),
               controller: _universeScopeController,
+              onChanged: _scopeChanged,
               decoration: const InputDecoration(
                 border: OutlineInputBorder(),
                 labelText: 'Universe id (scope)',

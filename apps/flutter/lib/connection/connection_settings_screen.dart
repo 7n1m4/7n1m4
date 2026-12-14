@@ -140,6 +140,10 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    return SingleChildScrollView(child: _buildForm(context));
+  }
+
+  Widget _buildForm(BuildContext context) {
     final settings = _settings();
     final forcedTls = settings.scheme == 'ws' && !settings.isLoopback;
 
@@ -201,7 +205,10 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
               helperText: 'First frame sent is {"type":"auth","authToken":…}',
               border: OutlineInputBorder(),
             ),
-            validator: (_) => settings.validateToken(),
+            // Live read: the token controller has no rebuild listener, so
+            // the build-captured `settings` would still see an empty token
+            // when it is typed last. `_settings()` trims as before.
+            validator: (_) => _settings().validateToken(),
           ),
           const SizedBox(height: 12),
           TextFormField(

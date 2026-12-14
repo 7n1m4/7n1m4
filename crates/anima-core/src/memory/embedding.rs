@@ -176,9 +176,17 @@ fn parse_embeddings_response(
             })?;
         let mut vector = Vec::with_capacity(embedding.len());
         for value in embedding {
-            vector.push(value.as_f64().map(|f| f as f32).ok_or_else(|| {
-                EmbeddingError::Decode(format!("row {position} has a non-numeric embedding value"))
-            })?);
+            vector.push(
+                value
+                    .as_f64()
+                    .map(|f| f as f32)
+                    .filter(|f| f.is_finite())
+                    .ok_or_else(|| {
+                        EmbeddingError::Decode(format!(
+                            "row {position} has a non-numeric embedding value"
+                        ))
+                    })?,
+            );
         }
         if vector.is_empty() {
             return Err(EmbeddingError::Decode(format!(
@@ -217,6 +225,19 @@ mod tests {
         });
         let vectors = parse_embeddings_response(&body, 2).unwrap();
         assert_eq!(vectors, vec![vec![1.0, 0.0], vec![0.5, 0.25]]);
+    }
+
+    #[test]
+    fn reversed_batch_preserves_vector_ownership() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 1, "embedding": [7.0, 8.0, 9.0] },
+                { "index": 0, "embedding": [-1.0, -2.0, -3.0] },
+            ]
+        });
+        let vectors = parse_embeddings_response(&body, 2).unwrap();
+        assert_eq!(vectors[0], vec![-1.0, -2.0, -3.0]);
+        assert_eq!(vectors[1], vec![7.0, 8.0, 9.0]);
     }
 
     #[test]

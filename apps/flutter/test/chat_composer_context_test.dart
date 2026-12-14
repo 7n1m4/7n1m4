@@ -4,6 +4,7 @@
 // wrapper, image attachments cross on chat.send within the daemon bounds,
 // and audio / oversized attachments are refused with the draft intact.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -80,6 +81,22 @@ class CountingCardClient extends FakeChatClient {
     return <String, dynamic>{
       'systemPrompt': id == 'card-1' ? 'first' : 'second',
     };
+  }
+}
+
+/// Counting double whose first card read can be held pending, so a persona
+/// load for the previously selected card can complete after the selection
+/// has already moved on.
+class PendingCardClient extends CountingCardClient {
+  Completer<Map<String, dynamic>?>? gate;
+  Completer<void>? started;
+
+  @override
+  Future<Map<String, dynamic>?> cardsGet(String id) async {
+    if (gate != null && !started!.isCompleted) started!.complete();
+    final pending = gate?.future;
+    if (pending != null) await pending;
+    return super.cardsGet(id);
   }
 }
 
@@ -386,6 +403,47 @@ void main() {
       expect((personas[2] as Map<String, dynamic>)['systemPrompt'], 'second');
     },
   );
+
+  test('pending context load respects latest persona', () async {
+    final client = PendingCardClient()
+      ..gate = Completer<Map<String, dynamic>?>()
+      ..started = Completer<void>();
+    addTearDown(client.dispose);
+    final sends = <Map<String, dynamic>?>[];
+    client.onCall = (action, payload) {
+      if (action == 'chat.send') sends.add(payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: action == 'chat.send'
+            ? <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'}
+            : <String, dynamic>{},
+      );
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+
+    // Load starts for card A (card-1); its card read stays pending.
+    controller.input.text = 'one';
+    final firstSend = controller.handleSend();
+    await client.started!.future;
+
+    // Selection moves to B while A is still in flight, then A completes.
+    client.activeCardId = 'card-2';
+    final gate = client.gate!;
+    client.gate = null;
+    gate.complete(null);
+    expect(await firstSend, 'm-1');
+    controller.finishTurn();
+
+    controller.input.text = 'hi';
+    expect(await controller.handleSend(), 'm-1');
+
+    expect(sends, hasLength(2));
+    expect(sends.last!['content'], 'hi');
+    final persona = sends.last!['persona'] as Map<String, dynamic>;
+    expect(persona['systemPrompt'], 'second');
+  });
 
   test('chat.send normalizes ccv3 first_mes into greeting bullets', () async {
     final client = FakeChatClient();

@@ -58,13 +58,18 @@ pub enum PermissionPolicy {
     /// answers [`PromptDecision::AllowSession`], subsequent requests from the
     /// same session are auto-allowed without prompting — see
     /// [`PromptDecision::AllowSession`] for the caveats. If the enqueue queue
-    /// is full or disconnected, the request fails closed (reject-style
-    /// answer) so the agent is never left hanging silently.
+    /// is full or disconnected, the request fails closed: the single-use
+    /// `reject_once` option when offered, otherwise protocol-level
+    /// `cancelled` (never a permanent or allow option), so the agent is
+    /// never left hanging silently.
     #[default]
     Prompt,
     /// Allow only read-like tool calls; everything else is rejected. A tool
     /// call is read-like when its `kind` is `read` or its `title` contains
-    /// `read` (case-insensitive).
+    /// `read` (case-insensitive). Allows resolve only to the single-use
+    /// `allow_once` option (never a permanent approval such as
+    /// `allow_always`) and denials only to `reject_once`; when the suitable
+    /// single-use option is not offered, the answer is `cancelled`.
     AutoRead,
     /// Allow every permission request (first `allow_*` option wins, falling
     /// back to the first option when the agent offers none).
@@ -469,40 +474,41 @@ pub struct PermissionOption {
     pub name: String,
     /// The option kind as sent on the wire (`allow_once` | `allow_always` |
     /// `reject_once` | `reject_always`). Unknown values are preserved
-    /// verbatim; matching is done with `starts_with("allow")` /
-    /// `starts_with("reject")`.
+    /// verbatim. Fail-closed paths (human answers, `auto-read`, and the
+    /// `prompt` enqueue-failure fallback) match `allow_once` / `reject_once`
+    /// exactly; only `auto-all` matches any `allow_*` kind.
     pub kind: String,
 }
 
 /// How the human answered a pending permission request
 /// (see [`crate::AcpAgentClient::answer_permission`]).
 ///
-/// Wire mapping: `AllowOnce` and `AllowSession` select the first `allow_*`
-/// option (falling back to the first option when the agent offers no
-/// `allow_*` option, mirroring the `auto-all` fallback); `Reject` selects the
-/// first `reject_*` option (falling back to the last option). When the agent
-/// offered no options at all, every decision maps to the protocol-level
-/// `outcome: "cancelled"`.
+/// Wire mapping: `AllowOnce` and `AllowSession` select only the
+/// `allow_once` option; `Reject` selects only the `reject_once` option.
+/// When that single-use option is not offered (including when the agent
+/// offered no options at all), the decision maps to the protocol-level
+/// `outcome: "cancelled"` — a human choice is never silently mapped to a
+/// permanent (`allow_always`/`reject_always`) or opposite-kind option, nor
+/// to the first/last option by position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptDecision {
-    /// Allow this one tool call only (first `allow_*` option).
+    /// Allow this one tool call only (the `allow_once` option; `cancelled`
+    /// when none is offered).
     AllowOnce,
-    /// Allow this tool call (first `allow_*` option) and remember the
-    /// session: subsequent `session/request_permission` requests from the
-    /// same session are auto-allowed without prompting.
+    /// Allow this tool call (the `allow_once` option; `cancelled` when none
+    /// is offered) and remember the session: subsequent
+    /// `session/request_permission` requests from the same session are
+    /// auto-allowed without prompting.
     ///
     /// **Approximation, not protocol.** ACP has no "allow for session"
-    /// grant message; agents that offer an `allow_always` option apply it
-    /// *agent-side* once selected. This client-side variant does not speak
-    /// to the agent about future requests: the agent will re-ask, and this
-    /// client answers `allow_*` again without asking the human. If the
-    /// agent is expected to enforce `allow_always` itself, prefer selecting
-    /// the `allow_always` option via [`crate::AcpAgentClient::answer_permission`]
-    /// with [`PromptDecision::AllowOnce`] (the first `allow_*` option is
-    /// typically `allow_once`, so this depends on the agent's ordering).
+    /// grant message. This variant never selects the permanent
+    /// `allow_always` option, so no agent-side permanent grant is obtained
+    /// through it; the session memory is client-side only. The agent will
+    /// re-ask for future requests, and this client answers without asking
+    /// the human again.
     AllowSession,
-    /// Reject the tool call (first `reject_*` option, or the last option
-    /// when none exists).
+    /// Reject the tool call (the `reject_once` option; `cancelled` when
+    /// none is offered).
     Reject,
 }
 
@@ -513,12 +519,13 @@ pub enum PromptDecision {
 /// [`crate::AcpAgentClient::answer_permission`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionRequest {
-    /// Identifier of the server-initiated JSON-RPC request, normalized the
-    /// same way as response ids (`normalize_response_id`): the decimal
-    /// string form of a numeric id, or the raw id's JSON text when it is
-    /// not a number. Pass it back verbatim as `request_id` to
-    /// [`crate::AcpAgentClient::answer_permission`]. It is **not** the
-    /// tool-call id.
+    /// Identifier of the server-initiated JSON-RPC request. Treat it as
+    /// opaque: pass it back unchanged as `request_id` — to
+    /// [`crate::AcpClientRegistry::answer_permission`] when the request was
+    /// emitted by the registry, or to
+    /// [`crate::AcpAgentClient::answer_permission`] when received directly
+    /// from a client. Do not parse, normalize, or reconstruct it. It is
+    /// **not** the tool-call id.
     pub request_id: String,
     /// The session the tool call belongs to (`sessionId` in the request).
     pub session_id: String,

@@ -19,12 +19,12 @@ pub(crate) fn sse_chat_stream(resp: reqwest::Response, mut map: Box<PayloadMappe
     Box::pin(async_stream::stream! {
         let mut parser = SseParser::new();
         let mut body = resp.bytes_stream();
-        'outer: while let Some(chunk) = body.next().await {
+        while let Some(chunk) = body.next().await {
             match chunk {
                 Ok(bytes) => {
                     for item in parser.feed(&bytes) {
                         match item {
-                            SseItem::Done => break 'outer,
+                            SseItem::Done => return,
                             SseItem::Frame(frame) => match map(&frame.data) {
                                 Ok(Some(c)) => yield Ok(c),
                                 Ok(None) => {}

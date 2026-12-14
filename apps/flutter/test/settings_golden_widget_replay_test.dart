@@ -191,7 +191,7 @@ class _ReplayHarness {
   final _ReplayPeer peer;
 }
 
-/// Boot a real client (auth -> core.status -> four event.subscribe RPCs) and
+/// Boot a real client (auth -> core.status -> per-topic subscriptions) and
 /// pump a real SettingsScreen whose captions reads answer from [captionsReply].
 Future<_ReplayHarness> _bootReplay(
   WidgetTester tester, {
@@ -219,13 +219,15 @@ Future<_ReplayHarness> _bootReplay(
   await connecting;
   await peer.drain(micro);
   expect(client.snapshot.state, DaemonConnectionState.connected);
+  final subscriptions = transport.sent
+      .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
+      .where((frame) => frame['action'] == 'event.subscribe')
+      .map((frame) => frame['payload']['topics'] as List)
+      .toList();
+  expect(subscriptions, everyElement(hasLength(1)));
   expect(
-    transport.sent
-        .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
-        .where((frame) => frame['action'] == 'event.subscribe')
-        .length,
-    4,
-    reason: 'the client re-subscribes to all four topics',
+    subscriptions.map((topics) => topics.single),
+    contains(EventTopic.settingsChanged.wireName),
   );
 
   await tester.pumpWidget(
@@ -473,6 +475,35 @@ void main() {
     final offset = payload['headTetheredCaptionOffset'] as Map<String, dynamic>;
     expect(offset['x'], 123.0);
     expect(offset['y'], -15.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  // The replayed captions update (opacity 70 -> 55) must land in the
+  // section fields while untouched siblings keep their golden values.
+  testWidgets('replayed section update retains untouched fields', (
+    tester,
+  ) async {
+    final frames = (_readJson(_traceFile)['frames'] as List)
+        .cast<Map<String, dynamic>>();
+    final harness = await _bootReplay(
+      tester,
+      captionsReply: jsonEncode(frames[1]),
+    );
+    final transport = harness.transport;
+    final peer = harness.peer;
+    expect(peer.captionsGets(), 1);
+    expect(_fieldTextOf(tester, 'Opacity (%)'), '70');
+
+    peer.captionsReply = jsonEncode(frames[6]);
+    transport.receive(jsonEncode(_readJson(_eventFile)));
+    await peer.drain(() => tester.pump());
+    await tester.pumpAndSettle();
+    expect(peer.captionsGets(), 2);
+
+    expect(_fieldTextOf(tester, 'Opacity (%)'), '55');
+    expect(_fieldTextOf(tester, 'Font size (%)'), '150');
+    expect(_dockingShownOf(tester), 'head');
+    expect(_switchOf(tester, 'Show captions'), isFalse);
     expect(tester.takeException(), isNull);
   });
 }

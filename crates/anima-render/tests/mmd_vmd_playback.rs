@@ -333,6 +333,38 @@ fn vmd_bone_and_morph_keys_sample_at_known_timestamps() {
 }
 
 #[test]
+fn rewind_restores_interpolated_pose() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) = load(dir.path());
+
+    // Forward to the interpolated midpoint (frame 15, halfway between the
+    // frame-0 and frame-30 keys) and capture its pose.
+    let midpoint = vertex0_at(&mut renderer, handle, 0.5);
+    let rest = [-1.0_f32, 0.0, 0.0];
+    let at30 = [0.0_f32, 0.0, 1.0];
+    assert_ne!(midpoint, rest, "midpoint must move from the rest pose");
+    assert!(
+        midpoint[2] > rest[2] && midpoint[2] < at30[2],
+        "midpoint z must interpolate strictly between keys, got {midpoint:?}"
+    );
+
+    // Continue to the end key (frame 60).
+    let end = vertex0_at(&mut renderer, handle, 2.0);
+    assert!((end[2] - 2.0).abs() < 1e-5, "end z = bone +2, got {end:?}");
+    assert_ne!(end, midpoint, "end pose must differ from midpoint");
+
+    // Rewind: rebinding the motion resets the clock and pose to frame 0.
+    let motion =
+        anima_mmd::VmdMotion::from_path(dir.path().join("motion.vmd")).expect("VMD parses");
+    renderer.set_motion(handle, motion).expect("rewind");
+    assert_eq!(renderer.motion_time(handle).expect("time"), 0.0);
+
+    // Sampling the midpoint again reproduces the identical interpolated pose.
+    let rewound = vertex0_at(&mut renderer, handle, 0.5);
+    assert_eq!(rewound, midpoint, "rewound midpoint must match first sample");
+}
+
+#[test]
 fn cp932_japanese_morph_name_resolves_vowel_slot() {
     let dir = tempfile::tempdir().expect("temp dir");
     let pmx = dir.path().join("model.pmx");

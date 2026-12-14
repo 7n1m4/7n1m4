@@ -10,7 +10,8 @@
 //! shape-checked and every failure degrades to `Err` with a short reason —
 //! never to a guess, never to a panic.
 
-use std::time::Duration;
+use std::cell::OnceCell;
+use std::time::{Duration, Instant};
 
 use dbus::arg::Variant;
 use dbus::blocking::Connection;
@@ -20,6 +21,7 @@ use crate::digest::{digest_from_tree, FocusedDigest, TreeNode, WalkOptions};
 use crate::focus::{parse_focus_signal, FocusUpdate, FOCUS_MATCH_RULES};
 
 const CALL_TIMEOUT: Duration = Duration::from_millis(500);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1);
 
 const ACCESSIBLE_IFACE: &str = "org.a11y.atspi.Accessible";
 const TEXT_IFACE: &str = "org.a11y.atspi.Text";
@@ -83,6 +85,67 @@ impl A11yClient {
         }
     }
 
+    /// Resolve the application without retaining metadata across focus events.
+    pub fn resolve_app_name(&self, dest: &str, path: &str) -> Result<String, String> {
+        Capture::new(&self.conn, dest, path).resolve_app_name(dest, path)
+    }
+
+    /// Find the closest named window, falling back to the accessible's name.
+    pub fn resolve_title(&self, dest: &str, path: &str) -> Option<String> {
+        Capture::new(&self.conn, dest, path).resolve_title(dest, path)
+    }
+
+    /// Resolve fresh metadata and walk the subtree within one shared deadline.
+    pub fn capture_digest(
+        &self,
+        dest: &str,
+        path: &str,
+        cached_title: Option<&str>,
+        opts: &WalkOptions,
+    ) -> Result<FocusedDigest, String> {
+        Capture::new(&self.conn, dest, path).digest(cached_title, opts)
+    }
+}
+
+trait Bus {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn request(&self, msg: Message, timeout: Duration) -> Result<Message, String>;
+}
+
+impl Bus for Connection {
+    fn request(&self, msg: Message, timeout: Duration) -> Result<Message, String> {
+        self.channel()
+            .send_with_reply_and_block(msg, timeout)
+            .map_err(|e| e.to_string())
+    }
+}
+
+struct Capture<'a, B> {
+    bus: &'a B,
+    deadline: Instant,
+    root: (&'a str, &'a str),
+    role: OnceCell<Result<String, String>>,
+    name: OnceCell<Result<String, String>>,
+}
+
+impl<'a, B: Bus> Capture<'a, B> {
+    fn new(bus: &'a B, dest: &'a str, path: &'a str) -> Self {
+        Self {
+            bus,
+            deadline: bus.now() + CAPTURE_TIMEOUT,
+            root: (dest, path),
+            role: OnceCell::new(),
+            name: OnceCell::new(),
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(self.bus.now())
+    }
+
     /// Resolve the accessible that owns `path` to its application root
     /// (`GetApplication`), returning (app_bus_name, app_root_path).
     fn get_application(&self, dest: &str, path: &str) -> Result<(String, String), String> {
@@ -112,10 +175,17 @@ impl A11yClient {
     }
 
     fn get_role_name(&self, dest: &str, path: &str) -> Result<String, String> {
-        let reply = self.call(dest, path, ACCESSIBLE_IFACE, "GetRoleName", ())?;
-        let mut it = reply.iter_init();
-        it.read::<String>()
-            .map_err(|_| "GetRoleName did not return s".to_string())
+        let fetch = || {
+            let reply = self.call(dest, path, ACCESSIBLE_IFACE, "GetRoleName", ())?;
+            reply
+                .read1::<String>()
+                .map_err(|_| "GetRoleName did not return s".to_string())
+        };
+        if (dest, path) == self.root {
+            self.role.get_or_init(fetch).clone()
+        } else {
+            fetch()
+        }
     }
 
     fn get_property_string(
@@ -124,18 +194,24 @@ impl A11yClient {
         path: &str,
         property: &str,
     ) -> Result<String, String> {
-        let reply = self.call(
-            dest,
-            path,
-            PROPERTIES_IFACE,
-            "Get",
-            (ACCESSIBLE_IFACE.to_string(), property.to_string()),
-        )?;
-        let mut it = reply.iter_init();
-        let v: Variant<String> = it
-            .read()
-            .map_err(|_| format!("property {property} missing or not s"))?;
-        Ok(v.0)
+        let fetch = || {
+            let reply = self.call(
+                dest,
+                path,
+                PROPERTIES_IFACE,
+                "Get",
+                (ACCESSIBLE_IFACE, property),
+            )?;
+            reply
+                .read1::<Variant<String>>()
+                .map(|v| v.0)
+                .map_err(|_| format!("property {property} missing or not s"))
+        };
+        if property == "Name" && (dest, path) == self.root {
+            self.name.get_or_init(fetch).clone()
+        } else {
+            fetch()
+        }
     }
 
     fn get_interfaces(&self, dest: &str, path: &str) -> Result<Vec<String>, String> {
@@ -145,9 +221,10 @@ impl A11yClient {
             .map_err(|_| "GetInterfaces did not return as".to_string())
     }
 
-    fn get_text(&self, dest: &str, path: &str) -> Result<String, String> {
-        // Text.GetText(s) — offset 0, max -1 == whole string.
-        let reply = self.call(dest, path, TEXT_IFACE, "GetText", (0i32, -1i32))?;
+    fn get_text(&self, dest: &str, path: &str, limit: usize) -> Result<String, String> {
+        // One extra character lets the digest signal truncation with an ellipsis.
+        let end = i32::try_from(limit.saturating_add(1)).unwrap_or(i32::MAX);
+        let reply = self.call(dest, path, TEXT_IFACE, "GetText", (0i32, end))?;
         let mut it = reply.iter_init();
         it.read::<String>()
             .map_err(|_| "Text.GetText did not return s".to_string())
@@ -172,11 +249,14 @@ impl A11yClient {
         member: &str,
         args: impl dbus::arg::AppendAll,
     ) -> Result<Message, String> {
+        let timeout = self.remaining().min(CALL_TIMEOUT);
+        if timeout.as_millis() == 0 {
+            return Err("accessibility capture deadline reached".into());
+        }
         let msg = Message::call_with_args(dest, path, interface, member, args);
         let reply = self
-            .conn
-            .channel()
-            .send_with_reply_and_block(msg, CALL_TIMEOUT)
+            .bus
+            .request(msg, timeout)
             .map_err(|e| format!("{interface}.{member} call failed: {e}"))?;
         if reply.msg_type() == dbus::MessageType::Error {
             let mut it = reply.iter_init();
@@ -215,7 +295,7 @@ impl A11yClient {
     /// `GetApplication` — verified to reference an application-role node, or
     /// distrusted in favor of the parent walk (the registry's desktop frame
     /// is a common wrong answer on this bus).
-    pub fn resolve_app_name(&self, dest: &str, path: &str) -> Result<String, String> {
+    fn resolve_app_name(&self, dest: &str, path: &str) -> Result<String, String> {
         if let Ok(role) = self.get_role_name(dest, path) {
             if role.to_lowercase().trim().starts_with("application") {
                 if let Ok(name) = self.get_property_string(dest, path, "Name") {
@@ -251,7 +331,7 @@ impl A11yClient {
     /// an exact role of window/frame/dialog/alert carrying a non-empty Name;
     /// the walk stops at the application root (never crossing into the
     /// registry's desktop frame). Falls back to the node's own Name.
-    pub fn resolve_title(&self, dest: &str, path: &str) -> Option<String> {
+    fn resolve_title(&self, dest: &str, path: &str) -> Option<String> {
         const WINDOWISH: [&str; 4] = ["window", "frame", "dialog", "alert"];
         let mut cur = (dest.to_string(), path.to_string());
         let mut own_name: Option<String> = None;
@@ -296,7 +376,7 @@ impl A11yClient {
         opts: &WalkOptions,
         budget: &mut usize,
     ) -> Option<TreeNode> {
-        if depth > opts.max_depth || *budget == 0 {
+        if depth > opts.max_depth || *budget == 0 || self.remaining().as_millis() == 0 {
             return None;
         }
         *budget -= 1;
@@ -322,20 +402,25 @@ impl A11yClient {
             });
         }
 
-        // Text content is best-effort: only when the node advertises the
-        // interface; a failure means "no text", never a guessed string.
-        let text = match self.get_interfaces(dest, path) {
-            Ok(ifaces) if ifaces.iter().any(|i| i == TEXT_IFACE) => {
-                self.get_text(dest, path).ok().filter(|t| !t.is_empty())
-            }
-            _ => None,
+        // Digest labels prefer names. Avoid requesting text that cannot be used.
+        let text = if name.trim().is_empty()
+            && opts.max_line_len > 0
+            && self
+                .get_interfaces(dest, path)
+                .is_ok_and(|ifaces| ifaces.iter().any(|i| i == TEXT_IFACE))
+        {
+            self.get_text(dest, path, opts.max_line_len)
+                .ok()
+                .filter(|t| !t.is_empty())
+        } else {
+            None
         };
 
         let mut children = Vec::new();
-        if depth < opts.max_depth {
+        if depth < opts.max_depth && *budget > 0 {
             if let Ok(kids) = self.get_children(dest, path) {
                 for (cdest, cpath) in kids {
-                    if *budget == 0 {
+                    if *budget == 0 || self.remaining().as_millis() == 0 {
                         break;
                     }
                     if let Some(child) = self.build_tree(&cdest, &cpath, depth + 1, opts, budget) {
@@ -354,17 +439,12 @@ impl A11yClient {
         })
     }
 
-    /// On-demand digest of the focused accessible's subtree. `cached_title`
-    /// is the title from a cached Activate event, used when it matches the
-    /// focused path; otherwise the title is resolved by a bounded ancestor
-    /// walk. App name is always resolved fresh (focus events carry no app).
-    pub fn capture_digest(
+    fn digest(
         &self,
-        dest: &str,
-        path: &str,
         cached_title: Option<&str>,
         opts: &WalkOptions,
     ) -> Result<FocusedDigest, String> {
+        let (dest, path) = self.root;
         let app = self.resolve_app_name(dest, path)?;
         let title = cached_title
             .map(str::trim)
@@ -374,6 +454,125 @@ impl A11yClient {
             .unwrap_or_else(|| "untitled".to_string());
         let mut budget = opts.max_nodes;
         let tree = self.build_tree(dest, path, 0, opts, &mut budget);
+        if self.remaining().as_millis() == 0 {
+            return Err("accessibility capture deadline reached".into());
+        }
         Ok(digest_from_tree(&app, &title, tree.as_ref(), opts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    struct Fixture {
+        clock: Cell<Instant>,
+        latency: Duration,
+        root_roles: Cell<usize>,
+        root_names: Cell<usize>,
+        text_end: Cell<Option<i32>>,
+    }
+
+    impl Fixture {
+        fn new(latency: Duration) -> Self {
+            Self {
+                clock: Cell::new(Instant::now()),
+                latency,
+                root_roles: Cell::new(0),
+                root_names: Cell::new(0),
+                text_end: Cell::new(None),
+            }
+        }
+    }
+
+    impl Bus for Fixture {
+        fn now(&self) -> Instant {
+            self.clock.get()
+        }
+
+        fn request(&self, msg: Message, timeout: Duration) -> Result<Message, String> {
+            self.clock.set(self.now() + self.latency.min(timeout));
+            if timeout < self.latency {
+                return Err("timeout".into());
+            }
+            let reply = Message::new_signal("/fixture", "org.example.Fixture", "Reply").unwrap();
+            let root = msg.path().as_deref() == Some("/root");
+            let unnamed = msg.path().as_deref() == Some("/unnamed");
+            match msg.member().as_deref().unwrap() {
+                "GetRoleName" => {
+                    if root {
+                        self.root_roles.set(self.root_roles.get() + 1);
+                    }
+                    Ok(reply.append1(if root { "application" } else { "text" }))
+                }
+                "Get" => {
+                    let (_, key) = msg.read2::<String, String>().unwrap();
+                    if root && key == "Name" {
+                        self.root_names.set(self.root_names.get() + 1);
+                    }
+                    let value = if key == "Name" && !unnamed {
+                        "Editor"
+                    } else {
+                        ""
+                    };
+                    Ok(reply.append1(Variant(value)))
+                }
+                "GetChildren" => {
+                    let count = if root { 199 } else { 0 };
+                    let children = (0..count)
+                        .map(|i| (":1.1", dbus::Path::new(format!("/item{i}")).unwrap()))
+                        .collect::<Vec<_>>();
+                    Ok(reply.append1(children))
+                }
+                "GetInterfaces" => {
+                    assert!(unnamed, "a named node should use its label immediately");
+                    Ok(reply.append1(vec![TEXT_IFACE]))
+                }
+                "GetText" => {
+                    let (begin, end) = msg.read2::<i32, i32>().unwrap();
+                    assert_eq!(begin, 0);
+                    self.text_end.set(Some(end));
+                    Ok(reply.append1("abcdef"))
+                }
+                other => panic!("unexpected request {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn capture_reuses_root_and_caps_slow_walk() {
+        let bus = Fixture::new(Duration::from_millis(73));
+        let start = bus.now();
+        let capture = Capture::new(&bus, ":1.1", "/root");
+        let err = capture.digest(None, &WalkOptions::default()).unwrap_err();
+        assert!(err.contains("deadline"));
+        assert_eq!(bus.now() - start, CAPTURE_TIMEOUT);
+        assert_eq!(bus.root_roles.get(), 1);
+        assert_eq!(bus.root_names.get(), 1);
+    }
+
+    #[test]
+    fn capture_skips_named_text_and_limits_unnamed_text() {
+        let bus = Fixture::new(Duration::ZERO);
+        let capture = Capture::new(&bus, ":1.1", "/root");
+        let opts = WalkOptions {
+            max_nodes: 1,
+            max_line_len: 5,
+            ..Default::default()
+        };
+        let digest = capture.digest(None, &opts).unwrap();
+        assert_eq!(digest.lines, ["application: Edit…"]);
+        assert_eq!(bus.text_end.get(), None);
+        let mut budget = 1;
+        let unnamed = capture
+            .build_tree(":1.1", "/unnamed", 0, &opts, &mut budget)
+            .unwrap();
+        assert_eq!(bus.text_end.get(), Some(6));
+        assert_eq!(
+            digest_from_tree("Editor", "", Some(&unnamed), &opts).lines,
+            ["text: abcd…"]
+        );
     }
 }

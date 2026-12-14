@@ -164,3 +164,87 @@ fn interaction_stmm_trace_matches_shared_fixture() {
         .expect("summaries must be an array");
     assert!(final_summaries.is_empty(), "no resurrect after delete");
 }
+
+#[test]
+fn consecutive_upserts_keep_authoritative_rows() {
+    // Two same-day upserts for the same row id, old first then new.
+    let old_frame = json!({
+        "type": "rpc",
+        "action": "stmm.upsert",
+        "id": "m5",
+        "payload": {
+            "blocks": [{
+                "id": "summary-1",
+                "day": "2026-11-25",
+                "content": "Old summary",
+                "tokenEstimate": 2,
+                "sourceSessionIds": ["s1"],
+                "createdAt": 1_764_000_000_000_000i64
+            }]
+        }
+    });
+    let new_frame = json!({
+        "type": "rpc",
+        "action": "stmm.upsert",
+        "id": "m6",
+        "payload": {
+            "blocks": [{
+                "id": "summary-1",
+                "day": "2026-11-25",
+                "content": "New summary",
+                "tokenEstimate": 3,
+                "sourceSessionIds": ["s1"],
+                "createdAt": 1_764_000_000_000_001i64
+            }]
+        }
+    });
+
+    let (action, old_payload, old_id) = request(&old_frame);
+    assert_eq!(action, "stmm.upsert");
+    assert_eq!(old_id, Some(json!("m5")));
+    let (action, new_payload, new_id) = request(&new_frame);
+    assert_eq!(action, "stmm.upsert");
+    assert_eq!(new_id, Some(json!("m6")));
+
+    let old_block = &old_payload.unwrap()["blocks"][0];
+    let new_block = &new_payload.unwrap()["blocks"][0];
+    assert_eq!(old_block["id"], new_block["id"]);
+    assert_eq!(old_block["day"], new_block["day"]);
+    assert_eq!(old_block["content"], "Old summary");
+    assert_eq!(new_block["content"], "New summary");
+
+    // The authoritative list after both upserts carries only the later row.
+    let list_reply_frame = json!({
+        "type": "rpc",
+        "reply": true,
+        "action": "stmm.list",
+        "ok": true,
+        "id": "m7",
+        "data": {
+            "summaries": [{
+                "id": "summary-1",
+                "day": "2026-11-25",
+                "content": "New summary",
+                "source_session_ids": ["s1"],
+                "token_estimate": 3,
+                "created_at": 1_764_000_000_000_001i64
+            }]
+        }
+    });
+    let (action, ok, reply_data, reply_id) = reply(&list_reply_frame);
+    assert_eq!(action, "stmm.list");
+    assert!(ok);
+    assert_eq!(reply_id, Some(json!("m7")));
+
+    let summaries = data_field(&reply_data, "summaries")
+        .as_array()
+        .expect("summaries must be an array");
+    assert_eq!(summaries.len(), 1, "later upsert replaces the old row");
+    let summary: StmmSummary = serde_json::from_value(summaries[0].clone())
+        .expect("authoritative row must deserialize into StmmSummary");
+    assert_eq!(summary.content, "New summary");
+    assert_ne!(summary.content, old_block["content"].as_str().unwrap());
+    assert_eq!(summary.token_estimate, 3);
+    assert_eq!(summary.created_at, 1_764_000_000_000_001);
+    assert_eq!(serde_json::to_value(&summary).unwrap(), summaries[0]);
+}

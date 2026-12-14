@@ -21,6 +21,7 @@ class _RecordingSessionsClient extends FakeChatClient {
   final List<String> actions = <String>[];
   String importStatus = 'applied';
   bool importFails = false;
+  List<Map<String, dynamic>> listSessions = <Map<String, dynamic>>[];
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
@@ -43,7 +44,7 @@ class _RecordingSessionsClient extends FakeChatClient {
       return RpcReply(
         action: action,
         ok: true,
-        data: <String, dynamic>{'sessions': <Map<String, dynamic>>[]},
+        data: <String, dynamic>{'sessions': listSessions},
       );
     }
     return RpcReply(action: action, ok: true, data: <String, dynamic>{});
@@ -98,6 +99,40 @@ void main() {
       expect(listCalls, 1); // only the initial load, no refresh after reject
     });
   }
+
+  testWidgets('rejected import then applied import replaces failure and shows new session',
+      (tester) async {
+    final client = await _pump(tester);
+    client.importStatus = 'conflict';
+
+    await tester.enterText(
+        find.widgetWithText(TextField, 'JSONL snapshot'), _validSnapshot);
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Import'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Snapshot not applied (conflict'), findsOneWidget);
+    expect(find.textContaining('Imported snapshot'), findsNothing);
+
+    client.importStatus = 'applied';
+    client.listSessions = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 's1',
+        'title': 'Imported session',
+        'created_at': 1,
+        'updated_at': 1,
+        'metadata': <String, dynamic>{},
+      },
+    ];
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Import'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Imported snapshot (revision 7)'), findsOneWidget);
+    expect(find.text('Imported session'), findsOneWidget);
+  });
 
   testWidgets('import RPC failure surfaces the daemon error', (tester) async {
     final client = await _pump(tester);

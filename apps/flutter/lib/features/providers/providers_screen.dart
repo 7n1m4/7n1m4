@@ -202,6 +202,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   String? _error;
   String? _status;
   String? _modelsProviderId;
+  int _modelsGeneration = 0;
+  int _listGeneration = 0;
   Map<String, List<_ProviderModel>> _modelsByProvider = const {};
   bool _modelsLoading = false;
   String? _modelsError;
@@ -275,6 +277,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   }
 
   Future<void> _load() async {
+    final generation = ++_listGeneration;
     setState(() => _error = null);
     try {
       final providers = await widget.client.providersList();
@@ -293,9 +296,20 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       } on Object {
         favoritesBlob = const <String, dynamic>{};
       }
-      if (mounted) {
+      if (mounted && generation == _listGeneration) {
         setState(() {
           _providers = rows;
+          _expandedProviderKey = null;
+          _engineError = null;
+          _instances = const {};
+          _validations = const {};
+          _capabilities = const {};
+          _voices = const {};
+          _designs = const {};
+          _loaded = const {};
+          _lifecycleNotes = const {};
+          _modelsByProvider = const {};
+          _resetModelRequest();
           _activeProvider = (active['activeProvider'] ?? '').toString();
           _activeModel = (active['activeModel'] ?? '').toString();
           _activeProviderId = _activeProvider.isEmpty ? null : _activeProvider;
@@ -315,20 +329,17 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           }
         }
       }
-    } on DaemonClientException catch (e) {
-      if (mounted)
-        setState(() {
-          _error = userSafeConnectionError(e, context: 'providers.list:');
-          _status = null;
-        });
     } catch (e) {
-      if (mounted)
+      if (mounted && generation == _listGeneration) {
         setState(() {
           _error = userSafeConnectionError(e, context: 'providers.list:');
           _status = null;
         });
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && generation == _listGeneration) {
+        setState(() => _loading = false);
+      }
     }
   }
 
@@ -530,15 +541,25 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     );
   }
 
+  void _resetModelRequest() {
+    ++_modelsGeneration;
+    _modelsLoading = false;
+    _modelsProviderId = null;
+    _modelsError = null;
+  }
+
   void _onActiveProviderChanged(String? id) {
     setState(() {
       _activeProviderId = id;
       _activeModelId = null;
+      if (id == null) _resetModelRequest();
     });
     if (id != null) _loadActiveModels(id);
   }
 
   Future<void> _loadActiveModels(String id) async {
+    final generation = ++_modelsGeneration;
+    bool current() => mounted && generation == _modelsGeneration;
     setState(() {
       _modelsLoading = true;
       _modelsError = null;
@@ -546,7 +567,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     });
     try {
       final (_, modelsReply) = await widget.client.providersModels(id);
-      if (mounted) {
+      if (current()) {
         setState(() {
           _modelsByProvider = <String, List<_ProviderModel>>{
             ..._modelsByProvider,
@@ -554,24 +575,17 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           };
         });
       }
-    } on DaemonClientException catch (e) {
-      if (mounted)
-        setState(
-          () => _modelsError = userSafeConnectionError(
-            e,
-            context: 'providers.models:',
-          ),
-        );
     } catch (e) {
-      if (mounted)
+      if (current()) {
         setState(
           () => _modelsError = userSafeConnectionError(
             e,
             context: 'providers.models:',
           ),
         );
+      }
     } finally {
-      if (mounted) setState(() => _modelsLoading = false);
+      if (current()) setState(() => _modelsLoading = false);
     }
   }
 
@@ -852,47 +866,6 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     return updated;
   }
 
-  Future<void> _loadModels(_ProviderRow row) async {
-    setState(() {
-      _modelsLoading = true;
-      _modelsError = null;
-      _modelsProviderId = row.id;
-    });
-    try {
-      final models = <_ProviderModel>[];
-      final (_, modelsReply) = await widget.client.providersModels(row.id);
-      for (final item in modelsReply) {
-        models.add(_ProviderModel.fromJson(item));
-      }
-      if (mounted) {
-        setState(() {
-          _modelsByProvider = <String, List<_ProviderModel>>{
-            ..._modelsByProvider,
-            row.id: models,
-          };
-        });
-      }
-    } on DaemonClientException catch (e) {
-      if (mounted)
-        setState(
-          () => _modelsError = userSafeConnectionError(
-            e,
-            context: 'providers.models:',
-          ),
-        );
-    } catch (e) {
-      if (mounted)
-        setState(
-          () => _modelsError = userSafeConnectionError(
-            e,
-            context: 'providers.models:',
-          ),
-        );
-    } finally {
-      if (mounted) setState(() => _modelsLoading = false);
-    }
-  }
-
   void _clearForm() {
     _id.clear();
     _kind = '';
@@ -919,6 +892,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   Future<void> _loadEngineDetail(_ProviderRow row) async {
     final key = _rowKey(row);
+    bool current() => mounted && _providers.contains(row);
     setState(() {
       _engineLoading = true;
       _engineError = null;
@@ -937,7 +911,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           instanceId: row.instanceId.isEmpty ? null : row.instanceId,
         );
       } on DaemonClientException catch (e) {
-        if (mounted) {
+        if (current()) {
           setState(
             () => _engineError = userSafeConnectionError(
               e,
@@ -949,7 +923,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       try {
         capabilities = await widget.client.providersCapabilities(row.id);
       } on DaemonClientException catch (e) {
-        if (mounted) {
+        if (current()) {
           setState(
             () => _engineError = userSafeConnectionError(
               e,
@@ -963,7 +937,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         voices = v;
         designs = await widget.client.providersVoiceDesignsList(row.id);
       } on DaemonClientException catch (e) {
-        if (mounted) {
+        if (current()) {
           setState(
             () => _engineError = userSafeConnectionError(
               e,
@@ -972,7 +946,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           );
         }
       }
-      if (mounted) {
+      if (current()) {
         setState(() {
           if (instance != null) {
             _instances = <String, ProviderInstance>{
@@ -991,7 +965,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (current()) {
         setState(
           () => _engineError = userSafeConnectionError(
             e,
@@ -1015,7 +989,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         definitionId: row.id,
         instanceId: row.instanceId.isEmpty ? null : row.instanceId,
       );
-      if (mounted) {
+      if (mounted && _providers.contains(row)) {
         setState(() {
           _validations = <String, ProviderValidation>{
             ..._validations,
@@ -1056,7 +1030,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       final reply = load
           ? await widget.client.providersLoadModel(row.id)
           : await widget.client.providersDisposeInstance(row.id);
-      if (mounted) {
+      if (mounted && _providers.contains(row)) {
         setState(() {
           _loaded = <String, bool>{..._loaded, key: reply.loaded};
           _lifecycleNotes = <String, String>{
@@ -1824,10 +1798,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                           OutlinedButton(
                             onPressed: _busy || _modelsLoading
                                 ? null
-                                : () => _loadModels(row),
+                                : () => _loadActiveModels(row.id),
                             child: const Text('Models'),
                           ),
-                          if (_modelsError != null)
+                          if (_modelsError != null && _modelsProviderId == row.id)
                             Text(
                               _modelsError!,
                               style: TextStyle(color: colorScheme.error),

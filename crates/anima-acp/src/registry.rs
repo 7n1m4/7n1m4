@@ -14,8 +14,16 @@
 //!
 //! Permission requests are forwarded from each client's
 //! [`AcpAgentClient::permission_requests`] channel into one registry-wide
-//! receiver ([`AcpClientRegistry::permission_events`]) that the embedder
-//! (daemon) drains on a worker thread and pushes to its clients as events.
+//! receiver ([`AcpClientRegistry::take_permission_events`], created in
+//! [`AcpClientRegistry::new`]) that the embedder (daemon) drains on a
+//! worker thread and pushes to its clients as events. The client mints a
+//! unique opaque id per pending request (its raw JSON-RPC id stays
+//! internal); the registry forwards it prefixed with the agent's
+//! never-reused index (`acp-agent<seq>:<client-id>`), so process-local
+//! ids colliding across agents — or repeating on one agent's later
+//! turns — can never cross-route, and stale ids stay unknown at the
+//! client. Answers go through [`AcpClientRegistry::answer_permission`]
+//! with the full forwarded id verbatim.
 //! Streamed prompt turns use [`AcpClientRegistry::prompt_stream`], whose
 //! receiver the embedder drains the same way.
 //!
@@ -91,26 +99,26 @@ impl std::fmt::Display for RegistryErrorOrAcp {
 
 impl std::error::Error for RegistryErrorOrAcp {}
 
-struct AgentEntry {
-    client: Arc<AcpAgentClient>,
-}
-
 #[derive(Default)]
 struct RegistryInner {
     /// sessionId → owning client.
     sessions: HashMap<String, Arc<AcpAgentClient>>,
-    agents: Vec<AgentEntry>,
+    /// Agent sequence → client. Sequences are monotonic and never
+    /// reused (not reset by `clear`), so a stale forwarded id can
+    /// never land on a later agent; `clear` drops the entries.
+    agents: HashMap<u64, Arc<AcpAgentClient>>,
+    /// Next agent sequence (1-based); monotonic for the registry's life.
+    next_agent_seq: u64,
 }
 
 /// Session-handle → owning-client registry.
 pub struct AcpClientRegistry {
     inner: Mutex<RegistryInner>,
-    permission_events: Mutex<
-        Option<(
-            mpsc::Sender<PermissionRequest>,
-            mpsc::Receiver<PermissionRequest>,
-        )>,
-    >,
+    /// Registry-lifetime forward sink: the sender is cloned into every
+    /// client's forwarder thread; the receiver is taken once by the
+    /// embedder ([`Self::take_permission_events`]).
+    permission_tx: mpsc::Sender<PermissionRequest>,
+    permission_rx: Mutex<Option<mpsc::Receiver<PermissionRequest>>>,
 }
 
 impl Default for AcpClientRegistry {
@@ -120,11 +128,15 @@ impl Default for AcpClientRegistry {
 }
 
 impl AcpClientRegistry {
-    /// Empty registry with no event channel yet (created on first spawn).
+    /// Empty registry. The permission event channel is created here, so
+    /// the embedder can take the receiver before the first spawn; events
+    /// queue in the channel until a receiver is drained.
     pub fn new() -> Self {
+        let (permission_tx, permission_rx) = mpsc::channel::<PermissionRequest>();
         Self {
             inner: Mutex::new(RegistryInner::default()),
-            permission_events: Mutex::new(None),
+            permission_tx,
+            permission_rx: Mutex::new(Some(permission_rx)),
         }
     }
 
@@ -179,29 +191,25 @@ impl AcpClientRegistry {
     }
 
     fn register(&self, client: Arc<AcpAgentClient>) {
-        self.ensure_permission_forwarder(&client);
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.agents.push(AgentEntry { client });
-        }
+        let seq = match self.inner.lock() {
+            Ok(mut inner) => {
+                inner.next_agent_seq += 1;
+                let seq = inner.next_agent_seq;
+                inner.agents.insert(seq, Arc::clone(&client));
+                seq
+            }
+            Err(_) => return,
+        };
+        self.start_permission_forwarder(seq, client);
     }
 
-    /// One forwarder thread per client: drain its permission channel into
-    /// the registry-wide receiver (created on first registration).
-    fn ensure_permission_forwarder(&self, client: &Arc<AcpAgentClient>) {
-        let tx = {
-            let mut slot = match self.permission_events.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            if slot.is_none() {
-                let (tx, rx) = mpsc::channel::<PermissionRequest>();
-                *slot = Some((tx.clone(), rx));
-                tx
-            } else {
-                slot.as_ref().unwrap().0.clone()
-            }
-        };
+    /// Start the forwarder thread for one agent: drain its permission
+    /// channel (handed in from `register`, so no second lookup/lock)
+    /// and forward into the registry-wide channel, prefixing the
+    /// client's opaque id with the agent's sequence.
+    fn start_permission_forwarder(&self, seq: u64, client: Arc<AcpAgentClient>) {
         let source = client.permission_requests();
+        let tx = self.permission_tx.clone();
         let _ = std::thread::Builder::new()
             .name("airi-acp-permission-forward".into())
             .spawn(move || loop {
@@ -213,7 +221,8 @@ impl AcpClientRegistry {
                     guard.recv()
                 };
                 match next {
-                    Ok(req) => {
+                    Ok(mut req) => {
+                        req.request_id = format!("acp-agent{seq}:{}", req.request_id);
                         if tx.send(req).is_err() {
                             break;
                         }
@@ -353,50 +362,227 @@ impl AcpClientRegistry {
         }
     }
 
-    /// Answer a queued permission request on whichever registered client
-    /// owns it (tries each live agent; only the owner accepts the id).
+    /// Answer a queued permission request by its forwarded id
+    /// (`acp-agent<seq>:<client opaque id>`): direct map lookup by
+    /// sequence of the owning agent, then delegate with the opaque
+    /// remainder unchanged. The client owns per-request
+    /// uniqueness/staleness — an abandoned or already-answered id is
+    /// unknown there and never matches a later request. Malformed ids,
+    /// unknown sequences, and closed agents fail
+    /// `UnknownPermissionRequest` with the reported id verbatim;
+    /// sequences are never scanned or reused. Ids are opaque: the
+    /// remainder is never parsed.
     pub fn answer_permission(
         &self,
         request_id: &str,
         decision: PromptDecision,
     ) -> Result<(), AcpError> {
-        let agents: Vec<Arc<AcpAgentClient>> = {
-            let inner = self.lock_inner()?;
-            inner
-                .agents
-                .iter()
-                .filter(|a| !a.client.is_closed())
-                .map(|a| Arc::clone(&a.client))
-                .collect()
+        let unknown = || AcpError::UnknownPermissionRequest(request_id.to_string());
+        let Some((seq_str, client_id)) = request_id
+            .strip_prefix("acp-agent")
+            .and_then(|rest| rest.split_once(':'))
+        else {
+            return Err(unknown());
         };
-        let mut last_unknown: Option<AcpError> = None;
-        for agent in agents {
-            match agent.answer_permission(request_id, decision) {
-                Ok(()) => return Ok(()),
-                Err(e @ AcpError::UnknownPermissionRequest(_)) => last_unknown = Some(e),
-                Err(e) => return Err(e),
-            }
+        let Ok(seq) = seq_str.parse::<u64>() else {
+            return Err(unknown());
+        };
+        if seq == 0 || client_id.is_empty() {
+            return Err(unknown());
         }
-        Err(last_unknown
-            .unwrap_or_else(|| AcpError::UnknownPermissionRequest(request_id.to_string())))
+        let client = {
+            let inner = self.lock_inner()?;
+            let Some(client) = inner.agents.get(&seq) else {
+                return Err(unknown());
+            };
+            Arc::clone(client)
+        };
+        if client.is_closed() {
+            return Err(unknown());
+        }
+        client
+            .answer_permission(client_id, decision)
+            .map_err(|e| match e {
+                // The client knows only its opaque id; surface the full
+                // forwarded id the caller actually reported.
+                AcpError::UnknownPermissionRequest(_) => unknown(),
+                other => other,
+            })
     }
 
     /// Take the registry-wide permission-request receiver (event push).
-    /// Returns `None` until the first agent is registered, and `None`
-    /// after it has been taken once — the embedder owns it from then on.
+    /// The channel exists from [`Self::new`], so the first take returns
+    /// `Some` even before any agent is registered (events queue until
+    /// drained); `None` after it has been taken once — the embedder owns
+    /// it from then on.
     pub fn take_permission_events(&self) -> Option<mpsc::Receiver<PermissionRequest>> {
-        self.permission_events
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take().map(|(_, rx)| rx))
+        self.permission_rx.lock().ok().and_then(|mut g| g.take())
     }
 
-    /// Drop every registered session mapping and agent entry. Clients are
-    /// closed when their last `Arc` drops.
+    /// Drop every registered session mapping and agent entry. The
+    /// sequence counter is kept (never reset), so agents registered
+    /// after a clear get fresh sequences and stale forwarded ids stay
+    /// unknown forever. Clients close when their last `Arc` drops.
     pub fn clear(&self) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.sessions.clear();
             inner.agents.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_permission_events_before_first_registration() {
+        let registry = AcpClientRegistry::new();
+        let events = registry
+            .take_permission_events()
+            .expect("receiver exists from new(), before any spawn");
+        assert!(registry.take_permission_events().is_none());
+        drop(events);
+    }
+
+    #[test]
+    fn malformed_and_unknown_forwarded_ids_are_unknown() {
+        let registry = AcpClientRegistry::new();
+        // Unprefixed raw/client ids, wrong prefixes, and unknown agent
+        // sequences are never accepted; the reported id is preserved.
+        for reported in [
+            "9001",
+            "acp-perm-7",
+            "1",
+            "1:acp-perm-7",
+            ":acp-perm-7",
+            "acp-agent0:acp-perm-7",
+            "acp-agentx:acp-perm-7",
+            "acp-agent9:acp-perm-7",
+            "acp-agent1:",
+        ] {
+            let err = registry
+                .answer_permission(reported, PromptDecision::Reject)
+                .expect_err("malformed/unknown forwarded id must be rejected");
+            assert!(
+                matches!(&err, AcpError::UnknownPermissionRequest(id) if id == reported),
+                "reported={reported} err={err:?}"
+            );
+        }
+    }
+
+    /// Regression: two registered agents both use raw wire id 9001, so
+    /// only the registry-forwarded ids differ. Prompts run concurrently;
+    /// forwarded requests are answered in reverse arrival order, each
+    /// with the decision intended for its session. Correct correlation
+    /// means A (AllowOnce) echoes its own `allow-a` and B (Reject)
+    /// echoes its own `reject-b`, despite the reversed answering order.
+    #[test]
+    fn forwarded_responses_stay_with_agents() {
+        // Minimal ACP agent: initialize / session/new handshake, then on
+        // prompt it sends `session/request_permission` (raw id 9001) with
+        // suffix-specific option ids, waits for the reply, and echoes the
+        // chosen option id back as the turn text.
+        const MOCK_AGENT: &str = r#"
+import sys, json
+suffix = sys.argv[1]
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+def recv():
+    line = sys.stdin.readline()
+    if not line: sys.exit(0)
+    return json.loads(line)
+while True:
+    m = recv(); mid = m.get("id")
+    if m.get("method") == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1,
+            "agentCapabilities": {}, "authMethods": []}})
+    elif m.get("method") == "session/new":
+        send({"jsonrpc": "2.0", "id": mid,
+              "result": {"sessionId": "sess-" + suffix}})
+    elif m.get("method") == "session/prompt":
+        sid = m["params"]["sessionId"]
+        send({"jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
+              "params": {"sessionId": sid, "toolCall": {"kind": "read"},
+                         "options": [
+                             {"optionId": "allow-" + suffix, "name": "Allow", "kind": "allow_once"},
+                             {"optionId": "reject-" + suffix, "name": "Reject", "kind": "reject_once"}]}})
+        resp = recv()
+        chosen = ((resp.get("result") or {}).get("outcome") or {}).get("optionId", "cancelled")
+        send({"jsonrpc": "2.0", "method": "session/update",
+              "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk",
+                         "content": {"type": "text", "text": chosen}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid,
+              "error": {"code": -32601, "message": "unsupported"}})
+"#;
+        let registry = Arc::new(AcpClientRegistry::new());
+        let spec_for = |suffix: &str| {
+            let mut spec = AcpAgentSpec::new(
+                "python3",
+                vec!["-c".into(), MOCK_AGENT.into(), suffix.into()],
+            );
+            spec.request_timeout = Duration::from_secs(5);
+            spec.prompt_timeout = Duration::from_secs(5);
+            spec
+        };
+        // Register A, then B (agent seqs 1 and 2).
+        let client_a = registry.spawn(&spec_for("a")).expect("spawn A");
+        let client_b = registry.spawn(&spec_for("b")).expect("spawn B");
+        let session_a = registry
+            .create_session_on(&client_a, None)
+            .expect("session A");
+        let session_b = registry
+            .create_session_on(&client_b, None)
+            .expect("session B");
+        assert_eq!((session_a.as_str(), session_b.as_str()), ("sess-a", "sess-b"));
+
+        let events = registry.take_permission_events().expect("permission receiver");
+
+        let prompt_on = |session: &str| {
+            let registry = Arc::clone(&registry);
+            let session = session.to_string();
+            std::thread::spawn(move || registry.prompt(&session, "please read"))
+        };
+        let pa = prompt_on(&session_a);
+        let pb = prompt_on(&session_b);
+
+        // Collect both forwarded requests, then answer in reverse arrival
+        // order, deciding by session (A allows, B rejects).
+        let mut forwarded = Vec::new();
+        for _ in 0..2 {
+            forwarded.push(
+                events
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("timed out waiting for forwarded permission request"),
+            );
+        }
+        assert_ne!(
+            forwarded[0].request_id, forwarded[1].request_id,
+            "forwarded ids must not collide across agents: {forwarded:?}"
+        );
+        assert!(
+            forwarded.iter().any(|r| r.session_id == session_a)
+                && forwarded.iter().any(|r| r.session_id == session_b),
+            "one forwarded request per agent: {forwarded:?}"
+        );
+        for request in forwarded.iter().rev() {
+            let decision = if request.session_id == session_a {
+                PromptDecision::AllowOnce
+            } else {
+                assert_eq!(request.session_id, session_b);
+                PromptDecision::Reject
+            };
+            registry
+                .answer_permission(&request.request_id, decision)
+                .expect("forwarded answer failed");
+        }
+
+        let ra = pa.join().expect("prompt A panicked").expect("prompt A failed");
+        let rb = pb.join().expect("prompt B panicked").expect("prompt B failed");
+        assert_eq!(ra.final_text, "allow-a", "A got its own forwarded reply");
+        assert_eq!(rb.final_text, "reject-b", "B got its own forwarded reply");
+        registry.clear();
     }
 }

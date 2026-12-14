@@ -173,7 +173,8 @@ class ChatScreenState extends State<ChatScreen> {
   bool _assistantStreaming = false;
   bool _historyUnavailable = false;
   Object? _historyCursor;
-  bool _historyLoading = false;
+  int? _olderPageGeneration;
+  bool get _historyLoading => _olderPageGeneration == _historyReadGeneration;
   final ScrollController _scrollController = ScrollController();
   static const double _bottomSlop = 16.0;
   // Sampled before a transcript mutation: by the time the post-frame callback
@@ -1141,7 +1142,7 @@ class ChatScreenState extends State<ChatScreen> {
     // Any send (button, keyboard or a failed retry) clears a pending
     // double-Enter window so a later single Enter cannot commit a turn.
     _lastComposerEnterMs = 0;
-    if (_composer.showStop) {
+    if (_composer.canStop) {
       unawaited(_stop());
       return;
     }
@@ -1311,7 +1312,7 @@ class ChatScreenState extends State<ChatScreen> {
       return;
     }
     final generation = _historyReadGeneration;
-    setState(() => _historyLoading = true);
+    setState(() => _olderPageGeneration = generation);
     try {
       final page = await widget.client.chatHistoryPage(sid, cursor: cursor);
       // Older turns go above the current transcript; newest pages are loaded
@@ -1346,7 +1347,9 @@ class ChatScreenState extends State<ChatScreen> {
         setState(() => _contextError = e.message);
       }
     } finally {
-      if (mounted) setState(() => _historyLoading = false);
+      if (mounted && _olderPageGeneration == generation) {
+        setState(() => _olderPageGeneration = null);
+      }
     }
   }
 
@@ -1498,6 +1501,7 @@ class ChatScreenState extends State<ChatScreen> {
 
   void _resetTranscript() {
     ++_historyReadGeneration;
+    _historyCursor = null;
     _lastComposerEnterMs = 0;
     _messages.clear();
     _deltaBuffer.clear();
@@ -1533,12 +1537,14 @@ class ChatScreenState extends State<ChatScreen> {
     // Mirror the switch to the daemon's single global active session.
     // Per TS setActiveSession this is a hint only: a failure must not
     // block the local open, so it lands in the panel status instead.
+    final generation = _historyReadGeneration;
     try {
       await widget.client.sessionsActivate(id);
     } on DaemonClientException catch (e) {
-      if (mounted) setState(() => _sessionActionError = e.message);
+      if (!_readStillCurrent(generation, id)) return;
+      setState(() => _sessionActionError = e.message);
     }
-    await _loadHistory();
+    if (_readStillCurrent(generation, id)) await _loadHistory();
   }
 
   /// Fork the open session through its [messageIndex]-th message

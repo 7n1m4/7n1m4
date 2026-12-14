@@ -296,6 +296,71 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_tiers_at_intimacy_boundary() {
+        // Two overlapping tiers: base [0, 10], threshold tier [5, 10].
+        // Below 5 only the base tier is eligible; at exactly 5 (the
+        // inclusive Min boundary) both tiers become eligible and the
+        // weighted pick is deterministic for a fixed roll.
+        let entries = vec![
+            DslEntry {
+                command: Some("low".to_string()),
+                intimacy: Some(IntimacyBounds {
+                    min: Some(0.0),
+                    max: Some(10.0),
+                    ..Default::default()
+                }),
+                weight: Some(1.0),
+                ..Default::default()
+            },
+            DslEntry {
+                command: Some("high".to_string()),
+                intimacy: Some(IntimacyBounds {
+                    min: Some(5.0),
+                    max: Some(10.0),
+                    ..Default::default()
+                }),
+                weight: Some(1.0),
+                ..Default::default()
+            },
+        ];
+        for (intimacy, expected) in [(4.999, &["low"][..]), (5.0, &["low", "high"][..])] {
+            let mut filter_vars = heap();
+            let eligible = filter_eligible_entries(
+                &entries,
+                &mut SelectionContext {
+                    vars: &mut filter_vars,
+                    intimacy,
+                    now_ms: None,
+                },
+            );
+            let commands = eligible.iter().map(|entry| entry.command.as_deref());
+            assert!(
+                commands.eq(expected.iter().copied().map(Some)),
+                "unexpected eligible commands at intimacy {intimacy}"
+            );
+
+            for (roll, expected_pick) in [(0.0, expected[0]), (0.999, *expected.last().unwrap())] {
+                let mut pick_vars = heap();
+                let picked = select_entry(
+                    &entries,
+                    &mut SelectionContext {
+                        vars: &mut pick_vars,
+                        intimacy,
+                        now_ms: None,
+                    },
+                    &|| roll,
+                )
+                .and_then(|entry| entry.command.as_deref());
+                assert_eq!(
+                    picked,
+                    Some(expected_pick),
+                    "intimacy {intimacy}, roll {roll}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn selector_reward_only_and_empty_bounds_eligible() {
         // selector.test.ts:31-34 — {Bonus}-only is always eligible.
         let mut vars = heap();

@@ -192,8 +192,10 @@ impl DiscordRestClient {
 
         let response = request.send()?;
         let status = response.status();
-        let headers = response.headers().clone();
-        capture_rate_limit(&headers, &mut self.last_rate_limit);
+        let rate_limit = response_rate_limit(response.headers());
+        if rate_limit.is_some() {
+            self.last_rate_limit = rate_limit;
+        }
 
         let text = response.text()?;
         tracing::debug!(status = %status, body_len = text.len(), "discord rest response");
@@ -202,7 +204,7 @@ impl DiscordRestClient {
             return Err(DiscordError::Unauthorized);
         }
         if status == StatusCode::TOO_MANY_REQUESTS {
-            return Err(rate_limited(&text, self.last_rate_limit));
+            return Err(rate_limited(&text, rate_limit));
         }
         if !status.is_success() {
             return Err(DiscordError::Http {
@@ -216,7 +218,7 @@ impl DiscordRestClient {
 
 /// Parse the JSON body of a 429, per Discord's documented shape
 /// `{ "message": ..., "retry_after": <seconds, float>, "global": <bool> }`.
-fn rate_limited(body: &str, last_rate_limit: Option<RateLimit>) -> DiscordError {
+fn rate_limited(body: &str, rate_limit: Option<RateLimit>) -> DiscordError {
     #[derive(Deserialize)]
     struct RateLimitBody {
         #[serde(default)]
@@ -230,7 +232,7 @@ fn rate_limited(body: &str, last_rate_limit: Option<RateLimit>) -> DiscordError 
         .as_ref()
         .and_then(|b| b.retry_after)
         .and_then(secs_f64_to_duration)
-        .or_else(|| last_rate_limit.and_then(|rl| rl.reset_after))
+        .or_else(|| rate_limit.and_then(|rl| rl.reset_after))
         .unwrap_or(Duration::from_secs(1));
     let global = parsed.map(|b| b.global).unwrap_or(false);
     DiscordError::RateLimited {
@@ -239,9 +241,8 @@ fn rate_limited(body: &str, last_rate_limit: Option<RateLimit>) -> DiscordError 
     }
 }
 
-/// Capture `X-RateLimit-Remaining` / `X-RateLimit-Reset-After` into the
-/// client. Unparseable or absent headers leave the field as `None`.
-fn capture_rate_limit(headers: &HeaderMap, slot: &mut Option<RateLimit>) {
+/// Only headers on this response apply to its route's retry delay.
+fn response_rate_limit(headers: &HeaderMap) -> Option<RateLimit> {
     let remaining = headers
         .get("x-ratelimit-remaining")
         .and_then(|v| v.to_str().ok())
@@ -252,12 +253,10 @@ fn capture_rate_limit(headers: &HeaderMap, slot: &mut Option<RateLimit>) {
         .and_then(|s| s.trim().parse::<f64>().ok())
         .and_then(secs_f64_to_duration);
 
-    if remaining.is_some() || reset_after.is_some() {
-        *slot = Some(RateLimit {
-            remaining,
-            reset_after,
-        });
-    }
+    (remaining.is_some() || reset_after.is_some()).then_some(RateLimit {
+        remaining,
+        reset_after,
+    })
 }
 
 /// Losslessly convert a non-negative, finite, in-range seconds value to a

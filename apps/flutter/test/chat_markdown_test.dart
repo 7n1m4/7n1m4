@@ -383,6 +383,35 @@ void main() {
     },
   );
 
+  testWidgets(
+    'streamed split fences preserve final code and prose',
+    (tester) async {
+      final client = _AckChatClient();
+      await _pumpChat(tester, client);
+
+      // Split each triple-backtick fence after its first two backticks.
+      const chunks = [
+        'before\n``',
+        '`\npython\nprint(1)\n``',
+        '`\ndone',
+      ];
+      for (final chunk in chunks) {
+        client.emitEvent(
+          tokenDelta(messageId: 'm-md', delta: chunk),
+        );
+        await tester.pump();
+      }
+      client.emitEvent(tokenDelta(messageId: 'm-md', delta: '', isFinal: true));
+      await _settleParse(tester);
+
+      expect(tester.takeException(), isNull);
+      expect(_bubblePlain(tester), contains('print(1)'));
+      expect(_tagContaining(_bubbleSource(tester), 'print(1)'), 'code');
+      expect(find.textContaining('done'), findsOneWidget);
+      expect(_tagContaining(_bubbleSource(tester), 'done'), 'p');
+    },
+  );
+
   testWidgets('user paste with an unterminated fence keeps trailing prose', (
     tester,
   ) async {

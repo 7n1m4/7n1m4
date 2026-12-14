@@ -86,13 +86,13 @@ void main() {
     expect(find.bySemanticsLabel('Model stage error: Missing model asset: the card names a mmd model but no file or URL.'), findsOneWidget);
   });
 
-  testWidgets('a well-formed mmd descriptor stays a kind placeholder', (tester) async {
+  testWidgets('a remote mmd reports the missing downloader', (tester) async {
     await _pumpCard(tester, _cardWith(<String, dynamic>{
       'mmd': <String, dynamic>{'source': 'url', 'url': 'https://example.com/m.pmx'},
     }));
 
-    expect(find.byIcon(Icons.error_outline), findsNothing);
-    expect(find.textContaining('MMD model'), findsOneWidget);
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+    expect(find.text('Remote model assets need a downloader in this build.'), findsOneWidget);
   });
 
   testWidgets('a non-daemon load failure is named by its type, never inlined',

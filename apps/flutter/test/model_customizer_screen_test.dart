@@ -390,6 +390,53 @@ void main() {
     expect(writes, isEmpty);
   });
 
+  testWidgets('switching models refreshes mapped capabilities', (tester) async {
+    final writes = <String, Map<String, dynamic>>{};
+    final section = vrmSection();
+    final catalog = section['catalog'] as List<Map<String, dynamic>>;
+    catalog[1]['expressionCapabilities'] = <Map<String, dynamic>>[
+      <String, dynamic>{'rawKey': 'Bravo', 'label': 'Bravo', 'usable': true},
+    ];
+    await pumpCustomizer(tester, section: section, writes: writes);
+
+    await tap(
+      tester,
+      find.byKey(
+        const ValueKey<String>('cap-usable-expressionCapabilities-Joy'),
+      ),
+    );
+    expect(
+      ((writtenRow(writes)['expressionCapabilities'] as List).first
+          as Map<String, dynamic>)['usable'],
+      isFalse,
+    );
+
+    // Switching models pushes a fresh customizer route in production;
+    // unmounting first forces a fresh state for model B.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await pumpCustomizer(
+      tester,
+      section: writes['stage-model']!,
+      writes: writes,
+      modelId: 'vrm-2',
+    );
+
+    expect(
+      find.byKey(
+        const ValueKey<String>('cap-expressionCapabilities-Bravo'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Bravo'), findsWidgets);
+    expect(find.text('Emotions (1/1)'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('cap-expressionCapabilities-Joy')),
+      findsNothing,
+    );
+    expect(find.text('Joy'), findsNothing);
+  });
+
   testWidgets('a failed save reverts the optimistic edit', (tester) async {
     final writes = <String, Map<String, dynamic>>{};
     await pumpCustomizer(

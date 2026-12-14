@@ -300,6 +300,26 @@ mod tests {
     }
 
     #[test]
+    fn longest_nested_timeline_sets_duration() {
+        let json = r#"{
+            "skeleton": {},
+            "animations": {
+                "idle": {
+                    "bones": {
+                        "head": { "rotate": [{ "time": 0.5 }, { "time": 2.5 }] }
+                    },
+                    "slots": {
+                        "body": { "color": [{ "time": 0.5 }, { "time": 0.5 }] }
+                    }
+                }
+            }
+        }"#;
+        let summary = parse_skeleton_json(json).expect("parse skeleton");
+        let durations = animation_name_durations(&summary);
+        assert_eq!(durations.get("idle"), Some(&2.5));
+    }
+
+    #[test]
     fn legacy_object_skins_accepted() {
         let json =
             r#"{"skeleton": {}, "skins": {"default": {"attachments": {}}, "expressive": {}}}"#;

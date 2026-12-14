@@ -110,6 +110,33 @@ Widget _hostStt(_FakeStt stt) => MaterialApp(
   ),
 );
 
+/// [FakeChatClient] with an async handler seam, so controller tests can
+/// gate connect/send on a [Completer].
+class _AsyncFakeChatClient extends FakeChatClient {
+  Future<RpcReply> Function(String action, Map<String, dynamic>? payload)?
+      asyncHandler;
+
+  @override
+  Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
+    final handler = asyncHandler;
+    if (handler != null) return handler(action, payload);
+    return super.call(action, payload: payload);
+  }
+}
+
+RpcReply _sttOk(String action, Map<String, dynamic>? payload) => RpcReply(
+  action: action,
+  ok: true,
+  data: action == 'stt_session.connect'
+      ? <String, dynamic>{
+          'sessionId': 'stt-minted-9',
+          'connected': true,
+          'providerId': 'deepgram-transcription',
+          'model': 'nova-3',
+        }
+      : <String, dynamic>{},
+);
+
 class _FakeMic implements MicInput, MicReasonProbe {
   final StreamController<MicChunk> chunks =
       StreamController<MicChunk>.broadcast();
@@ -349,4 +376,325 @@ void main() {
       expect(controller.state, SttSessionState.closed);
     },
   );
+
+  test('stop during gated connect never starts the mic', () async {
+    final fake = _AsyncFakeChatClient();
+    final connectGate = Completer<RpcReply>();
+    final closedIds = <String>[];
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.connect') return connectGate.future;
+      if (action == 'stt_session.close') {
+        closedIds.add(payload?['sessionId'] as String);
+      }
+      return _sttOk(action, payload);
+    };
+    final mic = _FakeMic();
+    final controller = SttSessionController(
+      client: SttSessionClient(client: fake),
+      mic: mic,
+    );
+    addTearDown(() async {
+      await controller.dispose();
+      fake.dispose();
+    });
+
+    final starting = controller.start();
+    await _pump();
+    await controller.stop();
+    expect(controller.state, SttSessionState.closed);
+
+    connectGate.complete(_sttOk('stt_session.connect', null));
+    expect(await starting, SttSessionState.closed);
+    await _pump();
+    await _pump();
+    expect(mic.started, isFalse);
+    expect(controller.state, SttSessionState.closed);
+    expect(closedIds, contains('stt-minted-9'));
+  });
+
+  test('late send failure after stop and after restart is ignored', () async {
+    final fake = _AsyncFakeChatClient();
+    final sendGate = Completer<RpcReply>();
+    var sends = 0;
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.send' && ++sends == 1) {
+        return sendGate.future;
+      }
+      return _sttOk(action, payload);
+    };
+    final mic = _FakeMic();
+    final controller = SttSessionController(
+      client: SttSessionClient(client: fake),
+      mic: mic,
+    );
+    addTearDown(() async {
+      await controller.dispose();
+      fake.dispose();
+    });
+
+    expect(await controller.start(), SttSessionState.connected);
+    mic.chunks.add(
+      MicChunk(pcm16Bytes: Uint8List.fromList(<int>[7, 0]), sampleRate: 16000),
+    );
+    await _pump();
+
+    await controller.stop();
+    expect(controller.state, SttSessionState.closed);
+    sendGate.complete(
+      const RpcReply(
+        action: 'stt_session.send',
+        ok: false,
+        error: RpcError(code: 'rpc_error', message: 'late send error'),
+      ),
+    );
+    await _pump();
+    await _pump();
+    expect(controller.state, SttSessionState.closed);
+
+    // Restart, then fail again from the dead generation's twin: the
+    // controller itself must ignore it just like the client does.
+    final secondGate = Completer<RpcReply>();
+    var secondSends = 0;
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.send' && ++secondSends == 1) {
+        return secondGate.future;
+      }
+      return _sttOk(action, payload);
+    };
+    expect(await controller.start(), SttSessionState.connected);
+    mic.chunks.add(
+      MicChunk(pcm16Bytes: Uint8List.fromList(<int>[8, 0]), sampleRate: 16000),
+    );
+    await _pump();
+
+    // Stop the second session while its send is gated, restart a third,
+    // then complete the gated send with an error reply.
+    final stopping = controller.stop();
+    await _pump();
+    final restarting = controller.start();
+    await stopping;
+    expect(await restarting, SttSessionState.connected);
+
+    secondGate.complete(
+      const RpcReply(
+        action: 'stt_session.send',
+        ok: false,
+        error: RpcError(code: 'rpc_error', message: 'late send error 2'),
+      ),
+    );
+    await _pump();
+    await _pump();
+    expect(controller.state, SttSessionState.connected);
+  });
+
+  test('final arriving during held close/unsubscribe delivered once',
+      () async {
+    final fake = _AsyncFakeChatClient();
+    final closeEntered = Completer<void>();
+    final closeGate = Completer<RpcReply>();
+    final unsubEntered = Completer<void>();
+    final unsubGate = Completer<RpcReply>();
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.close') {
+        if (!closeEntered.isCompleted) closeEntered.complete();
+        return closeGate.future;
+      }
+      if (action == 'event.unsubscribe') {
+        if (!unsubEntered.isCompleted) unsubEntered.complete();
+        return unsubGate.future;
+      }
+      return _sttOk(action, payload);
+    };
+    final mic = _FakeMic();
+    final controller = SttSessionController(
+      client: SttSessionClient(client: fake),
+      mic: mic,
+    );
+    addTearDown(() async {
+      await controller.dispose();
+      fake.dispose();
+    });
+
+    expect(await controller.start(), SttSessionState.connected);
+
+    final lines = <SttTranscriptLine>[];
+    final sub = controller.transcripts.listen(lines.add);
+    addTearDown(sub.cancel);
+
+    void injectFinal(String text, int seq) => fake.emitEvent(
+      GatewayEventFrame(
+        topic: EventTopic.sttSessionFrame,
+        rawTopic: 'stt_session.frame',
+        data: <String, dynamic>{
+          'sessionId': 'stt-minted-9',
+          'kind': 'final',
+          'text': text,
+          'seq': seq,
+          'ts_ms': seq,
+        },
+      ),
+    );
+
+    // Start stop, wait until the close RPC handler has been ENTERED,
+    // only then inject the final, then release the close.
+    final stopping = controller.stop();
+    await closeEntered.future;
+    injectFinal('last words', 9);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words'],
+    );
+
+    // Duplicate of the same final during the held close: dropped.
+    injectFinal('last words', 9);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words'],
+    );
+
+    // Daemon ordering: close reply written, lane events drained after.
+    // Release the close, hold the unsubscribe ack, and inject the queued
+    // final in that window — it must still be received exactly once.
+    closeGate.complete(_sttOk('stt_session.close', null));
+    await unsubEntered.future;
+    injectFinal('drained words', 10);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words', 'finalLine:drained words'],
+    );
+    // Duplicate during the held unsubscribe ack: dropped.
+    injectFinal('drained words', 10);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words', 'finalLine:drained words'],
+    );
+
+    unsubGate.complete(_sttOk('event.unsubscribe', null));
+    await stopping;
+    await _pump();
+    await _pump();
+    expect(controller.state, SttSessionState.closed);
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words', 'finalLine:drained words'],
+    );
+
+    // Old delayed frame after close finished: ignored.
+    injectFinal('too late', 11);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words', 'finalLine:drained words'],
+    );
+
+    // Restart: a delayed frame for a superseded session id is ignored
+    // (the fake re-mints the same id, so use a distinct stale id).
+    expect(await controller.start(), SttSessionState.connected);
+    fake.emitEvent(
+      const GatewayEventFrame(
+        topic: EventTopic.sttSessionFrame,
+        rawTopic: 'stt_session.frame',
+        data: <String, dynamic>{
+          'sessionId': 'stt-minted-old',
+          'kind': 'final',
+          'text': 'stale session words',
+          'seq': 12,
+          'ts_ms': 12,
+        },
+      ),
+    );
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['finalLine:last words', 'finalLine:drained words'],
+    );
+    injectFinal('fresh words', 13);
+    await _pump();
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>[
+        'finalLine:last words',
+        'finalLine:drained words',
+        'finalLine:fresh words',
+      ],
+    );
+  });
+
+  test('Restarted capture ignores stale partial text', () async {
+    final fake = _AsyncFakeChatClient();
+    var connections = 0;
+    fake.asyncHandler = (action, payload) async {
+      if (action != 'stt_session.connect') return _sttOk(action, payload);
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: <String, dynamic>{
+          'sessionId': 'capture-${++connections}',
+          'connected': true,
+        },
+      );
+    };
+    final mic = _FakeMic();
+    final controller = SttSessionController(
+      client: SttSessionClient(client: fake),
+      mic: mic,
+    );
+    addTearDown(() async {
+      await controller.dispose();
+      fake.dispose();
+    });
+
+    void injectInterim(String sessionId, String text, int seq) =>
+        fake.emitEvent(
+          GatewayEventFrame(
+            topic: EventTopic.sttSessionFrame,
+            rawTopic: 'stt_session.frame',
+            data: <String, dynamic>{
+              'sessionId': sessionId,
+              'kind': 'interim',
+              'text': text,
+              'seq': seq,
+              'ts_ms': seq,
+            },
+          ),
+        );
+
+    expect(await controller.start(), SttSessionState.connected);
+    injectInterim('capture-1', 'old partial', 1);
+    await _pump();
+    expect(controller.interimText, 'old partial');
+
+    await controller.stop();
+    expect(controller.interimText, '');
+    expect(await controller.start(), SttSessionState.connected);
+    expect(controller.interimText, '');
+
+    final lines = <SttTranscriptLine>[];
+    final sub = controller.transcripts.listen(lines.add);
+    addTearDown(sub.cancel);
+
+    expect(connections, 2);
+    expect(controller.micActive, isTrue);
+    injectInterim('capture-1', 'late partial', 2);
+    await _pump();
+    expect(lines, isEmpty);
+    expect(controller.interimText, '');
+
+    injectInterim('capture-2', 'fresh partial', 1);
+    await _pump();
+    expect(controller.interimText, 'fresh partial');
+
+    // The old session cannot replace a newer provisional transcript.
+    injectInterim('capture-1', 'stale partial', 3);
+    await _pump();
+    expect(controller.interimText, 'fresh partial');
+    expect(
+      lines.map((l) => '${l.kind.name}:${l.text}'),
+      <String>['interim:fresh partial'],
+    );
+  });
 }

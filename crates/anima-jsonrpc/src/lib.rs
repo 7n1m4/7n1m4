@@ -213,6 +213,40 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_typed_reply_ids() {
+        let lines = [
+            r#"{"jsonrpc":"2.0","id":7,"result":{"which":"numeric"}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"pct":50}}"#,
+            r#"{"jsonrpc":"2.0","id":"7","result":{"which":"string"}}"#,
+        ];
+        let mut replies: Vec<(u64, Value)> = Vec::new();
+        let mut notifications = 0usize;
+        for line in lines {
+            let msg: Value = serde_json::from_str(line).unwrap();
+            match msg.get("id") {
+                None => {
+                    notifications += 1;
+                    assert_eq!(msg["method"], "notifications/progress");
+                    assert!(msg.get("result").is_none() && msg.get("error").is_none());
+                }
+                Some(id) => {
+                    let key = normalize_response_id(id).unwrap();
+                    replies.push((key, response_to_result::<TestError>(&msg).unwrap()));
+                }
+            }
+        }
+        assert_eq!(notifications, 1);
+        assert_eq!(
+            replies,
+            vec![
+                (7, json!({"which": "numeric"})),
+                (7, json!({"which": "string"})),
+            ]
+        );
+        assert_ne!(replies[0].1, replies[1].1);
+    }
+
+    #[test]
     fn response_to_result_returns_result_payload() {
         let response = json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}});
         assert_eq!(

@@ -363,6 +363,58 @@ void main() {
     expect(chunks.single.sampleRate, 24000);
   });
 
+  test('Turn completion preserves interleaved audio order', () async {
+    final h = await _connectedHarness();
+    addTearDown(() async {
+      await h.relay.dispose();
+      h.client.dispose();
+    });
+
+    final connecting = h.relay.connect(sessionId: 'sess-order');
+    await _answerNext(h.transport, ok: true);
+    await _answerNext(h.transport, ok: true);
+    await connecting;
+
+    final events = <String>[];
+    final frameSub = h.relay.frames.listen(
+      (f) => events.add('frame:${f.message}'),
+    );
+    addTearDown(frameSub.cancel);
+    final pcmSub = h.relay.pcmChunks.listen(
+      (c) => events.add('pcm:${c.bytes.join(',')}'),
+    );
+    addTearDown(pcmSub.cancel);
+
+    String audioFrame(List<int> bytes) => jsonEncode(<String, dynamic>{
+      'serverContent': <String, dynamic>{
+        'modelTurn': <String, dynamic>{
+          'parts': <dynamic>[
+            <String, dynamic>{
+              'inlineData': <String, dynamic>{
+                'mimeType': 'audio/pcm;rate=24000',
+                'data': base64Encode(Uint8List.fromList(bytes)),
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    _injectLiveFrame(h.transport, 'sess-order', audioFrame(<int>[1]));
+    _injectLiveFrame(h.transport, 'sess-order', '{"turnComplete":{}}');
+    _injectLiveFrame(h.transport, 'sess-order', audioFrame(<int>[2]));
+    await _pump();
+    await _pump();
+
+    expect(events, <String>[
+      'frame:${audioFrame(<int>[1])}',
+      'pcm:1',
+      'frame:{"turnComplete":{}}',
+      'frame:${audioFrame(<int>[2])}',
+      'pcm:2',
+    ]);
+  });
+
   test('send forwards verbatim JSON via live_session.send', () async {
     final h = await _connectedHarness();
     addTearDown(() async {
@@ -460,6 +512,71 @@ void main() {
     expect(relay.sessionId, isNull);
   });
 
+  test('late connect closes only its old id after restart', () async {
+    final h = await _connectedHarness();
+    addTearDown(() async {
+      h.client.dispose();
+      await h.relay.dispose();
+    });
+    final old = h.relay.connect(sessionId: 'old');
+    await _answerNext(h.transport, ok: true);
+    final pending = jsonDecode(h.transport.sent.last) as Map<String, dynamic>;
+    expect(pending['action'], 'live_session.connect');
+    final closing = h.relay.close();
+    expect(h.relay.sessionId, isNull);
+    await _answerNext(h.transport, ok: true);
+    await _answerNext(h.transport, ok: true);
+    await closing;
+
+    final replacement = h.relay.connect(sessionId: 'new');
+    await _answerNext(h.transport, ok: true);
+    await _answerNext(h.transport, ok: true);
+    expect(await replacement, LiveSessionState.connected);
+    h.transport.sent.clear();
+    h.transport.receive(jsonEncode({
+      'type': 'rpc', 'action': pending['action'], 'id': pending['id'],
+      'ok': true, 'data': {'sessionId': 'old'},
+    }));
+    final cleanup = await _answerNext(h.transport, ok: true);
+    expect(cleanup['action'], 'live_session.close');
+    expect(cleanup['payload'], {'sessionId': 'old'});
+    expect(await old, LiveSessionState.closed);
+    expect(h.transport.sent, hasLength(1));
+    expect(h.relay.sessionId, 'new');
+    expect(h.relay.state, LiveSessionState.connected);
+    final next = h.relay.frames.first;
+    _injectLiveFrame(h.transport, 'new', '{}');
+    expect((await next).sessionId, 'new');
+  });
+
+  test('old close reply cannot unsubscribe a replacement', () async {
+    final h = await _connectedHarness();
+    addTearDown(() async {
+      h.client.dispose();
+      await h.relay.dispose();
+    });
+    final first = h.relay.connect(sessionId: 'first');
+    await _answerNext(h.transport, ok: true);
+    await _answerNext(h.transport, ok: true);
+    await first;
+    final closing = h.relay.close();
+    await _pump();
+    final pending = jsonDecode(h.transport.sent.last) as Map<String, dynamic>;
+    expect(pending['action'], 'live_session.close');
+    final restart = h.relay.connect(sessionId: 'next');
+    await _answerNext(h.transport, ok: true);
+    await _answerNext(h.transport, ok: true);
+    await restart;
+    h.transport.sent.clear();
+    h.transport.receive(jsonEncode({
+      'type': 'rpc', 'action': pending['action'], 'id': pending['id'],
+      'ok': true, 'data': <String, dynamic>{},
+    }));
+    await closing;
+    expect(h.transport.sent, isEmpty);
+    expect(h.relay.sessionId, 'next');
+    expect(h.relay.state, LiveSessionState.connected);
+  });
   test('close issues live_session.close then event.unsubscribe', () async {
     final h = await _connectedHarness();
     addTearDown(() async {

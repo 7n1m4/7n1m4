@@ -402,9 +402,6 @@ class _ModelStageState extends State<ModelStage> {
             if (displayModel.kind == ModelKind.none) {
               return const _NoModelPlaceholder();
             }
-            if (widget.backends == null && widget.resolver == null) {
-              return _KindPlaceholder(kind: displayModel.kind);
-            }
             return NativeModelSurface(
               key: ValueKey<String>(
                 '${displayModel.kind}-${displayModel.asset?.value}',
@@ -452,35 +449,6 @@ class _NoModelPlaceholder extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             'This card does not name a model to display.',
-            style: TextStyle(color: subtle),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _KindPlaceholder extends StatelessWidget {
-  const _KindPlaceholder({required this.kind});
-
-  final ModelKind kind;
-
-  @override
-  Widget build(BuildContext context) {
-    final subtle = Theme.of(context).colorScheme.onSurfaceVariant;
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(Icons.view_in_ar_outlined, size: 48, color: subtle),
-          const SizedBox(height: 12),
-          Text(
-            '${kind.name.toUpperCase()} model · renderer pending',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'The asset is resolved; rendering arrives with the renderer bead.',
             style: TextStyle(color: subtle),
           ),
         ],

@@ -194,4 +194,56 @@ void main() {
     expect(entries.single['content'], 'Miso knocked over a cup.');
     expect(entries.single['score'], closeTo(0.66, 1e-9));
   });
+
+  test('unavailable search after mixed scoped hits returns no stale hits',
+      () async {
+    final fake = ScriptedTransport();
+    final client = await _connect(fake);
+
+    final firstSent = fake.sent.length;
+    final first = client.retrievalSearch('Miso', limit: 10);
+    final firstFrame = await _expectSearchFrame(
+      fake,
+      firstSent,
+      query: 'Miso',
+      limit: 10,
+    );
+    _replySearch(fake, firstFrame, <String, dynamic>{
+      'available': true,
+      'entries': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'source_id': 'journal-mixed',
+          'kind': 'journal',
+          'content': 'Scoped journal hit.',
+          'score': 0.9,
+        },
+        <String, dynamic>{
+          'source_id': 'summary-mixed',
+          'kind': 'summary',
+          'content': 'Scoped summary hit.',
+          'score': 0.5,
+        },
+      ],
+      'results': <dynamic>[],
+    });
+    final hits = await first;
+    expect(hits.map((e) => e['source_id']),
+        <Object?>['journal-mixed', 'summary-mixed']);
+    expect(hits.map((e) => e['kind']), <Object?>['journal', 'summary']);
+
+    final secondSent = fake.sent.length;
+    final second = client.retrievalSearch('Miso again', limit: 10);
+    final secondFrame = await _expectSearchFrame(
+      fake,
+      secondSent,
+      query: 'Miso again',
+      limit: 10,
+    );
+    _replySearch(fake, secondFrame, <String, dynamic>{
+      'available': false,
+      'entries': <dynamic>[],
+      'results': <dynamic>[],
+    });
+    expect(await second, isEmpty);
+  });
 }

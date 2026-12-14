@@ -173,4 +173,87 @@ void main() {
     expect(failed.error!.code, 'rpc_handler_error');
     expect(failed.error!.message, 'unsupported attachment MIME type');
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('multiple attachments retain reply correlation with ordered descriptors', () async {
+    final transport = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => transport,
+      authTimeout: const Duration(seconds: 5),
+      rpcTimeout: const Duration(seconds: 5),
+    );
+    addTearDown(client.dispose);
+    final connecting = client.connect(
+      const ConnectionSettings(authToken: 'tok'),
+    );
+    await Future<void>.delayed(Duration.zero);
+    transport.receive('{"type":"auth","ok":true}');
+    await Future<void>.delayed(Duration.zero);
+    final probe = jsonDecode(transport.sent[1]) as Map<String, dynamic>;
+    transport.receive(jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'core.status',
+      'ok': true,
+      'data': <String, dynamic>{
+        'app': 'anima-daemon',
+        'version': '0.1.0',
+        'coreAvailable': true,
+        'storeAvailable': true,
+        'storeHealth': 'ok',
+        'protocol': 'airi-channel/1',
+        'sessionCount': 0,
+        'messageCount': 0,
+      },
+      'id': probe['id'],
+    }));
+    await connecting;
+
+    final pending = client.chatSend(
+      sessionId: 'sess-multi',
+      content: 'see both',
+      genUi: false,
+      attachments: <Map<String, dynamic>>[
+        <String, dynamic>{
+          'mimeType': 'image/png',
+          'data': 'aGVsbG8=',
+          'fileName': 'a.png',
+        },
+        <String, dynamic>{
+          'mimeType': 'image/jpeg',
+          'data': 'd29ybGQ=',
+          'fileName': 'b.jpg',
+        },
+      ],
+    );
+    await Future<void>.delayed(Duration.zero);
+    final request = jsonDecode(transport.sent.last) as Map<String, dynamic>;
+    expect(request['action'], 'chat.send');
+    final payload = request['payload'] as Map<String, dynamic>;
+    final descriptors = (payload['attachments'] as List).cast<Map<String, dynamic>>();
+    expect(
+      descriptors.map((d) => d['fileName']).toList(),
+      ['a.png', 'b.jpg'],
+      reason: 'attachment order preserved on the wire',
+    );
+    expect(
+      descriptors.map((d) => d['mimeType']).toList(),
+      ['image/png', 'image/jpeg'],
+    );
+    expect(base64.decode(descriptors[0]['data'] as String), utf8.encode('hello'));
+    expect(base64.decode(descriptors[1]['data'] as String), utf8.encode('world'));
+
+    transport.receive(jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'chat.send',
+      'ok': true,
+      'id': request['id'],
+      'data': <String, dynamic>{
+        'sessionId': 'sess-multi',
+        'messageId': 'msg-multi-1',
+        'accepted': true,
+      },
+    }));
+    final result = await pending;
+    expect(result.sessionId, 'sess-multi');
+    expect(result.messageId, 'msg-multi-1');
+  });
 }

@@ -20,6 +20,8 @@ use anima_render::contract::frame::TextureFormat;
 use anima_render::contract::{airi_render_handle, CueStamp, TextureRegistry};
 use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot, OUTPUT_SIZE};
 
+#[path = "support/allocations.rs"]
+mod allocations;
 #[path = "../../anima-mmd/tests/common/mod.rs"]
 mod common;
 use common::*;
@@ -30,6 +32,10 @@ const ENC: u8 = ENC_UTF8;
 
 /// A BDEF1 vertex with a deterministic normal and uv.
 fn w_vertex(buf: &mut Vec<u8>, x: f32, y: f32, z: f32, u: f32, v: f32) {
+    w_vertex_with_uvs(buf, x, y, z, u, v, 0);
+}
+
+fn w_vertex_with_uvs(buf: &mut Vec<u8>, x: f32, y: f32, z: f32, u: f32, v: f32, channels: u8) {
     w_f32(buf, x);
     w_f32(buf, y);
     w_f32(buf, z);
@@ -38,6 +44,7 @@ fn w_vertex(buf: &mut Vec<u8>, x: f32, y: f32, z: f32, u: f32, v: f32) {
     w_f32(buf, 0.0);
     w_f32(buf, u);
     w_f32(buf, v);
+    w_auvs(buf, channels);
     w_u8(buf, 0); // BDEF1
     w_index_signed(buf, 2, 0); // bone 0
     w_f32(buf, 1.0); // edge factor
@@ -105,35 +112,41 @@ fn w_vertex_morph(buf: &mut Vec<u8>, name: &str, global: &str) {
 /// Build a valid PMX with `morphs` (name, global) pairs, one texture, one
 /// material and two bones.
 fn build_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
-    let mut buf = base_header(ENC, 0);
+    pmx_with_materials(&["body.png"], 0, |buf| {
+        w_u32(buf, morphs.len() as u32);
+        for (name, global) in morphs {
+            w_vertex_morph(buf, name, global);
+        }
+    })
+}
+
+fn pmx_with_materials(textures: &[&str], channels: u8, morphs: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut buf = base_header(ENC, channels);
     w_names(&mut buf, ENC);
-
-    // Four vertices forming one triangle plus an off-screen apex.
     w_u32(&mut buf, 4);
-    w_vertex(&mut buf, -1.0, 0.0, 0.0, 0.0, 0.0);
-    w_vertex(&mut buf, 1.0, 0.0, 0.0, 1.0, 0.0);
-    w_vertex(&mut buf, 0.0, 2.0, 0.0, 0.5, 1.0);
-    w_vertex(&mut buf, 0.0, -2.0, 0.0, 0.5, 0.0);
+    w_vertex_with_uvs(&mut buf, -1.0, 0.0, 0.0, 0.0, 0.0, channels);
+    w_vertex_with_uvs(&mut buf, 1.0, 0.0, 0.0, 1.0, 0.0, channels);
+    w_vertex_with_uvs(&mut buf, 0.0, 2.0, 0.0, 0.5, 1.0, channels);
+    w_vertex_with_uvs(&mut buf, 0.0, -2.0, 0.0, 0.5, 0.0, channels);
 
-    w_u32(&mut buf, 3);
-    for i in [0_u32, 1, 2] {
-        w_index_unsigned(&mut buf, 2, i);
+    w_u32(&mut buf, 3 * textures.len() as u32);
+    for face in [[0_u32, 1, 2], [1, 0, 3]].iter().take(textures.len()) {
+        for &i in face {
+            w_index_unsigned(&mut buf, 2, i);
+        }
     }
-
-    w_u32(&mut buf, 1);
-    w_str(&mut buf, ENC, "body.png");
-
-    w_u32(&mut buf, 1);
-    w_material(&mut buf, "body", 0, 3);
-
+    w_u32(&mut buf, textures.len() as u32);
+    for name in textures {
+        w_str(&mut buf, ENC, name);
+    }
+    w_u32(&mut buf, textures.len() as u32);
+    for (i, name) in textures.iter().enumerate() {
+        w_material(&mut buf, if i == 0 { "body" } else { name }, i as i32, 3);
+    }
     w_u32(&mut buf, 2);
     w_bone(&mut buf, "センター", "center", -1, [0.0, 0.0, 0.0]);
     w_bone(&mut buf, "足", "leg", 0, [0.0, -1.0, 0.0]);
-
-    w_u32(&mut buf, morphs.len() as u32);
-    for (name, global) in morphs {
-        w_vertex_morph(&mut buf, name, global);
-    }
+    morphs(&mut buf);
 
     w_u32(&mut buf, 0); // display frames
     w_u32(&mut buf, 0); // rigid bodies
@@ -211,6 +224,138 @@ impl Drop for Harness {
         self.registry.take();
         unsafe { drop(Box::from_raw(self.raw)) };
     }
+}
+
+#[test]
+fn inactive_morphs_do_not_increase_frame_allocations_or_change_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    write_body_png(dir.path());
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let mut sample = |extra: usize| {
+        let mut morphs = vec![("inactive", "unused"); extra];
+        morphs.push(("あ", "a"));
+        let path = write_model(dir.path(), "idle.pmx", &build_pmx(&morphs));
+        let (handle, first) = renderer.load(&path).unwrap();
+        let (frame, allocations) = allocations::measure(|| renderer.render(handle, 0.016).unwrap());
+        assert_eq!(first.geometry, frame.geometry);
+        renderer.dispose(handle).unwrap();
+        (frame.geometry, allocations)
+    };
+    let small = sample(0);
+    let large = sample(128);
+    assert_eq!(small, large);
+}
+
+#[test]
+fn consecutive_morph_frames_restore_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    write_body_png(dir.path());
+    let path = write_model(dir.path(), "morph-restore.pmx", &build_pmx(&[("あ", "a")]));
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _) = renderer.load(&path).unwrap();
+
+    let baseline: Vec<_> = renderer
+        .render(handle, 0.016)
+        .unwrap()
+        .geometry
+        .vertices
+        .iter()
+        .map(|v| (v.x, v.y, v.z))
+        .collect();
+    renderer.set_lip_sync(handle, 1.0).unwrap();
+    let deformed: Vec<_> = renderer
+        .render(handle, 0.016)
+        .unwrap()
+        .geometry
+        .vertices
+        .iter()
+        .map(|v| (v.x, v.y, v.z))
+        .collect();
+    // Vertex 0 carries the あ morph's +x offset; untouched vertices stay put.
+    assert!((deformed[0].0 - (baseline[0].0 + 0.35)).abs() < 1e-6, "{baseline:?} -> {deformed:?}");
+    assert_eq!(deformed[0].1, baseline[0].1);
+    assert_eq!(deformed[1..], baseline[1..]);
+
+    renderer.set_lip_sync(handle, 0.0).unwrap();
+    let restored: Vec<_> = renderer
+        .render(handle, 0.016)
+        .unwrap()
+        .geometry
+        .vertices
+        .iter()
+        .map(|v| (v.x, v.y, v.z))
+        .collect();
+    assert_eq!(restored, baseline);
+}
+
+#[test]
+fn additional_uv2_keeps_uv0_at_rest_while_primary_uv_moves_it() {
+    use anima_mmd::morph_types::{ADDITIONAL_UV_2, UV};
+    let dir = tempfile::tempdir().unwrap();
+    let pmx = pmx_with_materials(&["body.png"], 2, |buf| {
+        w_u32(buf, 3);
+        w_vertex_morph(buf, "あ", "a");
+        for (name, kind) in [("secondary", ADDITIONAL_UV_2), ("primary", UV)] {
+            w_str(buf, ENC, name);
+            w_str(buf, ENC, "");
+            w_u8(buf, 4);
+            w_u8(buf, kind);
+            w_u32(buf, 1);
+            w_index_unsigned(buf, 2, 0);
+            for value in [0.25, 0.5, 0.0, 0.0] {
+                w_f32(buf, value);
+            }
+        }
+    });
+    let path = write_model(dir.path(), "uv.pmx", &pmx);
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _) = renderer.load(&path).unwrap();
+    for (track, expected) in [("secondary", [0.0, 0.0]), ("primary", [0.25, 0.5])] {
+        let mut motion = Vec::new();
+        w_fixed(&mut motion, "Vocaloid Motion Data 0002", 30);
+        w_fixed(&mut motion, "model", 20);
+        w_u32(&mut motion, 0);
+        w_u32(&mut motion, 1);
+        w_fixed(&mut motion, track, 15);
+        w_u32(&mut motion, 0);
+        w_f32(&mut motion, 1.0);
+        motion.extend_from_slice(&[0; 12]);
+        renderer.set_motion(handle, anima_mmd::VmdMotion::parse(&motion).unwrap()).unwrap();
+        let vertex = renderer.render(handle, 0.016).unwrap().geometry.vertices[0];
+        assert_eq!([vertex.u, vertex.v], expected);
+    }
+}
+
+#[test]
+fn equal_length_pngs_keep_distinct_pages_and_release_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let red = [255u8, 0, 0, 255];
+    let green = [0u8, 255, 0, 255];
+    for (file, pixel) in [("red.png", red), ("green.png", green)] {
+        image::RgbaImage::from_pixel(1, 1, image::Rgba(pixel))
+            .save(dir.path().join(file)).unwrap();
+    }
+    let len = |file: &str| std::fs::metadata(dir.path().join(file)).unwrap().len();
+    assert_eq!(len("red.png"), len("green.png"));
+    let pmx = pmx_with_materials(&["red.png", "green.png"], 0, |buf| {
+        w_u32(buf, 1);
+        w_vertex_morph(buf, "あ", "a");
+    });
+    let path = write_model(dir.path(), "colors.pmx", &pmx);
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, frame) = renderer.load(&path).unwrap();
+    assert_eq!(handle.texture_id, 3);
+    assert_eq!(frame.geometry.draws.len(), 2);
+    let pages = renderer.pages(handle).unwrap();
+    assert_eq!(pages[0].pixels, red);
+    assert_eq!(pages[1].pixels, green);
+    renderer.dispose(handle).unwrap();
+    drop(renderer);
+    assert_eq!(harness.state().released.load(Ordering::SeqCst), 3);
 }
 
 #[test]

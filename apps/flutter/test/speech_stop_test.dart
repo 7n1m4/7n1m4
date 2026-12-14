@@ -159,6 +159,47 @@ void main() {
     }
   }
 
+  test('only the active-session terminal advances queued speech', () async {
+    final h = _Harness();
+    addTearDown(h.dispose);
+    await h.startIntent();
+
+    // B is buffered for the bound session while A is still speaking; it
+    // must not be flushed (or dropped) by a foreign-session terminal.
+    h.client.emitEvent(
+      tokenDelta(delta: 'bravo', isFinal: false, sessionId: 's1'),
+    );
+    h.client.emitEvent(
+      tokenDelta(
+        delta: '',
+        isFinal: true,
+        reason: 'complete',
+        sessionId: 's2',
+      ),
+    );
+    await _settle();
+    expect(h.spoken, ['hello']);
+    expect(h.capturedAbort!.isAborted, isFalse);
+
+    // The active session's terminal queues B behind A exactly once.
+    h.client.emitEvent(
+      tokenDelta(
+        delta: '',
+        isFinal: true,
+        reason: 'complete',
+        sessionId: 's1',
+      ),
+    );
+    await _settle();
+    expect(h.spoken, ['hello']);
+
+    await h.samples.close();
+    for (var i = 0; i < 20 && h.spoken.length < 2; i++) {
+      await _settle();
+    }
+    expect(h.spoken, ['hello', 'bravo']);
+  });
+
   test('a foreign-session cancel cannot stop another session speech', () async {
     final h = _Harness();
     addTearDown(h.dispose);

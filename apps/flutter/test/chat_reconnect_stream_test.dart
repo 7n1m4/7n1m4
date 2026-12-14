@@ -170,6 +170,56 @@ void main() {
   );
 
   testWidgets(
+    'reconnect merges partial turn only once from history with same id',
+    (tester) async {
+      final client = await streamingScreen(tester);
+
+      client.emitEvent(tokenDelta(messageId: 'm-1', delta: 'hel'));
+      await tester.pump();
+      expect(find.text('hel'), findsOneWidget);
+      expect(_bubbles, findsNWidgets(2));
+
+      installHistoryReply(
+        client,
+        historyReply(
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'role': 'user',
+              'content': 'hi',
+              'createdAt': 1700000000000,
+            },
+            <String, dynamic>{
+              'id': 'm-1',
+              'role': 'assistant',
+              'content': 'hello',
+              'createdAt': 1700000001000,
+            },
+          ],
+        ),
+      );
+
+      client.emitStatus(DaemonConnectionState.reconnecting);
+      await tester.pump();
+      client.emitStatus(DaemonConnectionState.connected);
+      await tester.pumpAndSettle();
+
+      expect(find.text('hello'), findsOneWidget);
+      expect(find.text('hel'), findsNothing);
+      expect(_bubbles, findsNWidgets(2));
+
+      // A second reconnect with the same history must not merge it again.
+      client.emitStatus(DaemonConnectionState.reconnecting);
+      await tester.pump();
+      client.emitStatus(DaemonConnectionState.connected);
+      await tester.pumpAndSettle();
+
+      expect(find.text('hello'), findsOneWidget);
+      expect(find.byIcon(Icons.send), findsOneWidget);
+      expect(_bubbles, findsNWidgets(2));
+    },
+  );
+
+  testWidgets(
     'reconnect leaves a live turn open when history cannot confirm it',
     (tester) async {
       final client = await streamingScreen(tester);

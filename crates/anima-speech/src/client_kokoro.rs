@@ -316,11 +316,11 @@ impl std::fmt::Debug for KokoroSynthesizer {
 }
 
 impl KokoroSynthesizer {
-    /// Build a synthesizer, ensuring the model (and later each voice) is present.
+    /// Build a synthesizer. The first synthesis prepares missing weights.
     ///
     /// # Errors
-    /// Fails when auto-download is disabled and files are missing, or the
-    /// model file is present but fails sha256 verification.
+    /// Fails when the model is absent and auto-download is disabled or
+    /// the model directories cannot be created.
     pub fn with_config(config: KokoroConfig) -> Result<Self, SpeechError> {
         if let Some(dir) = config.voices_dir.parent() {
             std::fs::create_dir_all(dir).map_err(|e| SpeechError::Io(e.to_string()))?;
@@ -613,12 +613,10 @@ impl SpeechSynthesizer for KokoroSynthesizer {
         voice: &str,
         options: &crate::types::SynthesizeOptions,
     ) -> Result<AudioStream, SpeechError> {
-        let config = self.config.clone();
-        let voice = if voice.is_empty() {
-            config.voice.clone()
-        } else {
-            voice.to_string()
-        };
+        let voice = if voice.is_empty() { &self.config.voice } else { voice };
+        validate_voice_id(voice)?;
+        self.ensure_model().await?;
+        let voice = voice.to_owned();
         let speed = options.speed.unwrap_or(1.0).clamp(0.5, 2.0);
         let text = text.to_owned();
 
@@ -680,6 +678,26 @@ impl KokoroSynthesizer {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn direct_synthesis_prepares_missing_model_with_cached_voice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = KokoroConfig {
+            model_path: dir.path().join("missing.onnx"),
+            voices_dir: dir.path().to_owned(),
+            auto_download: false,
+            espeak_path: None,
+            ..Default::default()
+        };
+        std::fs::write(dir.path().join("af_heart.bin"), b"cached").unwrap();
+        assert!(KokoroSynthesizer::with_config(config.clone()).is_err());
+        // Block the staging file before any external request can be issued.
+        std::fs::create_dir(config.model_path.with_extension("onnx.download")).unwrap();
+        config.auto_download = true;
+        let synth = KokoroSynthesizer::with_config(config).unwrap();
+        let result = synth.synthesize("hello", "af_heart", &Default::default()).await;
+        assert!(matches!(result, Err(SpeechError::Io(_))));
+    }
+
     #[test]
     fn phoneme_table_has_boundary_glyph() {
         assert_eq!(phoneme_id('$'), Some(0));
@@ -706,6 +724,19 @@ mod tests {
             out.is_err(),
             "missing binary must error, not silently degrade"
         );
+    }
+
+    #[test]
+    fn punctuation_survives_unknown_glyph() {
+        assert_eq!(phoneme_id('☃'), None);
+        let with_unknown = encode_phonemes("hello,☃ world!");
+        let expected: Vec<i64> = std::iter::once(0)
+            .chain("hello, world!".chars().map(|ch| phoneme_id(ch).unwrap()))
+            .chain(std::iter::once(0))
+            .collect();
+        assert_eq!(with_unknown, expected);
+        assert_eq!(with_unknown.first(), Some(&0));
+        assert_eq!(with_unknown.last(), Some(&0));
     }
 
     #[test]

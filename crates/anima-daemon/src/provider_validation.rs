@@ -802,6 +802,21 @@ mod tests {
     }
 
     #[test]
+    fn independent_instances_finish_out_of_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_at(&dir);
+        // Started A then B; finishes arrive B (success) before A (failure).
+        let config_a = serde_json::json!({ "model": "a" });
+        let config_b = serde_json::json!({ "model": "b" });
+        record_validation(&core, "instance-b", &config_b, true, true, false).unwrap();
+        record_validation(&core, "instance-a", &config_a, false, false, false).unwrap();
+        assert!(!state(&core, "instance-a").unwrap().unwrap().is_configured);
+        assert!(state(&core, "instance-b").unwrap().unwrap().is_configured);
+        assert_eq!(state(&core, "instance-a").unwrap().unwrap().hash, config_hash(&config_a));
+        assert_eq!(state(&core, "instance-b").unwrap().unwrap().hash, config_hash(&config_b));
+    }
+
+    #[test]
     fn hash_short_circuit_tracks_config_and_honors_force() {
         let dir = tempfile::tempdir().unwrap();
         let core = core_at(&dir);

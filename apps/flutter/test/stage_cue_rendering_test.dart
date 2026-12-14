@@ -114,6 +114,32 @@ void main() {
       expect(state.cue?.seq, 3);
     });
 
+    test('successive facial and motion cues stay independent', () {
+      final state = StageRenderState(actorId: 'pet-1');
+      expect(
+        state.applyCue(_cue(tag: 'wave', kind: 'motion', seq: 1)),
+        isTrue,
+      );
+      expect(state.cue?.tag, 'wave');
+      expect(state.cueChannel, StageCueChannel.motion);
+      final smile = _cue(tag: 'smile', kind: 'emotion', seq: 2);
+      expect(state.applyCue(smile), isTrue);
+      expect(state.cue?.tag, 'smile');
+      expect(state.cueChannel, StageCueChannel.emotion);
+      expect(
+        state.applyCue(_cue(tag: 'nod', kind: 'motion', seq: 3)),
+        isTrue,
+      );
+      // The later motion cue becomes the live cue without disturbing the
+      // earlier facial cue: smile still routes to the emotion channel.
+      expect(state.cue?.tag, 'nod');
+      expect(state.cue?.isMotion, isTrue);
+      expect(state.cueChannel, StageCueChannel.motion);
+      expect(smile.tag, 'smile');
+      expect(smile.isMotion, isFalse);
+      expect(stageCueChannel(smile), StageCueChannel.emotion);
+    });
+
     test('frames are filtered by actor and sequence independently', () {
       final state = StageRenderState(actorId: 'pet-1');
       LipSyncRmsData frame(int seq, String actor) => LipSyncRmsData(

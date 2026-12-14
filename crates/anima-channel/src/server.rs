@@ -471,9 +471,11 @@ fn handle_connection(
                 if err.kind() == io::ErrorKind::WouldBlock
                     || err.kind() == io::ErrorKind::TimedOut =>
             {
-                // No inbound frame: this is the event-lane poll tick.
-                let events = SessionOutcome::events_only(session.drain_events());
-                match write_outcome(&mut stream, &events) {
+                // No inbound frame: poll tick. Flush finished deferred
+                // replies plus drained lane events (heartbeats/events pass
+                // on this tick while an `acp.run` turn is still pending).
+                let polled = session.poll_outcome();
+                match write_outcome(&mut stream, &polled) {
                     Ok(()) => {}
                     Err(err)
                         if err.kind() == io::ErrorKind::WouldBlock
@@ -515,11 +517,11 @@ fn handle_connection(
                 }
             }
         }
-        // An inbound frame may have been a subscribe RPC; flush any events
-        // that arrived while it was handled, so they are not delayed to the
-        // next poll tick.
-        let events = SessionOutcome::events_only(session.drain_events());
-        match write_outcome(&mut stream, &events) {
+        // An inbound frame may have been a subscribe RPC; flush any deferred
+        // replies and events that arrived while it was handled, so they are
+        // not delayed to the next poll tick.
+        let polled = session.poll_outcome();
+        match write_outcome(&mut stream, &polled) {
             Ok(()) => {}
             Err(err)
                 if err.kind() == io::ErrorKind::WouldBlock
@@ -630,9 +632,12 @@ fn handle_frame(
     };
 
     let mut outcome = session.handle_text(&text);
-    // Merge server-initiated events into this outcome so replies and events
-    // share one ordered write path. `drain_events` is a no-op before auth.
-    outcome.events.extend(session.drain_events());
+    // Merge finished deferred replies and server-initiated events into this
+    // outcome so every frame shares one ordered write path. Both are no-ops
+    // before auth; deferred replies ride `replies` (never the lossy lane).
+    let polled = session.poll_outcome();
+    outcome.replies.extend(polled.replies);
+    outcome.events.extend(polled.events);
     write_outcome(stream, &outcome)?;
     if let Some(close) = outcome.close {
         send_close(stream, close.code, &close.reason);

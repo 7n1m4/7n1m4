@@ -6,7 +6,7 @@
 //! the key in the `x-goog-api-key` **header** (never the URL — reqwest transport
 //! errors embed the URL and would leak the key). System prompts map to
 //! `systemInstruction`; assistant messages become role `model`; tool results
-//! become `user` text messages (function-response blocks are a later phase).
+//! become `functionResponse` parts, with plain text for unmatched legacy results.
 //!
 //! Models: `GET {base}/models` returns `{ models: [{ name: "models/<id>", ... }] }`;
 //! the `models/` prefix is stripped from the returned [`ModelInfo::id`].
@@ -102,13 +102,34 @@ impl ChatProvider for GoogleGeminiClient {
         })?;
 
         let system = common::effective_system(&req);
-        let mut contents = Vec::new();
+        let mut contents: Vec<serde_json::Value> = Vec::new();
+        let mut pending: &[ToolCall] = &[];
+        let mut result_index = 0;
         for m in common::non_system_messages(&req) {
-            let role = match m.role {
-                Role::Assistant => "model",
-                // user, tool results (as text)
-                _ => "user",
-            };
+            if m.role == Role::Tool {
+                // Gemini often provides no call id. The chat loop preserves
+                // declaration order, including repeated calls to one function.
+                let call = match &m.tool_call_id {
+                    Some(id) => pending.iter().find(|c| c.id.as_ref() == Some(id)),
+                    None => pending.get(result_index),
+                };
+                if let Some(call) = call {
+                    let mut response = serde_json::json!({"name":call.name,"response":{"output":m.content}});
+                    if let Some(id) = &call.id {
+                        response["id"] = id.as_str().into();
+                    }
+                    if result_index == 0 {
+                        contents.push(serde_json::json!({"role":"user", "parts":[]}));
+                    }
+                    contents.last_mut().unwrap()["parts"].as_array_mut().unwrap()
+                        .push(serde_json::json!({"functionResponse":response}));
+                    result_index += 1;
+                    continue;
+                }
+            }
+            pending = &m.tool_calls;
+            result_index = 0;
+            let role = if m.role == Role::Assistant { "model" } else { "user" };
             contents.push(serde_json::json!({
                 "role": role,
                 "parts": common::gemini_parts(m),
@@ -126,6 +147,9 @@ impl ChatProvider for GoogleGeminiClient {
         let mut gen_config = serde_json::Map::new();
         if let Some(t) = req.temperature {
             gen_config.insert("temperature".into(), t.into());
+        }
+        if let Some(p) = req.top_p {
+            gen_config.insert("topP".into(), p.into());
         }
         if let Some(n) = req.max_tokens {
             gen_config.insert("maxOutputTokens".into(), n.into());
@@ -183,6 +207,11 @@ impl ChatProvider for GoogleGeminiClient {
                         .and_then(|m| m.as_str())
                         .unwrap_or("gemini stream error");
                     return Err(LlmError::Provider(msg.to_owned()));
+                }
+                if let Some(reason) = v["promptFeedback"]["blockReason"].as_str()
+                    .filter(|reason| !reason.is_empty() && *reason != "BLOCK_REASON_UNSPECIFIED")
+                {
+                    return Err(LlmError::Provider(format!("Gemini prompt blocked: {reason}")));
                 }
                 let candidate = v
                     .get("candidates")

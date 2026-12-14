@@ -233,3 +233,71 @@ fn display_model_resolve_golden_execution_replays_through_real_handler() {
     );
     assert!(!err.contains(&real_file), "error must not leak a path");
 }
+
+#[test]
+fn unknown_then_known_model_resolves() {
+    let golden = load_golden("trace.display.model.resolve.json");
+    let settings_payload = body(&golden, 2, "payload");
+    let resolve_payload = body(&golden, 4, "payload");
+    let golden_descriptor = body(&golden, 5, "data");
+    let unknown_payload = body(&golden, 6, "payload");
+    let golden_error = body(&golden, 7, "error");
+
+    let tmp = tempfile::tempdir().expect("display model tempdir");
+    let config_dir = tmp.path().join("server-channel");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    let config_path = config_dir.join("config.json");
+    let mut config = anima_channel::ChannelConfig::healed();
+    config.allow_actions = Some(true);
+    fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).expect("config.json");
+    let core = CoreService::open(Some(tmp.path().to_path_buf()));
+    assert!(core.available(), "isolated core must be available");
+    let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
+    let resolve = handlers
+        .get("display-model.resolve")
+        .expect("display-model.resolve registered");
+
+    let real_file = tmp
+        .path()
+        .join("models/unknown-then-known.zip")
+        .to_string_lossy()
+        .into_owned();
+    let real_url = "https://models.unknown-then-known.invalid/live2d.zip".to_string();
+    let mut seed = settings_payload.clone();
+    seed["settings"]["catalog"][0]["file"] = json!(real_file);
+    seed["settings"]["catalog"][0]["url"] = json!(real_url);
+    handlers
+        .get("settings.set")
+        .expect("settings.set registered")("settings.set", &seed)
+        .expect("real gated settings.set must ack");
+
+    // Same handler: missing id first misses, then the fixture model resolves.
+    let err = resolve("display-model.resolve", &unknown_payload)
+        .expect_err("unknown id must fail before the known resolve");
+    assert!(err.contains("unknown display model id"));
+    assert!(
+        err.contains(
+            golden_error["message"]
+                .as_str()
+                .expect("golden error message")
+        ),
+        "real error must match the golden message"
+    );
+
+    let reply: Value = resolve("display-model.resolve", &resolve_payload)
+        .expect("known fixture model must resolve after the miss");
+    assert_eq!(reply["id"], golden_descriptor["id"]);
+    assert_eq!(reply["name"], golden_descriptor["name"]);
+    assert_eq!(reply["format"], golden_descriptor["format"]);
+    assert_eq!(reply["source"], golden_descriptor["source"]);
+    assert_eq!(reply["file"].as_str(), Some(real_file.as_str()));
+    assert_eq!(reply["url"].as_str(), Some(real_url.as_str()));
+
+    let mut projected = reply.clone();
+    projected["file"] = golden_descriptor["file"].clone();
+    projected["url"] = golden_descriptor["url"].clone();
+    assert_eq!(projected, golden_descriptor);
+}

@@ -306,6 +306,29 @@ void main() {
     expect(_dreamStateOf(harness.writtenDocument!)['maxSessionsPerDay'], 24);
   });
 
+  testWidgets('two nested edits persist without clobbering each other',
+      (tester) async {
+    final harness = await _pumpScreen(tester);
+
+    await tester.enterText(find.byKey(const Key('dream-max-sessions')), '9');
+    await _settleDebounce(tester);
+    expect(_dreamStateOf(harness.writtenDocument!)['maxSessionsPerDay'], 9);
+    // Reflect the first write on the fake server so the second save's
+    // pre-save re-read sees it, as a real cards.update round-trip would.
+    harness.card
+        .addAll(Map<String, dynamic>.from(harness.writtenDocument!));
+
+    await tester.enterText(find.byKey(const Key('dream-timeout')), '90');
+    await _settleDebounce(tester);
+    expect(harness.writtenId, 'card-1');
+    final dreamState = _dreamStateOf(harness.writtenDocument!);
+    expect(dreamState['sessionTimeoutMinutes'], 90,
+        reason: 'the second nested edit is persisted');
+    expect(dreamState['maxSessionsPerDay'], 9,
+        reason: 'the first nested edit survives the second save');
+    _expectSiblingsPreserved(harness.writtenDocument!);
+  });
+
   testWidgets('a failed post-save refresh warns without a save error',
       (tester) async {
     final client = _SyncOutcomesClient(failUpdate: false, failRefresh: true);

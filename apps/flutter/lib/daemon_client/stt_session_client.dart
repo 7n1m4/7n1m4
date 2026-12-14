@@ -92,6 +92,25 @@ class SttSessionClient {
   String? _model;
   void Function()? _detachListener;
 
+  /// Bumped synchronously by [connect] and [close]. Async continuations
+  /// capture it on entry; a mismatch means Stop/restart superseded them,
+  /// so they must not touch state, the listener, or the session id.
+  int _generation = 0;
+
+  /// Session id being closed by the in-flight [close]: frames for it keep
+  /// flowing ([_onEvent] still forwards same-session finals) through the
+  /// close RPC AND the following `event.unsubscribe` ack — the daemon
+  /// writes the close reply, then drains lane events, so the queued
+  /// final can land after the close reply but before the unsubscribe
+  /// ack. Cleared with the listener only when close completes.
+  String? _closingSessionId;
+
+  /// Final (seq, text) pairs already forwarded during an in-flight
+  /// [close]; the daemon can redeliver the queued final while draining
+  /// after the close reply, and it must reach subscribers exactly
+  /// once. Cleared when the close settles and on each new connect.
+  final Set<(int, String)> _seenCloseFinals = <(int, String)>{};
+
   /// Transcript frames for the active session, filtered by sessionId.
   Stream<SttSessionFrame> get frames => _frames.stream;
 
@@ -137,10 +156,15 @@ class SttSessionClient {
     String? language,
   }) async {
     if (_isActive) return _state;
+    final gen = ++_generation;
+    _seenCloseFinals.clear();
 
     _transition(SttSessionState.connecting);
 
     // Register before subscribing so no early frame can race past us.
+    // Drop any listener orphaned by a superseded connect first, so the
+    // replacement never inherits a second subscription.
+    _detach();
     _detachListener = _client.onEvent(_onEvent);
 
     try {
@@ -150,9 +174,11 @@ class SttSessionClient {
           'topics': <String>[EventTopic.sttSessionFrame.wireName],
         },
       );
+      if (gen != _generation) return _state;
       if (!subscribe.ok) {
         return _markUnavailable(
           subscribe.error?.message ?? 'event.subscribe failed.',
+          gen,
         );
       }
 
@@ -165,16 +191,33 @@ class SttSessionClient {
           if (language != null && language.isNotEmpty) 'language': language,
         },
       );
+      if (gen != _generation) {
+        // Superseded while connecting: release any minted daemon session
+        // without touching the replacement's state, session id, or listener.
+        if (reply.ok) {
+          final data = reply.data;
+          final mintedId =
+              data is Map<String, dynamic> ? data['sessionId'] : null;
+          if (mintedId is String && mintedId.isNotEmpty) {
+            await _releaseSession(mintedId);
+          }
+        }
+        return _state;
+      }
       if (!reply.ok) {
         return _markUnavailable(
           reply.error?.message ?? 'stt_session.connect failed.',
+          gen,
         );
       }
 
       final data = reply.data;
       final mintedId = data is Map<String, dynamic> ? data['sessionId'] : null;
       if (mintedId is! String || mintedId.isEmpty) {
-        return _markUnavailable('stt_session.connect reply missing sessionId.');
+        return _markUnavailable(
+          'stt_session.connect reply missing sessionId.',
+          gen,
+        );
       }
       _sessionId = mintedId;
       if (data is Map<String, dynamic>) {
@@ -188,11 +231,14 @@ class SttSessionClient {
         }
       }
     } on DaemonClientException catch (e) {
-      return _markUnavailable(e.message);
+      if (gen != _generation) return _state;
+      return _markUnavailable(e.message, gen);
     } on Object catch (e) {
-      return _markUnavailable('$e');
+      if (gen != _generation) return _state;
+      return _markUnavailable('$e', gen);
     }
 
+    if (gen != _generation) return _state;
     _transition(SttSessionState.connected);
     return _state;
   }
@@ -208,23 +254,33 @@ class SttSessionClient {
   /// `stt_session.send` (daemon caps decoded length at 64 KiB).
   Future<bool> sendAudio(String audio) async {
     final id = _sessionId;
-    if (_state != SttSessionState.connected || id == null) return false;
+    if (_state != SttSessionState.connected ||
+        id == null ||
+        id == _closingSessionId) {
+      return false;
+    }
     if (audio.trim().isEmpty) return false;
+    final gen = _generation;
 
     try {
       final reply = await _client.call(
         'stt_session.send',
         payload: <String, dynamic>{'sessionId': id, 'audio': audio},
       );
+      // Close/restart superseded this send: never flip the replacement
+      // session to unavailable for a dead generation's late result.
+      if (gen != _generation) return false;
       if (!reply.ok) {
         _markUnavailable(reply.error?.message ?? 'stt_session.send failed.');
         return false;
       }
       return true;
     } on DaemonClientException catch (e) {
+      if (gen != _generation) return false;
       _markUnavailable(e.message);
       return false;
     } on Object catch (e) {
+      if (gen != _generation) return false;
       _markUnavailable('$e');
       return false;
     }
@@ -235,16 +291,18 @@ class SttSessionClient {
   /// failed close RPC still ends in [SttSessionState.closed] locally.
   /// Streams stay open so the client can connect again afterwards.
   Future<void> close() async {
+    // Invalidate any in-flight connect/send synchronously, before the
+    // first await, so a late result sees a stale generation and no new
+    // audio is sent. The listener and session id STAY until the close
+    // RPC completes, so a same-session final arriving during the await
+    // still forwards; detach/clear happen only if this close is still
+    // the generation owner when it finishes.
+    final gen = ++_generation;
     final id = _sessionId;
     if (id != null && _state != SttSessionState.closed) {
-      try {
-        await _client.call(
-          'stt_session.close',
-          payload: <String, dynamic>{'sessionId': id},
-        );
-      } on Object {
-        // Close is best-effort: unsubscribe and local detach still run.
-      }
+      _closingSessionId = id;
+      await _releaseSession(id);
+      if (gen != _generation) return;
       try {
         await _client.call(
           'event.unsubscribe',
@@ -255,10 +313,33 @@ class SttSessionClient {
       } on Object {
         // A dead socket cannot unsubscribe; local detach is authoritative.
       }
+      if (gen != _generation) return;
+      _detach();
+      if (_sessionId == id) _sessionId = null;
+      _closingSessionId = null;
+      _seenCloseFinals.clear();
+    } else {
+      _detach();
+      _sessionId = null;
+      _closingSessionId = null;
+      _seenCloseFinals.clear();
     }
-    _detach();
-    _sessionId = null;
+    if (gen != _generation) return;
     _transition(SttSessionState.closed);
+  }
+
+  /// Best-effort `stt_session.close` for one daemon id. Never throws and
+  /// never touches local state, so a superseded connect can release its
+  /// minted session without disturbing the replacement.
+  Future<void> _releaseSession(String id) async {
+    try {
+      await _client.call(
+        'stt_session.close',
+        payload: <String, dynamic>{'sessionId': id},
+      );
+    } on Object {
+      // Best-effort: close is idempotent daemon-side.
+    }
   }
 
   /// [close] plus closes the broadcast streams. Terminal for this instance.
@@ -268,7 +349,10 @@ class SttSessionClient {
     await _states.close();
   }
 
-  SttSessionState _markUnavailable(String reason) {
+  SttSessionState _markUnavailable(String reason, [int? gen]) {
+    // A stale generation must not detach the replacement's listener or
+    // clear its session id.
+    if (gen != null && gen != _generation) return _state;
     _detach();
     _sessionId = null;
     _transition(SttSessionState.unavailable, reason);
@@ -316,6 +400,16 @@ class SttSessionClient {
 
       final rawSeq = event.data['seq'];
       final rawTsMs = event.data['ts_ms'];
+      final seq = rawSeq is num ? rawSeq.toInt() : 0;
+      // During an in-flight close the daemon may redeliver the queued
+      // final (lane drain after the close reply): forward it exactly
+      // once.
+      if (_closingSessionId == id &&
+          kind == SttSessionFrameKind.final_ &&
+          errorText.isEmpty &&
+          !_seenCloseFinals.add((seq, rawText is String ? rawText : ''))) {
+        return;
+      }
       final frame = SttSessionFrame(
         sessionId: id,
         kind: kind,

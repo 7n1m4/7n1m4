@@ -155,6 +155,57 @@ void main() {
         reason: 'the shell refreshes caption settings on chat activation');
   });
 
+  testWidgets('repeated tab switches during refresh retain active tab', (
+    tester,
+  ) async {
+    final client = _RefreshClient();
+    addTearDown(client.dispose);
+    await _pumpShell(tester, client);
+    await _tapDestination(tester, 'Stage');
+
+    final pending = Completer<RpcReply>();
+    client.deferredCaptions = pending;
+    final captionsBefore = client.captionReads();
+
+    Future<void> tapNoSettle(String label) async {
+      await tester.tap(find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text(label),
+      ));
+      await tester.pump();
+    }
+
+    // A (Chat) B (Stage) A B while the caption refresh is still pending.
+    await tapNoSettle('Chat');
+    await tapNoSettle('Stage');
+    await tapNoSettle('Chat');
+    await tapNoSettle('Stage');
+
+    int selectedIndex() =>
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex;
+    expect(selectedIndex(), 5,
+        reason: 'the last switch wins while refresh is pending');
+
+    pending.complete(const RpcReply(
+      action: 'settings.get',
+      ok: true,
+      data: <String, dynamic>{
+        'settings': <String, dynamic>{'docking': 'top', 'enabled': true},
+      },
+    ));
+    await tester.pumpAndSettle();
+
+    expect(selectedIndex(), 5,
+        reason: 'completing the refresh retains the active tab');
+    expect(client.captionReads(), greaterThan(captionsBefore),
+        reason: 'the pending refresh completed after the switches');
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).captionStyle!.docking,
+      StageCaptionDocking.top,
+      reason: 'the refreshed caption style is applied',
+    );
+  });
+
   testWidgets('settings.changed reloads only the caches its section feeds', (
     tester,
   ) async {

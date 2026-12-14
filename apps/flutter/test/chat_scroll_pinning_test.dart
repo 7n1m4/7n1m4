@@ -4,6 +4,8 @@
 // transcript must compensate the scroll offset by exactly that growth so the
 // rows under the user's eyes do not shift (history.vue loadMore:145-177).
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -79,6 +81,93 @@ class _PagingChatClient extends FakeChatClient {
   }
 }
 
+/// Older page whose first (newest) row is `fresh-0`, already shown as the
+/// first row of the loaded page. The response is held open so a live delta
+/// can grow the tail while the prepend is in flight.
+class _OverlapPagingChatClient extends FakeChatClient {
+  final Completer<RpcReply> pendingOlder = Completer<RpcReply>();
+
+  @override
+  Future<RpcReply> call(String action,
+      {Map<String, dynamic>? payload}) async {
+    if (action == 'chat.history' && payload?['cursor'] == 9) {
+      return pendingOlder.future;
+    }
+    return super.call(action, payload: payload);
+  }
+
+  _OverlapPagingChatClient() {
+    onCall = (action, payload) {
+      switch (action) {
+        case 'chat.history':
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'messages': <Map<String, dynamic>>[
+                for (var i = 0; i < 12; i++)
+                  <String, dynamic>{
+                    'role': 'user',
+                    'content': 'fresh-$i',
+                    'createdAt': 100 + i,
+                  },
+              ],
+              'truncated': true,
+              'cursor': 9,
+            },
+          );
+        case 'sessions.list':
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{'sessions': <Map<String, dynamic>>[]},
+          );
+        case 'cards.list':
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'cards': <Map<String, dynamic>>[],
+              'truncated': false,
+            },
+          );
+        default:
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{},
+          );
+      }
+    };
+  }
+
+  void completeOlder() {
+    pendingOlder.complete(
+      RpcReply(
+        action: 'chat.history',
+        ok: true,
+        data: <String, dynamic>{
+          'messages': <Map<String, dynamic>>[
+            for (var i = 0; i < 6; i++)
+              <String, dynamic>{
+                'role': 'user',
+                'content': 'older-$i',
+                'createdAt': 10 + i,
+              },
+            <String, dynamic>{
+              'role': 'user',
+              'content': 'fresh-0',
+              'createdAt': 100,
+            },
+          ],
+          'truncated': true,
+          'cursor': 8,
+        },
+      ),
+    );
+  }
+}
+
 void main() {
   testWidgets('prepending older history keeps the viewport pinned to the same rows',
       (tester) async {
@@ -127,6 +216,87 @@ void main() {
     controller.jumpTo(controller.position.maxScrollExtent);
     await tester.pump();
     expect(find.text('fresh-11'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'overlapping older page keeps scroll anchor while live delta grows tail',
+      (tester) async {
+    final client = _OverlapPagingChatClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatScreen(client: client, initialSessionId: 's1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final loadOlder = tester
+        .widget<TextButton>(find.byKey(const Key('chat-load-older-history')))
+        .onPressed;
+    expect(loadOlder, isNotNull);
+    final controller =
+        tester.widget<ListView>(find.byType(ListView)).controller!;
+    controller.jumpTo(controller.position.maxScrollExtent / 2);
+    await tester.pump();
+    final oldOffset = controller.offset;
+    final oldExtent = controller.position.maxScrollExtent;
+    expect(oldOffset, greaterThan(0));
+
+    // Start the prepend, then grow the live tail before it lands.
+    loadOlder!();
+    await tester.pump();
+    client.emitEvent(
+      const GatewayEventFrame(
+        topic: EventTopic.tokenDelta,
+        rawTopic: 'token.delta',
+        data: <String, dynamic>{
+          'session_id': 's1',
+          'message_id': 'overlap-live',
+          'delta': 'live-tail',
+          'seq': 1,
+          'index': 0,
+          'final': false,
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(oldOffset, 1.0));
+    // The lazy list builds the tail only when it enters the viewport.
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    expect(find.text('live-tail'), findsOneWidget);
+    controller.jumpTo(oldOffset);
+    await tester.pump();
+    final liveExtent = controller.position.maxScrollExtent;
+    expect(liveExtent, greaterThan(oldExtent),
+        reason: 'the live delta grew the tail while the prepend was in flight');
+
+    client.completeOlder();
+    await tester.pumpAndSettle();
+
+    // Growth measured from the extent at completion time, not the
+    // pre-delta extent: the anchor shifts only by the prepended page height.
+    final prependDelta =
+        controller.position.maxScrollExtent - liveExtent;
+    expect(prependDelta, greaterThan(0));
+    expect(controller.offset, closeTo(oldOffset + prependDelta, 1.0),
+        reason: 'overlap prepend must not re-anchor on the stale extent');
+
+    // The older page repeats fresh-0, which the loaded page already had:
+    // the transcript keeps both copies because prepend does no dedup.
+    controller.jumpTo(0);
+    await tester.pump();
+    expect(find.text('older-0'), findsOneWidget);
+    controller.jumpTo(prependDelta);
+    await tester.pump();
+    expect(find.text('fresh-0'), findsNWidgets(2),
+        reason: 'the overlapping row is present from both pages');
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    expect(find.text('live-tail'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

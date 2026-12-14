@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/stage/native_model_surface.dart';
 import 'package:anima_control/features/stage/stage_screen.dart';
 import 'package:anima_control/l10n/app_localizations.dart';
 import 'package:anima_control/navigation/navigation_shell.dart';
@@ -235,7 +236,7 @@ void main() {
     expect(find.byIcon(Icons.error_outline), findsNothing);
   });
 
-  testWidgets('a valid vrm descriptor renders the kind placeholder',
+  testWidgets('a valid vrm starts native resolution with default dependencies',
       (tester) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);
@@ -254,9 +255,10 @@ void main() {
 
     await _pump(tester, client, 'card-1');
 
-    expect(find.textContaining('VRM'), findsOneWidget);
-    expect(find.text('No display model'), findsNothing);
-    expect(find.byIcon(Icons.error_outline), findsNothing);
+    final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+    expect(surface.model.kind, ModelKind.vrm);
+    expect(surface.model.asset?.value, 'https://example.com/m.vrm');
+    expect(find.text('Remote model assets need a downloader in this build.'), findsOneWidget);
   });
 
   testWidgets('a missing asset is a loud error, not a placeholder',
@@ -350,7 +352,9 @@ void main() {
 
     await _pump(tester, client, 'card-1');
 
-    expect(find.textContaining('LIVE2D'), findsOneWidget);
+    final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+    expect(surface.model.kind, ModelKind.live2d);
+    expect(surface.model.asset?.value, 'https://example.com/m.zip');
     expect(find.text('No display model'), findsNothing);
   });
 
@@ -387,8 +391,47 @@ void main() {
 
     await _pump(tester, client, 'card-1');
 
-    expect(find.textContaining('LIVE2D'), findsOneWidget);
+    final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+    expect(surface.model.kind, ModelKind.live2d);
+    expect(surface.model.asset?.value, 'https://example.com/m.zip');
     expect(find.text('No display model'), findsNothing);
+  });
+
+  testWidgets('unresolved card recovers on valid model', (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    client.onCall = (action, payload) => RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': payload?['id'] == 'card-valid'
+                ? _card(<String, dynamic>{
+                    'vrm': <String, dynamic>{
+                      'source': 'url',
+                      'url': 'https://example.com/m.vrm',
+                    },
+                  })
+                : _card(<String, dynamic>{
+                    'vrm': <String, dynamic>{'source': 'file', 'file': ''},
+                  }),
+          },
+        );
+
+    await _pump(tester, client, 'card-missing');
+    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+    expect(find.textContaining('Missing model asset'), findsOneWidget);
+    expect(find.byType(NativeModelSurface), findsNothing);
+
+    await _pump(tester, client, 'card-valid');
+
+    // The native backend can show its own error icon on a headless host.
+    expect(find.text('Model stage error'), findsNothing);
+    expect(find.text(DisplayModel.missingAssetCode), findsNothing);
+    expect(find.textContaining('Missing model asset'), findsNothing);
+    final surface =
+        tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+    expect(surface.model.kind, ModelKind.vrm);
+    expect(surface.model.asset?.value, 'https://example.com/m.vrm');
   });
 
 }

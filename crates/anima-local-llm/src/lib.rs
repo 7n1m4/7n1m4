@@ -183,6 +183,22 @@ impl LlamaChatProvider {
         }
     }
 
+    /// Keep one active configuration warm. In-flight streams retain their
+    /// model independently when a settings change replaces this slot.
+    #[must_use]
+    pub fn shared(config: LocalLlmConfig) -> Arc<Self> {
+        static ACTIVE: Mutex<Option<Arc<LlamaChatProvider>>> = Mutex::new(None);
+        let mut slot = ACTIVE.lock().expect("local provider mutex poisoned");
+        if let Some(provider) = slot.as_ref().filter(|p| p.config == config) {
+            return Arc::clone(provider);
+        }
+        let provider = Arc::new(Self::new(config));
+        let old = slot.replace(Arc::clone(&provider));
+        drop(slot);
+        drop(old);
+        provider
+    }
+
     /// The configuration this provider was built with.
     #[must_use]
     pub fn config(&self) -> &LocalLlmConfig {
@@ -303,10 +319,15 @@ fn select_sampler(temperature: f64) -> SamplerSelection {
     }
 }
 
-fn sampler_for(temperature: f64, seed: u32) -> LlamaSampler {
-    match select_sampler(temperature) {
-        SamplerSelection::Greedy => LlamaSampler::greedy(),
-        SamplerSelection::Temperature => LlamaSampler::chain_simple([
+fn sampler_for(temperature: f64, top_p: Option<f64>, seed: u32) -> LlamaSampler {
+    match (select_sampler(temperature), top_p) {
+        (SamplerSelection::Greedy, _) => LlamaSampler::greedy(),
+        (SamplerSelection::Temperature, Some(p)) => LlamaSampler::chain_simple([
+            LlamaSampler::temp(temperature as f32),
+            LlamaSampler::top_p(p as f32, 1),
+            LlamaSampler::dist(seed),
+        ]),
+        (SamplerSelection::Temperature, None) => LlamaSampler::chain_simple([
             LlamaSampler::temp(temperature as f32),
             LlamaSampler::dist(seed),
         ]),
@@ -334,7 +355,7 @@ fn run_generation(
     model: Arc<LlamaModel>,
     backend: &'static LlamaBackend,
     config: LocalLlmConfig,
-    req: ChatRequest,
+    mut req: ChatRequest,
     tx: &tokio::sync::mpsc::UnboundedSender<Result<ChatChunk, LlmError>>,
 ) {
     let temperature = req.temperature.unwrap_or(config.temperature);
@@ -354,7 +375,14 @@ fn run_generation(
             }
         }
     }
-    for message in &req.messages {
+    for message in &mut req.messages {
+        // llama.cpp's text-only template API has no tool metadata field.
+        if !message.tool_calls.is_empty() {
+            if !message.content.is_empty() {
+                message.content.push('\n');
+            }
+            message.content.push_str(&serde_json::json!({"tool_calls": message.tool_calls}).to_string());
+        }
         let role = match message.role {
             Role::System => "system",
             Role::User => "user",
@@ -468,7 +496,7 @@ fn run_generation(
     }
 
     // ---- Generation ---------------------------------------------------------
-    let mut sampler = sampler_for(temperature, config.seed);
+    let mut sampler = sampler_for(temperature, req.top_p, config.seed);
     let mut utf8 = PartialUtf8::new();
     let mut stop = StopMatcher::with_defaults();
     let mut generated = 0usize;
@@ -620,6 +648,7 @@ mod tests {
                 role: Role::User,
                 content: "hi".to_string(),
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             }],
         );
@@ -640,6 +669,7 @@ mod tests {
                 role: Role::User,
                 content: "hi".to_string(),
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             }],
         );
@@ -667,17 +697,18 @@ mod tests {
         let mut config = LocalLlmConfig::new(model_path);
         config.temperature = 0.0; // greedy — deterministic
         config.max_tokens = 4;
-        let provider = LlamaChatProvider::new(config);
+        let provider = LlamaChatProvider::shared(config.clone());
         let request = ChatRequest::new(
             PROVIDER_ID,
             vec![ChatMessage {
                 role: Role::User,
                 content: "Say 'ok':".to_string(),
                 tool_call_id: None,
+                tool_calls: Vec::new(),
                 images: Vec::new(),
             }],
         );
-        let mut stream = provider.stream(request).await.expect("stream opens");
+        let mut stream = provider.stream(request.clone()).await.expect("stream opens");
         use futures_util::StreamExt;
         let mut text = String::new();
         let mut finish_reason = None;
@@ -693,5 +724,12 @@ mod tests {
             "stream must terminate with a finish reason"
         );
         eprintln!("live inference generated {text:?}, finish={finish_reason:?}");
+        let first = provider.load_model().await.unwrap();
+        let next = LlamaChatProvider::shared(config);
+        let mut stream = next.stream(request).await.unwrap();
+        while let Some(chunk) = stream.next().await {
+            chunk.unwrap();
+        }
+        assert!(Arc::ptr_eq(&first, &next.load_model().await.unwrap()));
     }
 }

@@ -185,6 +185,50 @@ void main() {
     expect(writes['live2d']!['live2dFollowSpeed'], 1.0);
   });
 
+  testWidgets('editing two sections preserves unknown nested siblings', (
+    tester,
+  ) async {
+    final sections = initialSections();
+    (sections['spine'] as Map<String, dynamic>)['customSpine'] =
+        <String, dynamic>{
+          'nested': <String, dynamic>{'deep': 'keep-deep-spine'},
+        };
+    ((sections['spine'] as Map<String, dynamic>)['scalePos']
+        as Map<String, dynamic>)['custom'] = 'keep-scale-custom';
+    (sections['live2d'] as Map<String, dynamic>)['customLive2d'] =
+        <String, dynamic>{
+          'nested': <String, dynamic>{'deep': 'keep-deep-live2d'},
+        };
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpEditor(tester, sections: sections, writes: writes);
+
+    await editField(tester, 'Follow speed', '0.75');
+    await tapSave(tester, 'Save Live2D');
+
+    await editField(tester, 'Render scale', '1.25');
+    await tapSave(tester, 'Save Spine');
+
+    expect(writes.keys, unorderedEquals(<String>['live2d', 'spine']));
+    expect(writes['live2d']!['live2dFollowSpeed'], closeTo(0.75, 1e-9));
+    expect(writes['live2d']!['extra'], 'keep-live2d');
+    expect(
+      ((writes['live2d']!['customLive2d'] as Map<String, dynamic>)['nested']
+          as Map<String, dynamic>)['deep'],
+      'keep-deep-live2d',
+    );
+    expect(writes['spine']!['renderScale'], closeTo(1.25, 1e-9));
+    expect(writes['spine']!['extra'], 'keep-spine');
+    expect(
+      ((writes['spine']!['customSpine'] as Map<String, dynamic>)['nested']
+          as Map<String, dynamic>)['deep'],
+      'keep-deep-spine',
+    );
+    expect(
+      (writes['spine']!['scalePos'] as Map<String, dynamic>)['custom'],
+      'keep-scale-custom',
+    );
+  });
+
   testWidgets('a present wrong-type value fails closed before settings.set', (
     tester,
   ) async {

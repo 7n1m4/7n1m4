@@ -168,6 +168,29 @@ void main() {
       expect(image.fit, BoxFit.cover);
     });
 
+    testWidgets('invalid backdrop clears previous rendering', (tester) async {
+      await pumpLayer(
+        tester,
+        const StageBackground(kind: StageBackgroundKind.tint, tint: 0xFF123456),
+      );
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ColoredBox && w.color == const Color(0xFF123456),
+        ),
+        findsOneWidget,
+      );
+
+      await pumpLayer(tester, StageBackground.tintFromHex('#nothex'));
+      expect(StageBackground.tintFromHex('#nothex').kind, StageBackgroundKind.none);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ColoredBox && w.color == const Color(0xFF123456),
+        ),
+        findsNothing,
+      );
+      expect(find.byType(Image), findsNothing);
+    });
+
     testWidgets('an undecodable image has a loud errorBuilder', (tester) async {
       final file = File('${temp.path}${Platform.pathSeparator}bad.png')
         ..writeAsStringSync('not an image');

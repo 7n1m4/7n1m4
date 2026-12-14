@@ -111,6 +111,52 @@ void main() {
       );
     });
 
+    test('healing duplicate IDs preserves unrelated rows', () {
+      final bRow = _row(
+        id: 'b',
+        providerId: 'openai-compatible',
+        label: 'Bravo',
+        options: const <String, dynamic>{'apiKey': 'b-key'},
+        isPrimary: true,
+      );
+      final rows = <String, Map<String, dynamic>>{
+        'openai-compatible:openai-compatible:a': <String, dynamic>{
+          'instanceId': 'openai-compatible:openai-compatible:a',
+          'id': 'openai-compatible:a',
+          'providerId': 'openai-compatible',
+          'label': 'Alpha dirty',
+          'options': <String, dynamic>{'apiKey': 'a-key-dirty'},
+          'isPrimary': false,
+        },
+        'openai-compatible:a': _row(
+          id: 'a',
+          providerId: 'openai-compatible',
+          label: 'Alpha',
+          options: const <String, dynamic>{'apiKey': 'a-key'},
+        ),
+        'openai-compatible:b': bRow,
+      };
+
+      healInstanceRows(rows);
+
+      // The two `a` rows collapse to one unique ID; `b` is untouched.
+      expect(rows.keys.toSet(), <String>{
+        'openai-compatible:a',
+        'openai-compatible:b',
+      });
+      final ids = rows.values.map((row) => row['id']).toList();
+      expect(ids.toSet(), ids);
+      expect(rows['openai-compatible:b'], same(bRow));
+      expect(rows['openai-compatible:b'], <String, dynamic>{
+        'instanceId': 'openai-compatible:b',
+        'id': 'b',
+        'providerId': 'openai-compatible',
+        'label': 'Bravo',
+        'options': <String, dynamic>{'apiKey': 'b-key'},
+        'isPrimary': true,
+      });
+    });
+
     test('listInstances puts primary first then sorts by label', () {
       final rows = <String, Map<String, dynamic>>{
         'provider:zebra': _row(

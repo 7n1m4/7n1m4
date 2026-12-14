@@ -615,18 +615,14 @@ pub(crate) struct Model {
     uv0: Vec<[f32; 2]>,
     /// Rest uv0 (never morphed); `uv0` is rebuilt from it every tick.
     uv0_rest: Vec<[f32; 2]>,
-    /// Per-vertex additional-UV offsets accumulated from UV/additional-UV
-    /// morphs (channel-0 rows feed `uv0`; other channels are resolved but
-    /// unused by the CPU rasteriser, which samples uv0 only).
-    uv_offsets: Vec<[f32; 4]>,
+    /// Sparse (additional channel, vertex) offsets. The rasteriser samples UV0 only.
+    uv_offsets: HashMap<(u8, u32), [f32; 4]>,
     /// Morph-resolved material colours: per material, the diffuse factor
     /// after MATERIAL morphs. `None` until a material morph applies.
     material_diffuse: Vec<[f32; 4]>,
     /// Live bone offsets accumulated from BONE morphs, applied on top of
     /// the VMD pose in `apply_bone_transforms`.
     bone_morph_offsets: HashMap<usize, BonePose>,
-    /// Scratch for the skinned result (reused every frame).
-    skinned: Vec<[f32; 3]>,
 }
 
 impl Model {
@@ -695,19 +691,28 @@ impl Model {
     /// Recompute the posed vertex positions: rest → bone skinning → vertex
     /// morphs (group morphs are expanded recursively).
     fn resolve_positions(&mut self) {
-        let vertex_count = self.document.vertices.len();
         self.positions.clear();
         self.positions
             .extend(self.document.vertices.iter().map(|vertex| vertex.position));
-        self.positions.resize(vertex_count, [0.0, 0.0, 0.0]);
-        // UV channels restart from rest every tick; morph accumulation
-        // below adds the live offsets on top.
-        self.uv0 = self.uv0_rest.clone();
+        self.uv0.copy_from_slice(&self.uv0_rest);
         self.uv_offsets.clear();
-        self.uv_offsets.resize(vertex_count, [0.0, 0.0, 0.0, 0.0]);
-        self.material_diffuse = self.rest.materials().iter().map(|m| m.base_color).collect();
+        self.material_diffuse.clear();
+        self.material_diffuse
+            .extend(self.rest.materials().iter().map(|m| m.base_color));
         self.bone_morph_offsets.clear();
-        self.apply_morphs(0);
+        for index in 0..self.document.morphs.len() {
+            let weight = self.morph_weight(index);
+            if weight != 0.0 {
+                MorphOutput {
+                    positions: &mut self.positions,
+                    uv0: &mut self.uv0,
+                    uv_offsets: &mut self.uv_offsets,
+                    material_diffuse: &mut self.material_diffuse,
+                    bone_morph_offsets: &mut self.bone_morph_offsets,
+                }
+                .apply(&self.document.morphs, index, weight, 0);
+            }
+        }
         self.apply_bone_transforms();
     }
 
@@ -719,8 +724,6 @@ impl Model {
         }
         let bones = &self.document.bones;
         let source = self.rest.vertex_bytes();
-        self.skinned.clear();
-        self.skinned.resize(self.positions.len(), [0.0, 0.0, 0.0]);
         for vertex_index in 0..self.positions.len() {
             let rest = self.positions[vertex_index];
             let (joints, weights) = skin(source, vertex_index);
@@ -752,166 +755,74 @@ impl Model {
                 position[1] += posed[1] * weight;
                 position[2] += posed[2] * weight;
             }
-            self.skinned[vertex_index] = position;
+            self.positions[vertex_index] = position;
         }
-        self.positions = self.skinned.clone();
     }
+}
 
-    /// Apply vertex morphs at the current weights, expanding group morphs.
-    fn apply_morphs(&mut self, depth: usize) {
-        if depth > 8 {
-            return; // defensive: a cyclic group morph must not recurse forever
-        }
-        for (index, morph) in self.document.morphs.clone().into_iter().enumerate() {
-            let morph = &morph;
-            let weight = self.morph_weight(index);
-            if weight == 0.0 {
-                continue;
-            }
-            match morph.morph_type {
-                anima_mmd::morph_types::VERTEX => {
-                    for offset in &morph.offsets {
-                        let MmdMorphOffset::Vertex {
-                            vertex_index,
-                            offset: delta,
-                        } = offset
-                        else {
-                            continue;
-                        };
-                        let Some(position) = self.positions.get_mut(*vertex_index as usize) else {
-                            continue;
-                        };
-                        position[0] += delta[0] * weight;
-                        position[1] += delta[1] * weight;
-                        position[2] += delta[2] * weight;
+/// Mutable pose channels, kept separate from the borrowed PMX morph table.
+struct MorphOutput<'a> {
+    positions: &'a mut [[f32; 3]],
+    uv0: &'a mut [[f32; 2]],
+    uv_offsets: &'a mut HashMap<(u8, u32), [f32; 4]>,
+    material_diffuse: &'a mut [[f32; 4]],
+    bone_morph_offsets: &'a mut HashMap<usize, BonePose>,
+}
+
+impl MorphOutput<'_> {
+    fn apply(&mut self, morphs: &[MmdMorph], index: usize, weight: f32, depth: usize) {
+        let Some(morph) = morphs.get(index) else {
+            return;
+        };
+        for offset in &morph.offsets {
+            match offset {
+                MmdMorphOffset::Group { morph_index, weight: member } => {
+                    // Members are driven through the group independently of their own slots.
+                    if depth < 9 && *morph_index >= 0 && *member != 0.0 {
+                        self.apply(morphs, *morph_index as usize, weight * member, depth + 1);
                     }
                 }
-                anima_mmd::morph_types::GROUP => {
-                    for offset in &morph.offsets {
-                        let MmdMorphOffset::Group {
-                            morph_index,
-                            weight: member_weight,
-                        } = offset
-                        else {
-                            continue;
-                        };
-                        if *morph_index < 0 {
-                            continue;
+                MmdMorphOffset::Vertex { vertex_index, offset } => {
+                    if let Some(p) = self.positions.get_mut(*vertex_index as usize) {
+                        for c in 0..3 {
+                            p[c] += offset[c] * weight;
                         }
-                        let member = *morph_index as usize;
-                        let Some(target) = self.document.morphs.get(member).cloned() else {
-                            continue;
-                        };
-                        // A group's own weight already scales every member. A
-                        // member can be a logical slot (e.g. `あ`), but it is
-                        // being driven *through* the group here: reading its
-                        // slot weight would suppress the group entirely.
-                        self.apply_group_member(&target, member_weight * weight, depth + 1);
                     }
                 }
-                anima_mmd::morph_types::BONE
-                | anima_mmd::morph_types::UV
-                | anima_mmd::morph_types::ADDITIONAL_UV_1
-                | anima_mmd::morph_types::ADDITIONAL_UV_2
-                | anima_mmd::morph_types::ADDITIONAL_UV_3
-                | anima_mmd::morph_types::ADDITIONAL_UV_4
-                | anima_mmd::morph_types::MATERIAL => {
-                    self.apply_typed_member(morph, weight);
-                }
-                // Flip/display-frame morphs never reach here: `load` rejects
-                // them (the parser returns UnsupportedMorphType for them).
-                _ => {}
-            }
-        }
-    }
-
-    /// Apply one non-vertex, non-group morph (`BONE`, `UV`,
-    /// additional-UV, `MATERIAL`) at `weight`.
-    ///
-    /// Bone offsets accumulate into `bone_morph_offsets` (composed in
-    /// `apply_bone_transforms`); UV offsets add into the channel-0 `uv0`
-    /// the rasteriser samples (additional-UV rows are accumulated into
-    /// `uv_offsets` too, but only their xy feeds uv0 — the rasteriser has
-    /// no additional-UV sampler); material offsets fold the diffuse factor
-    /// (add: `base + diffuse*w`, multiply: `base * diffuse` scaled by `w`
-    /// toward the multiplied value). Nothing is silently dropped: every
-    /// supported type lands in a live channel.
-    fn apply_typed_member(&mut self, morph: &MmdMorph, weight: f32) {
-        match morph.morph_type {
-            anima_mmd::morph_types::BONE => {
-                for offset in &morph.offsets {
-                    let MmdMorphOffset::Bone {
-                        bone_index,
-                        position,
-                        rotation,
-                    } = offset
-                    else {
-                        continue;
-                    };
+                MmdMorphOffset::Bone { bone_index, position, rotation } => {
                     if *bone_index < 0 {
                         continue;
                     }
-                    let entry = self
-                        .bone_morph_offsets
-                        .entry(*bone_index as usize)
-                        .or_insert(BonePose {
-                            position: [0.0; 3],
-                            rotation: [0.0, 0.0, 0.0, 1.0],
-                        });
+                    let pose = self.bone_morph_offsets.entry(*bone_index as usize).or_insert(BonePose {
+                        position: [0.0; 3],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                    });
                     for c in 0..3 {
-                        entry.position[c] += position[c] * weight;
+                        pose.position[c] += position[c] * weight;
                     }
-                    entry.rotation = slerp(entry.rotation, *rotation, weight);
+                    pose.rotation = slerp(pose.rotation, *rotation, weight);
                 }
-            }
-            anima_mmd::morph_types::UV
-            | anima_mmd::morph_types::ADDITIONAL_UV_1..=anima_mmd::morph_types::ADDITIONAL_UV_4 => {
-                for offset in &morph.offsets {
-                    let (vertex_index, delta) = match offset {
-                        MmdMorphOffset::Uv {
-                            vertex_index,
-                            offset,
-                        } => (*vertex_index, *offset),
-                        MmdMorphOffset::AdditionalUv {
-                            vertex_index,
-                            offset,
-                            ..
-                        } => (*vertex_index, *offset),
-                        _ => continue,
-                    };
-                    let v = vertex_index as usize;
-                    if v >= self.uv_offsets.len() {
-                        continue;
+                MmdMorphOffset::Uv { vertex_index, offset } => {
+                    if let Some(uv) = self.uv0.get_mut(*vertex_index as usize) {
+                        uv[0] += offset[0] * weight;
+                        uv[1] += offset[1] * weight;
                     }
+                }
+                MmdMorphOffset::AdditionalUv { uv_index, vertex_index, offset } => {
+                    let uv = self.uv_offsets.entry((*uv_index, *vertex_index)).or_default();
                     for c in 0..4 {
-                        self.uv_offsets[v][c] += delta[c] * weight;
-                    }
-                    if let Some(uv) = self.uv0.get_mut(v) {
-                        uv[0] += delta[0] * weight;
-                        uv[1] += delta[1] * weight;
+                        uv[c] += offset[c] * weight;
                     }
                 }
-            }
-            anima_mmd::morph_types::MATERIAL => {
-                for offset in &morph.offsets {
-                    let MmdMorphOffset::Material {
-                        material_index,
-                        mode,
-                        diffuse,
-                        ..
-                    } = offset
-                    else {
+                MmdMorphOffset::Material { material_index, mode, diffuse, .. } => {
+                    let targets = if *material_index < 0 {
+                        &mut *self.material_diffuse
+                    } else if let Some(material) = self.material_diffuse.get_mut(*material_index as usize) {
+                        std::slice::from_mut(material)
+                    } else {
                         continue;
                     };
-                    let targets: Vec<usize> = if *material_index < 0 {
-                        (0..self.material_diffuse.len()).collect()
-                    } else {
-                        vec![*material_index as usize]
-                    };
-                    for t in targets {
-                        let Some(current) = self.material_diffuse.get_mut(t) else {
-                            continue;
-                        };
+                    for current in targets {
                         for c in 0..4 {
                             let modelled = if *mode == 1 {
                                 current[c] * diffuse[c]
@@ -923,70 +834,11 @@ impl Model {
                     }
                 }
             }
-            _ => {}
         }
     }
+}
 
-    /// Apply one group member's morph with an already-multiplied weight.
-    fn apply_group_member(&mut self, morph: &MmdMorph, weight: f32, depth: usize) {
-        if weight == 0.0 {
-            return;
-        }
-        match morph.morph_type {
-            anima_mmd::morph_types::VERTEX => {
-                for offset in &morph.offsets {
-                    let MmdMorphOffset::Vertex {
-                        vertex_index,
-                        offset: delta,
-                    } = offset
-                    else {
-                        continue;
-                    };
-                    let Some(position) = self.positions.get_mut(*vertex_index as usize) else {
-                        continue;
-                    };
-                    position[0] += delta[0] * weight;
-                    position[1] += delta[1] * weight;
-                    position[2] += delta[2] * weight;
-                }
-            }
-            anima_mmd::morph_types::GROUP => {
-                if depth > 8 {
-                    return;
-                }
-                for offset in &morph.offsets {
-                    let MmdMorphOffset::Group {
-                        morph_index,
-                        weight: member_weight,
-                    } = offset
-                    else {
-                        continue;
-                    };
-                    if *morph_index < 0 {
-                        continue;
-                    }
-                    let member = *morph_index as usize;
-                    let Some(target) = self.document.morphs.get(member).cloned() else {
-                        continue;
-                    };
-                    // Nested groups propagate the incoming (already scaled)
-                    // weight; the member index is an address, not a factor.
-                    self.apply_group_member(&target, member_weight * weight, depth + 1);
-                }
-            }
-            anima_mmd::morph_types::BONE
-            | anima_mmd::morph_types::UV
-            | anima_mmd::morph_types::ADDITIONAL_UV_1
-            | anima_mmd::morph_types::ADDITIONAL_UV_2
-            | anima_mmd::morph_types::ADDITIONAL_UV_3
-            | anima_mmd::morph_types::ADDITIONAL_UV_4
-            | anima_mmd::morph_types::MATERIAL => {
-                self.apply_typed_member(morph, weight);
-            }
-            _ => {}
-        }
-    }
-
+impl Model {
     /// Shade the posed triangles with the document's material table.
     fn shade(&mut self) {
         let mut min_x = f32::MAX;
@@ -1251,13 +1103,13 @@ impl MmdNativeRenderer {
         let mut rollback = TextureRollback::new(self.backend.registry());
         let mut pages: Vec<Image> = Vec::new();
         let mut page_by_material: HashMap<u32, u32> = HashMap::new();
-        let mut page_by_source: HashMap<String, u32> = HashMap::new();
+        let mut page_by_source: HashMap<&[u8], u32> = HashMap::new();
         for (index, material) in rest.materials().iter().enumerate() {
             let Some(texture) = &material.texture else {
                 continue;
             };
-            let source = format!("{}:{}", texture.bytes.len(), texture.extension);
-            let page = match page_by_source.get(&source) {
+            let source = texture.bytes.as_slice();
+            let page = match page_by_source.get(source) {
                 Some(page) => *page,
                 None => {
                     let image = decode_texture(&texture.bytes).ok_or_else(|| {
@@ -1316,7 +1168,6 @@ impl MmdNativeRenderer {
             }
         }
         let uv0: Vec<[f32; 2]> = document.vertices.iter().map(|vertex| vertex.uv).collect();
-        let vertex_count = document.vertices.len();
         let material_diffuse_rest: Vec<[f32; 4]> =
             rest.materials().iter().map(|m| m.base_color).collect();
 
@@ -1345,10 +1196,9 @@ impl MmdNativeRenderer {
             positions: Vec::new(),
             uv0_rest: uv0.clone(),
             uv0,
-            uv_offsets: vec![[0.0, 0.0, 0.0, 0.0]; vertex_count],
+            uv_offsets: HashMap::new(),
             material_diffuse: material_diffuse_rest,
             bone_morph_offsets: HashMap::new(),
-            skinned: Vec::new(),
         };
         model.tick(0.0);
         let frame = model.frame();

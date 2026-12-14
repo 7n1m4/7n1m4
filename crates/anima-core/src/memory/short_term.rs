@@ -137,12 +137,14 @@ fn build_summarizer_messages(day: &str, transcript: &str, target_tokens: u64) ->
             role: Role::System,
             content: system,
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         },
         ChatMessage {
             role: Role::User,
             content: user,
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         },
     ]
@@ -291,6 +293,22 @@ pub fn session_matches_scope(session: &StoredSession, scope: &SummaryScope) -> b
         _ => false,
     };
     dim_ok(&own.character_id, &scope.character_id) && dim_ok(&own.universe_id, &scope.universe_id)
+}
+
+/// True when `row` may be injected into a prompt for a session in `scope`.
+///
+/// Stricter than [`SummaryScope::matches`] (the store filter, where a
+/// `None` scope dimension imposes no filter): here a missing scope
+/// dimension admits only global (NULL) rows for that dimension — so an
+/// unknown/unscoped session (`SummaryScope::all()`) sees only fully-global
+/// summaries. For every dimension, a scoped row must equal the scope or
+/// be NULL.
+pub fn prompt_summary_matches(scope: &SummaryScope, row: &StoredSummary) -> bool {
+    let dim_ok = |want: &Option<String>, got: &Option<String>| match got {
+        None => true,
+        Some(got) => want.as_deref() == Some(got.as_str()),
+    };
+    dim_ok(&scope.character_id, &row.character_id) && dim_ok(&scope.universe_id, &row.universe_id)
 }
 
 extern "C" {
@@ -454,6 +472,7 @@ impl ShortTermMemoryService {
             messages: build_summarizer_messages(day, &transcript, budget),
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools: Vec::new(),
         };
@@ -493,18 +512,52 @@ impl ShortTermMemoryService {
     /// `days.len() * token_budget_per_day`; a block that would exceed the
     /// remaining budget is skipped entirely (never partially injected).
     /// Returns an empty string when there is nothing worth injecting.
+    ///
+    /// Unscoped compatibility wrapper over
+    /// [`Self::build_context_scoped`] with [`SummaryScope::all`]; production
+    /// prompt assembly must use the scoped variant so another character's
+    /// or universe's summaries never leak into a turn.
     pub fn build_context(&self, days: &[String]) -> Result<String> {
+        self.build_context_scoped(days, &SummaryScope::all())
+    }
+
+    /// [`Self::build_context`] restricted to `scope`: only summaries whose
+    /// character/universe match `scope` — or are NULL (legacy/global) —
+    /// are injected (see [`SummaryScope`]).
+    pub fn build_context_scoped(&self, days: &[String], scope: &SummaryScope) -> Result<String> {
         let mut unique: Vec<String> = days.to_vec();
         unique.sort();
         unique.dedup();
-        if unique.is_empty() {
-            return Ok(String::new());
+        let mut day_rows: Vec<Vec<StoredSummary>> = Vec::with_capacity(unique.len());
+        for day in &unique {
+            day_rows.push(self.summaries.list_by_day_scoped(day, scope)?);
+        }
+        Ok(self.build_context_from_day_rows(&unique, &day_rows))
+    }
+
+    /// Format already-loaded summary rows as prompt context, applying the
+    /// same chronological order and combined budget as
+    /// [`Self::build_context_scoped`]. `rows_by_day[i]` holds the (already
+    /// scope-filtered) summaries for `days[i]`; lengths are zipped, so a
+    /// shorter rows slice simply yields fewer blocks. Lets prompt assembly
+    /// load each day's rows once and reuse them for both continuity and
+    /// recent-topics instead of querying twice.
+    pub fn build_context_from_day_rows(
+        &self,
+        days: &[String],
+        rows_by_day: &[Vec<StoredSummary>],
+    ) -> String {
+        let mut order: Vec<usize> = (0..days.len().min(rows_by_day.len())).collect();
+        order.sort_by(|&a, &b| days[a].cmp(&days[b]));
+        order.dedup_by(|a, b| days[*a] == days[*b]);
+        if order.is_empty() {
+            return String::new();
         }
 
-        let mut budget = (unique.len() as u64) * self.config.token_budget_per_day;
+        let mut budget = (order.len() as u64) * self.config.token_budget_per_day;
         let mut blocks: Vec<String> = Vec::new();
-        for day in &unique {
-            for summary in self.summaries.list_by_day(day)? {
+        for &i in &order {
+            for summary in &rows_by_day[i] {
                 let block = format!("Date: {}\n{}", summary.day, summary.content);
                 let cost = estimate_tokens(&block);
                 if cost > budget {
@@ -515,7 +568,7 @@ impl ShortTermMemoryService {
             }
         }
         if blocks.is_empty() {
-            return Ok(String::new());
+            return String::new();
         }
 
         let mut parts = vec![
@@ -523,7 +576,7 @@ impl ShortTermMemoryService {
             "The following daily continuity blocks were distilled from recent chat history from previous days. Use them as background continuity context:".to_string(),
         ];
         parts.extend(blocks);
-        Ok(parts.join("\n\n"))
+        parts.join("\n\n")
     }
 
     /// Rebuild only today's daily summary block.
@@ -822,6 +875,99 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn overlapping_rebuild_preserves_other_universe() {
+        let (_dir, db) = test_db();
+        let session = seed_session(
+            &db,
+            "s1",
+            "Overlap",
+            &[("user", "overlapping rebuild conversation")],
+        );
+        let repo = SummaryRepo::new(db.clone());
+        let universe_a = SummaryScope {
+            character_id: None,
+            universe_id: Some("u-a".to_string()),
+        };
+        let universe_b = SummaryScope {
+            character_id: None,
+            universe_id: Some("u-b".to_string()),
+        };
+        for day in ["2026-11-01", "2026-11-02", "2026-11-03"] {
+            repo.insert(&StoredSummary {
+                id: format!("b-{day}"),
+                day: day.to_string(),
+                content: format!("b-content-{day}"),
+                source_session_ids: vec![],
+                token_estimate: 1,
+                created_at: 1,
+                character_id: None,
+                universe_id: Some("u-b".to_string()),
+            })
+            .unwrap();
+        }
+        let b_before: Vec<Vec<StoredSummary>> = ["2026-11-01", "2026-11-02", "2026-11-03"]
+            .iter()
+            .map(|day| repo.list_by_day_scoped(day, &universe_b).unwrap())
+            .collect();
+
+        let svc = ShortTermMemoryService::new(db.clone());
+        svc.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["rebuild-a-v1"])),
+        );
+        for day in ["2026-11-01", "2026-11-02"] {
+            svc.summarize_day_scoped(
+                day,
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &universe_a,
+            )
+            .await
+            .unwrap();
+        }
+
+        svc.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["rebuild-a-v2"])),
+        );
+        for day in ["2026-11-02", "2026-11-03"] {
+            svc.summarize_day_scoped(
+                day,
+                std::slice::from_ref(&session),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &universe_a,
+            )
+            .await
+            .unwrap();
+        }
+
+        let a_day1 = repo.list_by_day_scoped("2026-11-01", &universe_a).unwrap();
+        assert_eq!(a_day1.len(), 1);
+        assert!(a_day1[0].content.contains("rebuild-a-v1"));
+        let a_day2 = repo.list_by_day_scoped("2026-11-02", &universe_a).unwrap();
+        assert_eq!(a_day2.len(), 2);
+        assert!(a_day2
+            .iter()
+            .any(|row| row.content.contains("rebuild-a-v1")));
+        assert!(a_day2
+            .iter()
+            .any(|row| row.content.contains("rebuild-a-v2")));
+        let a_day3 = repo.list_by_day_scoped("2026-11-03", &universe_a).unwrap();
+        assert_eq!(a_day3.len(), 1);
+        assert!(a_day3[0].content.contains("rebuild-a-v2"));
+
+        let b_after: Vec<Vec<StoredSummary>> = ["2026-11-01", "2026-11-02", "2026-11-03"]
+            .iter()
+            .map(|day| repo.list_by_day_scoped(day, &universe_b).unwrap())
+            .collect();
+        assert_eq!(b_before, b_after);
+    }
+
+    #[tokio::test]
     async fn summarize_day_generates_persists_and_feeds_context() {
         let (_dir, db) = test_db();
         let session = seed_session(
@@ -997,6 +1143,99 @@ mod tests {
         let (_dir, db) = test_db();
         let svc = ShortTermMemoryService::new(db);
         assert_eq!(svc.build_context(&[]).unwrap(), "");
+    }
+
+    // Wave63 slices 19/22: scoped prompt context must keep the active
+    // character/universe plus NULL/global rows, and exclude other scopes.
+    #[test]
+    fn build_context_scoped_excludes_other_character_and_universe() {
+        let (_dir, db) = test_db();
+        let repo = SummaryRepo::new(db.clone());
+        let seed =
+            |id: &str, content: &str, character_id: Option<&str>, universe_id: Option<&str>| {
+                repo.insert(&StoredSummary {
+                    id: id.to_string(),
+                    day: "2026-11-10".to_string(),
+                    content: content.to_string(),
+                    source_session_ids: vec![],
+                    token_estimate: 1,
+                    created_at: 1,
+                    character_id: character_id.map(str::to_string),
+                    universe_id: universe_id.map(str::to_string),
+                })
+                .unwrap();
+            };
+        seed("a", "alpha-scope-fact", Some("hero"), Some("u1"));
+        seed("b", "bravo-scope-fact", Some("villain"), Some("u2"));
+        seed("global", "global-fact", None, None);
+
+        let svc = ShortTermMemoryService::new(db);
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let ctx = svc
+            .build_context_scoped(&["2026-11-10".to_string()], &hero_u1)
+            .unwrap();
+        assert!(ctx.contains("alpha-scope-fact"), "A must be present: {ctx}");
+        assert!(
+            ctx.contains("global-fact"),
+            "NULL/global must be present: {ctx}"
+        );
+        assert!(!ctx.contains("bravo-scope-fact"), "B must be absent: {ctx}");
+    }
+
+    #[test]
+    fn prompt_summary_matches_missing_dimension_admits_only_global() {
+        let row = |character_id: Option<&str>, universe_id: Option<&str>| StoredSummary {
+            id: "r".to_string(),
+            day: "2026-11-10".to_string(),
+            content: "x".to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+        // Unknown/unscoped session: only fully-global rows.
+        let unknown = SummaryScope::all();
+        assert!(prompt_summary_matches(&unknown, &row(None, None)));
+        assert!(!prompt_summary_matches(&unknown, &row(Some("hero"), None)));
+        assert!(!prompt_summary_matches(&unknown, &row(None, Some("u1"))));
+        // A missing universe dimension admits only NULL-universe rows.
+        let hero_only = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: None,
+        };
+        assert!(prompt_summary_matches(&hero_only, &row(Some("hero"), None)));
+        assert!(prompt_summary_matches(&hero_only, &row(None, None)));
+        assert!(!prompt_summary_matches(
+            &hero_only,
+            &row(Some("hero"), Some("u1"))
+        ));
+        assert!(!prompt_summary_matches(
+            &hero_only,
+            &row(Some("villain"), None)
+        ));
+        // Fully scoped: each dimension equal or NULL.
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        assert!(prompt_summary_matches(
+            &hero_u1,
+            &row(Some("hero"), Some("u1"))
+        ));
+        assert!(prompt_summary_matches(&hero_u1, &row(Some("hero"), None)));
+        assert!(prompt_summary_matches(&hero_u1, &row(None, Some("u1"))));
+        assert!(!prompt_summary_matches(
+            &hero_u1,
+            &row(Some("hero"), Some("u2"))
+        ));
+        assert!(!prompt_summary_matches(
+            &hero_u1,
+            &row(Some("villain"), Some("u1"))
+        ));
     }
 
     #[test]

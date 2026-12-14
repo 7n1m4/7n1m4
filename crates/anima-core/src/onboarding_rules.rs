@@ -333,6 +333,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_alias_respects_explicit_starter_choice() {
+        // Non-default starter chosen explicitly: its voice wins for the
+        // normalized alias, not the default starter's voice for that engine.
+        let aria = starter_companion("aria").expect("aria starter");
+        assert_ne!(aria.id, STARTER_COMPANIONS[0].id);
+        let engine = normalize_speech_provider_id("Pocket English");
+        assert_eq!(engine, "pocket-tts-local");
+        assert_eq!(companion_voice(aria, &engine), aria.pocket_tts_voice);
+        assert_eq!(companion_voice(aria, &engine), "airi_aria");
+        assert_ne!(
+            companion_voice(aria, &engine),
+            companion_voice(&STARTER_COMPANIONS[0], &engine)
+        );
+        // Alias normalization does not override the explicit starter on
+        // another engine either.
+        assert_eq!(
+            companion_voice(aria, "KOKORO Q8"),
+            aria.kokoro_voice
+        );
+    }
+
+    #[test]
     fn initial_provider_precedence_and_fallback() {
         let cases = [
             (

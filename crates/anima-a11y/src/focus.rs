@@ -138,10 +138,13 @@ pub fn parse_focus_signal(msg: &Message) -> Option<FocusUpdate> {
 /// event itself — it is resolved lazily (parent walk / `GetApplication`) by
 /// the digest path, or by the caller, because event bodies carry no app.
 pub fn apply_focus_update(cache: &mut FocusCache, update: &FocusUpdate) {
-    cache.path = Some(update.path.clone());
-    cache.sender = Some(update.sender.clone());
-    if let Some(title) = &update.title {
-        cache.title = Some(title.clone());
+    if cache.path.as_ref() != Some(&update.path) || cache.sender.as_ref() != Some(&update.sender) {
+        cache.path = Some(update.path.clone());
+        cache.sender = Some(update.sender.clone());
+        cache.title = None;
+    }
+    if update.title.is_some() {
+        cache.title.clone_from(&update.title);
     }
     // App name is resolved per digest/event; drop any stale name when the
     // focused object changes so we never attribute one app's tree to another.
@@ -230,6 +233,27 @@ mod tests {
             &dbus::strings::Member::new("StateChanged").unwrap(),
         );
         assert!(parse_focus_signal(&msg).is_none());
+    }
+
+    #[test]
+    fn titleless_focus_preserves_title_only_for_same_accessible() {
+        let mut cache = FocusCache::default();
+        let mut update = FocusUpdate {
+            path: "/a".into(),
+            sender: ":1.1".into(),
+            title: Some("first".into()),
+        };
+        apply_focus_update(&mut cache, &update);
+        update.title = None;
+        apply_focus_update(&mut cache, &update);
+        assert_eq!(cache.best_title(), Some("first"));
+        update.path = "/b".into();
+        apply_focus_update(&mut cache, &update);
+        assert_eq!(cache.best_title(), None);
+        cache.title = Some("second".into());
+        update.sender = ":1.2".into();
+        apply_focus_update(&mut cache, &update);
+        assert_eq!(cache.best_title(), None);
     }
 
     #[test]

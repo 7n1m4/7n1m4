@@ -127,6 +127,21 @@ void main() {
       );
     });
 
+    test('mixed price and math respect protected spans', () {
+      const options = UstOptions(
+        codeBlocks: UstCodeBlockAction.passThrough,
+        stripEmojis: false,
+        tildeReplacement: null,
+      );
+      const input = '*smiles* costs \$12, and 2 * 3 equals 6 '
+          '```dart\nfinal x2 = \$12 + x+2;\n``` done';
+      expect(
+        applyUstTransform(input, options),
+        'costs \$12, and 2 * 3 equals 6 '
+        '```dart\nfinal x2 = \$12 + x+2;\n``` done',
+      );
+    });
+
     test('markdown image, HTML, links and block markers are cleaned', () {
       const input = '![alt](img.png) [label](https://x) <div>hi</div>\n'
           '# Head\n- item';

@@ -25,6 +25,28 @@ struct Step {
 }
 
 #[test]
+fn variable_step_burst_then_silence() {
+    let mut smoother = LipSync::new();
+    let steps = [0.010_f32, 0.020_f32];
+
+    smoother.set_rms(0.9);
+    let risen = smoother.tick(steps[0]);
+    assert!(risen >= 0.9, "expected fast rise to >=0.9, got {risen}");
+    for dt in steps.iter().cycle().take(3) {
+        let weight = smoother.tick(*dt);
+        assert!(weight >= 0.9, "burst should hold weight, got {weight}");
+    }
+
+    smoother.set_rms(0.0);
+    let mut weight = smoother.weight();
+    for dt in steps.iter().cycle().take(20) {
+        weight = smoother.tick(*dt);
+    }
+    assert_eq!(weight, 0.0, "expected full recovery to 0, got {weight}");
+    assert_eq!(smoother.weight(), 0.0);
+}
+
+#[test]
 fn rust_smoothing_matches_shared_fixture() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../anima-channel/fixtures/lipsync/smoothing.basic.json");

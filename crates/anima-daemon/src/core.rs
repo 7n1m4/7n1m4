@@ -516,6 +516,11 @@ const SECRET_SETTINGS_PROJECTIONS: &[(&str, SettingsLoadFn)] = &[
     ("twitter", twitter_view),
 ];
 
+/// All reloadable settings views for recovering from dropped notifications.
+pub fn settings_section_names() -> impl Iterator<Item = &'static str> {
+    SETTINGS_SECTIONS.iter().map(|(section, ..)| *section)
+}
+
 /// Resolve a settings-section name to its typed load/save operations.
 ///
 /// Single source of truth for the supported sections: `settings_get` and
@@ -679,15 +684,10 @@ fn lookup_instance(
     let Some(row) = row else { return Ok(None) };
     match instance_id {
         None => Ok(Some(row)),
-        Some(want) => Ok(proj_instance(&row, want)),
-    }
-}
-
-fn proj_instance(row: &StoredProvider, want: &str) -> Option<StoredProvider> {
-    if row.instance_id == want || (want == "*" && row.instance_id.is_empty()) {
-        Some(row.clone())
-    } else {
-        None
+        Some(want) if row.instance_id == want || (want == "*" && row.instance_id.is_empty()) => {
+            Ok(Some(row))
+        }
+        Some(_) => Ok(None),
     }
 }
 
@@ -1337,8 +1337,19 @@ impl CoreService {
                 merged.insert(k.clone(), v.clone());
             }
         }
+        self.discover_models(&registry, definition_id, &serde_json::Value::Object(merged))
+    }
+
+    // Validation has already selected an instance. Never overlay the definition's
+    // stored row a second time when probing that exact configuration.
+    fn discover_models(
+        &self,
+        registry: &anima_llm::ProviderRegistry,
+        definition_id: String,
+        config: &serde_json::Value,
+    ) -> Result<anima_channel::wire::ProvidersModelsReply, String> {
         let cfg: anima_llm::ProviderConfig =
-            serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default();
+            serde::Deserialize::deserialize(config).unwrap_or_default();
         let settings = {
             let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
             let core = guard
@@ -1352,7 +1363,7 @@ impl CoreService {
         let models = chat_runtime().block_on(async {
             let resolved = anima_core::chat::resolve_provider(
                 &chat_providers,
-                &registry,
+                registry,
                 &definition_id,
                 cfg,
                 Some(&settings),
@@ -1638,13 +1649,15 @@ impl CoreService {
             .get("force")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let instance_key = anima_core::providers::provider_instance_storage_key(
+        let instance = anima_core::providers::clean_instance_infix(
             &definition_id,
             payload
                 .get("instanceId")
                 .or_else(|| payload.get("instance_id"))
-                .and_then(|v| v.as_str()),
+                .and_then(|v| v.as_str())
+                .map(str::trim),
         );
+        let instance_key = format!("{definition_id}:{instance}");
         // Speech definitions validate against the speech catalog; everything
         // else against the LLM registry. Presence is checked against the
         // effective config either way.
@@ -1656,24 +1669,31 @@ impl CoreService {
                 "providers.validate: unknown definitionId `{definition_id}`; see providers.registry for valid ids and retry"
             ));
         }
-        // Effective config: stored row under inline overlay.
-        let mut effective: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
-        {
+        let stored = {
             let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-            if let Some(core) = guard.core.as_ref() {
-                if let Ok(Some(row)) = core.provider_repo().get(&definition_id) {
-                    if let Some(obj) = row.config.as_object() {
-                        effective.extend(obj.clone());
-                    }
+            match guard.core.as_ref() {
+                Some(core) => {
+                    lookup_instance(&core.provider_repo(), &definition_id, Some(&instance))?
                 }
+                None => None,
             }
+        };
+        let inline = payload.get("config").and_then(|v| v.as_object());
+        if stored.is_none() && instance != "*" && inline.is_none_or(|cfg| cfg.is_empty()) {
+            return Ok(ProvidersValidateReply {
+                valid: false,
+                reason: format!("providers.validate: no stored instance `{instance_key}`; supply config or save the instance first"),
+                has_credentials: false,
+                cached: false,
+            });
         }
-        if let Some(cfg) = payload.get("config").and_then(|v| v.as_object()) {
-            for (k, v) in cfg {
-                effective.insert(k.clone(), v.clone());
-            }
+        let mut effective = match stored.map(|row| row.config) {
+            Some(serde_json::Value::Object(config)) => config,
+            _ => serde_json::Map::new(),
+        };
+        if let Some(cfg) = inline {
+            effective.extend(cfg.clone());
         }
-        let effective_value = serde_json::Value::Object(effective.clone());
         let requires_key = speech_def
             .as_ref()
             .map(|d| d.requires_api_key)
@@ -1683,6 +1703,7 @@ impl CoreService {
                     .is_some_and(|d| d.credential.fields.iter().any(|f| f.secret && f.required))
             });
         let has_key = has_credential(&effective);
+        let effective_value = serde_json::Value::Object(effective);
         let has_credentials = !requires_key || has_key;
         let record = |core: &CoreService, valid: bool, bypassed: bool| -> Result<(), String> {
             let _ = crate::provider_validation::record_validation(
@@ -1767,11 +1788,7 @@ impl CoreService {
                 });
             }
         }
-        let probe = self.providers_models(&anima_channel::wire::ProvidersModelsRequest {
-            provider_id: Some(definition_id.clone()),
-            definition_id: Some(definition_id.clone()),
-            config: Some(effective_value.clone()),
-        });
+        let probe = self.discover_models(&registry, definition_id.clone(), &effective_value);
         match probe {
             Ok(_) => {
                 record(self, true, false)?;
@@ -2315,11 +2332,8 @@ impl CoreService {
                 .map(|o| {
                     o.iter()
                         .filter(|(key, _)| *key == "activeProvider" || *key == "activeModel")
-                        .filter_map(|(key, value)| {
-                            value
-                                .as_str()
-                                .map(|v| (key.clone(), serde_json::Value::String(v.to_string())))
-                        })
+                        // JSON Merge Patch uses null to restore the typed default.
+                        .map(|(key, value)| (key.clone(), value.clone()))
                         .collect::<serde_json::Map<_, _>>()
                 })
                 .filter(|o| !o.is_empty())
@@ -2830,30 +2844,18 @@ impl CoreService {
                 stats: None,
             });
         };
-        let stats = anima_core::vault::stats(&core.db, &[])
+        let (stats, counts) = anima_core::vault::stats_with_counts(&core.db, &[])
             .map_err(|_| "vault stats failed".to_string())?;
 
-        let mut chats = (0u64, 0u64, 0u64);
-        let mut memory = (0u64, 0u64, 0u64);
+        let mut chats = (0u64, 0u64);
+        let mut memory_bytes = 0;
         let mut providers = (0u64, 0u64);
         let mut characters = (0u64, 0u64);
 
         for domain in &stats.domains {
             match domain.id.as_str() {
-                "chats" => {
-                    chats.2 = domain.bytes;
-                    chats.0 = domain.count;
-                }
-                "messages" => {
-                    chats.1 = domain.count;
-                }
-                "memory" => {
-                    memory.2 = domain.bytes;
-                    memory.0 = domain.count;
-                }
-                "journal_entries" => {
-                    memory.1 = domain.count;
-                }
+                "chats" => chats = (domain.count, domain.bytes),
+                "memory" => memory_bytes = domain.bytes,
                 "providers" => {
                     providers.0 = domain.count;
                     providers.1 = domain.bytes;
@@ -2869,13 +2871,13 @@ impl CoreService {
         let stats_data = anima_channel::wire::VaultStatsData {
             chats: anima_channel::wire::DomainStatsData {
                 sessions: chats.0 as u32,
-                messages: chats.1 as u32,
-                bytes: chats.2 as u32,
+                messages: counts.messages as u32,
+                bytes: chats.1 as u32,
             },
             memory: anima_channel::wire::MemoryStatsData {
-                summaries: memory.0 as u32,
-                journal_entries: memory.1 as u32,
-                bytes: memory.2 as u32,
+                summaries: counts.summaries as u32,
+                journal_entries: counts.journal_entries as u32,
+                bytes: memory_bytes as u32,
             },
             providers: anima_channel::wire::ProviderStatsData {
                 count: providers.0 as u32,
@@ -3214,7 +3216,7 @@ impl CoreService {
         })
     }
 
-    /// Replace only `extensions.airi.outfits` on one card document.
+    /// Replace the outfit list selected by the card editor.
     ///
     /// The outfits array is spliced into the stored JSON as-is, so sibling
     /// `extensions.airi` keys and all other card fields survive verbatim.
@@ -3243,29 +3245,42 @@ impl CoreService {
         let mut document: serde_json::Value = serde_json::from_str(&existing.document)
             .map_err(|_| "stored card document is not valid JSON".to_string())?;
 
-        // CC v3 keeps `data.extensions`; flat legacy cards keep it at the top
-        // level. Create the `airi` object when absent, as TS updateCardOutfits
-        // does, while preserving every sibling key.
-        let extensions = if document
-            .get("data")
-            .and_then(|d| d.get("extensions"))
-            .is_some()
-        {
-            document
-                .get_mut("data")
-                .and_then(|d| d.get_mut("extensions"))
+        // The editor uses the first AIRI object (wrapped before flat), then
+        // falls back to the document's own outfits if that list is absent.
+        let extensions_path = ["/data/extensions", "/extensions"]
+            .into_iter()
+            .find(|path| {
+                document
+                    .pointer(path)
+                    .and_then(|ext| ext.get("airi"))
+                    .is_some_and(|v| v.is_object())
+            })
+            .unwrap_or_else(|| {
+                if document.pointer("/data/extensions").is_some() {
+                    "/data/extensions"
+                } else {
+                    "/extensions"
+                }
+            });
+        let canonical = document
+            .pointer(extensions_path)
+            .and_then(|ext| ext.get("airi"))
+            .and_then(|airi| airi.get("outfits"));
+        if canonical.is_none_or(|v| v.is_null()) && document["outfits"].is_array() {
+            document["outfits"] = outfits.clone();
         } else {
-            document.get_mut("extensions")
+            let extensions = document
+                .pointer_mut(extensions_path)
+                .ok_or_else(|| "card has no extensions object".to_string())?;
+            let airi = extensions
+                .as_object_mut()
+                .ok_or_else(|| "extensions is not an object".to_string())?
+                .entry("airi")
+                .or_insert_with(|| serde_json::json!({}));
+            airi.as_object_mut()
+                .ok_or_else(|| "airi extension is not an object".to_string())?
+                .insert("outfits".to_string(), outfits.clone());
         }
-        .ok_or_else(|| "card has no extensions object".to_string())?;
-        let airi = extensions
-            .as_object_mut()
-            .ok_or_else(|| "extensions is not an object".to_string())?
-            .entry("airi")
-            .or_insert_with(|| serde_json::json!({}));
-        airi.as_object_mut()
-            .ok_or_else(|| "airi extension is not an object".to_string())?
-            .insert("outfits".to_string(), outfits.clone());
 
         let document =
             serde_json::to_string(&document).map_err(|_| "serialize failed".to_string())?;
@@ -3832,6 +3847,46 @@ mod tests {
             blob.get("bogus").is_none(),
             "PATCH-only key must be dropped: {blob}"
         );
+    }
+
+    #[test]
+    fn partial_settings_reload_preserves_other_section() {
+        let dir = tempdir().unwrap();
+        {
+            let svc = CoreService::open(Some(dir.path().to_path_buf()));
+            svc.settings_set(
+                "model-favorites",
+                serde_json::json!({
+                    "favorites": [{ "id": "1", "provider": "openai", "model": "gpt-4o" }],
+                    "deletedKeys": ["old::gone"]
+                }),
+            )
+            .unwrap();
+            svc.settings_set(
+                "voices",
+                serde_json::json!({
+                    "designs": { "ming3": [{ "id": "v1", "name": "Soft" }] }
+                }),
+            )
+            .unwrap();
+            // Update only the model-favorites section.
+            svc.settings_set(
+                "model-favorites",
+                serde_json::json!({ "deletedKeys": ["old::gone", "old2::gone"] }),
+            )
+            .unwrap();
+        }
+        // Reload: a fresh CoreService over the same profile directory.
+        let reloaded = CoreService::open(Some(dir.path().to_path_buf()));
+        let favorites_reply = reloaded.settings_get("model-favorites").unwrap();
+        let favorites: serde_json::Value =
+            serde_json::from_str(&favorites_reply.settings).unwrap();
+        assert_eq!(favorites["deletedKeys"], serde_json::json!(["old::gone", "old2::gone"]));
+        assert_eq!(favorites["favorites"][0]["model"], "gpt-4o");
+        let voices_reply = reloaded.settings_get("voices").unwrap();
+        let voices: serde_json::Value = serde_json::from_str(&voices_reply.settings).unwrap();
+        assert_eq!(voices["designs"]["ming3"][0]["name"], "Soft");
+        assert_eq!(voices["designs"]["ming3"][0]["id"], "v1");
     }
 
     #[test]
@@ -4584,6 +4639,42 @@ mod tests {
     }
 
     #[test]
+    fn card_outfits_set_reopens_at_the_original_source() {
+        use serde_json::json;
+        for (mut document, path) in [
+            (json!({"name":"Lain", "outfits":[{"id":"old"}]}), "/outfits"),
+            (
+                json!({"name":"Lain", "extensions":{"airi":{"keep":true}}, "outfits":[]}),
+                "/outfits",
+            ),
+            (
+                json!({"name":"Lain", "extensions":{"airi":{"outfits":[], "keep":true}}, "outfits":[{"id":"legacy"}]}),
+                "/extensions/airi/outfits",
+            ),
+            (
+                json!({"spec":"chara_card_v2", "data":{"name":"Lain", "extensions":{"airi":{"outfits":[], "keep":true}}}, "outfits":[]}),
+                "/data/extensions/airi/outfits",
+            ),
+        ] {
+            let dir = tempdir().unwrap();
+            let svc = CoreService::open(Some(dir.path().to_path_buf()));
+            let card = svc
+                .card_create(&anima_channel::wire::CardCreateRequest {
+                    name: "Lain".into(),
+                    document: document.clone(),
+                })
+                .unwrap();
+            let outfits = json!([{"id":"new", "displayModelId":"winter"}]);
+            svc.card_outfits_set(&json!({"id":card.id, "outfits":outfits}))
+                .unwrap();
+            drop(svc);
+            *document.pointer_mut(path).unwrap() = outfits;
+            let reopened = CoreService::open(Some(dir.path().to_path_buf()));
+            assert_eq!(reopened.card_get(&card.id).unwrap().unwrap(), document);
+        }
+    }
+
+    #[test]
     fn card_create_get_list_round_trip_full_fidelity() {
         let dir = tempdir().unwrap();
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
@@ -5010,6 +5101,61 @@ mod tests {
         assert_eq!(read("chat-provider")["activeModel"], "other-model");
     }
 
+    #[test]
+    fn null_selection_resets_both_sections_and_preserves_omitted_fields() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "chat-provider",
+            serde_json::json!({"activeProvider":"a", "activeModel":"b"}),
+        )
+        .unwrap();
+        svc.settings_set("consciousness", serde_json::json!({"activeProvider": null}))
+            .unwrap();
+        let read = |section| {
+            serde_json::from_str::<serde_json::Value>(&svc.settings_get(section).unwrap().settings)
+                .unwrap()
+        };
+        for section in ["chat-provider", "consciousness"] {
+            let selection = read(section);
+            assert_eq!(selection["activeProvider"], "");
+            assert_eq!(selection["activeModel"], "b");
+        }
+        svc.settings_set(
+            "chat-provider",
+            serde_json::json!({"activeProvider":null,"activeModel":null}),
+        )
+        .unwrap();
+        for section in ["chat-provider", "consciousness"] {
+            let selection = read(section);
+            assert_eq!(selection["activeProvider"], "");
+            assert_eq!(selection["activeModel"], "");
+        }
+    }
+
+    #[test]
+    fn vault_status_distinguishes_memory_rows_and_preserves_aggregate() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let db = svc.db().unwrap();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "INSERT INTO summaries(id, day, content, created_at) VALUES ('s', 'today', 's', 1);
+                 INSERT INTO journal_entries(id, content, created_at, updated_at) VALUES ('j1', 'a', 1, 1), ('j2', 'b', 1, 1);
+                 INSERT INTO memory_embeddings(id, kind, content, vector, created_at) VALUES
+                    ('e1', 'summary', 'a', '[]', 1), ('e2', 'journal', 'b', '[]', 1), ('e3', 'journal', 'c', '[]', 1);",
+            )?;
+            Ok(())
+        }).unwrap();
+        let stats = anima_core::vault::stats(&db, &[]).unwrap();
+        let domain = stats.domains.iter().find(|d| d.id == "memory").unwrap();
+        assert_eq!(domain.count, 6);
+        let memory = svc.vault_status().unwrap().stats.unwrap().memory;
+        assert_eq!(memory.summaries, 1);
+        assert_eq!(memory.journal_entries, 2);
+        assert_eq!(memory.bytes as u64, domain.bytes);
+    }
+
     /// A partially applied dual-section write would leave Providers and
     /// Modules disagreeing about the active chat provider after a crash or a
     /// rejected second write; both sections must commit or neither.
@@ -5312,6 +5458,34 @@ mod tests {
         seed_instance(&svc, "openai", "", serde_json::json!({ "model": "gpt-4o" }));
         let reply = svc.providers_get_instance("openai", None).unwrap();
         assert_eq!(reply.instance_id, "");
+    }
+
+    #[test]
+    fn providers_validate_isolates_named_instances() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let config = serde_json::json!({"api_key":"test-only"});
+        seed_instance(&svc, "openai", "prod", config.clone());
+        crate::provider_validation::record_validation(
+            &svc,
+            "openai:prod",
+            &config,
+            true,
+            true,
+            false,
+        )
+        .unwrap();
+        let validate = |id| {
+            svc.providers_validate(&serde_json::json!({"definitionId":"openai", "instanceId":id}))
+                .unwrap()
+        };
+        let prod = validate("openai:prod");
+        assert!(prod.valid && prod.cached);
+        let staging = validate("staging");
+        assert!(!staging.valid && !staging.cached && !staging.has_credentials);
+        assert!(crate::provider_validation::state(&svc, "openai:staging")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

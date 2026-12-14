@@ -36,6 +36,7 @@ class _FakeLive {
         return current;
       }
       current = LiveSessionState.connected;
+      reason = null;
       micActiveNow = micReason == null;
       states.add(current);
       return current;
@@ -142,6 +143,49 @@ void main() {
       find.textContaining('Unavailable: relay disabled in test'),
       findsOneWidget,
     );
+  });
+
+  testWidgets('Reconnect restores live controls after unavailable', (
+    tester,
+  ) async {
+    // Keep the entire relay section built through the error banner's reflow.
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final live = _FakeLive()..failStart = true;
+    addTearDown(() async {
+      await live.states.close();
+      await live.lines.close();
+    });
+    await tester.pumpWidget(_host(live));
+    await tester.pump();
+
+    await tester.tap(find.text('Start live relay'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('State: unavailable'), findsOneWidget);
+    expect(find.text('Start live relay'), findsOneWidget);
+    final send = find.ancestor(
+      of: find.text('Send'),
+      matching: find.bySubtype<FilledButton>(),
+    );
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+
+    live.failStart = false;
+    await tester.tap(find.text('Start live relay'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('State: connected'), findsOneWidget);
+    expect(find.text('State: unavailable'), findsNothing);
+    expect(find.textContaining('Unavailable: relay disabled in test'), findsNothing);
+    expect(find.text('Stop live relay'), findsOneWidget);
+    expect(find.byIcon(Icons.mic), findsOneWidget);
+    expect(find.text('Microphone capturing'), findsOneWidget);
+    expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+    await tester.enterText(find.byKey(const Key('live-relay-text')), 'back');
+    await tester.tap(send);
+    await tester.pump();
+    expect(live.sent, ['back']);
   });
 
   testWidgets('existing playground synth/transcribe controls still render', (

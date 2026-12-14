@@ -284,6 +284,8 @@ fn run(gateway_enabled: bool) {
         "airi-daemon: core service available={}",
         core_service.available()
     );
+    // The gateway can accept a write as soon as it starts. Broadcasts have no replay.
+    let core_events = core_service.subscribe_core_events();
     let gateway = if gateway_enabled {
         eprintln!("airi-daemon: hosting the gateway (port from SERVER_CHANNEL_PORT, else 6121)");
         gateway::Gateway::start_with_core(None, None, core_service.clone())
@@ -296,21 +298,13 @@ fn run(gateway_enabled: bool) {
     let publisher = gateway.publisher();
     // Settings are written by several clients; publish a section-only notice
     // so an open settings screen can reload instead of saving stale fields.
-    {
-        if let Some(mut core_events) = core_service.subscribe_core_events() {
-            let event_publisher = publisher.clone();
-            std::thread::spawn(move || {
-                while let Some(event) = recv_core_event(&mut core_events) {
-                    if let anima_core::CoreEvent::SettingsChanged { key } = event {
-                        let section = key
-                            .strip_prefix("settings/")
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(&key);
-                        event_publisher.settings_changed(section);
-                    }
-                }
+    if let Some(core_events) = core_events {
+        let event_publisher = publisher.clone();
+        std::thread::spawn(move || {
+            forward_settings(core_events, |section| {
+                event_publisher.settings_changed(section)
             });
-        }
+        });
     }
 
     let mut debounce: HashMap<(String, String), u64> = HashMap::new();
@@ -530,17 +524,25 @@ fn gateway_apply_audit_detail(reply: &str) -> String {
     format!("hostname={hostname}, token: ***, tls={tls}")
 }
 
-/// Receive the next core event, transparently recovering from a lagged
-/// broadcast receiver. `Lagged` means the shared bus dropped events while we
-/// were behind — not that the stream ended. Only `Closed` terminates it.
-fn recv_core_event(
-    rx: &mut tokio::sync::broadcast::Receiver<anima_core::CoreEvent>,
-) -> Option<anima_core::CoreEvent> {
+fn forward_settings(
+    mut rx: tokio::sync::broadcast::Receiver<anima_core::CoreEvent>,
+    mut publish: impl FnMut(&str),
+) {
+    use tokio::sync::broadcast::error::RecvError;
+
     loop {
         match rx.blocking_recv() {
-            Ok(event) => return Some(event),
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+            Ok(anima_core::CoreEvent::SettingsChanged { key }) => {
+                publish(
+                    key.strip_prefix("settings/")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&key),
+                );
+            }
+            Ok(_) => {}
+            // The lost sections are unknowable. Invalidate every registered view.
+            Err(RecvError::Lagged(_)) => core::settings_section_names().for_each(&mut publish),
+            Err(RecvError::Closed) => return,
         }
     }
 }
@@ -955,38 +957,41 @@ fn name_has_owner(conn: &Connection, name: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::acquire_instance_lock;
+    use super::forward_settings;
     use super::gateway_apply_audit_detail;
-    use super::recv_core_event;
 
     #[test]
-    fn settings_bridge_recovers_from_lagged_core_events() {
-        let (tx, _owner) = tokio::sync::broadcast::channel(1);
-        let mut rx = tx.subscribe();
-        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
-        tx.send(anima_core::CoreEvent::ProvidersChanged).unwrap();
-        tx.send(anima_core::CoreEvent::SettingsChanged {
-            key: "settings/chat".to_string(),
-        })
-        .unwrap();
-
-        // The receiver is behind by the time it reads, but the stream is
-        // still open: the bridge must see the newest notice, not exit.
-        assert!(matches!(
-            rx.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-        ));
-        assert!(matches!(
-            recv_core_event(&mut rx),
-            Some(anima_core::CoreEvent::SettingsChanged { key }) if key == "settings/chat"
-        ));
+    fn settings_bridge_queues_writes_before_forwarding_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = crate::core::CoreService::open(Some(dir.path().to_path_buf()));
+        let rx = svc.subscribe_core_events().unwrap();
+        svc.settings_set("chat", serde_json::json!({})).unwrap();
+        drop(svc);
+        let mut sections = Vec::new();
+        forward_settings(rx, |section| sections.push(section.to_owned()));
+        assert_eq!(sections, ["chat"]);
     }
 
     #[test]
-    fn settings_bridge_stops_when_core_events_close() {
-        let (tx, _owner) = tokio::sync::broadcast::channel::<anima_core::CoreEvent>(1);
-        let mut rx = tx.subscribe();
+    fn settings_bridge_recovers_from_lagged_core_events() {
+        use anima_core::CoreEvent;
+        let (tx, rx) = tokio::sync::broadcast::channel(64);
+        tx.send(CoreEvent::SettingsChanged {
+            key: "settings/chat".into(),
+        })
+        .unwrap();
+        for _ in 0..64 {
+            tx.send(CoreEvent::ProvidersChanged).unwrap();
+        }
+        tx.send(CoreEvent::SettingsChanged {
+            key: "settings/general".into(),
+        })
+        .unwrap();
         drop(tx);
-        assert!(recv_core_event(&mut rx).is_none());
+        let mut sections = Vec::new();
+        forward_settings(rx, |section| sections.push(section.to_owned()));
+        assert!(sections.iter().any(|s| s == "chat"));
+        assert_eq!(sections.last().unwrap(), "general");
     }
 
     #[test]

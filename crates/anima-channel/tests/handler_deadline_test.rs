@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use anima_channel::ws::MAX_WS_PAYLOAD_BYTES;
@@ -140,5 +140,88 @@ fn hung_handler_does_not_block_reader() {
         serde_json::from_slice::<serde_json::Value>(&pong.payload).unwrap()["type"],
         "pong"
     );
+    handle.stop();
+}
+
+#[test]
+fn released_handler_preserves_reply_ids() {
+    let config = ChannelConfig {
+        hostname: "127.0.0.1".to_string(),
+        auth_token: TOKEN.to_string(),
+        tls_config: None,
+        allow_actions: None,
+    };
+    let entered = Arc::new(AtomicBool::new(false));
+    let entered_in_handler = Arc::clone(&entered);
+    let barrier = Arc::new(Barrier::new(2));
+    let barrier_in_handler = Arc::clone(&barrier);
+    let echo = |method: &str, payload: &serde_json::Value| {
+        Ok(serde_json::json!({"method": method, "nonce": payload["nonce"]}))
+    };
+    let mut handlers = RendererHandlers::new();
+    handlers.insert(
+        "acp.run".to_string(),
+        Box::new(move |method, payload| {
+            entered_in_handler.store(true, Ordering::SeqCst);
+            barrier_in_handler.wait();
+            echo(method, payload)
+        }),
+    );
+    let echo2 = |method: &str, payload: &serde_json::Value| {
+        Ok(serde_json::json!({"method": method, "nonce": payload["nonce"]}))
+    };
+    handlers.insert("acp.prompt".to_string(), Box::new(echo2));
+    let server =
+        ChannelServer::bind_with_renderer("127.0.0.1", 0, &config, handlers)
+            .unwrap()
+            .with_handler_deadline(Duration::from_secs(30));
+    let handle = server.spawn().unwrap();
+    let port = handle.port();
+    let mut stream = tcp_connect(port);
+    let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+    http_upgrade(&mut stream, port);
+    send_text(
+        &mut stream,
+        &format!(r#"{{"type":"auth","authToken":"{TOKEN}"}}"#),
+    );
+    let auth = read_frame(&mut stream, &mut decoder);
+    assert!(String::from_utf8(auth.payload)
+        .unwrap()
+        .contains(r#""ok":true"#));
+
+    // Hold the first (deferred) reply behind the barrier.
+    send_text(
+        &mut stream,
+        r#"{"type":"rpc","action":"acp.run","payload":{"nonce":"held"},"id":"held-1"}"#,
+    );
+    let mut waited = Duration::ZERO;
+    while !entered.load(Ordering::SeqCst) && waited < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(10));
+        waited += Duration::from_millis(10);
+    }
+    assert!(entered.load(Ordering::SeqCst), "held handler never started");
+
+    // A later request is answered while the first is still held.
+    send_text(
+        &mut stream,
+        r#"{"type":"rpc","action":"acp.prompt","payload":{"nonce":"later"},"id":"later-1"}"#,
+    );
+    let later = read_frame(&mut stream, &mut decoder);
+    let later_json: serde_json::Value = serde_json::from_slice(&later.payload).unwrap();
+    assert_eq!(later_json["action"], "acp.prompt");
+    assert_eq!(later_json["ok"], true);
+    assert_eq!(later_json["id"], "later-1");
+    assert_eq!(later_json["data"]["method"], "acp.prompt");
+    assert_eq!(later_json["data"]["nonce"], "later");
+
+    // Release the held handler; its reply keeps its own id and payload.
+    barrier.wait();
+    let held = read_frame(&mut stream, &mut decoder);
+    let held_json: serde_json::Value = serde_json::from_slice(&held.payload).unwrap();
+    assert_eq!(held_json["action"], "acp.run");
+    assert_eq!(held_json["ok"], true);
+    assert_eq!(held_json["id"], "held-1");
+    assert_eq!(held_json["data"]["method"], "acp.run");
+    assert_eq!(held_json["data"]["nonce"], "held");
     handle.stop();
 }

@@ -140,4 +140,30 @@ mod tests {
             assert!((0.97..=1.03).contains(&b));
         }
     }
+
+    #[test]
+    fn uneven_steps_drive_blink_and_breathing() {
+        let mut idle = IdleController::default();
+        let mut saw_closed = false;
+        let mut saw_reopened = false;
+        let (mut breath_min, mut breath_max) = (f32::INFINITY, f32::NEG_INFINITY);
+        for i in 0..600 {
+            idle.tick(if i % 2 == 0 { 0.01 } else { 0.03 });
+            let b = idle.breath_scale();
+            assert!((0.97..=1.03).contains(&b), "breath out of bounds: {b}");
+            breath_min = breath_min.min(b);
+            breath_max = breath_max.max(b);
+            if idle.blink_weight() > 0.9 {
+                saw_closed = true;
+            } else if saw_closed && idle.blink_weight() == 0.0 {
+                saw_reopened = true;
+            }
+        }
+        assert!(saw_closed, "blink should close under uneven steps");
+        assert!(saw_reopened, "blink should reopen under uneven steps");
+        assert!(
+            breath_max - breath_min > 0.01,
+            "breathing should vary: [{breath_min}, {breath_max}]"
+        );
+    }
 }

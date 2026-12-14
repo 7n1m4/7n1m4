@@ -208,6 +208,88 @@ void main() {
   );
 
   testWidgets(
+    'stale A terminal replayed mid-B leaves the partial B turn active',
+    (tester) async {
+      final client = await _pump(tester);
+      // Held sends bind explicitly: A to m-1, B to m-2.
+      final ackA = Completer<RpcReply>();
+      final ackB = Completer<RpcReply>();
+      client.heldSends
+        ..add(ackA)
+        ..add(ackB);
+      // Turn A streams in part, then completes.
+      await tester.enterText(find.byType(TextField), 'A');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      ackA.complete(_ack('m-1'));
+      await tester.pumpAndSettle();
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-1', delta: 'A-part'),
+      );
+      await tester.pump();
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-1',
+          delta: 'A-end',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+
+      // Turn B starts and streams partially (no terminal yet).
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      expect(client.sentPayloads, hasLength(2));
+      ackB.complete(_ack('m-2'));
+      await tester.pumpAndSettle();
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-2', delta: 'B-part'),
+      );
+      await tester.pump();
+      expect(find.textContaining('B-part'), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // A's terminal is replayed late while B is part-streamed.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-1',
+          delta: 'A-end',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.widgetWithIcon(IconButton, Icons.stop),
+        findsOneWidget,
+        reason: 'stale A terminal finished the partial B turn',
+      );
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsNothing);
+      expect(find.textContaining('B-part'), findsOneWidget);
+
+      // B stays active until its own terminal arrives.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-2',
+          delta: 'B-end',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('B-partB-end'), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsNothing);
+    },
+  );
+
+  testWidgets(
     '64 deltas then a terminal with a non-empty delta keeps the tail text',
     (tester) async {
       final client = await _pump(tester);

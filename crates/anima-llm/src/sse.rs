@@ -201,6 +201,19 @@ mod tests {
     }
 
     #[test]
+    fn split_utf8_and_crlf_before_done() {
+        let mut p = SseParser::new();
+        assert_eq!(p.feed(b"data: caf\xc3"), vec![]);
+        assert_eq!(p.feed(b"\xa9\r"), vec![]);
+        assert_eq!(p.feed(b"\n\r"), vec![]);
+        assert_eq!(
+            p.feed(b"\ndata: [DONE]\r\n\r\n"),
+            vec![data("caf\u{e9}"), SseItem::Done]
+        );
+        assert!(p.finish().is_empty());
+    }
+
+    #[test]
     fn finish_flushes_unterminated_line_and_frame() {
         let mut p = SseParser::new();
         assert_eq!(p.feed(b"data: tail"), vec![]);

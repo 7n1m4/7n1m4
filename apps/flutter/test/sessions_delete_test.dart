@@ -17,6 +17,7 @@ class _RecordingDeleteClient extends FakeChatClient {
   final List<String> deleted = <String>[];
   bool alreadyGone = false;
   bool deleteFails = false;
+  List<String> sessionList = <String>['s1'];
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
@@ -42,7 +43,11 @@ class _RecordingDeleteClient extends FakeChatClient {
         ok: true,
         data: <String, dynamic>{
           'sessions': <Map<String, dynamic>>[
-            <String, dynamic>{'id': 's1', 'title': 'first'},
+            for (final id in sessionList)
+              <String, dynamic>{
+                'id': id,
+                'title': id == 's1' ? 'first' : 'second',
+              },
           ],
         },
       );
@@ -51,8 +56,9 @@ class _RecordingDeleteClient extends FakeChatClient {
   }
 }
 
-Future<_RecordingDeleteClient> _pump(tester) async {
+Future<_RecordingDeleteClient> _pump(tester, {List<String>? sessionList}) async {
   final client = _RecordingDeleteClient();
+  if (sessionList != null) client.sessionList = sessionList;
   addTearDown(client.dispose);
   await tester.pumpWidget(
     MaterialApp(
@@ -74,6 +80,28 @@ void main() {
 
     expect(client.deleted, isEmpty);
     expect(find.textContaining('Deleted session'), findsNothing);
+  });
+
+  testWidgets('cancel first then confirm deletes only second session', (
+    tester,
+  ) async {
+    final client = await _pump(tester, sessionList: <String>['s1', 's2']);
+
+    await tester.tap(find.byTooltip('Delete session').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(client.deleted, isEmpty);
+
+    await tester.tap(find.byTooltip('Delete session').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(client.deleted, <String>['s2']);
+    expect(find.text('Deleted session s2'), findsOneWidget);
+    expect(find.text('first'), findsOneWidget);
   });
 
   testWidgets('confirm deletes and refreshes sessions.list', (tester) async {

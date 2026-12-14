@@ -6,10 +6,11 @@
 //! JSON Lines (JSONL) snapshots of a session and its messages. Pure SQLite
 //! access: no file or network I/O (callers decide where the payload goes).
 
-use anima_store::{Database, MessageRepo, SessionRepo, StoredMessage, StoredSession};
+use anima_store::{Database, StoredMessage, StoredSession};
 use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use std::collections::HashMap;
+use std::io::Write;
 
 /// Parse a stored metadata column, rejecting corrupt JSON instead of
 /// silently treating it as empty metadata (which would misreport a
@@ -75,7 +76,7 @@ pub enum ExportOutcome {
     Complete(String),
     /// Snapshot is larger than [`EXPORT_MAX_BYTES`]; nothing is returned.
     TooLarge {
-        /// Total bytes the snapshot would need.
+        /// Lower bound on the snapshot size at the first overflow.
         bytes: u64,
     },
 }
@@ -85,7 +86,9 @@ impl ExportOutcome {
     pub fn into_jsonl(self) -> Result<String> {
         match self {
             Self::Complete(jsonl) => Ok(jsonl),
-            Self::TooLarge { bytes } => anyhow::bail!("{EXPORT_TOO_LARGE} (needs {bytes} bytes)"),
+            Self::TooLarge { bytes } => {
+                anyhow::bail!("{EXPORT_TOO_LARGE} (at least {bytes} bytes)")
+            }
         }
     }
 }
@@ -122,49 +125,107 @@ fn snapshots_equal(
     })
 }
 
-/// Export a session and its messages as JSON Lines in bounded form.
-///
-/// Returns either an [`ExportOutcome::Complete`](ExportOutcome::Complete)
-/// snapshot or an [`ExportOutcome::TooLarge`](ExportOutcome::TooLarge) when the
-/// snapshot exceeds [`EXPORT_MAX_BYTES`]; never a partial payload.
-pub fn export_bounded(db: &Database, session_id: &str) -> Result<ExportOutcome> {
-    const EXPORT_PAGE: usize = 256;
+/// Stop serialization at the first overflowing chunk, including JSON escapes.
+#[derive(Default)]
+struct ExportBuffer {
+    data: Vec<u8>,
+    bytes: u64,
+}
 
-    let session = SessionRepo::new(db.clone())
-        .get(session_id)?
-        .with_context(|| format!("session not found: {session_id}"))?;
-    let messages = MessageRepo::new(db.clone());
-
-    let mut out = String::new();
-    let mut total: u64 = 0;
-    let header = serde_json::json!({ "type": "session", "session": session });
-    let header_line = format!("{}\n", serde_json::to_string(&header)?);
-    total += header_line.len() as u64;
-    if total > EXPORT_MAX_BYTES as u64 {
-        return Ok(ExportOutcome::TooLarge { bytes: total });
+impl Write for ExportBuffer {
+    fn write(&mut self, chunk: &[u8]) -> std::io::Result<usize> {
+        self.bytes += chunk.len() as u64;
+        if self.bytes > EXPORT_MAX_BYTES as u64 {
+            return Err(std::io::Error::other(EXPORT_TOO_LARGE));
+        }
+        self.data.extend_from_slice(chunk);
+        Ok(chunk.len())
     }
-    out.push_str(&header_line);
 
-    let mut cursor: Option<(i64, i64)> = None;
-    loop {
-        let page = messages.list_page(session_id, EXPORT_PAGE, cursor)?;
-        let short = page.len() < EXPORT_PAGE;
-        for (message, rowid) in page {
-            let created_at = message.created_at;
-            let line = serde_json::json!({ "type": "message", "message": message });
-            let msg_line = format!("{}\n", serde_json::to_string(&line)?);
-            total += msg_line.len() as u64;
-            if total > EXPORT_MAX_BYTES as u64 {
-                return Ok(ExportOutcome::TooLarge { bytes: total });
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum ExportLine<'a> {
+    Session { session: StoredSession },
+    Message { message: ExportMessage<'a> },
+}
+
+#[derive(serde::Serialize)]
+struct ExportMessage<'a> {
+    id: &'a str,
+    session_id: &'a str,
+    role: &'a str,
+    content: &'a str,
+    created_at: i64,
+    metadata: serde_json::Value,
+}
+
+impl ExportBuffer {
+    fn line(&mut self, line: ExportLine<'_>) -> Result<bool> {
+        if let Err(err) = serde_json::to_writer(&mut *self, &line) {
+            if self.bytes <= EXPORT_MAX_BYTES as u64 {
+                return Err(err.into());
             }
-            out.push_str(&msg_line);
-            cursor = Some((created_at, rowid));
+            return Ok(false);
         }
-        if short {
-            break;
-        }
+        Ok(self.write_all(b"\n").is_ok())
     }
-    Ok(ExportOutcome::Complete(out))
+}
+
+/// Export a session and its messages as JSON Lines, never a partial payload.
+/// Read one SQLite row at a time and borrow its text until serialization ends.
+pub fn export_bounded(db: &Database, session_id: &str) -> Result<ExportOutcome> {
+    db.with_connection(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let session = tx
+            .query_row(
+                "select id, title, created_at, updated_at, metadata from sessions where id = ?1",
+                [session_id],
+                |row| {
+                    Ok(StoredSession {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        created_at: row.get(2)?,
+                        updated_at: row.get(3)?,
+                        metadata: metadata_from_row(&row.get::<_, String>(4)?, "session", 4)?,
+                    })
+                },
+            )
+            .optional()?
+            .with_context(|| format!("session not found: {session_id}"))?;
+        let mut out = ExportBuffer::default();
+        if !out.line(ExportLine::Session { session })? {
+            return Ok(ExportOutcome::TooLarge { bytes: out.bytes });
+        }
+        let mut stmt = tx.prepare(
+            "select id, role, content, created_at, metadata from messages
+             where session_id = ?1 order by created_at, rowid",
+        )?;
+        let mut rows = stmt.query([session_id])?;
+        while let Some(row) = rows.next()? {
+            let content = row.get_ref(2)?.as_str()?;
+            let bytes = out.bytes + content.len() as u64;
+            if bytes > EXPORT_MAX_BYTES as u64 {
+                return Ok(ExportOutcome::TooLarge { bytes });
+            }
+            let message = ExportMessage {
+                id: row.get_ref(0)?.as_str()?,
+                session_id,
+                role: row.get_ref(1)?.as_str()?,
+                content,
+                created_at: row.get(3)?,
+                metadata: parse_metadata(row.get_ref(4)?.as_str()?, "message")?,
+            };
+            if !out.line(ExportLine::Message { message })? {
+                return Ok(ExportOutcome::TooLarge { bytes: out.bytes });
+            }
+        }
+        Ok(ExportOutcome::Complete(String::from_utf8(out.data)?))
+    })
 }
 
 /// Export a session and its messages as JSON Lines.
@@ -420,7 +481,31 @@ fn load_messages(tx: &rusqlite::Transaction<'_>, session_id: &str) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anima_store::{MessageRepo, SessionRepo};
     use tempfile::tempdir;
+
+    #[test]
+    fn export_stops_on_escaped_overflow_before_decoding_later_rows() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("bounded.sqlite")).unwrap();
+        SessionRepo::new(db.clone()).create("s", "bounded").unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "insert into messages (id, session_id, role, content, created_at)
+                          values ('big', 's', 'user', ?1, 1)",
+                ["\0".repeat(EXPORT_MAX_BYTES / 6 + 1)],
+            )?;
+            // Not UTF-8. Eagerly reading a page would return a decode error.
+            conn.execute_batch(
+                "insert into messages (id, session_id, role, content, created_at)
+                                values ('later', 's', 'user', cast(x'ff' as text), 2);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(matches!(export_bounded(&db, "s").unwrap(),
+            ExportOutcome::TooLarge { bytes } if bytes > EXPORT_MAX_BYTES as u64));
+    }
 
     #[test]
     fn export_jsonl_emits_session_header_then_messages() {
@@ -483,18 +568,18 @@ mod tests {
     fn import_jsonl_round_trip_duplicate_older_and_newer() {
         let dir = tempdir().expect("tempdir");
         let source = Database::open(&dir.path().join("source.sqlite")).expect("source db");
-        SessionRepo::new(source.clone())
-            .create("s1", "Snapshot")
-            .expect("create source session");
         MessageRepo::new(source.clone())
-            .insert(&StoredMessage {
-                id: "m1".to_string(),
-                session_id: "s1".to_string(),
-                role: "user".to_string(),
-                content: "hello".to_string(),
-                created_at: 10,
-                metadata: serde_json::json!({}),
-            })
+            .insert_with_session(
+                "Snapshot",
+                &StoredMessage {
+                    id: "m1".to_string(),
+                    session_id: "s1".to_string(),
+                    role: "user".to_string(),
+                    content: "hello".to_string(),
+                    created_at: 10,
+                    metadata: serde_json::json!({}),
+                },
+            )
             .expect("insert source message");
         let snapshot = export_jsonl(&source, "s1").expect("export source");
 
@@ -580,18 +665,18 @@ mod tests {
     fn import_jsonl_equal_revision_divergent_snapshot_is_conflict() {
         let dir = tempdir().expect("tempdir");
         let source = Database::open(&dir.path().join("source.sqlite")).expect("source db");
-        SessionRepo::new(source.clone())
-            .create("s1", "Snapshot")
-            .expect("create source session");
         MessageRepo::new(source.clone())
-            .insert(&StoredMessage {
-                id: "m1".to_string(),
-                session_id: "s1".to_string(),
-                role: "user".to_string(),
-                content: "hello".to_string(),
-                created_at: 10,
-                metadata: serde_json::json!({}),
-            })
+            .insert_with_session(
+                "Snapshot",
+                &StoredMessage {
+                    id: "m1".to_string(),
+                    session_id: "s1".to_string(),
+                    role: "user".to_string(),
+                    content: "hello".to_string(),
+                    created_at: 10,
+                    metadata: serde_json::json!({}),
+                },
+            )
             .expect("insert source message");
         let snapshot = export_jsonl(&source, "s1").expect("export source");
 
@@ -854,5 +939,35 @@ mod tests {
             ImportStatus::Duplicate,
             "reordered metadata keys should not cause a conflict"
         );
+    }
+
+    #[test]
+    fn unicode_multiline_session_roundtrip() {
+        let dir = tempdir().expect("tempdir");
+        let source = Database::open(&dir.path().join("source.sqlite")).expect("source db");
+        SessionRepo::new(source.clone())
+            .create("s1", "Unicode")
+            .expect("create session");
+        let texts = ["雨\n茶", "café"];
+        for (i, content) in texts.iter().enumerate() {
+            MessageRepo::new(source.clone())
+                .insert(&StoredMessage {
+                    id: format!("m{}", i + 1),
+                    session_id: "s1".to_string(),
+                    role: "user".to_string(),
+                    content: content.to_string(),
+                    created_at: 10 * (i as i64 + 1),
+                    metadata: serde_json::json!({}),
+                })
+                .expect("insert message");
+        }
+        let snapshot = export_jsonl(&source, "s1").expect("export");
+
+        let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
+        let result = import_jsonl(&dest, &snapshot).expect("import");
+        assert_eq!(result.status, ImportStatus::Applied);
+
+        let messages = MessageRepo::new(dest).list("s1").expect("list messages");
+        assert!(messages.iter().map(|m| m.content.as_str()).eq(texts));
     }
 }

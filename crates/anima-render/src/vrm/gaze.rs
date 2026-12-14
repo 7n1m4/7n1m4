@@ -62,6 +62,17 @@ mod tests {
     }
 
     #[test]
+    fn reversed_gaze_converges_within_limits() {
+        let mut g = GazeController::new();
+        g.set_mouse(1920.0, 540.0, 1920.0, 1080.0);
+        let (y_right, _) = g.tick(1.0);
+        assert!(y_right > 0.0 && y_right.abs() <= 30.0);
+        g.set_mouse(0.0, 540.0, 1920.0, 1080.0);
+        let (y_left, _) = g.tick(1.0);
+        assert!(y_left < 0.0 && y_left.abs() <= 30.0);
+    }
+
+    #[test]
     fn corners_clamp() {
         let mut g = GazeController::new();
         g.set_mouse(0.0, 0.0, 1920.0, 1080.0);

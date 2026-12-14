@@ -67,6 +67,8 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     with SingleTickerProviderStateMixin {
   late final ModelStageRuntime _runtime;
   Ticker? _ambientTicker;
+  Duration _elapsedAtStart = Duration.zero;
+  Duration _runtimeElapsed = Duration.zero;
   StreamSubscription<LipSyncRmsData>? _frameSubscription;
   void Function()? _unsubscribe;
   StageRenderState? _privateRender;
@@ -83,6 +85,7 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     super.initState();
     // Mount-time only: this runs inside initState, so it must not notify.
     _render.setActorId(widget.actorId, notify: false);
+    _render.addListener(_syncAmbientTicker);
     _runtime = ModelStageRuntime(
       resolver: widget.resolver,
       backends: widget.backends,
@@ -98,22 +101,37 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
   }
 
   void _onAmbientTick(Duration elapsed) {
-    _render.tickAmbient(elapsed);
-    _runtime.ambient(_render.idlePhase, elapsed: _render.ambientElapsed);
+    _runtimeElapsed = _elapsedAtStart + elapsed;
+    _render.tickAmbient(_runtimeElapsed);
+    _runtime.ambient(_render.idlePhase, elapsed: _runtimeElapsed);
   }
 
   void _syncAmbientTicker() {
     if (_snapshot.status == ModelStageStatus.ready && !_render.paused) {
       _ambientTicker ??= createTicker(_onAmbientTick);
-      if (!_ambientTicker!.isActive) _ambientTicker!.start();
-    } else {
-      _ambientTicker?.stop();
+      if (!_ambientTicker!.isActive) {
+        // Flutter resets elapsed to zero at each start. Exclude paused time
+        // while keeping the runtime's ambient timestamps monotonic.
+        _elapsedAtStart = _render.ambientElapsed > _runtimeElapsed
+            ? _render.ambientElapsed
+            : _runtimeElapsed;
+        _ambientTicker!.start();
+      }
+    } else if (_ambientTicker?.isActive ?? false) {
+      _ambientTicker!.stop();
     }
   }
 
   @override
   void didUpdateWidget(NativeModelSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.render != widget.render) {
+      final previous = oldWidget.render ?? _privateRender!;
+      previous.removeListener(_syncAmbientTicker);
+      _ambientTicker?.stop();
+      _render.addListener(_syncAmbientTicker);
+      _syncAmbientTicker();
+    }
     if (oldWidget.client != widget.client) {
       _unsubscribe?.call();
       _unsubscribe = widget.client.onEvent(_onEvent);
@@ -133,6 +151,7 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
 
   @override
   void dispose() {
+    _render.removeListener(_syncAmbientTicker);
     _ambientTicker?.dispose();
     _ambientTicker = null;
     _frameSubscription?.cancel();

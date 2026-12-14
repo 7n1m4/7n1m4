@@ -96,6 +96,25 @@ void main() {
       );
     });
 
+    test('visible tied matches keep deterministic source order', () {
+      final topology = SettingsTopology(
+        rootId: 'hub',
+        nodesById: <String, SettingsTopologyNode>{
+          'hub': _node('hub', 'Settings Hub', kind: CatalogNodeKind.root),
+          'flux-first': _node('flux-first', 'Flux Alpha'),
+          'flux-hidden': _node('flux-hidden', 'Flux Hidden', hidden: true),
+          'flux-last': _node('flux-last', 'Flux Zeta'),
+        },
+      );
+
+      final ids = SettingsSearchIndex.build(topology: topology)
+          .search('flux')
+          .map((item) => item.id)
+          .toList();
+
+      expect(ids, <String>['flux-first', 'flux-last']);
+    });
+
     test('deduplicates by route, keeping the first source', () {
       final index = SettingsSearchIndex.build(
         topology: _topology(),

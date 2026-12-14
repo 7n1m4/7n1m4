@@ -19,6 +19,12 @@ struct VrmModel;
 
 #include "spine_shell.h"
 
+// Rust owns ZIP extraction and cache validation. Both formats populate the
+// same session before platform texture registration.
+extern "C" int32_t anima_spine_load_zip(airi_spine_session *session,
+                                       const char *path, const uint8_t *bytes,
+                                       size_t len, char *error, size_t error_cap);
+
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -52,6 +58,46 @@ static bool readFile(const char *path, std::vector<uint8_t> &out) {
 static uint32_t rdU32(const uint8_t *p) {
     return (uint32_t) p[0] | ((uint32_t) p[1] << 8) |
            ((uint32_t) p[2] << 16) | ((uint32_t) p[3] << 24);
+}
+
+// Decode the original length-prefixed format alongside ordinary ZIP exports.
+static bool loadSpine(airi_spine_session *session, const char *path,
+                      const std::vector<uint8_t> &data, std::string &error) {
+    if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0) {
+        char message[512]{};
+        if (!anima_spine_load_zip(session, path, data.data(), data.size(),
+                                  message, sizeof(message))) {
+            error = message;
+            return false;
+        }
+        return true;
+    }
+    if (data.empty() || data[0] != (uint8_t) AIRI_RENDER_KIND_SPINE) {
+        error = "airi_render_load: bad bundle kind";
+        return false;
+    }
+    if (data.size() < 10) {
+        error = "airi_render_load: truncated";
+        return false;
+    }
+    uint32_t skel_len = rdU32(data.data() + 2);
+    if (skel_len > data.size() - 10) {
+        error = "airi_render_load: truncated";
+        return false;
+    }
+    const uint8_t *skel = data.data() + 6;
+    uint32_t atlas_len = rdU32(skel + skel_len);
+    if (atlas_len > data.size() - 10 - skel_len) {
+        error = "airi_render_load: truncated";
+        return false;
+    }
+    const char *atlas = reinterpret_cast<const char *>(skel + skel_len + 4);
+    if (!airi_spine_load(session, skel, skel_len, data[1] != 0, atlas, atlas_len)) {
+        const char *err = airi_spine_last_error(session);
+        error = err ? err : "airi_spine_load failed";
+        return false;
+    }
+    return true;
 }
 
 static float clamp01(float v) {
@@ -129,30 +175,8 @@ extern "C" int32_t airi_render_load(airi_render_backend *backend,
         backend->lastError = "airi_render_load: cannot read bundle";
         return 1;
     }
-    // Reaching here means the kind is SPINE (the only remaining branch).
-    if (data.empty() || data[0] != (uint8_t) AIRI_RENDER_KIND_SPINE) {
-        backend->lastError = "airi_render_load: bad bundle kind";
-        return 1;
-    }
-    size_t pos = 1;
-    if (pos + 1 > data.size()) { backend->lastError = "airi_render_load: truncated"; return 1; }
-    uint8_t skel_is_binary = data[pos++];
-    if (pos + 4 > data.size()) { backend->lastError = "airi_render_load: truncated"; return 1; }
-    uint32_t skel_len = rdU32(data.data() + pos); pos += 4;
-    if (pos + skel_len > data.size()) { backend->lastError = "airi_render_load: truncated"; return 1; }
-    const uint8_t *skel_data = data.data() + pos;
-    pos += skel_len;
-    if (pos + 4 > data.size()) { backend->lastError = "airi_render_load: truncated"; return 1; }
-    uint32_t atlas_len = rdU32(data.data() + pos); pos += 4;
-    if (pos + atlas_len > data.size()) { backend->lastError = "airi_render_load: truncated"; return 1; }
-    const char *atlas_data = (const char *) (data.data() + pos);
-    pos += atlas_len;
-
     airi_spine_session *session = airi_spine_create();
-    if (airi_spine_load(session, skel_data, skel_len, skel_is_binary != 0,
-                        atlas_data, atlas_len) == 0) {
-        const char *err = airi_spine_last_error(session);
-        backend->lastError = err ? err : "airi_spine_load failed";
+    if (!loadSpine(session, asset_path, data, backend->lastError)) {
         airi_spine_destroy(session);
         return 1;
     }

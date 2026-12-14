@@ -113,7 +113,7 @@ class _Harness {
   final _ReplayPeer peer;
 }
 
-/// Boot a real client (auth -> core.status -> four event.subscribe RPCs).
+/// Boot a real client and verify independent subscriptions to built-in topics.
 Future<_Harness> _bootClient(WidgetTester tester) async {
   final transport = ScriptedTransport();
   final client = DaemonClient(
@@ -136,14 +136,20 @@ Future<_Harness> _bootClient(WidgetTester tester) async {
   await connecting;
   await peer.drain(micro);
   expect(client.snapshot.state, DaemonConnectionState.connected);
-  expect(
-    transport.sent
-        .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
-        .where((frame) => frame['action'] == 'event.subscribe')
-        .length,
-    4,
-    reason: 'the client subscribes to its four built-in topics',
-  );
+  final topics = <String>{};
+  for (final request in peer.subscriptions) {
+    if (request['action'] != 'event.subscribe') continue;
+    final requested = request['payload']['topics'] as List;
+    expect(requested, hasLength(1), reason: 'subscribe independently');
+    topics.add(requested.single as String);
+  }
+  expect(topics, containsAll(<String>[
+    EventTopic.tokenDelta.wireName,
+    EventTopic.settingsChanged.wireName,
+    EventTopic.presenceChanged.wireName,
+    EventTopic.statusChanged.wireName,
+    EventTopic.acpEvent.wireName,
+  ]));
   return _Harness(client, transport, peer);
 }
 
@@ -345,4 +351,77 @@ void main() {
       // under FakeAsync; all proof assertions complete before teardown.
     },
   );
+
+  testWidgets('interleaved message final keeps caption isolated', (
+    tester,
+  ) async {
+    final harness = await _bootClient(tester);
+    final client = harness.client;
+    final transport = harness.transport;
+    final peer = harness.peer;
+
+    final state = StageRenderState(actorId: 'character-7');
+    addTearDown(state.dispose);
+    final binding = StageRenderStateBinding(
+      client: client,
+      state: state,
+      boundSessionId: 'sess-abc',
+    );
+    expect(binding.isBound, isTrue);
+    await peer.drain(() => tester.pump());
+
+    Map<String, dynamic> frame(
+      String messageId,
+      String delta,
+      int seq, {
+      bool isFinal = false,
+    }) => <String, dynamic>{
+      'type': 'event',
+      'topic': 'token.delta',
+      'data': <String, dynamic>{
+        'session_id': 'sess-abc',
+        'message_id': messageId,
+        'delta': delta,
+        'index': seq,
+        'seq': seq,
+        'ts_ms': 1700000001000 + seq,
+        'final': isFinal,
+        if (isFinal) 'reason': 'complete',
+      },
+    };
+
+    Future<void> deliver(Map<String, dynamic> raw) async {
+      final decoded = ServerFrame.parse(jsonEncode(raw));
+      expect(decoded.event!.topic, EventTopic.tokenDelta);
+      transport.receive(jsonEncode(decoded.raw));
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+    }
+
+    await deliver(frame('msg-a', 'Alpha ', 1));
+    expect(state.caption.segments.single.text, 'Alpha ');
+    await deliver(frame('msg-b', 'Bravo ', 2));
+    expect(state.caption.segments.single.text, 'Bravo ');
+    await deliver(frame('msg-a', 'alpha-end.', 3, isFinal: true));
+
+    final texts = state.caption.segments.map((s) => s.text).toList();
+    expect(texts, <String>['alpha-end.']);
+    expect(texts.join(' '), isNot(contains('Alpha')));
+    expect(texts.join(' '), isNot(contains('Bravo')));
+    expect(state.caption.segments.single.isActive, isTrue);
+    var closed = false;
+    final closing = binding.dispose().then((_) async {
+      await client.disconnect();
+      transport.dispose();
+      closed = true;
+    });
+    for (var pass = 0; !closed && pass < 8; pass++) {
+      await peer.drain(() => tester.pump());
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(closed, isTrue, reason: 'unsubscribe and disconnect must complete');
+    await closing;
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -121,12 +121,13 @@ pub fn pause(
     ring: &mut Ring,
     publisher: &EventPublisher,
 ) {
+    // Lockdown evidence can enter the ring even while user-paused.
+    if p {
+        ring.clear();
+    }
     if awareness.pause(p) {
         publisher.presence_changed("awareness", if p { "paused" } else { "resumed" }, None);
         if p {
-            // Kill switch also purges the in-memory ring — "observe nothing"
-            // means nothing stays in memory either (§F rail 2).
-            ring.clear();
             audit.append(
                 "system",
                 "awareness: paused (kill switch)",
@@ -838,7 +839,15 @@ mod tests {
         let mut r = Ring::with_default_cap();
         let publisher = noop_publisher();
         pause(true, &mut a, &log, &mut r, &publisher);
+        r.push(crate::ring::RingEvent {
+            ts_ms: 1,
+            source: "lock".into(),
+            event: "unlock".into(),
+        });
+        pause(true, &mut a, &log, &mut r, &publisher);
+        assert_eq!(r.len(), 0);
         let contents = std::fs::read_to_string(&path).expect("audit written");
+        assert_eq!(contents.lines().count(), 1);
         assert!(contents.contains("awareness: paused (kill switch)"));
         assert!(contents.contains("\"source\":\"system\""));
         assert!(a.paused());

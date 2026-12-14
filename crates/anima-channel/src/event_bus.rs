@@ -230,11 +230,13 @@ impl EventBus {
     /// Publication holds one lock and only writes in-memory queues; it never
     /// touches a socket or waits on a client.
     pub fn publish(&self, mut event: GatewayEvent) {
+        // Reserve and enqueue under the same lock so concurrent publishers
+        // cannot deliver a later sequence first, even across lane drains.
+        let mut lanes = self.inner.lanes.lock().expect("event bus lock poisoned");
         let seq = self.inner.next_seq.fetch_add(1, Ordering::Relaxed);
         event.data.set_seq(seq);
         event.data.set_ts_ms(now_ms());
 
-        let mut lanes = self.inner.lanes.lock().expect("event bus lock poisoned");
         lanes.retain(|weak| weak.upgrade().is_some());
         for weak in lanes.iter() {
             if let Some(inner) = weak.upgrade() {
@@ -371,6 +373,26 @@ mod tests {
     }
 
     #[test]
+    fn two_overflowed_subscribers_keep_control() {
+        let capacity = 4;
+        let bus = EventBus::new(capacity);
+        let first = lane(capacity, &[EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
+        let second = lane(capacity, &[EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
+        bus.register_lane(&first);
+        bus.register_lane(&second);
+        for i in 0..capacity + 2 {
+            bus.publish(rms("a", i as f32));
+        }
+        bus.publish(presence("p"));
+        for lane in [&first, &second] {
+            let drained = lane.drain();
+            assert_eq!(drained.len(), capacity);
+            assert_eq!(drained.last().map(|e| e.topic), Some(EventTopic::PresenceChanged));
+            assert!(drained.iter().any(|e| e.topic == EventTopic::PresenceChanged));
+        }
+    }
+
+    #[test]
     fn bus_fans_out_only_to_subscribed_lanes() {
         let bus = EventBus::with_defaults();
         let lip = bus.new_lane();
@@ -432,6 +454,32 @@ mod tests {
             ts.iter().all(|t| *t > 0),
             "bus must stamp a unix millisecond ts"
         );
+    }
+
+    #[test]
+    fn concurrent_publishers_deliver_in_sequence_order() {
+        let bus = EventBus::new(256);
+        let lane = lane(256, &[EventTopic::LipSyncRms]);
+        bus.register_lane(&lane);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..64 {
+                        bus.publish(rms("a", 0.1));
+                    }
+                });
+            }
+        });
+        let events = lane.drain();
+        assert_eq!(events.len(), 256);
+        for (expected, event) in events.iter().enumerate() {
+            let EventPayload::LipSyncRms(data) = &event.data else {
+                unreachable!()
+            };
+            assert_eq!(data.seq, expected as u64);
+        }
     }
 
     #[test]

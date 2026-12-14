@@ -675,6 +675,17 @@ mod tests {
     }
 
     #[test]
+    fn chained_commands_emit_ordered_cues() {
+        assert_eq!(
+            execute_script("change_cos costume2.json ; start_mtn B40"),
+            vec![
+                ScriptCue::ChangeCos("costume2.json".to_string()),
+                ScriptCue::StartMotion("B40".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn cue_names_match_dsl_verbs() {
         assert_eq!(
             ScriptCue::StartMotion("x".to_string()).cue_name(),

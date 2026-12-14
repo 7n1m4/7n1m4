@@ -292,6 +292,86 @@ void main() {
   );
 
   testWidgets(
+    'empty search clears previous journal matches',
+    (tester) async {
+      final journal = _read('trace.journal.retrieval.json');
+      final searchPayload = _body(journal, 4, 'payload');
+      final searchData = _body(journal, 5, 'data');
+      final retrievalTrue = _body(journal, 1, 'data');
+      final entry =
+          (searchData['entries'] as List).single as Map<String, dynamic>;
+
+      final harness = await _connect(tester);
+      tester.view.physicalSize = const Size(1200, 4000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MemoryScreen(client: harness.client)),
+        ),
+      );
+      await _feedLoad(
+        tester,
+        harness,
+        retrievalData: retrievalTrue,
+        vaultData: _read('vault_status.reply.json'),
+        stmmData: _body(_read('trace.stmm.authority.json'), 1, 'data'),
+        journalData: searchData,
+        settingsData: _read('settings_get.reply.json'),
+      );
+
+      bool entryRenders() => find
+          .byWidgetPredicate(
+            (widget) =>
+                widget is ListTile &&
+                widget.title is Text &&
+                (widget.title as Text).data == entry['content'] &&
+                widget.subtitle is Text &&
+                (widget.subtitle as Text).data == entry['kind'],
+            skipOffstage: false,
+          )
+          .evaluate()
+          .isNotEmpty;
+
+      // Replay the fixture hits through an explicit golden search.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('memory-search')),
+        500.0,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('memory-search')),
+        searchPayload['query'] as String,
+      );
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+          .onPressed!();
+      await tester.pump();
+      _reply(harness, 'journal.search', searchData);
+      await tester.pumpAndSettle();
+      expect(entryRenders(), isTrue, reason: 'fixture hit renders');
+
+      // Empty search: clear the field and reply with no entries. The screen
+      // must replace, not retain, the previous matches.
+      await tester.enterText(find.byKey(const Key('memory-search')), '');
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+          .onPressed!();
+      await tester.pump();
+      expect(
+        _request(harness, 'journal.search')['payload'],
+        containsPair('query', ''),
+      );
+      _reply(harness, 'journal.search', <String, dynamic>{
+        'entries': <dynamic>[],
+      });
+      await tester.pumpAndSettle();
+      expect(entryRenders(), isFalse, reason: 'no retained hits');
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+  testWidgets(
     'journalAppend and retrievalStatus decode the golden through the real client',
     (tester) async {
       final journal = _read('trace.journal.retrieval.json');

@@ -41,15 +41,13 @@
 //! - `kind` filter values: `'journal'` | `'summary'`. `None` searches both.
 //! - At most [`MAX_EMBEDDINGS_SCANNED`] (2000) most-recent rows are scored
 //!   per query.
-//! - Auto-indexing on journal/summary append is NOT wired in (lane ①'s code
-//!   paths must stay untouched). Callers invoke [`MemoryIndexer`] explicitly,
-//!   or run [`MemoryIndexer::index_missing`] as a backfill. Scheduling is a
-//!   documented follow-up.
+//! - Journal append indexes text and supplied vectors atomically. An explicit
+//!   [`MemoryIndexer::index_missing`] backfill can add missing vectors.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use anima_store::{Database, MemoryEmbeddingRecord, MemoryEmbeddingRepo};
+use anima_store::{Database, MemoryEmbeddingRecord, MemoryEmbeddingRepo, SummaryScope};
 use anyhow::Result;
 
 use crate::memory::embedding::Embedder;
@@ -148,20 +146,33 @@ impl MemoryRetrieval {
         }
     }
 
-    /// Hybrid search. See module docs for scoring and degraded behavior.
+    /// Search only global sources when a session scope is unavailable.
     pub async fn search(
         &self,
         query: &str,
         kind: Option<&str>,
         top_k: usize,
     ) -> Result<Vec<RetrievedMemory>> {
-        if top_k == 0 {
+        self.search_scoped(query, kind, top_k, &SummaryScope::default())
+            .await
+    }
+
+    /// Search prompt-visible sources, filtering both dimensions before ranking.
+    pub async fn search_scoped(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        top_k: usize,
+        scope: &SummaryScope,
+    ) -> Result<Vec<RetrievedMemory>> {
+        if top_k == 0 || query.trim().is_empty() {
             return Ok(Vec::new());
         }
         let repo = self.repo.clone();
         let kind = kind.map(str::to_string);
+        let scope = scope.clone();
         let candidates = tokio::task::spawn_blocking(move || {
-            repo.list_latest(MAX_EMBEDDINGS_SCANNED, kind.as_deref())
+            repo.list_for_prompt(MAX_EMBEDDINGS_SCANNED, kind.as_deref(), &scope)
         })
         .await??;
         if candidates.is_empty() {
@@ -169,18 +180,19 @@ impl MemoryRetrieval {
         }
         let query_tokens = tokenize(query);
         // Embedding outages degrade to lexical-only; they are not fatal.
-        let query_vector = self
-            .embedder
-            .embed(&[query.to_string()])
-            .await
-            .map_err(|err| {
-                tracing::warn!(
-                    "memory retrieval: query embedding failed, using lexical-only ranking: {err}"
-                );
-                err
-            })
-            .ok()
-            .and_then(|mut vectors| vectors.pop());
+        let query_vector = if candidates.iter().any(|row| !row.vector.is_empty()) {
+            match self.embedder.embed(&[query.to_string()]).await {
+                Ok(mut vectors) => vectors.pop().filter(|v| !v.is_empty()),
+                Err(_) => {
+                    tracing::warn!(
+                        "memory retrieval: query embedding failed, using lexical-only ranking"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut scored: Vec<RetrievedMemory> = candidates
             .into_iter()
             .map(|row| {
@@ -293,10 +305,7 @@ impl MemoryIndexer {
         .map(|_| ())
     }
 
-    /// Hook for callers that append journal/summary rows. Indexes `entry`
-    /// when `enabled` and returns whether it indexed. Wiring this into
-    /// lane ①'s append paths (auto-on-insert) is a deliberate non-goal of
-    /// this lane; callers invoke it explicitly.
+    /// Explicitly embed `entry` when enabled and return whether it was indexed.
     pub async fn index_if_enabled(&self, enabled: bool, entry: &IndexEntry) -> Result<bool> {
         if !enabled {
             return Ok(false);
@@ -665,23 +674,80 @@ mod tests {
         (dir, db)
     }
 
+    fn seed_journal(db: &Database, id: &str, content: &str) {
+        db.with_connection(|conn| {
+            conn.execute(
+                "insert into journal_entries (id, content, created_at, updated_at)
+                          values (?1, ?2, 1, 1)",
+                [id, content],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    fn seed_summary(db: &Database, content: &str) {
+        db.with_connection(|conn| {
+            conn.execute(
+                "insert into summaries (id, day, content, created_at)
+                          values ('sum-1', '2026-11-09', ?1, 1)",
+                [content],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn lexical_search_skips_unneeded_embedding_and_mismatched_vectors() {
+        struct UnexpectedCall;
+        #[async_trait]
+        impl Embedder for UnexpectedCall {
+            async fn embed(&self, _: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+                panic!("lexical-only candidates must not send a query")
+            }
+        }
+        let (_dir, db) = seeded_db();
+        let journal = anima_store::JournalRepo::new(db.clone());
+        journal.append("note", "garden herbs", None).unwrap();
+        let retrieval = MemoryRetrieval::new(db.clone(), Arc::new(UnexpectedCall));
+        assert_eq!(
+            retrieval.search("garden", None, 1).await.unwrap()[0].score,
+            0.5
+        );
+        journal.append("note", "garden", Some(&[1.0])).unwrap();
+        let retrieval = MemoryRetrieval::new(db, Arc::new(MockEmbedder));
+        assert_eq!(
+            retrieval.search("garden", None, 1).await.unwrap()[0].score,
+            1.0
+        );
+    }
+
     #[tokio::test]
     async fn retrieval_returns_seeded_fact_for_paraphrase() {
         let (_dir, db) = seeded_db();
         let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
         let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
+        seed_journal(&db, "j1", "The user's cat is named Miso");
         indexer
             .index_journal_entry("j1", "The user's cat is named Miso")
             .await
             .unwrap();
+        seed_journal(
+            &db,
+            "j2",
+            "The user likes hiking and the trail near the lake",
+        );
         indexer
             .index_journal_entry("j2", "The user likes hiking and the trail near the lake")
             .await
             .unwrap();
+        seed_journal(&db, "j3", "The office wifi password is hunter2");
         indexer
             .index_journal_entry("j3", "The office wifi password is hunter2")
             .await
             .unwrap();
+        seed_summary(&db, "The user talked about their cat  Miso again");
         indexer
             .index_summary("sum-1", "The user talked about their cat  Miso again")
             .await
@@ -704,10 +770,12 @@ mod tests {
         let (_dir, db) = seeded_db();
         let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
         let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
+        seed_journal(&db, "j1", "The user's cat is named Miso");
         indexer
             .index_journal_entry("j1", "The user's cat is named Miso")
             .await
             .unwrap();
+        seed_summary(&db, "Summary mentions the user's cat Miso");
         indexer
             .index_summary("sum-1", "Summary mentions the user's cat Miso")
             .await
@@ -786,10 +854,12 @@ mod tests {
         let (_dir, db) = seeded_db();
         let good: Arc<dyn Embedder> = Arc::new(MockEmbedder);
         let indexer = MemoryIndexer::new(db.clone(), good);
+        seed_journal(&db, "j1", "The user's cat is named Miso");
         indexer
             .index_journal_entry("j1", "The user's cat is named Miso")
             .await
             .unwrap();
+        seed_journal(&db, "j2", "utterly unrelated content xylophone zephyr");
         indexer
             .index_journal_entry("j2", "utterly unrelated content xylophone zephyr")
             .await
@@ -798,6 +868,33 @@ mod tests {
         let retrieval = MemoryRetrieval::new(db, Arc::new(FailingEmbedder));
         let hits = retrieval.search("cat Miso", None, 2).await.unwrap();
         assert_eq!(hits[0].source_id, "j1");
+    }
+
+    #[tokio::test]
+    async fn lexical_semantic_overlap_ranks_once() {
+        let (_dir, db) = seeded_db();
+        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
+        let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
+        // Shared strong hit: exact lexical overlap plus a matching embedding,
+        // so it receives both the lexical and semantic terms.
+        seed_journal(&db, "j1", "cat Miso");
+        indexer.index_journal_entry("j1", "cat Miso").await.unwrap();
+        // Weaker lexical-only hit: shares `cat`, but has no embedding row
+        // vector, so it can only receive the lexical term.
+        let lexical_only_id = anima_store::JournalRepo::new(db.clone())
+            .append("note", "cat other words here for dilution", None)
+            .unwrap();
+
+        let retrieval = MemoryRetrieval::new(db, embedder);
+        let hits = retrieval.search("cat Miso", None, 10).await.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|m| m.source_id.as_str()).collect();
+        assert_eq!(ids, vec!["j1", lexical_only_id.as_str()], "{ids:?}");
+        assert_eq!(
+            ids.iter().filter(|id| **id == "j1").count(),
+            1,
+            "shared strong hit must appear exactly once: {ids:?}"
+        );
+        assert!(hits[0].score > hits[1].score, "{hits:?}");
     }
 
     #[tokio::test]
@@ -861,6 +958,7 @@ mod tests {
         let (_dir, db) = seeded_db();
         let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
         let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
+        seed_journal(&db, "j1", "The user's cat is named Miso");
         indexer
             .index_journal_entry("j1", "The user's cat is named Miso")
             .await
@@ -891,10 +989,12 @@ mod tests {
         // test deterministic: j1 scores 2/6 ≈ 0.33, j2 scores 0.0.
         let indexer: Arc<dyn Embedder> = Arc::new(MockEmbedder);
         let indexer = MemoryIndexer::new(db.clone(), indexer);
+        seed_journal(&db, "j1", "The user's cat is named Miso");
         indexer
             .index_journal_entry("j1", "The user's cat is named Miso")
             .await
             .unwrap();
+        seed_journal(&db, "j2", "utterly unrelated content xylophone zephyr");
         indexer
             .index_journal_entry("j2", "utterly unrelated content xylophone zephyr")
             .await

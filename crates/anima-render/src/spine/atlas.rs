@@ -417,6 +417,30 @@ mod tests {
     }
 
     #[test]
+    fn repeated_region_names_across_pages() {
+        let atlas = parse_atlas(
+            "a.png\nsize: 128,128\n\neye\nbounds: 1,2,10,20\n\nb.png\nsize: 64,32\n\neye\nbounds: 3,4,30,5\n",
+        )
+        .expect("parse atlas");
+        assert_eq!(atlas.pages.len(), 2);
+        assert_eq!(atlas.pages[0].image, "a.png");
+        assert_eq!(atlas.pages[1].image, "b.png");
+        assert_eq!(atlas.regions.len(), 2);
+        let eyes: Vec<&AtlasRegion> = atlas
+            .regions
+            .iter()
+            .filter(|region| region.name == "eye")
+            .collect();
+        assert_eq!(eyes.len(), 2);
+        assert_eq!(eyes[0].page, 0);
+        assert_eq!(eyes[0].bounds, (1, 2, 10, 20));
+        assert_eq!(atlas.pages[eyes[0].page].image, "a.png");
+        assert_eq!(eyes[1].page, 1);
+        assert_eq!(eyes[1].bounds, (3, 4, 30, 5));
+        assert_eq!(atlas.pages[eyes[1].page].image, "b.png");
+    }
+
+    #[test]
     fn offsets_and_orig_parsed() {
         let atlas =
             parse_atlas("p.png\nsize: 32,32\n\ntrimmed\nbounds: 1,2,10,11\noffsets: 3,4,12,15\n")

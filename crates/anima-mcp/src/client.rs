@@ -302,6 +302,10 @@ impl McpStdioClient {
             .pending
             .lock()
             .map_err(|_| McpError::Transport("pending-requests lock poisoned".into()))?;
+        // EOF may have drained the map since send_request's fast-path check.
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(McpError::Closed);
+        }
         pending.insert(id, tx);
         Ok(())
     }
@@ -335,6 +339,33 @@ impl Drop for McpStdioClient {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn registration_after_stdout_eof_fails_even_with_writable_stdin() {
+    let mut client = McpStdioClient::spawn("sh", &["-c", "exec 1>&-; read -r line"], None).unwrap();
+    client.reader.take().unwrap().join().unwrap();
+    let (tx, _) = mpsc::channel();
+    assert!(matches!(client.pending_insert(1, tx), Err(McpError::Closed)));
+    assert!(client.pending.lock().unwrap().is_empty());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn pending_requests_end_on_stdout_eof() {
+    let mut client = McpStdioClient::spawn("sh", &["-c", "read -r _; exec 1>&-"], None).unwrap();
+    let (tx1, rx1) = mpsc::channel();
+    let (tx2, rx2) = mpsc::channel();
+    client.pending_insert(1, tx1).unwrap();
+    client.pending_insert(2, tx2).unwrap();
+    client.write_line("\n").unwrap();
+    client.reader.take().unwrap().join().unwrap();
+    for rx in [rx1, rx2] {
+        let result = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(result, Err(McpError::Closed)));
+    }
+    assert!(client.pending.lock().unwrap().is_empty());
 }
 
 /// Background reader: parses JSON-RPC lines from the child's stdout and routes

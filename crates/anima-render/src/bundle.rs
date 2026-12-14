@@ -513,6 +513,45 @@ mod tests {
     }
 
     #[test]
+    fn similar_bundle_entries_remain_isolated() {
+        let cache_root = test_root("similar-isolated");
+        let zip_a = build_zip(&[
+            ("skeleton.json", br#"{"model":"alpha"}"#),
+            ("model.txt", b"alpha-bytes"),
+        ]);
+        let zip_b = build_zip(&[
+            ("skeleton.json", br#"{"model":"alpha-two"}"#),
+            ("model.txt", b"alpha-two-bytes!!"),
+        ]);
+        let a =
+            ModelBundle::open_bytes_with_root(&zip_a, "model-alpha", &cache_root).expect("open a");
+        let b =
+            ModelBundle::open_bytes_with_root(&zip_b, "model-alpha2", &cache_root).expect("open b");
+        assert!(!a.cache_hit && !b.cache_hit);
+        assert_ne!(a.root, b.root);
+        assert_ne!(a.hash, b.hash);
+        let read = |bundle: &ModelBundle, path: &str| {
+            let entry = bundle
+                .entries
+                .iter()
+                .find(|e| e.zip_path == path)
+                .expect("entry present");
+            bundle.read_entry(entry).expect("read entry")
+        };
+        assert_eq!(read(&a, "model.txt"), b"alpha-bytes");
+        assert_eq!(read(&b, "model.txt"), b"alpha-two-bytes!!");
+        assert_eq!(read(&a, "skeleton.json"), br#"{"model":"alpha"}"#);
+        assert_eq!(read(&b, "skeleton.json"), br#"{"model":"alpha-two"}"#);
+        let a2 =
+            ModelBundle::open_bytes_with_root(&zip_a, "model-alpha", &cache_root).expect("reopen a");
+        let b2 =
+            ModelBundle::open_bytes_with_root(&zip_b, "model-alpha2", &cache_root).expect("reopen b");
+        assert!(a2.cache_hit && b2.cache_hit);
+        assert_eq!(read(&a2, "model.txt"), b"alpha-bytes");
+        assert_eq!(read(&b2, "model.txt"), b"alpha-two-bytes!!");
+    }
+
+    #[test]
     fn corrupt_zip_errors_cleanly() {
         let result = ModelBundle::open_bytes_with_root(
             b"this is not a zip",

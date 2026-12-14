@@ -80,6 +80,20 @@ void _injectFrame(
   );
 }
 
+/// [FakeChatClient] with an async handler seam, so tests can gate an RPC
+/// on a [Completer] (the shared fake's `onCall` is synchronous).
+class _AsyncFakeChatClient extends FakeChatClient {
+  Future<RpcReply> Function(String action, Map<String, dynamic>? payload)?
+      asyncHandler;
+
+  @override
+  Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
+    final handler = asyncHandler;
+    if (handler != null) return handler(action, payload);
+    return super.call(action, payload: payload);
+  }
+}
+
 bool _containsKeyDeep(Object? value, Set<String> needles) {
   if (value is Map) {
     for (final entry in value.entries) {
@@ -344,6 +358,53 @@ void main() {
     );
     await _pump();
     expect(frames, isEmpty);
+  },);
+
+  test('Closed stream isolates delayed final transcript', () async {
+    final fake = FakeChatClient();
+    var connects = 0;
+    fake.onCall = (action, payload) {
+      if (action == 'stt_session.connect') {
+        connects++;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'sessionId': connects == 1 ? 'sess-a' : 'sess-b',
+            'connected': true,
+          },
+        );
+      }
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: action == 'event.subscribe'
+            ? <String, dynamic>{'topics': <String>[]}
+            : <String, dynamic>{},
+      );
+    };
+    final client = SttSessionClient(client: fake);
+    addTearDown(() async {
+      await client.dispose();
+      fake.dispose();
+    });
+
+    await client.connect();
+    expect(client.sessionId, 'sess-a');
+    await client.close();
+    await client.connect();
+    expect(client.sessionId, 'sess-b');
+
+    final frames = <SttSessionFrame>[];
+    final sub = client.frames.listen(frames.add);
+    addTearDown(sub.cancel);
+    _injectFrame(fake, sessionId: 'sess-a', kind: 'final', text: 'stale-a');
+    _injectFrame(fake, sessionId: 'sess-b', kind: 'final', text: 'fresh-b');
+    await _pump();
+
+    expect(frames.map((f) => f.sessionId), <String>['sess-b']);
+    expect(frames.map((f) => f.text), <String>['fresh-b']);
+    expect(frames.single.isFinal, isTrue);
   });
 
   test('close survives a failed close RPC (best-effort teardown)', () async {
@@ -368,5 +429,139 @@ void main() {
     await h.client.close();
     expect(h.client.state, SttSessionState.closed);
     expect(h.client.sessionId, isNull);
+  });
+
+  test('late send error after close does not flip state to unavailable',
+      () async {
+    final fake = _AsyncFakeChatClient();
+    final syncHandler = _harness().fake.onCall;
+    fake.onCall = syncHandler;
+    final client = SttSessionClient(client: fake);
+    addTearDown(() async {
+      await client.dispose();
+      fake.dispose();
+    });
+    await client.connect();
+
+    final sendGate = Completer<RpcReply>();
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.send') return sendGate.future;
+      // A thrown exception: exercises the non-reply failure path.
+      if (action == 'stt_session.close') {
+        throw const DaemonClientException(
+          kind: DaemonFailureKind.transport,
+          message: 'socket gone',
+        );
+      }
+      return syncHandler!(action, payload);
+    };
+
+    final sending = client.sendAudio('QUJD');
+    await client.close();
+    expect(client.state, SttSessionState.closed);
+
+    sendGate.completeError(
+      const DaemonClientException(
+        kind: DaemonFailureKind.rpc,
+        message: 'late send boom',
+      ),
+    );
+    expect(await sending, isFalse);
+    expect(client.state, SttSessionState.closed);
+    expect(client.unavailableReason, isNull);
+  });
+
+  test('late send failure after restart does not touch the replacement',
+      () async {
+    final fake = _AsyncFakeChatClient();
+    final syncHandler = _harness().fake.onCall;
+    fake.onCall = syncHandler;
+    final client = SttSessionClient(client: fake);
+    addTearDown(() async {
+      await client.dispose();
+      fake.dispose();
+    });
+    await client.connect();
+
+    final sendGate = Completer<RpcReply>();
+    var sends = 0;
+    fake.asyncHandler = (action, payload) async {
+      if (action == 'stt_session.send' && ++sends == 1) {
+        return sendGate.future;
+      }
+      return syncHandler!(action, payload);
+    };
+
+    final sending = client.sendAudio('QUJD');
+    await client.close();
+    expect(await client.connect(), SttSessionState.connected);
+    expect(client.sessionId, 'stt-minted-1');
+
+    // Error reply (not an exception) from the dead generation.
+    sendGate.complete(
+      const RpcReply(
+        action: 'stt_session.send',
+        ok: false,
+        error: RpcError(code: 'rpc_error', message: 'late send error reply'),
+      ),
+    );
+    expect(await sending, isFalse);
+    expect(client.state, SttSessionState.connected);
+    expect(client.sessionId, 'stt-minted-1');
+    expect(client.unavailableReason, isNull);
+
+    // The replacement's listener survived the old cleanup: its frames
+    // still arrive.
+    final frames = <SttSessionFrame>[];
+    final sub = client.frames.listen(frames.add);
+    addTearDown(sub.cancel);
+    _injectFrame(
+      fake,
+      sessionId: 'stt-minted-1',
+      kind: 'final',
+      text: 'alive',
+    );
+    await _pump();
+    expect(frames.single.text, 'alive');
+  });
+
+  test('close during connect releases the minted id, state stays closed',
+      () async {
+    final fake = _AsyncFakeChatClient();
+    final calls = <(String, Map<String, dynamic>?)>[];
+    final connectGate = Completer<RpcReply>();
+    String? mintedOnRelease;
+    fake.asyncHandler = (action, payload) async {
+      calls.add((action, payload));
+      if (action == 'stt_session.connect') return connectGate.future;
+      if (action == 'stt_session.close') mintedOnRelease = payload?['sessionId'] as String?;
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    final client = SttSessionClient(client: fake);
+    addTearDown(() async {
+      await client.dispose();
+      fake.dispose();
+    });
+
+    final connecting = client.connect();
+    await _pump();
+    await client.close();
+    expect(client.state, SttSessionState.closed);
+
+    connectGate.complete(
+      const RpcReply(
+        action: 'stt_session.connect',
+        ok: true,
+        data: <String, dynamic>{'sessionId': 'late-minted'},
+      ),
+    );
+    expect(await connecting, SttSessionState.closed);
+    expect(mintedOnRelease, 'late-minted');
+    expect(client.state, SttSessionState.closed);
+    expect(client.sessionId, isNull);
+    expect(
+      calls.where((c) => c.$1 == 'stt_session.close').map((c) => c.$2?['sessionId']),
+      <String?>['late-minted'],
+    );
   });
 }

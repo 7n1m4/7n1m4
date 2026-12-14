@@ -232,6 +232,33 @@ mod tests {
     }
 
     #[test]
+    fn multi_item_error_tool_result() {
+        use crate::types::McpToolContent;
+
+        let result = json!({
+            "content": [
+                {"type": "text", "text": "A"},
+                {"type": "image", "data": "B"}
+            ],
+            "isError": true
+        });
+        let parsed = parse_tool_result(&result);
+        assert_eq!(
+            parsed.content,
+            vec![
+                McpToolContent::Text("A".to_string()),
+                McpToolContent::Other {
+                    content_type: "image".to_string(),
+                    raw: json!({"type": "image", "data": "B"}),
+                },
+            ]
+        );
+        assert_eq!(parsed.text(), "A");
+        assert!(parsed.is_error);
+        assert_eq!(parsed.structured_content, None);
+    }
+
+    #[test]
     fn parse_tool_result_defaults_for_minimal_response() {
         let parsed = parse_tool_result(&json!({}));
         assert!(parsed.content.is_empty());

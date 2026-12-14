@@ -195,6 +195,28 @@ void main() {
       expect(cache.has('c'), isTrue);
       expect(cache.has('d'), isTrue);
     });
+
+    test('Distinct synthesis settings isolate cached audio', () {
+      final cache = SpeechAudioCache();
+      final voiceA = createSpeechAudioCacheKey(
+        providerId: 'p',
+        model: 'm',
+        voiceId: 'voice-a',
+        text: 'hello',
+      );
+      final voiceB = createSpeechAudioCacheKey(
+        providerId: 'p',
+        model: 'm',
+        voiceId: 'voice-b',
+        text: 'hello',
+      );
+
+      cache.set(voiceA, Uint8List.fromList(<int>[1, 2]));
+      cache.set(voiceB, Uint8List.fromList(<int>[3, 4]));
+
+      expect(cache.get(voiceA), <int>[1, 2]);
+      expect(cache.get(voiceB), <int>[3, 4]);
+    });
   });
 
   group('byte LRU', () {

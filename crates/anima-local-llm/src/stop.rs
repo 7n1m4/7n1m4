@@ -206,4 +206,17 @@ mod tests {
         assert_eq!(text, "中");
         assert!(hit);
     }
+
+    #[test]
+    fn shared_stop_prefix_flushes_suffix() {
+        let mut m = StopMatcher::new(&["END", "ENO"]);
+        let (emit1, hit1) = m.feed("abcE");
+        assert!(!hit1);
+        assert_eq!(emit1, "abc");
+        let (emit2, hit2) = m.feed("N");
+        assert!(!hit2);
+        assert_eq!(emit2, "");
+        assert_eq!(m.flush(), "EN");
+        assert_eq!(m.flush(), "");
+    }
 }

@@ -202,10 +202,11 @@ void main() {
     expect(find.textContaining('StateError'), findsOneWidget);
     expect(find.textContaining('secret platform text'), findsNothing);
   });
-  testWidgets('an ambient ticker stays idle while the stage is paused', (
+  testWidgets('ambient time resumes after a paused load and excludes later pauses', (
     tester,
   ) async {
     final paused = StageRenderState(paused: true);
+    addTearDown(paused.dispose);
     client.onCall = (action, payload) => RpcReply(
       action: action,
       ok: true,
@@ -239,6 +240,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(backend.ambientPhases, isEmpty);
+    paused.setPaused(false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(backend.ambientPhases, isNotEmpty);
+    final elapsed = paused.ambientElapsed;
+    final count = backend.ambientPhases.length;
+    paused.setPaused(true);
+    await tester.pump(const Duration(seconds: 10));
+    expect(paused.ambientElapsed, elapsed);
+    expect(backend.ambientPhases, hasLength(count));
+    paused.setPaused(false);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(paused.ambientElapsed, elapsed + const Duration(milliseconds: 20));
+    expect(backend.ambientPhases.last, paused.idlePhase);
   });
 
   testWidgets('an ambient ticker stays idle under a disabled TickerMode', (

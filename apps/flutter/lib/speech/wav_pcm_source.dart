@@ -75,6 +75,27 @@ class WavPcmSource implements PcmSource {
     );
   }
 
+  /// Daemon audio is a WAVE container or raw mono PCM16 at 24 kHz.
+  /// The mono output device receives channel zero of each complete frame.
+  static (Uint8List, int) forPlayback(Uint8List bytes) {
+    final view = ByteData.sublistView(bytes);
+    if (bytes.length < 12 ||
+        view.getUint32(0) != 0x52494646 || // RIFF
+        view.getUint32(8) != 0x57415645) { // WAVE
+      return (bytes, 24000);
+    }
+    final source = WavPcmSource.fromBytes(bytes);
+    final frames = source._samples.length ~/ source.channels;
+    final pcm = Uint8List(frames * 2);
+    final output = ByteData.sublistView(pcm);
+    for (var frame = 0; frame < frames; frame++) {
+      final sample = source._samples[frame * source.channels];
+      final value = (sample * 32768).clamp(-32768, 32767).round();
+      output.setInt16(frame * 2, value, Endian.little);
+    }
+    return (pcm, source.sampleRate);
+  }
+
   /// Read a WAVE file from disk.
   static Future<WavPcmSource> fromFile(String path) async =>
       WavPcmSource.fromBytes(await File(path).readAsBytes());

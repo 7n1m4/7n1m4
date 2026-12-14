@@ -46,6 +46,17 @@ void main() {
     );
   });
 
+  test('replacing local asset changes fingerprint', () async {
+    final file = File('${temp.path}${Platform.pathSeparator}model.vrm');
+    await file.writeAsBytes(<int>[1, 2, 3, 4]);
+    final resolver = ModelAssetResolver(cacheDirectory: temp);
+    final first = await resolver.resolve(_model('file', file.path));
+    await file.writeAsBytes(<int>[1, 2, 3, 4, 5, 6, 7, 8]);
+    final second = await resolver.resolve(_model('file', file.path));
+    expect(second.path, first.path);
+    expect(second.byteLength, greaterThan(first.byteLength));
+    expect(second.fingerprint, isNot(first.fingerprint));
+  });
   test('a missing local file is a loud missing-asset error', () async {
     final resolver = ModelAssetResolver(cacheDirectory: temp);
     expect(

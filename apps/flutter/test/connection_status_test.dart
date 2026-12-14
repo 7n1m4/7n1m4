@@ -72,6 +72,96 @@ void main() {
     expect(() => transport.send('{}'), throwsA(isA<StateError>()));
   });
 
+  test('Handshake disconnect permits reconnect', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async => server.close(force: true));
+    final firstHandshake = Completer<HttpRequest>();
+    final received = Completer<String>();
+    server.listen((request) async {
+      if (!firstHandshake.isCompleted) {
+        firstHandshake.complete(request);
+        return;
+      }
+      final socket = await WebSocketTransformer.upgrade(request);
+      socket.listen((frame) => received.complete(frame as String));
+    });
+
+    final endpoint = await _endpoint(server);
+    final transport = DirectWebSocketTransport();
+    addTearDown(transport.dispose);
+
+    final first = expectLater(
+      transport.connect(endpoint),
+      throwsA(isA<WebSocketChannelException>()),
+    );
+    final request = await firstHandshake.future;
+    expect(transport.isConnected, isFalse);
+
+    // Disconnect at the gateway while the upgrade is still pending.
+    request.response
+      ..persistentConnection = false
+      ..statusCode = HttpStatus.serviceUnavailable;
+    await request.response.close();
+    await first;
+    await transport.close();
+    expect(transport.isConnected, isFalse);
+    expect(() => transport.send('{}'), throwsA(isA<StateError>()));
+
+    await transport.connect(endpoint);
+    expect(transport.isConnected, isTrue);
+    transport.send('after reconnect');
+    expect(await received.future, 'after reconnect');
+    await transport.close();
+  });
+
+  test('a cancelled late upgrade cannot affect reconnect', () async {
+    const limit = Duration(seconds: 2);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() async => server.close(force: true));
+    final firstRequest = Completer<HttpRequest>();
+    final secondRequest = Completer<HttpRequest>();
+    server.listen((request) {
+      final next = firstRequest.isCompleted ? secondRequest : firstRequest;
+      next.complete(request);
+    });
+
+    final transport = DirectWebSocketTransport();
+    addTearDown(transport.dispose);
+    final errors = <Object>[];
+    final messages = <String>[];
+    final errorSub = transport.errors.listen(errors.add);
+    final messageSub = transport.messages.listen(messages.add);
+    addTearDown(errorSub.cancel);
+    addTearDown(messageSub.cancel);
+    final endpoint = await _endpoint(server);
+    final first = transport.connect(endpoint);
+    final held = await firstRequest.future.timeout(limit);
+    await transport.close().timeout(limit);
+    expect(transport.isConnected, isFalse);
+    expect(() => transport.send('cancelled'), throwsStateError);
+
+    final second = transport.connect(endpoint);
+    final replacement = await secondRequest.future.timeout(limit);
+    final stale = await WebSocketTransformer.upgrade(held);
+    stale.add('stale');
+    final drained = stale.drain<void>();
+    await first.timeout(limit);
+    await drained.timeout(limit);
+    expect(transport.isConnected, isFalse);
+    expect(() => transport.send('premature'), throwsStateError);
+    expect(messages, isEmpty);
+    expect(errors, isEmpty);
+
+    final socket = await WebSocketTransformer.upgrade(replacement);
+    final frame = socket.first;
+    await second.timeout(limit);
+    expect(transport.isConnected, isTrue);
+    transport.send('replacement');
+    expect(await frame.timeout(limit), 'replacement');
+    expect(errors, isEmpty);
+    await transport.close();
+  });
+
   test('a closed gateway drops connected and signals TransportClosed', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() async => server.close(force: true));

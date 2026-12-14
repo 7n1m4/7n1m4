@@ -213,6 +213,54 @@ void main() {
     );
   });
 
+  testWidgets('retry sends the edited draft after a transport failure', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final sentContents = <Object?>[];
+    var attempts = 0;
+    client.onCall = (action, payload) {
+      if (action == 'chat.send') {
+        sentContents.add(payload?['content']);
+        if (attempts++ == 0) {
+          throw StateError('Cannot send on a closed socket');
+        }
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'sessionId': 's1',
+            'messageId': 'm-1',
+            'accepted': true,
+          },
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'original');
+    tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump();
+    expect(find.byIcon(Icons.send), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'revised');
+    tester
+        .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.send))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump();
+
+    expect(sentContents, <Object?>['original', 'revised']);
+  });
+
   testWidgets(
     'a cancelled final discards partial text and GenUI, keeps the user bubble',
     (tester) async {

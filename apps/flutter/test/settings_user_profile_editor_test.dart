@@ -114,6 +114,57 @@ void main() {
     expect(find.text(invalidMessage), findsNothing);
   });
 
+  testWidgets(
+    'correcting a rejected profile edit retains other values',
+    (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      var patches = 0;
+      client.onSet = (section, settings) {
+        expect(section, 'user-profile');
+        patches++;
+      };
+      client.settingsToLoad = <String, dynamic>{
+        'name': 'Ada',
+        'description': 'Systems programmer',
+        'prompt': 'Be concise.',
+        'voiceProfileId': 'voice-42',
+        'futureKey': 'keep-me',
+      };
+
+      await tester.pumpWidget(screen(client));
+      await tester.pumpAndSettle();
+      await revealSave(tester);
+      await tester.enterText(
+        find.byKey(const Key('user-profile-voice-profile-id')),
+        'tenant:voice-42',
+      );
+      saveButton(tester).onPressed!();
+      await tester.pumpAndSettle();
+      expect(client.lastSettingsWritten, isNull);
+      expect(find.text(invalidMessage), findsOneWidget);
+      expect(patches, 0);
+
+      await tester.enterText(
+        find.byKey(const Key('user-profile-voice-profile-id')),
+        'voice-99',
+      );
+      await revealSave(tester);
+      saveButton(tester).onPressed!();
+      await tester.pumpAndSettle();
+
+      final written = client.lastSettingsWritten;
+      expect(written, isNotNull);
+      expect(written!['name'], 'Ada');
+      expect(written['description'], 'Systems programmer');
+      expect(written['prompt'], 'Be concise.');
+      expect(written['voiceProfileId'], 'voice-99');
+      expect(written['futureKey'], 'keep-me');
+      expect(patches, 1);
+      expect(find.text(invalidMessage), findsNothing);
+    },
+  );
+
   group('P0: malformed persisted user-profile values fail closed', () {
     final cases = <String, Map<String, dynamic>>{
       'name non-string': <String, dynamic>{'name': 42},

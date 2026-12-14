@@ -304,3 +304,38 @@ async fn journal_retrieval_golden_replays_through_real_handlers() {
         "search error: {search_err}"
     );
 }
+
+#[tokio::test]
+async fn journal_search_isolates_two_scopes() {
+    let tmp = tempfile::tempdir().expect("journal tempdir");
+    let config_dir = tmp.path().join("server-channel");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    let config_path = config_dir.join("config.json");
+    let mut config = anima_channel::ChannelConfig::healed();
+    config.allow_actions = Some(true);
+    fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).expect("config.json");
+    let core = CoreService::open(Some(tmp.path().to_path_buf()));
+    assert!(core.available(), "isolated core must be available");
+    let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
+    let append = handlers.get("journal.append").expect("journal.append registered");
+    let search = handlers.get("journal.search").expect("journal.search registered");
+    let content_a = "sharedkey alpha entry";
+    let content_b = "sharedkey beta entry";
+    append("journal.append", &json!({"content": content_a, "kind": "note", "character_id": "char-a", "universe_id": "univ-a"})).expect("append A");
+    append("journal.append", &json!({"content": content_b, "kind": "note", "character_id": "char-b", "universe_id": "univ-b"})).expect("append B");
+    for (character_id, universe_id, own, other) in [
+        ("char-a", "univ-a", content_a, content_b),
+        ("char-b", "univ-b", content_b, content_a),
+    ] {
+        let reply = search("journal.search", &json!({"query": "sharedkey", "limit": 10, "character_id": character_id, "universe_id": universe_id})).expect("real journal.search must ack");
+        let entries = reply["entries"].as_array().expect("entries array");
+        assert_eq!(entries.len(), 1, "scope {character_id}/{universe_id} must return only its own entry: {reply}");
+        assert_eq!(entries[0]["content"], own);
+        assert_eq!(entries[0]["character_id"], character_id);
+        assert_eq!(entries[0]["universe_id"], universe_id);
+        assert!(!entries.iter().any(|e| e["content"] == other), "cross-scope leak: {reply}");
+    }
+}

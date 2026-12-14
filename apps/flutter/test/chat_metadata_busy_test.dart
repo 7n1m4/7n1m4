@@ -220,6 +220,92 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'reverse metadata completion keeps busy until the last response settles',
+    (tester) async {
+      final client = _BusyMetadataClient(
+        cards: const <Map<String, dynamic>>[
+          <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+        ],
+      );
+      addTearDown(client.dispose);
+      final key = GlobalKey<ChatScreenState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatScreen(key: key, client: client),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+
+      // Operation A: a write held by setGate.
+      await tester.tap(find.byKey(const Key('chat-character-liked')));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Operation B: a metadata read held by metadataGate, begun after A.
+      final readsBefore = client.calls.where((c) => c.action == 'cards.metadata').length;
+      client.metadataGate = Completer<void>();
+      await key.currentState!.reload();
+      await tester.pump();
+      expect(
+        client.calls.where((c) => c.action == 'cards.metadata').length,
+        readsBefore + 1,
+      );
+      // Reload removes the entire metadata row until fresh flags arrive.
+      expect(find.byKey(const Key('chat-character-metadata')), findsNothing);
+
+      // Release B (the read) first, in reverse start order: A (the write) is
+      // still in flight, so busy must survive B's terminal.
+      client.metadataGate!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(
+        find.byType(CircularProgressIndicator),
+        findsOneWidget,
+        reason: 'the write still owns busy after the read settled',
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const Key('chat-character-bookmarked')),
+            )
+            .onPressed,
+        isNull,
+      );
+
+      // Release A (the write) last: only now does busy clear.
+      client.setGate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+            .onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const Key('chat-character-bookmarked')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('a gated metadata read keeps toggles busy without a write', (
     tester,
   ) async {

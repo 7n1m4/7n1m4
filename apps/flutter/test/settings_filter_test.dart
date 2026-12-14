@@ -50,6 +50,14 @@ void main() {
       expect(byDescription.map((result) => result.id), <String>['one']);
     });
 
+    test('mixed case search respects category over shared-term categories', () {
+      final results = filterSettingsResults(<SettingsResultItem>[
+        item('display', title: 'Brightness', category: 'Display Theme'),
+        item('audio', title: 'Brightness', category: 'Audio Theme'),
+      ], 'dIsPlAy');
+      expect(results.map((result) => result.id), <String>['display']);
+    });
+
     test('matching never considers the id', () {
       final results = filterSettingsResults(<SettingsResultItem>[
         item('supersecretid', title: 'Nothing searchable here'),

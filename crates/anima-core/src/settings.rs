@@ -2772,6 +2772,41 @@ mod tests {
     }
 
     #[test]
+    fn nested_patch_retains_sibling_state() {
+        let dir = tempdir().unwrap();
+        let db = open_db(&dir);
+        let (store, _rx) = store_and_rx(db);
+
+        let chat = ChatSettings {
+            send_mode: ChatSendMode::Enter,
+            show_director_notes: true,
+            ..ChatSettings::default()
+        };
+        let theme = ThemeSettings {
+            hue: 42.0,
+            hue_dynamic: true,
+            ..ThemeSettings::default()
+        };
+        store.save_section(&chat).unwrap();
+        store.save_section(&theme).unwrap();
+
+        // Patch only the first sibling's nested field, as a partial client
+        // `settings.set` would.
+        let mut patched = serde_json::to_value(&chat).unwrap();
+        overlay_json(
+            &mut patched,
+            &serde_json::json!({ "sendMode": "ctrl-enter" }),
+        );
+        store.save_section(&serde_json::from_value::<ChatSettings>(patched).unwrap()).unwrap();
+
+        assert_eq!(
+            store.load_section::<ChatSettings>().unwrap().send_mode,
+            ChatSendMode::CtrlEnter,
+        );
+        assert_eq!(store.load_section::<ThemeSettings>().unwrap(), theme);
+    }
+
+    #[test]
     fn list_keys_and_delete() {
         let dir = tempdir().unwrap();
         let db = open_db(&dir);

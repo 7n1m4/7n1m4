@@ -46,6 +46,12 @@ void main() {
         'ab',
       );
     });
+    test('multiline actor cues preserve Unicode prose', () {
+      expect(
+        stripMarkers('雪<|ACTOR\ndescends\n|>café'),
+        '雪café',
+      );
+    });
 
     test('strips legacy plain-> markers case-insensitively', () {
       expect(stripMarkers('a<|ACT>b'), 'ab');

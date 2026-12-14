@@ -257,6 +257,120 @@ void main() {
     expect(find.textContaining('speech admitted'), findsWidgets);
   });
 
+  testWidgets('disabling a provider closes the old enabled detail', (tester) async {
+    final client = await _pumpEngine(tester);
+    await tapKey(tester, const Key('detail-p-openai'));
+    expect(find.text('open-ai-compatible · enabled · primary'), findsOneWidget);
+    client.handler = (action, payload) {
+      if (action == 'providers.list') {
+        return _ok(action, <String, dynamic>{
+          'providers': [{..._seeded(), 'enabled': false}],
+        });
+      }
+      if (action == 'providers.save') return _ok(action, {'id': 'p-openai'});
+      return _engineOk(action);
+    };
+    tester.widget<TextButton>(find.widgetWithText(TextButton, 'Disable')).onPressed!();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextButton, 'Enable'), findsOneWidget);
+    expect(find.text('open-ai-compatible · enabled · primary'), findsNothing);
+  });
+
+  testWidgets(
+    'reopening a disabled provider restores its own detail after another',
+    (tester) async {
+      final client = await _pumpEngine(tester);
+      await tapKey(tester, const Key('detail-p-openai'));
+      expect(find.text('open-ai-compatible · enabled · primary'), findsOneWidget);
+      client.handler = (action, payload) {
+        if (action == 'providers.list') {
+          return _ok(action, <String, dynamic>{
+            'providers': [
+              {..._seeded(), 'enabled': false},
+              <String, dynamic>{
+                'id': 'p-other',
+                'kind': 'other-kind',
+                'model': 'other-model',
+                'baseUrl': 'https://other.example/v1',
+                'enabled': true,
+              },
+            ],
+          });
+        }
+        if (action == 'providers.save') {
+          return _ok(action, {'id': 'p-openai'});
+        }
+        if (action == 'providers.get_instance') {
+          final providerId = payload?['providerId'];
+          if (providerId == 'p-other') {
+            return _ok(action, <String, dynamic>{
+              'id': 'p-other',
+              'kind': 'other-kind',
+              'config': <String, dynamic>{'model': 'other-model'},
+              'enabled': true,
+              'updatedAt': 1700000000000,
+              'instanceId': '',
+              'label': '',
+              'isPrimary': false,
+            });
+          }
+          return _ok(action, <String, dynamic>{
+            'id': 'p-openai',
+            'kind': 'open-ai-compatible',
+            'config': <String, dynamic>{
+              'model': 'gpt',
+              'baseUrl': 'https://api.openai.com/v1',
+              'apiKey': 'sk-LEAKED',
+            },
+            'enabled': false,
+            'updatedAt': 1700000000000,
+            'instanceId': '',
+            'label': '',
+            'isPrimary': true,
+          });
+        }
+        return _engineOk(action);
+      };
+
+      // Disable A; the reload shows A disabled alongside B.
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Disable'))
+          .onPressed!();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextButton, 'Enable'), findsOneWidget);
+
+      // Open B's detail first.
+      await tapKey(tester, const Key('detail-p-other'));
+      expect(find.text('other-kind · enabled'), findsOneWidget);
+      expect(find.text('instance p-other'), findsOneWidget);
+
+      // Reopening the disabled A restores A's fields, marked disabled.
+      await reveal(
+        tester,
+        find.byKey(const Key('detail-p-openai')),
+        dragOffset: const Offset(0, 400),
+      );
+      await tapKey(tester, const Key('detail-p-openai'));
+      expect(
+        client.calls
+            .where((call) => call.action == 'providers.get_instance')
+            .map((call) => call.payload?['providerId']),
+        ['p-openai', 'p-other', 'p-openai'],
+      );
+      expect(
+        find.text('open-ai-compatible · disabled · primary'),
+        findsOneWidget,
+      );
+      expect(find.text('instance p-openai'), findsOneWidget);
+      expect(find.text('other-kind · enabled'), findsNothing);
+      expect(find.text('instance p-other'), findsNothing);
+      final keys = find.text('config keys: baseUrl, model');
+      await reveal(tester, keys, dragOffset: const Offset(0, 400));
+      expect(keys, findsOneWidget);
+      expect(find.textContaining('sk-LEAKED'), findsNothing);
+    },
+  );
+
   testWidgets('validate surfaces verdict and sanitizes RPC errors', (
     tester,
   ) async {

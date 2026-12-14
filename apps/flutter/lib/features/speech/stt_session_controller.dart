@@ -76,6 +76,11 @@ class SttSessionController {
   String? _unavailableReason;
   String? _interimText = '';
 
+  /// Bumped synchronously by [start] and [stop]. Late connect/send
+  /// continuations from a superseded generation must not emit state,
+  /// forward transcripts, or start the mic.
+  int _generation = 0;
+
   SttSessionState get state => _state;
   String? get unavailableReason => _unavailableReason;
 
@@ -96,6 +101,9 @@ class SttSessionController {
 
   void _emitState(SttSessionState next) {
     _state = next;
+    final ended = next == SttSessionState.unavailable ||
+        next == SttSessionState.closed;
+    if (ended) _interimText = '';
     _unavailableReason = next == SttSessionState.unavailable
         ? _client?.unavailableReason
         : _unavailableReason;
@@ -104,7 +112,7 @@ class SttSessionController {
     if (next == SttSessionState.connected) {
       _startMic();
     }
-    if (next == SttSessionState.unavailable || next == SttSessionState.closed) {
+    if (ended) {
       unawaited(_stopMic());
     }
   }
@@ -124,7 +132,10 @@ class SttSessionController {
         _state == SttSessionState.connecting) {
       return _state;
     }
+    final gen = ++_generation;
     await _cancelSubs();
+    if (gen != _generation) return _state;
+    _interimText = '';
     _stateSub = client.stateStream.listen(_emitState);
     _frameSub = client.frames.listen(_onFrame);
     try {
@@ -133,9 +144,11 @@ class SttSessionController {
         model: model,
         language: language,
       );
+      if (gen != _generation) return _state;
       if (result != _state) _emitState(result);
       return _state;
     } on Object {
+      if (gen != _generation) return _state;
       _emitState(SttSessionState.unavailable);
       return _state;
     }
@@ -143,13 +156,31 @@ class SttSessionController {
 
   /// Stop capture and close the session. Never throws.
   Future<void> stop() async {
-    await _stopMic();
+    // Invalidate synchronously, before the first await, so late
+    // connect/send continuations cannot resurrect this generation and
+    // no new mic chunk forwards. Mic stop is still AWAITED (capture the
+    // current sub first): an unawaited physical stop could land on the
+    // next session's capture. Frame/state subs stay until the client
+    // close completes, so a same-session final arriving during the
+    // close RPC still reaches [_onFrame]; they are cancelled after.
+    final gen = ++_generation;
+    final micWasActive = _micSub != null;
+    try {
+      await _stopMic();
+    } on Object {
+      // Fail-soft: capture is considered stopped.
+    }
     try {
       await _client?.close();
     } on Object {
       // Fail-soft: local state still lands in closed below.
     }
+    if (gen != _generation) return;
     await _cancelSubs();
+    if (gen != _generation) return;
+    // A restart that slipped in while awaiting owns `_micSub` now; only
+    // the state landing is ours to skip (handled by the gen checks).
+    if (micWasActive && _micSub != null) return;
     _emitState(SttSessionState.closed);
   }
 
@@ -165,6 +196,7 @@ class SttSessionController {
     if (_state != SttSessionState.connected) return;
     final client = _client;
     if (client == null || chunk.pcm16Bytes.isEmpty) return;
+    final gen = _generation;
     // VAD gate: silence is dropped before it costs a streaming send (and
     // cannot hallucinate transcripts). Disabled gates pass chunks through.
     for (final pass in _vadGate.filter(chunk)) {
@@ -172,9 +204,11 @@ class SttSessionController {
         client
             .sendChunk(pass.pcm16Bytes)
             .then((ok) {
-              if (!ok) _emitState(SttSessionState.unavailable);
+              if (gen != _generation || ok) return;
+              _emitState(SttSessionState.unavailable);
             })
             .onError((Object _, StackTrace _) {
+              if (gen != _generation) return;
               _emitState(SttSessionState.unavailable);
             }),
       );
@@ -193,6 +227,17 @@ class SttSessionController {
   }
 
   void _onFrame(SttSessionFrame frame) {
+    // Frames never forward after close completes (state closed) or after
+    // the session went unavailable. During an in-flight [stop] the state
+    // is still connected/connecting, so a same-session final arriving
+    // while the close RPC is awaited is retained exactly once; frames
+    // injected after close finishes (or for a superseded session, which
+    // the client filters by sessionId) are dropped at the client and,
+    // after restart, by the fresh subscription's session filter.
+    if (_state == SttSessionState.closed ||
+        _state == SttSessionState.unavailable) {
+      return;
+    }
     if (frame.isError) {
       _addTranscript(
         SttTranscriptLine(
@@ -225,12 +270,17 @@ class SttSessionController {
   }
 
   Future<void> _cancelSubs() async {
-    await _frameSub?.cancel();
-    await _stateSub?.cancel();
+    // Capture-then-cancel: a superseded stop()/start() awaiting an RPC
+    // must never cancel subscriptions a restart installed meanwhile.
+    final frameSub = _frameSub;
+    final stateSub = _stateSub;
+    final micSub = _micSub;
     _frameSub = null;
     _stateSub = null;
-    await _micSub?.cancel();
     _micSub = null;
+    await frameSub?.cancel();
+    await stateSub?.cancel();
+    await micSub?.cancel();
   }
 
   /// Terminal: close session, cancel subs, close streams.

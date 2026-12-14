@@ -112,6 +112,37 @@ void main() {
     expect(controller.input.text, 'draft-b');
   });
 
+  test(
+    'a pending draft save stays with the original session after switching',
+    () async {
+      final client = _client();
+      addTearDown(client.dispose);
+      final controller = ChatComposerController(
+        client: client,
+        sessionId: 'a',
+        draftStore: ComposerDraftStore(storageDirectory: temp),
+      );
+      addTearDown(controller.dispose);
+      await controller.restoreDraft();
+
+      controller.input.text = 'alpha';
+      // Switch and type in B before A's debounced save fires.
+      controller.sessionId = 'b';
+      await controller.restoreDraft();
+      controller.input.text = 'beta';
+
+      await _settle();
+
+      controller.sessionId = 'a';
+      await controller.restoreDraft();
+      expect(controller.input.text, 'alpha');
+
+      controller.sessionId = 'b';
+      await controller.restoreDraft();
+      expect(controller.input.text, 'beta');
+    },
+  );
+
   test('a committed send clears the stored draft', () async {
     final client = _client();
     addTearDown(client.dispose);

@@ -45,12 +45,37 @@ pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 /// Upstream handshake deadline.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Total budget for queueing CloseStream and draining provider events.
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 /// One live streaming session: the upstream stream plus lifecycle stamps.
 struct SttSession {
     stream: SttStream,
+    forwarder: tokio::task::JoinHandle<()>,
     created: Instant,
     last_used: Instant,
+}
+
+impl SttSession {
+    async fn finish(mut self) {
+        // finish() only queues CloseStream. Join the forwarder so a trailing
+        // final is on the bus before the close RPC can acknowledge shutdown.
+        let drain = async {
+            let _ = self.stream.finish().await;
+            let _ = (&mut self.forwarder).await;
+        };
+        if tokio::time::timeout(CLOSE_GRACE, drain).await.is_err() {
+            self.forwarder.abort();
+            let _ = (&mut self.forwarder).await;
+        }
+    }
+}
+
+impl Drop for SttSession {
+    fn drop(&mut self) {
+        // Dropping the registry or cancelling close must not detach the task.
+        self.forwarder.abort();
+    }
 }
 
 /// Shared session registry. Cloneable; all clones share one session map.
@@ -109,48 +134,29 @@ impl SttSessionRegistry {
                     "stt_session: too many concurrent sessions (max {MAX_STT_SESSIONS}); close one and retry"
                 ));
             }
+            let publisher = publisher.clone();
+            let forwarder_id = session_id.clone();
+            let forwarder = tokio::spawn(async move {
+                loop {
+                    match events_rx.recv().await {
+                        Ok(event) => publish(&publisher, &forwarder_id, event),
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
             let now = Instant::now();
             sessions.insert(
                 session_id.clone(),
                 SttSession {
                     stream,
+                    forwarder,
                     created: now,
                     last_used: now,
                 },
             );
         }
 
-        // Forwarder: pump provider events onto the bus until the session
-        // ends (registry entry removed by close/sweep) or the provider
-        // closes the broadcast. The 1s poll bounds how long a closed
-        // session's forwarder lingers when the provider stays silent.
-        let publisher = publisher.clone();
-        let forwarder_id = session_id.clone();
-        let registry = self.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                        if !registry.contains(&forwarder_id).await {
-                            break;
-                        }
-                    }
-                    next = events_rx.recv() => {
-                        match next {
-                            Ok(event) => {
-                                if !registry.contains(&forwarder_id).await {
-                                    break;
-                                }
-                                publish(&publisher, &forwarder_id, event);
-                            }
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                }
-            }
-        });
         Ok(session_id)
     }
 
@@ -177,7 +183,7 @@ impl SttSessionRegistry {
                 let dead = sessions.remove(session_id);
                 drop(sessions);
                 if let Some(dead) = dead {
-                    let _ = dead.stream.finish().await;
+                    dead.finish().await;
                 }
                 Err(format!("stt_session: upstream send failed: {}", scrub(&e)))
             }
@@ -185,8 +191,8 @@ impl SttSessionRegistry {
     }
 
     /// Tear down one session. Idempotent: returns whether a session
-    /// actually existed. Closing asks the provider to finish
-    /// (`CloseStream`); trailing final events still publish.
+    /// actually existed. Reject new sends immediately, then drain trailing
+    /// events outside the registry lock for up to one second.
     pub async fn close(&self, session_id: &str) -> bool {
         let removed = {
             let mut sessions = self.sessions.lock().await;
@@ -194,16 +200,11 @@ impl SttSessionRegistry {
         };
         match removed {
             Some(session) => {
-                let _ = session.stream.finish().await;
+                session.finish().await;
                 true
             }
             None => false,
         }
-    }
-
-    /// Whether a session currently exists (forwarder liveness check).
-    async fn contains(&self, session_id: &str) -> bool {
-        self.sessions.lock().await.contains_key(session_id)
     }
 
     /// Number of live sessions (diagnostics/tests).
@@ -228,10 +229,7 @@ fn sweep_locked(sessions: &mut HashMap<String, SttSession>) {
         .collect();
     for id in expired {
         if let Some(session) = sessions.remove(&id) {
-            let stream = session.stream;
-            tokio::spawn(async move {
-                let _ = stream.finish().await;
-            });
+            tokio::spawn(session.finish());
         }
     }
 }
@@ -343,6 +341,39 @@ mod tests {
     }
 
     #[test]
+    fn unicode_transcript_budget_keeps_whole_characters() {
+        // 猫 is 3 bytes, 🐱 is 4 bytes: a split straddling the byte budget
+        // must drop the whole character, never emit a partial one.
+        let filler = MAX_TEXT_BYTES - 2;
+        let text = format!("{}猫🐱tail", "a".repeat(filler));
+        let capped = cap_text(&text);
+        assert_eq!(capped.len(), filler);
+        assert!(capped.len() <= MAX_TEXT_BYTES);
+        assert!(capped.is_char_boundary(capped.len()));
+        assert_eq!(capped, "a".repeat(filler));
+        assert!(capped.chars().all(|c| c == 'a'));
+
+        let filler = MAX_TEXT_BYTES - 3;
+        let text = format!("{}🐱tail", "b".repeat(filler));
+        let capped = cap_text(&text);
+        assert_eq!(capped.len(), filler);
+        assert!(capped.is_char_boundary(capped.len()));
+        assert_eq!(capped, "b".repeat(filler));
+        assert!(capped.chars().all(|c| c == 'b'));
+
+        // Exact fits are kept whole.
+        let exact_cat = format!("{}猫", "a".repeat(MAX_TEXT_BYTES - 3));
+        let capped = cap_text(&exact_cat);
+        assert_eq!(capped, exact_cat);
+        assert_eq!(capped.chars().last(), Some('猫'));
+        let exact_emoji = format!("{}🐱", "a".repeat(MAX_TEXT_BYTES - 4));
+        let capped = cap_text(&exact_emoji);
+        assert_eq!(capped, exact_emoji);
+        assert_eq!(capped.chars().last(), Some('🐱'));
+        assert!(!capped.contains('\u{fffd}'));
+    }
+
+    #[test]
     fn expiry_covers_idle_ttl_and_absolute_age() {
         let now = Instant::now();
         // Fresh session: not expired.
@@ -397,5 +428,85 @@ mod tests {
         let reg = SttSessionRegistry::default();
         assert!(!reg.close("ghost").await);
         assert!(!reg.close("ghost").await);
+    }
+
+    #[tokio::test]
+    async fn close_publishes_trailing_final_exactly_once() {
+        use anima_channel::{EventBus, EventPayload, EventTopic};
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let bus = EventBus::with_defaults();
+        let lane = bus.new_lane();
+        lane.subscribe(&[EventTopic::SttSessionFrame]);
+        bus.register_lane(&lane);
+        let publisher = EventPublisher::new(bus);
+
+        let provider = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(socket).await.unwrap();
+            let close = ws.next().await.unwrap().unwrap();
+            assert_eq!(close.into_text().unwrap(), r#"{"type":"CloseStream"}"#);
+            let result = r#"{"type":"Results","is_final":true,"channel":{"alternatives":[{"transcript":"trailing final"}]}}"#;
+            ws.send(Message::Text(result.into())).await.unwrap();
+            ws.close(None).await.unwrap();
+        };
+        let client = async {
+            let reg = SttSessionRegistry::default();
+            let id = reg
+                .connect("test-key", Some(&url), None, None, &publisher)
+                .await
+                .unwrap();
+            assert!(reg.close(&id).await);
+            (id, lane.drain())
+        };
+        let ((), (id, frames)) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(provider, client)
+        })
+        .await
+        .expect("provider and forwarder should finish");
+        assert_eq!(frames.len(), 1);
+        let EventPayload::SttSessionFrame(frame) = &frames[0].data else {
+            panic!("expected STT frame");
+        };
+        assert_eq!(frame.session_id, id);
+        assert_eq!(frame.kind, anima_channel::wire::SttSessionFrameKind::Final);
+        assert_eq!(frame.text, "trailing final");
+    }
+
+    #[tokio::test]
+    async fn close_rejects_sends_while_waiting_for_a_stalled_provider() {
+        use futures_util::StreamExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let reg = SttSessionRegistry::default();
+        let publisher = publisher();
+        let (id, mut ws) = tokio::join!(
+            reg.connect("test-key", Some(&url), None, None, &publisher),
+            async {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio_tungstenite::accept_async(socket).await.unwrap()
+            }
+        );
+        let id = id.unwrap();
+        let close = reg.close(&id);
+        tokio::pin!(close);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::select! {
+                _ = &mut close => panic!("close returned before provider flush"),
+                message = ws.next() => {
+                    assert_eq!(message.unwrap().unwrap().into_text().unwrap(), r#"{"type":"CloseStream"}"#);
+                }
+            }
+            assert!(reg.send(&id, &[1]).await.unwrap_err().contains("unknown session"));
+            // Keep the socket open without acknowledging the close handshake.
+            assert!(close.await);
+            assert!(!reg.close(&id).await);
+        })
+        .await
+        .expect("stalled provider must not block shutdown");
     }
 }

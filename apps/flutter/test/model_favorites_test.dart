@@ -412,4 +412,59 @@ void main() {
     expect(settings['activeModel'], 'claude-3');
     expect(find.textContaining('Chat provider: p-anthropic'), findsOneWidget);
   });
+
+  testWidgets('removing one favorite preserves the other after reload', (
+    tester,
+  ) async {
+    final firstClient = await _pump(
+      tester,
+      active: const <String, dynamic>{},
+      favoritesBlob: <String, dynamic>{
+        'favorites': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'fav-a',
+            'name': 'OpenAI (gpt-4o)',
+            'provider': 'p-openai',
+            'model': 'gpt-4o',
+          },
+          <String, dynamic>{
+            'id': 'fav-b',
+            'name': 'Anthropic (claude-3)',
+            'provider': 'p-anthropic',
+            'model': 'claude-3',
+          },
+        ],
+        'deletedKeys': <String>[],
+      },
+    );
+    tester
+        .widget<TextButton>(find.byKey(const Key('delete-favorite-fav-a')))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    // Capture the persisted blob the delete wrote (this is the "daemon" state
+    // the reload below reads back).
+    final persisted = _favWrite(firstClient);
+    final remaining = persisted['favorites']! as List<dynamic>;
+    expect(remaining, hasLength(1));
+    expect(
+      (remaining.single as Map<String, dynamic>)['id'],
+      'fav-b',
+    );
+    expect(persisted['deletedKeys'], contains('p-openai::gpt-4o'));
+    expect(find.text('Anthropic (claude-3)'), findsOneWidget);
+    expect(find.text('OpenAI (gpt-4o)'), findsNothing);
+
+    // Reload: pump a fresh screen seeded with the persisted blob.
+    await _pump(
+      tester,
+      active: const <String, dynamic>{},
+      favoritesBlob: persisted,
+    );
+    expect(find.text('Anthropic (claude-3)'), findsOneWidget);
+    expect(find.text('p-anthropic · claude-3'), findsOneWidget);
+    expect(find.text('OpenAI (gpt-4o)'), findsNothing);
+    expect(find.text('p-openai · gpt-4o'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

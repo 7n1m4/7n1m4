@@ -99,6 +99,7 @@ mod tests {
             role,
             content: content.to_string(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         }
     }
@@ -144,6 +145,30 @@ mod tests {
             out,
             "### System:\nsys\n\n### User:\nu1\n\n### Assistant:\na1\n\n### User:\nu2\n\n### Assistant:\n"
         );
+    }
+
+    #[test]
+    fn history_ends_with_pending_assistant() {
+        let out = fallback_prompt(
+            None,
+            &[
+                msg(Role::System, "S"),
+                msg(Role::User, "A"),
+                msg(Role::Assistant, "B"),
+                msg(Role::User, "C"),
+            ],
+        );
+        assert_eq!(
+            out,
+            "### System:\nS\n\n### User:\nA\n\n### Assistant:\nB\n\n### User:\nC\n\n### Assistant:\n"
+        );
+        assert!(out.ends_with("### Assistant:\n"));
+        let s = out.find("### System:\nS").expect("system marker");
+        let a = out.find("### User:\nA").expect("user A marker");
+        let b = out.find("### Assistant:\nB").expect("assistant B marker");
+        let c = out.find("### User:\nC").expect("user C marker");
+        let opener = out.rfind("### Assistant:\n").expect("final opener");
+        assert!(s < a && a < b && b < c && c < opener);
     }
 
     #[test]

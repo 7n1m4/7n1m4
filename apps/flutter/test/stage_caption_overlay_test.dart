@@ -21,6 +21,22 @@ import 'package:anima_control/speech/lip_sync_rms_data.dart';
 
 import 'support/fakes.dart';
 
+class _DelayedStageClient extends FakeChatClient {
+  final started = Completer<void>();
+  final release = Completer<void>();
+  bool subscribed = false;
+
+  @override
+  Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
+    subscribed = action == 'event.subscribe';
+    if (!started.isCompleted) {
+      started.complete();
+      await release.future;
+    }
+    return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  }
+}
+
 void main() {
   group('StageCaptionController', () {
     test(
@@ -73,6 +89,33 @@ void main() {
       expect(controller.snapshot.segments.single.text, 'new');
       controller.clear();
       expect(controller.snapshot.isEmpty, isTrue);
+    });
+
+    test('cleared caption accepts a fresh turn after stale frames', () {
+      final controller = StageCaptionController();
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'mA',
+        'delta': 'stale A',
+        'seq': 1,
+      });
+      controller.clear();
+      expect(controller.snapshot.isEmpty, isTrue);
+
+      // Replay of the cleared turn, then a fresh turn reusing the seq space.
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'mA',
+        'delta': 'stale A',
+        'seq': 1,
+      });
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'mB',
+        'delta': 'fresh B',
+        'seq': 2,
+      });
+      expect(
+        controller.snapshot.segments.map((segment) => segment.text).toList(),
+        <String>['fresh B'],
+      );
     });
 
     test('every public mutation notifies listeners', () {
@@ -580,6 +623,55 @@ void main() {
     });
   });
 
+  testWidgets('caption toggles preserve the independent head plank', (tester) async {
+    final client = FakeChatClient();
+    final render = StageRenderState(
+      captions: const StageCaptionStyle(
+        headEnabled: true,
+        headOffsetX: 13,
+        headOffsetY: -32,
+        headFollowStrength: 65,
+      ),
+    );
+    addTearDown(client.dispose);
+    addTearDown(render.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: StageScreen(client: client, render: render)),
+    ));
+    for (final dock in [StageCaptionDocking.none, StageCaptionDocking.bottom]) {
+      await tester.tap(find.byIcon(Icons.closed_caption_outlined));
+      await tester.pump();
+      final style = render.captionStyle;
+      expect(style.docking, dock);
+      expect(style.showsHeadPlank, isTrue);
+      expect(style.headOffsetX, 13);
+      expect(style.headOffsetY, -32);
+      expect(style.headFollowStrength, 65);
+    }
+  });
+
+  test('replacement receives captions after a delayed first subscribe', () async {
+    final client = _DelayedStageClient();
+    final old = StageRenderState();
+    final current = StageRenderState();
+    addTearDown(client.dispose);
+    addTearDown(old.dispose);
+    addTearDown(current.dispose);
+    final first = StageRenderStateBinding(client: client, state: old);
+    await client.started.future;
+    final retired = first.dispose();
+    final replacement = StageRenderStateBinding(client: client, state: current);
+    addTearDown(replacement.dispose);
+    client.release.complete();
+    await retired;
+    await Future<void>.delayed(Duration.zero);
+    if (client.subscribed) {
+      client.emitEvent(tokenDelta(sessionId: 's1', delta: 'Still here'));
+    }
+    expect(current.caption.segments.single.text, 'Still here');
+    expect(old.caption.isEmpty, isTrue);
+  });
+
   group('StageRenderStateBinding disconnect cleanup', () {
     test('a mid-turn caption, cue and frame clear on disconnect while settings survive', () async {
       final client = FakeChatClient();
@@ -1064,24 +1156,22 @@ void main() {
         expect(client.eventRpcCount('event.unsubscribe'), 0);
         expect(client.activeTokenDeltaSubscriptions, 1);
 
-        // Same client, new render surface: StageScreen disposes the old binding
-        // and immediately constructs a replacement. The old unsubscribe RPC is
-        // held open, so only the order the two RPCs landed can keep the shared
-        // daemon topic subscribed.
+        // The replacement must wait for the old unsubscribe to complete on
+        // this client before it subscribes to the shared topic.
         await pumpStage(second);
         await tester.pump();
 
-        expect(client.eventRpcCount('event.subscribe'), 2);
+        expect(client.eventRpcCount('event.subscribe'), 1);
         expect(client.eventRpcCount('event.unsubscribe'), 1);
-        expect(
-          client.activeTokenDeltaSubscriptions,
-          1,
-          reason: 'a late unsubscribe must not overwrite the new subscribe',
-        );
 
         client.completeEventUnsubscribe();
         await tester.pump();
+        expect(client.eventRpcCount('event.subscribe'), 2);
         expect(client.activeTokenDeltaSubscriptions, 1);
+        client.emitEvent(tokenDelta(sessionId: 's1', delta: 'Still live'));
+        await tester.pump();
+        expect(second.caption.segments.single.text, 'Still live');
+        expect(first.caption.isEmpty, isTrue);
       },
     );
   });
@@ -1095,8 +1185,7 @@ class _ShellCaptionClient extends FakeChatClient {
   final List<String> eventActions = <String>[];
   final List<List<String>> eventTopics = <List<String>>[];
 
-  /// Hold `event.unsubscribe` RPCs open so a replacement binding subscribes
-  /// while the old binding's dispose is still suspended.
+  /// Hold `event.unsubscribe` open while the replacement binding is created.
   final bool delayEventUnsubscribe;
   final Completer<void> _unsubscribeGate = Completer<void>();
 

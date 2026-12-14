@@ -22,6 +22,12 @@ class _ChatRefreshClient extends FakeChatClient {
   List<Map<String, dynamic>> sessions = <Map<String, dynamic>>[
     <String, dynamic>{'id': 'fresh', 'title': 'Fresh session'},
   ];
+  Map<String, dynamic> providerSettings = <String, dynamic>{
+    'activeProvider': '',
+    'activeModel': '',
+  };
+  final List<Completer<Map<String, dynamic>>> deferredProviderSettings =
+      <Completer<Map<String, dynamic>>>[];
 
   int count(String action) => counts[action] ?? 0;
   int reads(String section) =>
@@ -30,6 +36,10 @@ class _ChatRefreshClient extends FakeChatClient {
   @override
   Future<Map<String, dynamic>> settingsGet(String section) async {
     sectionReads.add(section);
+    if (section == 'chat-provider' && deferredProviderSettings.isNotEmpty) {
+      return deferredProviderSettings.removeAt(0).future;
+    }
+    if (section == 'chat-provider') return providerSettings;
     return const <String, dynamic>{};
   }
 
@@ -229,6 +239,45 @@ void main() {
     client.emitEvent(_settingsChanged('chat-provider'));
     await tester.pump();
     expect(client.reads('chat-provider'), greaterThan(0));
+  });
+
+  testWidgets('two settings.changed signals during reload retain latest model B', (
+    tester,
+  ) async {
+    final client = _ChatRefreshClient();
+    addTearDown(client.dispose);
+    await _pumpChat(tester, client, initialSessionId: 's1');
+    expect(find.byKey(const Key('chat-provider-nudge')), findsOneWidget);
+
+    // First signal's provider read stays in flight with stale model A.
+    final initialReads = client.reads('chat-provider');
+    final stale = Completer<Map<String, dynamic>>();
+    client.deferredProviderSettings.add(stale);
+    client.emitEvent(_settingsChanged('chat-provider'));
+    await tester.pump();
+    expect(client.reads('chat-provider'), initialReads + 1);
+    expect(client.deferredProviderSettings, isEmpty);
+
+    // Second signal arrives before the first resolves, now reading model B.
+    client.providerSettings = <String, dynamic>{
+      'activeProvider': 'provider-b',
+      'activeModel': 'model-b',
+    };
+    client.emitEvent(_settingsChanged('chat-provider'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(client.reads('chat-provider'), initialReads + 2);
+    expect(find.byKey(const Key('chat-provider-nudge')), findsNothing);
+
+    stale.complete(<String, dynamic>{
+      'activeProvider': '',
+      'activeModel': 'model-a',
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+
+    expect(find.byKey(const Key('chat-provider-nudge')), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('an older context reply cannot overwrite a newer reload', (

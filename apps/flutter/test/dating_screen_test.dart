@@ -134,6 +134,53 @@ void main() {
     expect(persisted['transcript'], contains('Approach'));
   });
 
+  testWidgets('successive choices retain mood and history', (tester) async {
+    final client = _DatingClient()
+      ..stateJson = jsonEncode(<String, dynamic>{
+        'characterId': 'char-1',
+        'mood': 30,
+        'intimacy': 42.5,
+        'transcript': <String>['Opening line'],
+        'subtitle': 'Opening line',
+        'choices': <String>['Approach'],
+      });
+
+    await tester.pumpWidget(_host(client));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Approach'));
+    await tester.pump();
+    await tester.pump();
+    client.next = const DatingNarrative(
+      subtitle: 'Third scene',
+      choices: <String>['Wave'],
+      providerId: 'p1',
+      model: 'm1',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Stay'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(client.narrativePayloads, hasLength(2));
+    final second = client.narrativePayloads[1];
+    expect(second['mood'], 30.0);
+    expect(second['intimacy'], 42.5);
+    expect(
+      second['context'],
+      'Opening line\nApproach\nNext scene\nStay',
+    );
+    expect(find.text('Third scene'), findsOneWidget);
+    final persisted =
+        jsonDecode(client.setPayloads.last) as Map<String, dynamic>;
+    expect(persisted['mood'], 30.0);
+    expect(persisted['transcript'], <String>[
+      'Opening line',
+      'Approach',
+      'Next scene',
+      'Stay',
+      'Third scene',
+    ]);
+  });
+
   testWidgets('context stays within 8 KiB by truncating the oldest turns', (
     tester,
   ) async {

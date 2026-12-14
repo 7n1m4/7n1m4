@@ -104,7 +104,7 @@ pub fn extract_compaction_message_text(msg: Option<&CompactionMessage>) -> Strin
 /// points (emoji, CJK Ext-B) count as two units in the total while being
 /// counted once by the CJK code-point loop; the TS helper subtracts that
 /// code-point count from the UTF-16 length, and so do we.
-fn estimate_tokens(text: &str) -> usize {
+pub(crate) fn estimate_tokens(text: &str) -> usize {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return 1;
@@ -445,5 +445,25 @@ mod tests {
         // floor(10 * 0.15) = 1 token: only the newest message fits.
         let kept = cap_winnow_survivors_to_budget(&messages, 0, Some(10), 0.15);
         assert_eq!(kept, vec![messages[1].clone()]);
+    }
+
+    #[test]
+    fn mixed_parts_keep_recent_turn_order() {
+        // Old plain-text turn costs 20 tokens and is dropped; the recent
+        // multi-part question (2 tokens) and plain-text answer (2 tokens)
+        // both fit the 15-token budget and must stay in turn order.
+        let question = CompactionMessage {
+            role: "user".into(),
+            content: parts(&[("image", "ignored"), ("text", "what?")]),
+        };
+        let answer = CompactionMessage::text("assistant", "answer");
+        let messages = vec![
+            CompactionMessage::text("user", "a".repeat(80)),
+            question.clone(),
+            answer.clone(),
+        ];
+        let kept =
+            cap_winnow_survivors_to_budget(&messages, 0, Some(20), WINNOW_TARGET_BUDGET_RATIO);
+        assert_eq!(kept, vec![question, answer]);
     }
 }

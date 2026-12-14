@@ -132,6 +132,13 @@ class _RecordingDataClient extends FakeChatClient {
         },
       );
     }
+    if (action == 'vault.secret_key_policy' && actions.contains('sessions.import')) {
+      return RpcReply(
+        action: action,
+        ok: false,
+        error: const RpcError(code: 'unknown_action', message: 'No policy'),
+      );
+    }
     if (action == 'sessions.list') {
       return RpcReply(
         action: action,
@@ -139,6 +146,8 @@ class _RecordingDataClient extends FakeChatClient {
         data: <String, dynamic>{
           'sessions': <Map<String, dynamic>>[
             <String, dynamic>{'id': 's1', 'title': 'first'},
+            if (actions.contains('sessions.import') && importStatus == 'applied' && !importFails)
+              <String, dynamic>{'id': 's2', 'title': 'imported session'},
           ],
         },
       );
@@ -333,6 +342,29 @@ void main() {
     expect(find.textContaining('Exported session s1 to', skipOffstage: false), findsNothing);
   });
 
+  testWidgets('retry after cancelled save exports fresh data', (tester) async {
+    const v1 = '{"type":"session","session":{"id":"s1","v":1}}\n';
+    const v2 = '{"type":"session","session":{"id":"s1","v":2}}\n';
+    client.exportJsonl = v1;
+    ports.saveResult = null;
+    await _pump(tester, client);
+    await _tap(tester, _key('data-export-s1'));
+    await _scrollToStatus(tester);
+    expect(find.text('Export cancelled: session s1 was not saved.', skipOffstage: false), findsOneWidget);
+    expect(ports.lastSavedBytes, utf8.encode(v1));
+
+    client.exportJsonl = v2;
+    ports.saveResult = Uri.file('/saved/airi-session-first.jsonl');
+    await _tap(tester, _key('data-export-s1'));
+    await _scrollToStatus(tester);
+
+    expect(client.actions.where((a) => a == 'sessions.export'), hasLength(2));
+    expect(ports.saveCalls, 2);
+    expect(ports.lastSavedBytes, utf8.encode(v2));
+    expect(find.textContaining('Exported session s1 to', skipOffstage: false), findsOneWidget);
+    expect(_key('data-error'), findsNothing);
+  });
+
   testWidgets('a failed sessions.export shows an error and saves nothing', (
     tester,
   ) async {
@@ -406,6 +438,18 @@ void main() {
       expect(find.textContaining('Imported backup.jsonl', skipOffstage: false), findsNothing);
     });
   }
+
+  testWidgets('import refresh keeps new sessions when policy is unavailable', (
+    tester,
+  ) async {
+    ports.picked = _FakePlatformFile('backup.jsonl', utf8.encode(_snapshot));
+    await _pump(tester, client);
+    expect(find.text('imported session'), findsNothing);
+    await _tap(tester, _key('data-import-session'));
+    await tester.pumpAndSettle();
+    expect(client.actions, containsAllInOrder(['sessions.import', 'vault.secret_key_policy']));
+    expect(find.text('imported session', skipOffstage: false), findsOneWidget);
+  });
 
   testWidgets('a failed sessions.import surfaces the daemon error', (tester) async {
     client.importFails = true;

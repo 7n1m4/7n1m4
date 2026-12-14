@@ -80,6 +80,114 @@ fn encode_bundle() -> Vec<u8> {
 }
 
 #[test]
+fn spine_zip_renders_on_cache_miss_and_hit() {
+    use anima_render::bundle::{model_cache_root, ModelBundle};
+    use std::io::{Cursor, Write};
+
+    // Isolate the platform cache without mutating other test threads' environment.
+    if std::env::var_os("ANIMA_SPINE_ZIP_TEST_CHILD").is_none() {
+        let data = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "spine_zip_renders_on_cache_miss_and_hit"])
+            .env("ANIMA_SPINE_ZIP_TEST_CHILD", "1")
+            .env("XDG_DATA_HOME", data.path())
+            .env("HOME", data.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("model.zip");
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in [("nested/model.json", SKELETON_JSON), ("nested/model.atlas", ATLAS)] {
+        writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    let archive = writer.finish().unwrap().into_inner();
+    std::fs::write(&path, &archive).unwrap();
+    let mut state = RecordingRegistry::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut renderer = SpineNativeRenderer::create(registry);
+    let root = model_cache_root().unwrap();
+    for _ in 0..2 {
+        let (handle, first) = renderer.load(path.to_str().unwrap()).unwrap();
+        assert!(!first.geometry.draws.is_empty());
+        let frame = renderer.render(handle, 1.0 / 60.0).unwrap();
+        assert!(!frame.geometry.vertices.is_empty());
+        assert!(!frame.geometry.indices.is_empty());
+        assert!(ModelBundle::open_bytes_with_root(&archive, "model", &root).unwrap().cache_hit);
+        renderer.dispose(handle).unwrap();
+    }
+    assert_eq!(state.released.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn cached_render_matches_initial_pixels() {
+    use anima_render::bundle::{model_cache_root, ModelBundle};
+    use std::io::{Cursor, Write};
+
+    if std::env::var_os("ANIMA_SPINE_CACHED_PIXELS_TEST_CHILD").is_none() {
+        let data = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "cached_render_matches_initial_pixels"])
+            .env("ANIMA_SPINE_CACHED_PIXELS_TEST_CHILD", "1")
+            .env("XDG_DATA_HOME", data.path())
+            .env("HOME", data.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("model.zip");
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, text) in [("nested/model.json", SKELETON_JSON), ("nested/model.atlas", ATLAS)] {
+        writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(text.as_bytes()).unwrap();
+    }
+    let atlas = image::RgbaImage::from_fn(32, 32, |x, y| image::Rgba([x as u8, y as u8, 128, 255]));
+    let mut png = Cursor::new(Vec::new());
+    atlas.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    writer.start_file("nested/synthetic.png", zip::write::SimpleFileOptions::default()).unwrap();
+    writer.write_all(png.get_ref()).unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    std::fs::write(&path, &archive).unwrap();
+    let root = model_cache_root().unwrap();
+    let mut state = RecordingRegistry::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut renderer = SpineNativeRenderer::create(registry);
+    assert!(!root.exists(), "the first load must start with a cold cache");
+    let mut first = None;
+    for _ in 0..2 {
+        let (handle, initial) = renderer.load(path.to_str().unwrap()).unwrap();
+        let frame = renderer.render(handle, 1.0 / 60.0).unwrap();
+        let pages = renderer.pages(handle).unwrap();
+        assert_eq!(frame.geometry.draws.len(), 1);
+        assert_eq!(frame.geometry.vertices.len(), 4);
+        assert_eq!(frame.geometry.indices.len(), 6);
+        let page = &pages[frame.geometry.draws[0].page as usize];
+        // Spine exposes atlas references. Resolve the pixels as the platform does.
+        let bundle = ModelBundle::open_bytes_with_root(&archive, "model", &root).unwrap();
+        assert!(bundle.cache_hit, "renderer must populate the cache on load");
+        assert_eq!(page.name, "synthetic.png");
+        let texture = format!("nested/{}", page.name);
+        let entry = bundle.entries.iter().find(|entry| entry.zip_path == texture).unwrap();
+        let pixels = image::load_from_memory(&bundle.read_entry(entry).unwrap()).unwrap().to_rgba8();
+        assert_eq!(pixels.dimensions(), (page.width, page.height));
+        assert_eq!(pixels, atlas);
+        let rendered = (initial.geometry, frame.geometry, pages, pixels);
+        if let Some(previous) = &first {
+            assert_eq!(&rendered, previous);
+        } else {
+            first = Some(rendered);
+        }
+        renderer.dispose(handle).unwrap();
+    }
+    assert_eq!(state.released.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn spine_native_drives_all_four_sinks_through_recording_double() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bundle = dir.path().join("model.bundle");

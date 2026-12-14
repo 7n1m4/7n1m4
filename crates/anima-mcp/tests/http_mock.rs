@@ -202,6 +202,62 @@ fn sse_round_trip_initializes_lists_and_calls_tools() {
 }
 
 #[test]
+fn notification_before_tool_reply() {
+    let mut server = mockito::Server::new();
+    let initialize_frame = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{INITIALIZE_RESULT}}}"#);
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_header("mcp-session-id", "notif-session-1")
+        .with_body(sse_body(&[&initialize_frame]))
+        .expect(1)
+        .create();
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .with_status(202)
+        .with_body("")
+        .expect(1)
+        .create();
+    let call_frame = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{TOOLS_CALL_RESULT}}}"#);
+    server
+        .mock("POST", "/mcp")
+        .match_header(
+            "mcp-session-id",
+            mockito::Matcher::Exact("notif-session-1".into()),
+        )
+        .match_body(mockito::Matcher::Regex("\"method\":\"tools/call\"".into()))
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body(&[
+            r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":50,"total":100}}"#,
+            &call_frame,
+        ]))
+        .expect(1)
+        .create();
+    let url = format!("{}/mcp", server.url());
+
+    let mut client = McpHttpClient::connect(&url).expect("connect builds client");
+    client.initialize().expect("initialize succeeds over SSE");
+
+    let result = client
+        .tools_call("echo", serde_json::json!({"text": "hi"}))
+        .expect("tools/call skips notification and returns matching reply");
+    assert!(!result.is_error);
+    assert_eq!(result.text(), "echo:hi");
+    assert_eq!(
+        result.structured_content,
+        Some(serde_json::json!({"echo": "hi"}))
+    );
+
+    client.close();
+}
+
+#[test]
 fn initialize_missing_session_id_proceeds_without_header() {
     let mut server = mockito::Server::new();
     server

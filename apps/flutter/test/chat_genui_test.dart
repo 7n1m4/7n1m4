@@ -203,6 +203,35 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('generated UI stays between markdown messages', (tester) async {
+    final client = _HistoryChatClient(<Map<String, dynamic>>[
+      <String, dynamic>{'role': 'assistant', 'content': '**Bold before**'},
+      <String, dynamic>{
+        'role': 'assistant',
+        'content': _a2uiStream(surfaceId: 'between', text: 'Between widget'),
+      },
+      <String, dynamic>{'role': 'assistant', 'content': '**Bold after**'},
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ChatScreen(client: client, initialSessionId: 's-history'),
+      ),
+    ));
+    await _settleParse(tester);
+
+    expect(find.byType(Surface), findsOneWidget);
+    expect(find.text('Between widget'), findsOneWidget);
+    expect(find.textContaining('Bold before'), findsOneWidget);
+    expect(find.textContaining('Bold after'), findsOneWidget);
+    expect(find.textContaining('createSurface'), findsNothing);
+    final beforeY = tester.getTopLeft(find.textContaining('Bold before')).dy;
+    final widgetY = tester.getTopLeft(find.text('Between widget')).dy;
+    final afterY = tester.getTopLeft(find.textContaining('Bold after')).dy;
+    expect(beforeY, lessThan(widgetY));
+    expect(widgetY, lessThan(afterY));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('streamed A2UI messages render a GenUI surface', (tester) async {
     final client = FakeChatClient();
     await _pumpChat(tester, client);

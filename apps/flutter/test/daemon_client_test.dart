@@ -554,6 +554,34 @@ void main() {
     );
   }
 
+  test('reversed replies with intervening event resolve matching calls', () async {
+    final (client, fake) = await connectedClient();
+    addTearDown(client.dispose);
+    final events = <GatewayEventFrame>[];
+    client.onEvent(events.add);
+
+    final callA = client.call('alpha.action');
+    final requestA = lastRequest(fake);
+    final callB = client.call('beta.action');
+    final requestB = lastRequest(fake);
+    expect(requestA['action'], 'alpha.action');
+    expect(requestB['action'], 'beta.action');
+    expect(requestA['id'], isNot(requestB['id']));
+
+    reply(fake, requestB, <String, dynamic>{'which': 'b'});
+    fake.receive(
+      '{"type":"event","topic":"status.changed","data":{"also":"here"}}',
+    );
+    reply(fake, requestA, <String, dynamic>{'which': 'a'});
+    await _pump();
+
+    expect((await callA).data, <String, dynamic>{'which': 'a'});
+    expect((await callB).data, <String, dynamic>{'which': 'b'});
+    expect(events, hasLength(1));
+    expect(events.single.topic, EventTopic.statusChanged);
+    expect(events.single.data, <String, dynamic>{'also': 'here'});
+  });
+
   test('paged list wrappers forward daemon keyset cursors verbatim', () async {
     final (client, fake) = await connectedClient();
     addTearDown(client.dispose);
@@ -1521,6 +1549,15 @@ void main() {
     );
     addTearDown(client.dispose);
 
+    final unsubscribeThrowing = client.onEvent((event) {
+      if (event.topic == EventTopic.tokenDelta) {
+        (event.data['session_id'] as String).trim();
+      }
+      throw StateError('raw listener failed');
+    });
+    final presence = <PresenceChangedData>[];
+    client.onPresenceChanged((_) => throw StateError('typed listener failed'));
+    client.onPresenceChanged(presence.add);
     final first = <GatewayEventFrame>[];
     final second = <GatewayEventFrame>[];
     final unsubscribeFirst = client.onEvent(first.add);
@@ -1558,6 +1595,18 @@ void main() {
     await _pump();
     expect(first, hasLength(1), reason: 'unsubscribed listener stays quiet');
     expect(second, hasLength(2), reason: 'other listener keeps receiving');
+
+    fake.receive(
+      '{"type":"event","topic":"token.delta","data":{"session_id":42}}',
+    );
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"subject":"actor","state":"active","seq":1,"ts_ms":123}}',
+    );
+    await _pump();
+    expect(second[2].data['session_id'], 42);
+    expect(presence.single.subject, 'actor');
+    unsubscribeThrowing();
   });
 
   test('a transport failure before auth retries on a fresh socket', () async {

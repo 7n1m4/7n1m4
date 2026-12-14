@@ -220,4 +220,50 @@ void main() {
     expect(find.textContaining('unknown'), findsNothing);
     expect(find.textContaining('offline'), findsNothing);
   });
+
+  testWidgets('chip refresh retains unchanged presence field', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpWidget(tester, client: client);
+
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":7,"state":"online","subject":"user-42",'
+      '"ts_ms":1700000000500}}',
+    );
+    await tester.pump();
+    fake.receive(
+      '{"type":"event","topic":"status.changed","data":'
+      '{"core_available":true,"seq":100,"store_available":true,'
+      '"store_health":"ok","ts_ms":1700000000700}}',
+    );
+    await tester.pump();
+
+    // Change only presence, twice; the health field must stay visible.
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":8,"state":"away","subject":"user-42",'
+      '"ts_ms":1700000000600}}',
+    );
+    await tester.pump();
+    expect(find.text('user-42: away'), findsOneWidget);
+    expect(
+      find.text('Core: true, store: true, health: ok'),
+      findsOneWidget,
+    );
+
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":9,"state":"busy","subject":"user-42",'
+      '"ts_ms":1700000000650}}',
+    );
+    await tester.pump();
+    expect(find.text('user-42: busy'), findsOneWidget);
+    expect(
+      find.text('Core: true, store: true, health: ok'),
+      findsOneWidget,
+    );
+  });
 }

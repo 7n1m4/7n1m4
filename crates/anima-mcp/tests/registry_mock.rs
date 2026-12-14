@@ -68,6 +68,53 @@ fn canned_registry_json_is_parsed_into_entries() {
 }
 
 #[test]
+fn mixed_entries_preserve_transport_metadata() {
+    const MIXED: &str = r#"{
+        "servers": [
+            {
+                "server": {
+                    "name": "io.example/stdio-mcp",
+                    "description": "Local stdio server",
+                    "version": "1.0.0",
+                    "repository": {"url": "https://github.com/acme/stdio-mcp"},
+                    "packages": [{"registryType": "npm", "identifier": "@acme/stdio-mcp", "transport": {"type": "stdio"}}]
+                }
+            },
+            {
+                "server": {
+                    "name": "io.example/http-mcp",
+                    "description": "Remote HTTP server",
+                    "version": "2.0.0",
+                    "remotes": [{"type": "streamable-http", "url": "https://mcp.http.example.com"}]
+                }
+            }
+        ],
+        "metadata": {"nextCursor": null, "count": 2}
+    }"#;
+    let mut server = mockito::Server::new();
+    let mock = server
+        .mock("GET", "/v0.1/servers")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(MIXED)
+        .expect(1)
+        .create();
+    let entries = list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10)
+        .expect("mixed registry parses");
+    assert_eq!(entries.len(), 2);
+    // stdio entry: no websiteUrl/remotes, repository URL is preserved.
+    assert_eq!(entries[0].name, "io.example/stdio-mcp");
+    assert_eq!(entries[0].url, "https://github.com/acme/stdio-mcp");
+    assert_eq!(entries[0].version.as_deref(), Some("1.0.0"));
+    // HTTP entry: remote streamable-http URL is preserved as `url`.
+    assert_eq!(entries[1].name, "io.example/http-mcp");
+    assert_eq!(entries[1].url, "https://mcp.http.example.com");
+    assert_eq!(entries[1].version.as_deref(), Some("2.0.0"));
+    mock.assert();
+}
+
+#[test]
 fn empty_registry_result_yields_empty_vec() {
     let mut server = mockito::Server::new();
     server

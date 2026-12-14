@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::error::SpeechError;
 use crate::wav::encode_hex;
 
-const ENTRY_EXTS: [&str; 6] = ["mp3", "opus", "aac", "flac", "wav", "pcm"];
+const ENTRY_EXTS: [&str; 7] = ["mp3", "opus", "aac", "flac", "wav", "pcm", "bin"];
 
 /// One audio payload returned from the cache.
 #[derive(Debug, Clone)]
@@ -289,4 +289,45 @@ fn sanitize_ext(format: &str) -> String {
     } else {
         "bin".to_string()
     }
+}
+
+#[test]
+fn unknown_container_survives_reopen_and_counts_toward_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    SpeechAudioCache::open(dir.path())
+        .insert("first", "unknown", b"audio")
+        .unwrap();
+    let mut cache = SpeechAudioCache::open_with_caps(dir.path(), 1, 100);
+    assert_eq!(cache.get("first").unwrap().bytes, b"audio");
+    assert_eq!(cache.total_bytes(), 5);
+    cache.insert("second", "wav", b"next").unwrap();
+    assert!(!dir.path().join("first.bin").exists());
+}
+
+#[test]
+fn reopened_cache_evicts_oldest_only() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut cache = SpeechAudioCache::open_with_caps(dir.path(), 10, 1024);
+        cache.insert("a", "wav", b"aaa").unwrap();
+        cache.insert("b", "wav", b"bbb").unwrap();
+        cache.insert("c", "wav", b"ccc").unwrap();
+    }
+    // Distinct ages: a oldest, then b, then c (reopen seeds LRU from mtime).
+    for (key, secs) in [("a", 1_000), ("b", 2_000), ("c", 3_000)] {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.path().join(format!("{key}.wav")))
+            .unwrap();
+        let mtime = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        file.set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+    }
+    // Reopen with room for only two: open-time eviction drops oldest (a) only.
+    let mut cache = SpeechAudioCache::open_with_caps(dir.path(), 2, 1024);
+    assert_eq!(cache.len(), 2);
+    assert!(cache.get("a").is_none());
+    assert!(!dir.path().join("a.wav").exists());
+    assert_eq!(cache.get("b").unwrap().bytes, b"bbb");
+    assert_eq!(cache.get("c").unwrap().bytes, b"ccc");
 }

@@ -7,6 +7,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 
 import '../connection/connection_settings.dart';
 import 'direct_websocket_transport.dart';
@@ -423,6 +424,10 @@ class DaemonStatus {
 /// reconnects with bounded backoff. Transports are injected so every behaviour
 /// can be tested with an in-memory fake — no live daemon required.
 class DaemonClient {
+  /// Minimum timeout for `acp.run` / `acp.prompt`, whose daemon turns can
+  /// wait on human permission approvals (gateway timeout: 320s).
+  static const Duration _longTurnMinTimeout = Duration(seconds: 330);
+
   static bool _journalSearchEmbeddingAliasWarned = false;
   DaemonClient({
     DaemonTransportFactory? transportFactory,
@@ -745,6 +750,23 @@ class DaemonClient {
     _heartbeatTimer = null;
   }
 
+  // Snapshot before dispatch because callbacks may unsubscribe themselves.
+  // A bad payload cast in one view must not silence the other views.
+  static void _dispatchEvent<T>(Set<void Function(T)> listeners, T event) {
+    if (listeners.isEmpty) return;
+    for (final listener in listeners.toList(growable: false)) {
+      try {
+        listener(event);
+      } on Object catch (error, stack) {
+        developer.log(
+          'Event listener failed (${error.runtimeType})',
+          name: 'DaemonClient',
+          stackTrace: stack,
+        );
+      }
+    }
+  }
+
   void _onMessage(String text) {
     final frame = ServerFrame.parse(text);
     switch (frame.kind) {
@@ -776,23 +798,14 @@ class DaemonClient {
         // (chat_screen.dart) and consume payloads via onEvent listeners.
         final event = frame.event;
         if (event != null) {
-          // Snapshot: a listener may unsubscribe while we dispatch.
-          for (final listener in _eventSubscribers.toList()) {
-            listener(event);
-          }
+          _dispatchEvent(_eventSubscribers, event);
           final payload = parseEventPayload(event);
           if (payload is PresenceChangedData) {
-            for (final listener in _presenceListeners.toList()) {
-              listener(payload);
-            }
+            _dispatchEvent(_presenceListeners, payload);
           } else if (payload is StatusChangedData) {
-            for (final listener in _statusListeners.toList()) {
-              listener(payload);
-            }
+            _dispatchEvent(_statusListeners, payload);
           } else if (payload is AcpEventData && payload.kind == 'permission') {
-            for (final listener in _acpPermissionListeners.toList()) {
-              listener(payload);
-            }
+            _dispatchEvent(_acpPermissionListeners, payload);
           }
         }
         break;
@@ -909,11 +922,17 @@ class DaemonClient {
           message: 'Could not send RPC "$action": $e',
         );
       }
+      final effectiveTimeout =
+          (action == 'acp.run' || action == 'acp.prompt') &&
+              rpcTimeout < _longTurnMinTimeout
+          ? _longTurnMinTimeout
+          : rpcTimeout;
       return await completer.future.timeout(
-        rpcTimeout,
+        effectiveTimeout,
         onTimeout: () => throw DaemonClientException(
           kind: DaemonFailureKind.timeout,
-          message: 'RPC "$action" timed out after ${rpcTimeout.inSeconds}s.',
+          message:
+              'RPC "$action" timed out after ${effectiveTimeout.inSeconds}s.',
         ),
       );
     } finally {

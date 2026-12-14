@@ -4,6 +4,8 @@
 // daemon-registered section, preserve unrelated keys, reject invalid numbers
 // locally, and surface RPC failures as sanitized messages.
 
+import 'dart:async';
+
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -750,4 +752,71 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('switching sections during save keeps current section', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    Map<String, dynamic>? saved;
+    String? savedSection;
+    final client = _DelayedSetClient(gate, (section, settings) {
+      savedSection = section;
+      saved = settings;
+    });
+    addTearDown(client.dispose);
+    await tester.pumpWidget(screenWith(moduleSections(), client));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const Key('modules-audio-device-selectedInputDevice')),
+      'mic-2',
+    );
+    await tester.enterText(
+      find.byKey(const Key('modules-speech-voice')),
+      'nova',
+    );
+
+    final save = find.widgetWithText(FilledButton, 'Save Audio device');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pump();
+
+    // Switch (scroll-jump to) the second section while the first save is
+    // still in flight; completing it must not yank the view back.
+    await tester.tap(find.widgetWithText(ListTile, 'Speech'));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    gate.complete();
+    await tester.pumpAndSettle();
+
+    expect(savedSection, 'audio-device');
+    expect(saved!['selectedInputDevice'], 'mic-2');
+    expect(find.text('Audio device settings saved.'), findsOneWidget);
+    final voice = tester.widget<TextField>(
+      find.byKey(const Key('modules-speech-voice')),
+    );
+    expect(voice.controller!.text, 'nova');
+    expect(
+      find.byKey(const Key('modules-speech-voice')).hitTestable(),
+      findsOneWidget,
+    );
+  });
+}
+
+class _DelayedSetClient extends FakeChatClient {
+  _DelayedSetClient(this.gate, this.onSaved);
+
+  final Completer<void> gate;
+  final void Function(String section, Map<String, dynamic> settings) onSaved;
+
+  @override
+  Future<bool> settingsSet(
+    String section,
+    Map<String, dynamic> settings,
+  ) async {
+    await gate.future;
+    onSaved(section, settings);
+    lastSettingsWritten = settings;
+    return true;
+  }
 }

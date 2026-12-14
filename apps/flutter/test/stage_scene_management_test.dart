@@ -187,6 +187,38 @@ void main() {
     expect(second.activeBackground.kind, StageBackgroundKind.image);
   });
 
+  test('renamed custom scene reloads beside bundled scenes', () async {
+    final first = StageSceneStore(storageDirectory: temp);
+    await first.load();
+    final file = await _image(temp, 'Loft.png');
+    final custom = await first.add(imagePath: file.path);
+    expect(first.entryFor(custom.id)?.label, 'Loft.png');
+
+    final library = File(
+      '${temp.path}${Platform.pathSeparator}scenes.json',
+    );
+    final saved = await library.readAsString();
+    await library.writeAsString(
+      saved.replaceFirst('"label":"Loft.png"', '"label":"Studio"'),
+    );
+
+    final second = StageSceneStore(storageDirectory: temp);
+    await second.load();
+
+    final reloaded = second.entryFor(custom.id);
+    expect(reloaded, isNotNull);
+    expect(reloaded!.label, 'Studio');
+    expect(reloaded.imagePath, file.path);
+    expect(
+      second.entries.map((e) => e.id),
+      containsAll(<String>[
+        'builtin:cozy-tea-corner',
+        'builtin:cute-streaming-room',
+        custom.id,
+      ]),
+    );
+  });
+
   testWidgets('the scenes screen adds, activates and removes backdrops', (
     tester,
   ) async {

@@ -32,7 +32,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v12: stickers gain nullable `label`/`character_id`/`mime_type` columns.
 /// v13: echo_chips gain nullable `universe_id` scoping column (artifact
 /// retagging on universe switch, T3-5b :56).
-const SCHEMA_VERSION: i32 = 13;
+/// v14: ordered message and memory scans without sorting payloads.
+const SCHEMA_VERSION: i32 = 14;
 
 /// Thread-safe SQLite database handle.
 #[derive(Clone)]
@@ -453,6 +454,28 @@ impl Database {
                 if !cols.iter().any(|c| c == "universe_id") {
                     tx.execute_batch("alter table echo_chips add column universe_id text;")?;
                 }
+            }
+        }
+        if current < 14 {
+            // Some legacy databases contain only a subset of the tables.
+            let has_table = |name: &str| {
+                tx.query_row(
+                    "select exists(select 1 from sqlite_master where type = 'table' and name = ?1)",
+                    [name],
+                    |row| row.get::<_, bool>(0),
+                )
+            };
+            if has_table("messages")? {
+                tx.execute_batch(
+                    "create index if not exists idx_messages_session_created
+                     on messages(session_id, created_at);
+                     drop index if exists idx_messages_session_id;",
+                )?;
+            }
+            if has_table("memory_embeddings")? {
+                tx.execute_batch(
+                    "create index if not exists idx_mem_emb_created on memory_embeddings(created_at);",
+                )?;
             }
         }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -1450,7 +1473,7 @@ impl MessageRepo {
             ],
         )?;
         tx.execute(
-            "update sessions set updated_at = ?1 where id = ?2",
+            "update sessions set updated_at = max(created_at, updated_at, ?1) where id = ?2",
             params![msg.created_at, msg.session_id],
         )?;
         tx.commit()?;
@@ -1464,11 +1487,10 @@ impl MessageRepo {
         let metadata = serde_json::to_string(&msg.metadata)?;
         let mut conn = self.db.conn.lock().expect("database mutex poisoned");
         let tx = conn.transaction()?;
-        let ts = now_ms();
         tx.execute(
             "insert or ignore into sessions (id, title, created_at, updated_at, metadata)
-             values (?1, ?2, ?3, ?4, '{}')",
-            params![msg.session_id, title, ts, ts],
+             values (?1, ?2, ?3, ?3, '{}')",
+            params![msg.session_id, title, msg.created_at],
         )?;
         tx.execute(
             "insert into messages (id, session_id, role, content, created_at, metadata)
@@ -1483,7 +1505,7 @@ impl MessageRepo {
             ],
         )?;
         tx.execute(
-            "update sessions set updated_at = ?1 where id = ?2",
+            "update sessions set updated_at = max(created_at, updated_at, ?1) where id = ?2",
             params![msg.created_at, msg.session_id],
         )?;
         tx.commit()?;
@@ -1914,12 +1936,21 @@ impl JournalRepo {
             .map(serde_json::to_string)
             .transpose()
             .context("failed to serialize journal embedding")?;
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        conn.execute(
+        let mut conn = self.db.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        tx.execute(
             "insert into journal_entries (id, kind, content, embedding, created_at, updated_at, character_id, universe_id)
-             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, kind, content, embedding_json, ts, ts, scope.character_id, scope.universe_id],
+             values (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![id, kind, content, embedding_json, ts, scope.character_id, scope.universe_id],
         )?;
+        // A plain note participates in lexical recall immediately. Never send
+        // journal text to a provider implicitly, or recompute a supplied vector.
+        tx.execute(
+            "insert into memory_embeddings (id, kind, content, vector, created_at)
+             values (?1, 'journal', ?2, coalesce(?3, '[]'), ?4)",
+            params![id, content, embedding_json, ts],
+        )?;
+        tx.commit()?;
         Ok(id)
     }
 
@@ -1928,8 +1959,14 @@ impl JournalRepo {
     /// User-initiated only: callers must not invoke this from assistant tools
     /// or background workers (Sacred Journal Rule).
     pub fn delete(&self, id: &str) -> Result<bool> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let n = conn.execute("delete from journal_entries where id = ?1", params![id])?;
+        let mut conn = self.db.conn.lock().expect("database mutex poisoned");
+        let tx = conn.transaction()?;
+        let n = tx.execute("delete from journal_entries where id = ?1", params![id])?;
+        tx.execute(
+            "delete from memory_embeddings where id = ?1 and kind = 'journal'",
+            params![id],
+        )?;
+        tx.commit()?;
         Ok(n > 0)
     }
 
@@ -2088,15 +2125,15 @@ fn row_to_journal_entry(row: JournalRow) -> Result<StoredJournalEntry> {
 ///
 /// `id` is the source row id: `journal_entries.id` for journal memories, or
 /// `'summary:' || summaries.id` for daily summaries. Vectors are stored as
-/// JSON arrays. Written by the retrieval lane (`airi-core::memory::retrieval`);
-/// lane ①'s `journal_entries.embedding` column is unrelated and untouched.
+/// JSON arrays. An empty array means the text is available for lexical
+/// matching until an explicit embedding backfill supplies a vector.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MemoryEmbeddingRecord {
     /// Source row id (`journal_entries.id` or `'summary:' || summaries.id`).
     pub id: String,
     /// `'journal'` | `'summary'`.
     pub kind: String,
-    /// Embedded text (stored verbatim, so no join back to source tables is required).
+    /// Text as indexed. Prompt retrieval requires an exact live source match.
     pub content: String,
     /// Embedding vector.
     pub vector: Vec<f32>,
@@ -2184,6 +2221,37 @@ impl MemoryEmbeddingRepo {
         out.into_iter().collect()
     }
 
+    /// Newest prompt candidates, scoped before the scan cap. The live source
+    /// owns scope, including after a retag. Missing sources and obsolete text
+    /// cannot qualify. A missing session dimension admits only global rows.
+    pub fn list_for_prompt(
+        &self,
+        limit: usize,
+        kind: Option<&str>,
+        scope: &SummaryScope,
+    ) -> Result<Vec<MemoryEmbeddingRecord>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "select e.id, e.kind, e.content, e.vector, e.created_at from memory_embeddings e
+             where (?1 is null or e.kind = ?1) and (
+               (e.kind = 'journal' and exists (
+                 select 1 from journal_entries j where j.id = e.id and j.content = e.content
+                   and (j.character_id is null or j.character_id = ?2)
+                   and (j.universe_id is null or j.universe_id = ?3)))
+               or (e.kind = 'summary' and substr(e.id, 1, 8) = 'summary:' and exists (
+                 select 1 from summaries s where s.id = substr(e.id, 9) and s.content = e.content
+                   and (s.character_id is null or s.character_id = ?2)
+                   and (s.universe_id is null or s.universe_id = ?3)))
+             ) order by e.created_at desc, e.rowid desc limit ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![kind, scope.character_id, scope.universe_id, limit],
+            read_embedding_row,
+        )?;
+        rows.map(|row| row?).collect()
+    }
+
     /// Delete an embedding row. Returns true when a row was deleted.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
@@ -2221,7 +2289,9 @@ impl MemoryEmbeddingRepo {
             ensure_columns(&conn, "journal_entries", &["id", "content"])?;
             let mut stmt = conn.prepare(
                 "select id, 'journal', content from journal_entries
-                 where id not in (select id from memory_embeddings where kind = 'journal')",
+                 where not exists (select 1 from memory_embeddings e
+                    where e.kind = 'journal' and e.id = journal_entries.id
+                      and e.content = journal_entries.content and e.vector <> '[]')",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(MissingMemorySource {
@@ -2238,7 +2308,9 @@ impl MemoryEmbeddingRepo {
             ensure_columns(&conn, "summaries", &["id", "content"])?;
             let mut stmt = conn.prepare(
                 "select 'summary:' || id, 'summary', content from summaries
-                 where 'summary:' || id not in (select id from memory_embeddings where kind = 'summary')",
+                 where not exists (select 1 from memory_embeddings e
+                    where e.kind = 'summary' and e.id = 'summary:' || summaries.id
+                      and e.content = summaries.content and e.vector <> '[]')",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(MissingMemorySource {
@@ -2444,6 +2516,32 @@ mod tests {
         assert_eq!(rows.len(), 5);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["s11", "s10", "s9", "s8", "s7"]);
+    }
+
+    #[test]
+    fn backdated_messages_preserve_session_chronology() {
+        let db = test_db();
+        let sessions = SessionRepo::new(db.clone());
+        let messages = MessageRepo::new(db);
+        let mut msg = StoredMessage {
+            id: "first".into(),
+            session_id: "delayed".into(),
+            role: "user".into(),
+            content: "queued".into(),
+            created_at: now_ms() - 10_000,
+            metadata: serde_json::json!({}),
+        };
+        messages.insert_with_session("queued", &msg).unwrap();
+        let first = sessions.get("delayed").unwrap().unwrap();
+        assert_eq!(first.created_at, msg.created_at);
+        assert_eq!(first.updated_at, first.created_at);
+        msg.created_at -= 1;
+        msg.id = "older".into();
+        messages.insert_with_session("queued", &msg).unwrap();
+        assert_eq!(sessions.get("delayed").unwrap().unwrap(), first);
+        msg.id = "oldest".into();
+        messages.insert(&msg).unwrap();
+        assert_eq!(sessions.get("delayed").unwrap().unwrap(), first);
     }
 
     #[test]
@@ -3048,6 +3146,60 @@ mod tests {
     }
 
     #[test]
+    fn prompt_scope_precedes_limit_and_tracks_source_lifetime() {
+        let db = test_db();
+        let journal = JournalRepo::new(db.clone());
+        let index = MemoryEmbeddingRepo::new(db.clone());
+        let global = journal.append("note", "global", None).unwrap();
+        let private = journal
+            .append_scoped(
+                "note",
+                "private",
+                Some(&[0.5]),
+                &JournalScope {
+                    character_id: Some("a".into()),
+                    universe_id: Some("u".into()),
+                },
+            )
+            .unwrap();
+        index
+            .upsert(&MemoryEmbeddingRecord {
+                id: "orphan".into(),
+                kind: "journal".into(),
+                content: "unknown".into(),
+                vector: vec![1.0],
+                created_at: i64::MAX,
+            })
+            .unwrap();
+        let latest = |character: Option<&str>, universe: Option<&str>| {
+            index
+                .list_for_prompt(
+                    1,
+                    None,
+                    &SummaryScope {
+                        character_id: character.map(str::to_owned),
+                        universe_id: universe.map(str::to_owned),
+                    },
+                )
+                .unwrap()
+                .pop()
+                .unwrap()
+                .id
+        };
+        assert_eq!(latest(None, None), global);
+        assert_eq!(latest(None, Some("u")), global);
+        assert_eq!(latest(Some("a"), None), global);
+        assert_eq!(latest(Some("b"), Some("u")), global);
+        assert_eq!(latest(Some("a"), Some("u")), private);
+        db.with_connection(|c| retag_universe(c, "u", "v")).unwrap();
+        assert_eq!(latest(Some("a"), Some("u")), global);
+        assert_eq!(latest(Some("a"), Some("v")), private);
+        journal.delete(&private).unwrap();
+        assert_eq!(latest(Some("a"), Some("v")), global);
+        assert_eq!(index.count().unwrap(), 2);
+    }
+
+    #[test]
     fn list_missing_sources_finds_unindexed_journal_and_summary_rows() {
         let db = test_db();
         let journal_id = JournalRepo::new(db.clone())
@@ -3516,6 +3668,49 @@ mod tests {
                 bookmarked: true,
             }
         );
+    }
+
+    #[test]
+    fn reopen_retains_winning_timestamped_write() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("timestamped-reopen.sqlite");
+        {
+            let db = Database::open(&path).expect("open db");
+            let repo = CardMetadataRepo::new(db.clone());
+            repo.set_at("card-1", true, false, 20).unwrap();
+            let err = repo
+                .set_at("card-1", false, true, 10)
+                .expect_err("stale write rejected");
+            assert!(err.to_string().contains("card-1"), "error: {err:#}");
+            assert_eq!(
+                repo.get("card-1").unwrap(),
+                CardMetadata {
+                    liked: true,
+                    bookmarked: false,
+                }
+            );
+        }
+
+        let db = Database::open(&path).expect("reopen db");
+        let repo = CardMetadataRepo::new(db);
+        assert_eq!(
+            repo.get("card-1").unwrap(),
+            CardMetadata {
+                liked: true,
+                bookmarked: false,
+            }
+        );
+        let updated_at: i64 = repo
+            .db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "select updated_at from card_metadata where card_id = ?1",
+                    rusqlite::params!["card-1"],
+                    |row| row.get(0),
+                )?)
+            })
+            .expect("read updated_at");
+        assert_eq!(updated_at, 20);
     }
 
     #[test]

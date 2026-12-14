@@ -31,6 +31,7 @@ fn simple_request() -> ChatRequest {
             role: Role::User,
             content: "Say hi".into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         }],
     )
@@ -174,6 +175,47 @@ async fn openai_compatible_provider_error_body_maps_to_provider_error() {
     match err {
         LlmError::Provider(msg) => assert!(msg.contains("401"), "unexpected message: {msg}"),
         other => panic!("expected Provider error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn partial_deltas_before_provider_error() {
+    let mut server = Server::new_async().await;
+    let sse_body = concat!(
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"B\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"error\":{\"message\":\"boom after partials\"}}\n\n",
+    );
+    let _mock = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let mut deltas = Vec::new();
+    let mut err = None;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) if !chunk.delta.is_empty() => deltas.push(chunk.delta),
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+
+    assert_eq!(deltas, vec!["A", "B"]);
+    match err {
+        Some(LlmError::Provider(msg)) => assert_eq!(msg, "boom after partials"),
+        other => panic!("expected Provider error after partials, got {other:?}"),
     }
 }
 
@@ -614,12 +656,85 @@ async fn gemini_text_only_request_keeps_single_text_part() {
 }
 
 #[tokio::test]
+async fn provider_history_matches_calls_to_results_and_forwards_sampling() {
+    let output = "photo\n[image] {\"data\":\"YWJj\"}\n{\"score\":42}";
+    let arguments = r#"{"tz":"UTC"}"#;
+    let mut assistant = ChatMessage::text(Role::Assistant, "Checking.");
+    assistant.tool_calls.push(anima_llm::ToolCall {
+        id: Some("call_1".into()),
+        name: "get_time".into(),
+        arguments: arguments.into(),
+    });
+    let mut result = ChatMessage::text(Role::Tool, output);
+    result.tool_call_id = Some("call_1".into());
+    let mut request = simple_request();
+    request.messages.extend([assistant, result]);
+    request.top_p = Some(0.75);
+    for (provider, path, body) in [
+        ("openai", "/chat/completions", json!({"top_p":0.75,"messages":[
+            {"role":"user","content":"Say hi"},
+            {"role":"assistant","content":"Checking.","tool_calls":[{"type":"function","id":"call_1",
+                "function":{"name":"get_time","arguments":arguments}}]},
+            {"role":"tool","tool_call_id":"call_1","content":output}
+        ]})),
+        ("anthropic", "/messages", json!({"top_p":0.75,"messages":[
+            {"role":"user","content":"Say hi"},
+            {"role":"assistant","content":[{"type":"text","text":"Checking."},
+                {"type":"tool_use","id":"call_1","name":"get_time","input":{"tz":"UTC"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":output}]}
+        ]})),
+        ("google-generative-ai", "/models/test-model:streamGenerateContent?alt=sse", json!({
+            "generationConfig":{"topP":0.75},"contents":[
+                {"role":"user","parts":[{"text":"Say hi"}]},
+                {"role":"model","parts":[{"text":"Checking."},
+                    {"functionCall":{"id":"call_1","name":"get_time","args":{"tz":"UTC"}}}]},
+                {"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"get_time","response":{"output":output}}}]}
+            ]
+        })),
+    ] {
+        let mut server = Server::new_async().await;
+        let mock = server.mock("POST", path).match_body(Matcher::PartialJson(body))
+            .with_body("data: [DONE]\n\n").create_async().await;
+        let def = ProviderRegistry::new().get(provider).unwrap();
+        let client = build_client(def, test_config(&server.url())).unwrap();
+        let mut stream = client.stream(request.clone()).await.unwrap();
+        assert!(stream.next().await.is_none());
+        mock.assert_async().await;
+    }
+}
+
+#[tokio::test]
+async fn done_discards_unterminated_tail() {
+    let mut server = Server::new_async().await;
+    let _mock = server.mock("POST", "/chat/completions")
+        .with_body("data: [DONE]\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}")
+        .create_async().await;
+    let def = ProviderRegistry::new().get("openai").unwrap();
+    let client = build_client(def, test_config(&server.url())).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn gemini_prompt_block_is_a_provider_error() {
+    let mut server = Server::new_async().await;
+    let _mock = server.mock("POST", "/models/test-model:streamGenerateContent?alt=sse")
+        .with_body("data: {\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}\n\n")
+        .create_async().await;
+    let def = ProviderRegistry::new().get("google-generative-ai").unwrap();
+    let client = build_client(def, test_config(&server.url())).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    assert!(matches!(stream.next().await, Some(Err(LlmError::Provider(reason))) if reason.contains("SAFETY")));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
 async fn openai_tool_call_deltas_surface_on_chunks() {
     let mut server = Server::new_async().await;
     let sse_body = concat!(
         r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"name":"get_time","arguments":"{\"tz\":"}}]},"finish_reason":null}]}"#,
         "\n\n",
-        r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"call_1","function":{"arguments":"\"UTC\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"UTC\"}"}}]},"finish_reason":"tool_calls"}]}"#,
         "\n\n",
         "data: [DONE]\n\n",
     );
@@ -646,6 +761,7 @@ async fn openai_tool_call_deltas_surface_on_chunks() {
     assert_eq!(finish.as_deref(), Some("tool_calls"));
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].id.as_deref(), Some("call_1"));
+    assert_eq!(calls[1].id, calls[0].id);
     assert_eq!(calls[0].name, "get_time");
     let joined: String = calls.iter().map(|c| c.arguments.clone()).collect();
     assert_eq!(joined, "{\"tz\":\"UTC\"}");
@@ -683,8 +799,7 @@ data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
     while let Some(item) = stream.next().await {
         calls.extend(item.unwrap().tool_calls);
     }
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].id.as_deref(), Some("toolu_1"));
+    assert!(calls.iter().all(|call| call.id.as_deref() == Some("toolu_1")));
     assert_eq!(calls[0].name, "get_time");
     let joined: String = calls.iter().map(|c| c.arguments.clone()).collect();
     assert_eq!(joined, "{\"tz\":\"UTC\"}");

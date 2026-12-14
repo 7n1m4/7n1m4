@@ -112,6 +112,7 @@ pub enum DecodeError {
 #[derive(Debug)]
 pub struct FrameDecoder {
     buf: Vec<u8>,
+    start: usize,
     max_payload: u64,
 }
 
@@ -120,12 +121,19 @@ impl FrameDecoder {
     pub fn new(max_payload: u64) -> Self {
         Self {
             buf: Vec::with_capacity(8 * 1024),
+            start: 0,
             max_payload,
         }
     }
 
     /// Append raw socket bytes to the internal buffer.
     pub fn push(&mut self, bytes: &[u8]) {
+        // Compact only when at least half the buffer has been consumed.
+        // Each moved byte is paid for by a byte already decoded.
+        if self.start != 0 && self.start >= self.buf.len() - self.start {
+            self.buf.drain(..self.start);
+            self.start = 0;
+        }
         self.buf.extend_from_slice(bytes);
     }
 
@@ -138,7 +146,7 @@ impl FrameDecoder {
     /// client frames, this server tolerates them instead, which is safe
     /// because the payload is length-prefixed and capped).
     pub fn next_frame(&mut self) -> Result<Option<Frame>, DecodeError> {
-        let b = &self.buf;
+        let b = &self.buf[self.start..];
         if b.len() < 2 {
             return Ok(None);
         }
@@ -190,16 +198,14 @@ impl FrameDecoder {
             return Ok(None);
         }
 
-        let mut payload = self.buf[header_len + mask_len..total].to_vec();
+        let mut payload = b[header_len + mask_len..total].to_vec();
         if masked {
-            let mask: [u8; 4] = self.buf[header_len..header_len + 4]
-                .try_into()
-                .expect("4-byte mask");
+            let mask = &b[header_len..header_len + 4];
             for (i, byte) in payload.iter_mut().enumerate() {
                 *byte ^= mask[i % 4];
             }
         }
-        self.buf.drain(..total);
+        self.start += total;
 
         // RFC 6455 §5.5: control frames MUST NOT be fragmented and
         // MUST have payload <= 125 bytes.
@@ -391,6 +397,26 @@ mod tests {
     }
 
     #[test]
+    fn coalesced_masked_frames_preserve_order_and_partial_tail() {
+        let mut batch = Vec::with_capacity(16 * 1024);
+        for i in 0..160u8 {
+            batch.extend(encode_frame(OP_TEXT, &[i; 96], Some([1, 2, 3, 4])));
+        }
+        let last = encode_frame(OP_TEXT, b"tail", Some([4, 3, 2, 1]));
+        batch.extend_from_slice(&last[..3]);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        decoder.push(&batch);
+        for i in 0..160u8 {
+            let frame = decoder.next_frame().unwrap().unwrap();
+            assert_eq!(frame.payload, [i; 96]);
+        }
+        assert!(decoder.next_frame().unwrap().is_none());
+        decoder.push(&last[3..]);
+        assert_eq!(decoder.next_frame().unwrap().unwrap().payload, b"tail");
+        assert!(decoder.next_frame().unwrap().is_none());
+    }
+
+    #[test]
     fn frame_extended_16bit_length_round_trip() {
         let payload = vec![0x41u8; 1000];
         let encoded = encode_frame(OP_TEXT, &payload, Some([1, 2, 3, 4]));
@@ -428,6 +454,43 @@ mod tests {
         let second = decoder.next_frame().unwrap().unwrap();
         assert_eq!(first.payload, b"part-one-");
         assert_eq!(second.payload, b"part-two");
+        assert!(decoder.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn fragmented_unicode_with_ping() {
+        // Split "猫" (E7 8C AB) after its first byte: text(FIN=0) + ping +
+        // continuation(FIN=1). encode_frame always sets FIN, so hand-craft
+        // the two fragmented frames and use it for the interleaved ping.
+        let cat = "猫".as_bytes();
+        assert_eq!(cat, &[0xE7, 0x8C, 0xAB]);
+        assert!(std::str::from_utf8(&cat[..1]).is_err());
+
+        let mut stream = vec![OP_TEXT, 0x01, cat[0]]; // FIN clear, 1 byte
+        stream.extend_from_slice(&encode_frame(OP_PING, b"ping?", None));
+        stream.extend_from_slice(&[0x80 | OP_CONTINUATION, 0x02, cat[1], cat[2]]);
+
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        decoder.push(&stream);
+
+        let first = decoder.next_frame().unwrap().unwrap();
+        assert_eq!(first.opcode, OP_TEXT);
+        assert!(!first.fin);
+        assert_eq!(first.payload, cat[..1]);
+
+        let ping = decoder.next_frame().unwrap().unwrap();
+        assert_eq!(ping.opcode, OP_PING);
+        assert!(ping.fin);
+        assert_eq!(ping.payload, b"ping?");
+
+        let cont = decoder.next_frame().unwrap().unwrap();
+        assert_eq!(cont.opcode, OP_CONTINUATION);
+        assert!(cont.fin);
+        assert_eq!(cont.payload, cat[1..]);
+
+        let mut message = first.payload.clone();
+        message.extend_from_slice(&cont.payload);
+        assert_eq!(std::str::from_utf8(&message).unwrap(), "猫");
         assert!(decoder.next_frame().unwrap().is_none());
     }
 

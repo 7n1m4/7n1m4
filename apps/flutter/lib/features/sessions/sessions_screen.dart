@@ -79,6 +79,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   Future<void> _load() async {
     final generation = ++_loadGeneration;
     setState(() {
+      _loadingMore = false;
       _busy = true;
       _error = null;
     });
@@ -93,7 +94,6 @@ class _SessionsScreenState extends State<SessionsScreen> {
         _sessions = page.items.toList();
         _sessionsTruncated = page.truncated;
         _sessionCursor = page.nextCursor;
-        _loadingMore = false;
       });
     } on DaemonClientException catch (e) {
       if (mounted && generation == _loadGeneration) {
@@ -109,7 +109,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
   Future<void> _loadMore() async {
     final cursor = _sessionCursor;
     final generation = _loadGeneration;
-    if (cursor == null || _loadingMore) return;
+    if (cursor == null || _busy || _loadingMore) return;
     setState(() => _loadingMore = true);
     try {
       final page = await widget.client.sessionsListPage(cursor: cursor);
@@ -429,7 +429,7 @@ class _SessionsScreenState extends State<SessionsScreen> {
                   if (_sessionsTruncated)
                     TextButton(
                       key: const Key('sessions-load-more'),
-                      onPressed: _loadingMore ? null : _loadMore,
+                      onPressed: _busy || _loadingMore ? null : _loadMore,
                       child: Text(
                         _loadingMore ? 'Loading more…' : 'Load more sessions',
                       ),

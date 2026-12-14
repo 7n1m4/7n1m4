@@ -461,6 +461,32 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_and_stopwords_keep_repeated_bigram_first() {
+        // "the" is a stopword and "!" is stripped, so "the blue moon!" still
+        // yields the "blue moon" bigram; its repetition outweighs "red sun"
+        // despite "red sun" being the most recent (distance-0) turn.
+        let scored = score_recent_topics(&RecentTopicsInput {
+            turns: vec!["blue moon".into(), "the blue moon!".into(), "red sun".into()],
+            ..Default::default()
+        });
+        let blue_moon = weight(&scored, "blue moon").expect("blue moon missing");
+        let red_sun = weight(&scored, "red sun").expect("red sun missing");
+        assert!(
+            blue_moon > red_sun,
+            "blue moon ({blue_moon}) should outrank red sun ({red_sun})"
+        );
+        let blue_pos = scored
+            .iter()
+            .position(|item| item.topic == "blue moon")
+            .expect("blue moon missing");
+        let red_pos = scored
+            .iter()
+            .position(|item| item.topic == "red sun")
+            .expect("red sun missing");
+        assert!(blue_pos < red_pos);
+    }
+
+    #[test]
     fn decay_floor_is_point_one() {
         close(decay(90), 0.1);
         close(decay(500), 0.1);

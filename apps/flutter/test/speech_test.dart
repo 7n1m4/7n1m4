@@ -124,6 +124,18 @@ void main() {
   });
 
   group('WavPcmSource (Option C harness)', () {
+    test('mono playback selects channel zero once per stereo frame', () {
+      final (pcm, rate) = WavPcmSource.forPlayback(
+        _wav16(
+          sampleRate: 24000,
+          channels: 2,
+          samples: [-32768, 10, 32767, 20, 256, 30],
+        ),
+      );
+      expect(rate, 24000);
+      expect(pcm, [0, 128, 255, 127, 0, 1]);
+    });
+
     test('decodes 16-bit PCM and feeds the tap', () async {
       final source = WavPcmSource.fromBytes(
         _wav16(

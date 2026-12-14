@@ -276,7 +276,7 @@ class _NavigationShellState extends State<NavigationShell> {
   String? _writeError;
   int _cardReadGeneration = 0;
   bool _backdropRestored = false;
-  String? _savedBackgroundId;
+  bool _sceneLibraryReady = false;
   StageCaptionStyle _captionStyle = const StageCaptionStyle(
     docking: StageCaptionDocking.none,
   );
@@ -351,6 +351,7 @@ class _NavigationShellState extends State<NavigationShell> {
     if (!mounted) return;
     setState(() {
       _scenes = store;
+      _sceneLibraryReady = false;
       _backdropRestored = false;
       _sceneError = null;
     });
@@ -362,7 +363,7 @@ class _NavigationShellState extends State<NavigationShell> {
       return;
     }
     if (!mounted || !identical(_scenes, store)) return;
-    setState(() => _sceneError = null);
+    setState(() => _sceneLibraryReady = true);
     unawaited(_restoreBackdropForSelectedCard());
   }
 
@@ -375,10 +376,11 @@ class _NavigationShellState extends State<NavigationShell> {
       final cards = await widget.client.cardsList();
       final persistedId = await _daemonActiveCardId(widget.client);
       if (!mounted || generation != _cardReadGeneration) return;
-      if (persistedId == '') _noCardExplicitlySelected = true;
       final id = _resolveSelectedCardId(cards, persistedId);
-      if (!mounted || generation != _cardReadGeneration) return;
       setState(() {
+        if (persistedId == '') _noCardExplicitlySelected = true;
+        if (id != null) _noCardExplicitlySelected = false;
+        if (id != _selectedCardId) _backdropRestored = false;
         _cards = cards;
         _selectedCardId = id;
         _cardError = null;
@@ -401,10 +403,11 @@ class _NavigationShellState extends State<NavigationShell> {
     List<Map<String, dynamic>> cards,
     String? persistedId,
   ) {
-    if (cards.isEmpty || _noCardExplicitlySelected) return null;
+    if (cards.isEmpty || persistedId == '') return null;
     if (persistedId != null && cards.any((card) => card['id'] == persistedId)) {
       return persistedId;
     }
+    if (_noCardExplicitlySelected) return null;
     final current = _selectedCardId;
     if (current != null && cards.any((card) => card['id'] == current)) {
       return current;
@@ -417,21 +420,15 @@ class _NavigationShellState extends State<NavigationShell> {
   Future<void> _restoreBackdropForSelectedCard() async {
     final store = _scenes;
     final cardId = _selectedCardId;
-    if (store == null || cardId == null || _backdropRestored) return;
+    if (!_sceneLibraryReady || store == null || cardId == null || _backdropRestored) return;
     try {
       final card = await widget.client.cardsGet(cardId);
-      if (!mounted || !identical(store, _scenes) || _selectedCardId != cardId) {
+      if (!mounted || !identical(store, _scenes) || _selectedCardId != cardId || _backdropRestored) {
         return;
       }
       if (card == null) return;
       final backgroundId = readCardActiveField(card, 'activeBackgroundId');
-      _savedBackgroundId = backgroundId;
       if (backgroundId != null) {
-        // A persisted id may name a scene the library has not loaded yet;
-        // leave the flag clear so the load completion retries the seed.
-        if (backgroundId != 'none' && store.entryFor(backgroundId) == null) {
-          return;
-        }
         store.seedActiveForCard(cardId, backgroundId);
       }
       _backdropRestored = true;
@@ -458,10 +455,8 @@ class _NavigationShellState extends State<NavigationShell> {
     }
   }
 
-  /// Persist a backdrop choice on the card and in this client's library.
+  /// Mirror a selection already persisted by the scene manager to its card.
   Future<void> _activateBackdrop(String cardId, String backgroundId) async {
-    final store = _scenes;
-    if (store == null) return;
     await _runWrite(() async {
       final card = await widget.client.cardsGet(cardId);
       if (card == null) {
@@ -480,7 +475,6 @@ class _NavigationShellState extends State<NavigationShell> {
         name: null,
         document: updated,
       );
-      await store.activateForCard(cardId, backgroundId);
       if (!mounted) return;
       setState(() {
         _cards = <Map<String, dynamic>>[
@@ -668,7 +662,6 @@ class _NavigationShellState extends State<NavigationShell> {
                   ],
                   onChanged: (value) {
                     _cardReadGeneration++;
-                    _savedBackgroundId = null;
                     setState(() {
                       _selectedCardId = value;
                       _noCardExplicitlySelected = value == null;
@@ -682,45 +675,25 @@ class _NavigationShellState extends State<NavigationShell> {
               IconButton(
                 tooltip: 'Manage scenes',
                 icon: const Icon(Icons.landscape_outlined),
-                onPressed: store == null
+                onPressed: store == null || !_sceneLibraryReady
                     ? null
                     : () {
                         final cardId = _selectedCardId;
-                        var activated = false;
-                        final route = Navigator.of(context).push<void>(
+                        Navigator.of(context).push<void>(
                           MaterialPageRoute<void>(
                             builder: (context) => StageScenesScreen(
                               store: store,
                               cardId: cardId,
                               onChanged: () {
-                                setState(() {});
-                                if (cardId == null) return;
-                                final current = store.activeForCard(cardId);
-                                final saved = _savedBackgroundId;
-                                if (current != saved) {
-                                  activated = true;
-                                  _savedBackgroundId = current;
-                                  unawaited(
-                                    _activateBackdrop(
-                                      cardId,
-                                      current ?? 'none',
-                                    ),
-                                  );
-                                }
+                                if (mounted) setState(() {});
+                              },
+                              onSelectionChanged: (id) {
+                                if (!mounted || cardId == null || !identical(store, _scenes)) return;
+                                if (_selectedCardId == cardId) _backdropRestored = true;
+                                unawaited(_activateBackdrop(cardId, id ?? 'none'));
                               },
                             ),
                           ),
-                        );
-                        unawaited(
-                          route.whenComplete(() {
-                            if (!mounted) return;
-                            if (activated) {
-                              setState(() {});
-                              return;
-                            }
-                            setState(() => _backdropRestored = false);
-                            unawaited(_restoreBackdropForSelectedCard());
-                          }),
                         );
                       },
               ),

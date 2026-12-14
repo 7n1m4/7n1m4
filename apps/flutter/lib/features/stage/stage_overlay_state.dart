@@ -418,7 +418,6 @@ class StageRenderState extends ChangeNotifier {
   LipSyncRmsData? _frame;
   int? _lastCueSeq;
   int? _lastFrameSeq;
-  final Stopwatch _clock = Stopwatch();
   Duration _elapsed = Duration.zero;
   ModelHeadAnchor? _headAnchor;
 
@@ -453,7 +452,6 @@ class StageRenderState extends ChangeNotifier {
   /// Advance the ambient clock. The stage shell calls this once per frame so
   /// the phase is derived from elapsed time, never fabricated.
   void tickAmbient(Duration elapsed) {
-    _clock.stop();
     _elapsed = elapsed;
     notifyListeners();
   }
@@ -628,7 +626,8 @@ class StageRenderStateBinding {
 
   StreamSubscription<DaemonStatus>? _statusSubscription;
   void Function()? _unsubscribe;
-  Future<void> _eventRpc = Future<void>.value();
+  // The daemon owns subscriptions per socket, across binding replacements.
+  static final _eventRpcs = Expando<Future<void>>();
   bool _wasConnected = false;
 
   bool get isBound => _unsubscribe != null;
@@ -650,11 +649,12 @@ class StageRenderStateBinding {
 
   void _subscribe() {
     _wasConnected = _client.snapshot.isConnected;
-    _requestEventRpc('event.subscribe');
+    unawaited(_requestEventRpc('event.subscribe'));
   }
 
-  void _requestEventRpc(String action) {
-    _eventRpc = _eventRpc.then((_) async {
+  Future<void> _requestEventRpc(String action) {
+    final previous = _eventRpcs[_client] ?? Future<void>.value();
+    return _eventRpcs[_client] = previous.then<void>((_) async {
       try {
         await _client.call(
           action,
@@ -699,14 +699,15 @@ class StageRenderStateBinding {
   }
 
   Future<void> dispose() async {
-    _unsubscribe?.call();
+    if (_unsubscribe == null) return;
+    _unsubscribe!();
     _unsubscribe = null;
     // Queue the topic unsubscribe before any await: a replacement binding
     // constructed while this dispose is suspended would otherwise subscribe
     // first, and the late unsubscribe would land on the shared daemon topic.
-    _requestEventRpc('event.unsubscribe');
+    final unsubscribe = _requestEventRpc('event.unsubscribe');
     await _statusSubscription?.cancel();
     _statusSubscription = null;
-    await _eventRpc;
+    await unsubscribe;
   }
 }

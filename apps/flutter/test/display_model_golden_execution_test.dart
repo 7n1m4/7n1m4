@@ -3,10 +3,7 @@
 // Round v32 real-execution Dart leg for the additive display-model.resolve
 // trace. Boots a REAL DaemonClient over a ScriptedTransport, replays the
 // UNCHANGED golden frames through the production ServerFrame.parse ->
-// RpcReply.fromJson codec, and pumps the REAL ModelStage. The widget is
-// constructed with backends == null && resolver == null, so it stops at the
-// kind placeholder and makes no native method-channel call. ModelStage is
-// import-only here: no production file is edited.
+// RpcReply.fromJson codec, and pumps ModelStage through native asset routing.
 
 import 'dart:convert';
 import 'dart:io';
@@ -16,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/connection/connection_settings.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/stage/native_model_surface.dart';
 import 'package:anima_control/ui/model_stage.dart';
 
 import 'support/fakes.dart';
@@ -172,7 +170,6 @@ void main() {
             body: ModelStage(
               client: harness.client,
               cardId: cardRequest['id'] as String,
-              // backends == null && resolver == null: no native surface.
             ),
           ),
         ),
@@ -191,14 +188,15 @@ void main() {
         reason: 'the real client emits the golden {"id": ...} payload',
       );
 
-      // Feed the unchanged golden descriptor reply; the widget resolves to the
-      // kind placeholder because no native backends/resolver were injected.
+      // The fixture names a sentinel file. Inspect the resolved model without
+      // waiting for filesystem I/O or requiring a native plugin.
       _replyFrame(harness, _frame(fixture, 5), resolveReq['id'] as Object);
-      await tester.pumpAndSettle();
-
-      expect(find.text('LIVE2D model · renderer pending'), findsOneWidget);
+      await tester.pump();
+      await tester.pump();
+      final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
+      expect(surface.model.kind, ModelKind.live2d);
+      expect(surface.model.asset?.value, descriptor['file']);
       expect(find.text('No display model'), findsNothing);
-      expect(find.byIcon(Icons.error_outline), findsNothing);
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

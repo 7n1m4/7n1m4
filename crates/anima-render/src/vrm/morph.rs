@@ -42,37 +42,24 @@ pub fn collect_morph_targets(doc: &VrmDocument) -> Vec<MorphTarget> {
     if let Some(v0) = &doc.extensions.vrm0 {
         for group in &v0.blend_shape_master.blend_shape_groups {
             for bind in &group.binds {
-                if let Some(mt) = read_target(doc, bind.mesh, bind.index as usize, &group.name) {
-                    out.push(mt);
-                }
+                read_targets(doc, bind.mesh, bind.index as usize, &group.name, &mut out);
             }
         }
     }
 
     // VRM 1.0 expression morph binds (node → mesh).
     if let Some(v1) = &doc.extensions.vrm1 {
-        for (preset_name, preset) in &v1.expressions.preset {
-            for bind in &preset.morph_target_binds {
-                if let Some(mesh_idx) = node_to_mesh(doc, bind.node) {
-                    if let Some(mt) = read_target(doc, mesh_idx, bind.index as usize, preset_name) {
-                        out.push(mt);
-                    }
-                }
-            }
-        }
-        for custom in &v1.expressions.custom {
-            for bind in &custom.morph_target_binds {
-                if let Some(mesh_idx) = node_to_mesh(doc, bind.node) {
-                    if let Some(mt) = read_target(doc, mesh_idx, bind.index as usize, &custom.name)
-                    {
-                        out.push(mt);
-                    }
+        let expressions = &v1.expressions;
+        for (name, expression) in expressions.preset.iter().chain(&expressions.custom) {
+            for bind in &expression.morph_target_binds {
+                if let Some(mesh) = node_to_mesh(doc, bind.node) {
+                    read_targets(doc, mesh, bind.index as usize, name, &mut out);
                 }
             }
         }
     }
 
-    // De-duplicate by (mesh, target, preset): VRM1 can bind the same target
+    // De-duplicate by (mesh, primitive, target, preset): VRM1 can bind the same target
     // twice via preset+custom aliasing; keep first.
     let mut seen = std::collections::HashSet::new();
     out.retain(|m| seen.insert((m.mesh, m.primitive, m.target, m.preset.clone())));
@@ -101,36 +88,37 @@ fn node_to_mesh(doc: &VrmDocument, node: u32) -> Option<u32> {
         .map(|m| m.index() as u32)
 }
 
-/// Read one primitive morph target (position + normal deltas) from the blob.
-fn read_target(
+/// A mesh bind addresses the same target slot on each of its primitives.
+fn read_targets(
     doc: &VrmDocument,
     mesh_idx: u32,
     target_idx: usize,
     preset: &str,
-) -> Option<MorphTarget> {
-    let mesh = doc.gltf.meshes().nth(mesh_idx as usize)?;
-    let prim = mesh.primitives().next()?;
-    // gltf 1.4: morph targets are read via the primitive Reader;
-    // morph_targets() is the *name* iterator, read_morph_targets() the data.
-    let reader = prim.reader(|_b| Some(doc.blob.as_slice()));
-    let (pos_disp, norm_disp, _) = reader.read_morph_targets().nth(target_idx)?;
-    let pos: Vec<[f32; 3]> = {
-        let d = pos_disp?;
-        d.collect()
+    out: &mut Vec<MorphTarget>,
+) {
+    let Some(mesh) = doc.gltf.meshes().nth(mesh_idx as usize) else {
+        return;
     };
-    let normal_deltas: Vec<[f32; 3]> = match norm_disp {
-        Some(d) => d.collect(),
-        None => vec![[0.0; 3]; pos.len()],
-    };
-    Some(MorphTarget {
-        mesh: mesh_idx,
-        primitive: 0,
-        target: target_idx,
-        preset: preset.to_string(),
-        position_deltas: pos,
-        normal_deltas,
-        weight: 0.0,
-    })
+    for (primitive, prim) in mesh.primitives().enumerate() {
+        let reader = prim.reader(|_| Some(doc.blob.as_slice()));
+        let Some((positions, normals, _)) = reader.read_morph_targets().nth(target_idx) else {
+            continue;
+        };
+        let count = match (&positions, &normals) {
+            (Some(p), _) => p.len(),
+            (_, Some(n)) => n.len(),
+            _ => continue,
+        };
+        out.push(MorphTarget {
+            mesh: mesh_idx,
+            primitive,
+            target: target_idx,
+            preset: preset.to_owned(),
+            position_deltas: positions.map_or_else(|| vec![[0.0; 3]; count], Iterator::collect),
+            normal_deltas: normals.map_or_else(|| vec![[0.0; 3]; count], Iterator::collect),
+            weight: 0.0,
+        });
+    }
 }
 
 /// Decode a `VEC3` f32 accessor from the document blob.
@@ -168,5 +156,63 @@ mod tests {
             extensions: super::super::doc::VrmExtensions::default(),
         };
         assert!(collect_morph_targets(&doc).is_empty());
+    }
+
+    #[test]
+    fn competing_names_resolve_per_primitive() {
+        // Two primitives share target slots [blink=0, smile=1]; binds are listed
+        // in reversed (smile first) order and must still resolve by index.
+        let blob: Vec<f32> = vec![
+            0.0, 0.0, 0.0, // prim0 POSITION
+            1.0, 1.0, 1.0, // prim0 blink delta (target 0)
+            2.0, 2.0, 2.0, // prim0 smile delta (target 1)
+            9.0, 9.0, 9.0, // prim1 POSITION
+            3.0, 3.0, 3.0, // prim1 blink delta (target 0)
+            4.0, 4.0, 4.0, // prim1 smile delta (target 1)
+        ];
+        let blob: Vec<u8> = blob.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let acc = |off: u32| serde_json::json!({
+            "bufferView": off / 12, "componentType": 5126, "count": 1, "type": "VEC3"
+        });
+        let root: gltf::json::Root = serde_json::from_value(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": blob.len()}],
+            "bufferViews": (0..6).map(|i| serde_json::json!({"buffer": 0, "byteOffset": i * 12, "byteLength": 12})).collect::<Vec<_>>(),
+            "accessors": (0..6).map(|i| acc(i * 12)).collect::<Vec<_>>(),
+            "meshes": [{"primitives": [
+                {"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}, {"POSITION": 2}]},
+                {"attributes": {"POSITION": 3}, "targets": [{"POSITION": 4}, {"POSITION": 5}]},
+            ]}],
+            "nodes": [{"mesh": 0}],
+        }))
+        .unwrap();
+        let ext = |name: &str, index: i32| super::super::doc::BlendShapeGroup {
+            name: name.into(),
+            is_preset: true,
+            binds: vec![super::super::doc::BlendShapeBind { mesh: 0, index, index0: 0 }],
+        };
+        let doc = VrmDocument {
+            gltf: gltf::Document::from_json_without_validation(root),
+            blob,
+            extensions: super::super::doc::VrmExtensions {
+                vrm0: Some(super::super::doc::Vrm0 {
+                    blend_shape_master: super::super::doc::BlendShapeMaster {
+                        blend_shape_groups: vec![ext("smile", 1), ext("blink", 0)],
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        };
+        let targets = collect_morph_targets(&doc);
+        let pick = |preset: &str| -> Vec<(usize, usize, f32)> {
+            targets
+                .iter()
+                .filter(|t| t.preset == preset)
+                .map(|t| (t.primitive, t.target, t.position_deltas[0][0]))
+                .collect()
+        };
+        assert_eq!(pick("smile"), vec![(0, 1, 2.0), (1, 1, 4.0)]);
+        assert_eq!(pick("blink"), vec![(0, 0, 1.0), (1, 0, 3.0)]);
     }
 }

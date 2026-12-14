@@ -136,4 +136,54 @@ void main() {
 
     await expectation;
   });
+
+  test('Unicode transcription succeeds after invalid reply', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final invalid = client.sttTranscribe(data: 'UklGRg==');
+    final expectation = expectLater(
+      invalid,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.kind,
+          'kind',
+          DaemonFailureKind.protocol,
+        ),
+      ),
+    );
+    await _pump();
+    final invalidFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'stt.transcribe',
+        'ok': true,
+        'data': <String, dynamic>{'text': 42},
+        'id': invalidFrame['id'],
+      }),
+    );
+    await expectation;
+
+    final valid = client.sttTranscribe(data: 'UklGRg==');
+    await _pump();
+    final validFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(validFrame['action'], 'stt.transcribe');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'stt.transcribe',
+        'ok': true,
+        'data': <String, dynamic>{'text': 'こんにちは'},
+        'id': validFrame['id'],
+      }),
+    );
+    expect(await valid, 'こんにちは');
+  });
 }

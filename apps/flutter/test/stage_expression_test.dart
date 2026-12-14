@@ -19,6 +19,20 @@ void main() {
       expect(smoother.weight, 0.0);
     });
 
+    test('mouth attacks again after silence', () {
+      final smoother = LipSyncSmoother();
+      const dt = 1 / 30;
+      expect(smoother.tick(0.9, dt), 0.9);
+      final decaying = smoother.tick(0.0, dt);
+      expect(decaying, closeTo(0.9 - dt / 0.12, 1e-9));
+      expect(decaying, lessThan(0.9));
+      for (var i = 0; i < 30; i++) {
+        smoother.tick(0.0, dt);
+      }
+      expect(smoother.weight, 0.0);
+      expect(smoother.tick(0.7, dt), 0.7);
+    });
+
     test('samples are clamped and non-finite values are ignored', () {
       final smoother = LipSyncSmoother();
       expect(smoother.tick(2.5, 1 / 30), 1.0);

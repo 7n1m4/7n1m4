@@ -309,4 +309,58 @@ void main() {
       isNotNull,
     );
   });
+
+  testWidgets('Pending toggle stays with original character', (tester) async {
+    final client = await _pump(
+      tester,
+      cards: const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+        <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
+      ],
+    );
+
+    final gate = Completer<void>();
+    client.setGate = gate;
+    await tester.tap(find.byKey(const Key('chat-character-liked')));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('chat-character-dropdown')));
+    // Only advance the dropdown transition while the write spinner is active.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Card Two'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+      client.calls.where((c) => c.action == 'cards.metadata').last.payload,
+      <String, dynamic>{'id': 'card-2'},
+    );
+    expect(find.text('Not liked'), findsOneWidget);
+
+    gate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      client.calls
+          .where((c) => c.action == 'cards.metadata.set')
+          .single
+          .payload,
+      <String, dynamic>{
+        'id': 'card-1',
+        'liked': true,
+        'bookmarked': false,
+      },
+    );
+    expect(client.byCard['card-1'], (liked: true, bookmarked: false));
+    expect(client.byCard['card-2'], isNull);
+    expect(find.text('Not liked'), findsOneWidget);
+    expect(find.text('Liked'), findsNothing);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+          .onPressed,
+      isNotNull,
+    );
+  });
 }

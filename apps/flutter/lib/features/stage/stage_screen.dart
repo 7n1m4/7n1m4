@@ -377,6 +377,10 @@ class _StageScreenState extends State<StageScreen> {
       docking: dockingValue,
       fontSize: current.fontSize,
       opacity: current.opacity,
+      headEnabled: current.headEnabled,
+      headOffsetX: current.headOffsetX,
+      headOffsetY: current.headOffsetY,
+      headFollowStrength: current.headFollowStrength,
     );
     _render.setCaptionStyle(next);
     if (mounted) setState(() {});

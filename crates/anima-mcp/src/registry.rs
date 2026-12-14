@@ -122,7 +122,6 @@ pub fn list_registry_servers(
     let servers = parsed
         .get("servers")
         .and_then(Value::as_array)
-        .cloned()
         .ok_or_else(|| {
             McpError::Protocol("registry response is missing a `servers` array".to_string())
         })?;

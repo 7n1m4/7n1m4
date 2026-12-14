@@ -225,6 +225,63 @@ void main() {
     expect(client.lastSettingsWritten, isNull);
   });
 
+  test('Late settings load cannot overwrite newer speech settings', () async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    client.emitStatus(DaemonConnectionState.connected);
+    final startupReply = Completer<Map<String, dynamic>>();
+    final reloadReply = Completer<Map<String, dynamic>>();
+    final laterReply = Completer<Map<String, dynamic>>();
+    client.deferredSettings = startupReply;
+
+    final controller =
+        LipSyncController(actorId: 'pet', engine: IdleEngine());
+    addTearDown(controller.dispose);
+    final spoken = <String>[];
+    final queue = SpeechIntentQueue(
+      sink: (text, {abort}) async => spoken.add(text),
+    );
+    var options = const UstOptions();
+    speakCompletedTurns(
+      client,
+      controller,
+      queue: queue,
+      optionsForTurn: () => options,
+    );
+
+    final reloadState = UstOptionsReloadState();
+    reloadUstOptionsOnSettingsChanged(
+      client,
+      (loaded) => options = loaded,
+      reloadState,
+    );
+    final loading =
+        loadUstOptionsOnce(client, (loaded) => options = loaded, reloadState);
+
+    client.deferredSettings = reloadReply;
+    client.emitEvent(_settingsChanged('speech'));
+    // Second (newer) load resolves before the first (stale startup) load.
+    reloadReply.complete(_speechSettings('nyan'));
+    await Future<void>.delayed(Duration.zero);
+    startupReply.complete(_speechSettings(null));
+    await loading;
+    expect(options.tildeReplacement, 'nyan');
+
+    // The discarded late reply must not wedge later reloads: a subsequent
+    // speech change loads again and its transform wins for spoken text.
+    client.deferredSettings = laterReply;
+    client.emitEvent(_settingsChanged('speech'));
+    expect(client.settingsLoads, 3);
+    laterReply.complete(_speechSettings('meow'));
+    await Future<void>.delayed(Duration.zero);
+
+    client.emitEvent(
+        tokenDelta(delta: 'a~b', isFinal: true, reason: 'complete'));
+    await Future<void>.delayed(Duration.zero);
+    expect(spoken, <String>['a meow b']);
+    expect(client.lastSettingsWritten, isNull);
+  });
+
   test('a burst of speech changes starts only one settings.get', () async {
     final client = FakeChatClient();
     addTearDown(client.dispose);

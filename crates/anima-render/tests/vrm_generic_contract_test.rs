@@ -270,6 +270,52 @@ fn vrm_frozen_wrapper_exposes_live_page_pixels() {
     }
 }
 
+#[path = "support/minimal_vrm.rs"]
+mod minimal_vrm;
+
+#[test]
+fn updated_frame_metadata_matches_page_pixels() {
+    let file = minimal_vrm::expression_fixture();
+    let mut state = RegistryState::new();
+    let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
+    let mut backend = RenderBackend::create(kind::VRM, registry);
+    let handle = backend.load(file.path().to_str().unwrap()).expect("load VRM");
+
+    // Two updates: after each, the rendered frame's geometry sizes and the
+    // re-read page's metadata (width/height, implied stride =
+    // width * bytes-per-pixel) must exactly size the actual pixel bytes.
+    // VRM frames carry geometry only; the shaded page is read via pages().
+    let mut previous = None;
+    for amplitude in [0.0_f32, 0.8] {
+        backend.set_lip_sync(handle, amplitude).unwrap();
+        let frame = backend.render(handle, 1.0 / 60.0).expect("render update");
+        let sizes = (
+            frame.geometry.vertices.len(),
+            frame.geometry.indices.len(),
+            frame.geometry.draws.len(),
+        );
+        assert_eq!(sizes, (3, 3, 1));
+        assert!((frame.geometry.vertices[0].y - 0.5 * amplitude).abs() < 1e-5);
+        let pages = backend.pages(handle).expect("pages after update");
+        let output = &pages[frame.geometry.draws[0].page as usize];
+        assert_eq!(output.name, "vrm-output");
+        assert_eq!((output.width, output.height), (OUTPUT_SIZE, OUTPUT_SIZE));
+        let stride = output.width as usize * output.bytes_per_pixel();
+        assert_eq!(stride, OUTPUT_SIZE as usize * 4);
+        assert_eq!(output.pixels.len(), stride * output.height as usize);
+        assert!(output.pixels.iter().any(|b| *b != 0), "output page is blank");
+
+        let coverage = output.pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert!(coverage > 0);
+        if let Some(before) = previous {
+            assert!(coverage < before, "mouth morph should shrink the shaded triangle");
+        }
+        previous = Some(coverage);
+    }
+
+    backend.dispose(handle).expect("dispose");
+}
+
 /// A load that fails after the platform minted page textures must release
 /// those ids exactly once. The driver installs its model only on success, so
 /// this exercises the rollback guard rather than the dispose path.

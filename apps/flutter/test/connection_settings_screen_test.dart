@@ -194,4 +194,71 @@ void main() {
       semanticsHandle.dispose();
     }
   });
+
+  testWidgets('retry uses edited connection fields after failure',
+      (tester) async {
+    final captured = <ConnectionSettings>[];
+    var attempts = 0;
+    await tester.pumpWidget(screen(onConnect: (settings) async {
+      attempts++;
+      captured.add(settings);
+      if (attempts == 1) throw StateError('daemon unreachable');
+    }));
+
+    await tester.enterText(find.widgetWithText(TextFormField, 'Host'), '192.0.2.10');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Port'), '9999');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Auth token'), 'tok');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Connect'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(attempts, 1);
+    expect(captured.single.host, '192.0.2.10');
+    expect(captured.single.port, 9999);
+    expect(find.text('Connection failed. Check the daemon and retry.'), findsOneWidget);
+    final button = find.widgetWithText(FilledButton, 'Connect');
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+
+    // Correct the endpoint to loopback and resubmit.
+    await tester.enterText(find.widgetWithText(TextFormField, 'Host'), '127.0.0.1');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Port'), '6121');
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    expect(attempts, 2);
+    expect(captured, hasLength(2));
+    expect(captured[1].host, '127.0.0.1');
+    expect(captured[1].port, 6121);
+    expect(captured[1].authToken, 'tok');
+    expect(find.text('Connection failed. Check the daemon and retry.'), findsNothing);
+  });
+
+  testWidgets('token typed last connects without a validation error',
+      (tester) async {
+    ConnectionSettings? captured;
+    await tester.pumpWidget(screen(onConnect: (settings) async {
+      captured = settings;
+    }));
+
+    // Token entered LAST, with no host/port edit afterwards to refresh
+    // the build-captured settings the token validator used to close over.
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Auth token'),
+      '  last-token  ',
+    );
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Connect'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Auth token is required to connect.'), findsNothing);
+    expect(captured, isNotNull);
+    expect(captured!.authToken, 'last-token');
+  });
 }

@@ -230,4 +230,26 @@ mod tests {
         }
         assert!((e.weight("blink") - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn mid_fade_switch_decays_previous_weight() {
+        let mut e = engine();
+        e.emotions.insert(
+            "sad".into(),
+            [("sad".to_string(), 0.6)].into_iter().collect(),
+        );
+        e.set_emotion("happy", 1.0, Some(500));
+        e.tick(0.5);
+        let happy_before = e.weight("happy");
+        assert!((happy_before - 0.8).abs() < 1e-6);
+        e.set_emotion("sad", 1.0, Some(500));
+        e.tick(0.25);
+        let happy_mid = e.weight("happy");
+        let sad_mid = e.weight("sad");
+        assert!((happy_before - happy_mid).abs() > 1e-6);
+        assert!(happy_mid < happy_before && happy_mid > 0.0);
+        assert!((happy_mid - 0.4).abs() < 1e-6);
+        assert!(sad_mid > 0.0 && sad_mid < 0.6);
+        assert!((sad_mid - 0.3).abs() < 1e-6);
+    }
 }

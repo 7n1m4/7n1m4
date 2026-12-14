@@ -93,6 +93,16 @@ mod tests {
     }
 
     #[test]
+    fn split_scalar_ascii_and_incomplete_tail() {
+        let mut acc = PartialUtf8::new();
+        // U+20AC (€) is E2 82 AC; split after byte 1, then complete it,
+        // append ASCII X and a dangling first byte of 中 (E4 B8 AD).
+        assert_eq!(acc.push(&[0xE2]), "");
+        assert_eq!(acc.push(&[0x82, 0xAC, b'X', 0xE4]), "\u{20AC}X");
+        assert_eq!(acc.finish(), "\u{FFFD}");
+    }
+
+    #[test]
     fn finish_lossy_replaces_dangling_bytes() {
         let mut acc = PartialUtf8::new();
         assert_eq!(acc.push(&[0xF0, 0x9F]), "");

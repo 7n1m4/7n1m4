@@ -329,6 +329,27 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn constructed_stub_completes_prompt() {
+        let reg = ProviderRegistry::new();
+        let def = reg.get("amazon-bedrock").unwrap();
+        let client = build_client(def, ProviderConfig::default()).unwrap();
+        let req = ChatRequest::new(
+            "test-model",
+            vec![ChatMessage::text(Role::User, "hello")],
+        );
+        let err = match client.stream(req).await {
+            Ok(_) => panic!("stub stream must not complete"),
+            Err(e) => e,
+        };
+        match err {
+            LlmError::UnsupportedProvider(msg) => {
+                assert!(msg.starts_with("amazon-bedrock: "), "stub reason: {msg}");
+            }
+            other => panic!("expected UnsupportedProvider, got {other:?}"),
+        }
+    }
+
     #[test]
     fn compat_chat_client_trait_object() {
         // airi-core consumes Arc<dyn ChatClient>; ensure the blanket impl works.

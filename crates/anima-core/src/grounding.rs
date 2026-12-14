@@ -316,47 +316,64 @@ pub fn build_grounding_messages(blocks: &[GroundingBlock]) -> Vec<String> {
     blocks.iter().map(format_grounding_block).collect()
 }
 
-/// Apply the per-block cap and the global character budget, mirroring
-/// `budgetGroundingMessages`. Blocks past an exhausted budget are dropped;
-/// truncation markers are appended in the same places as the TS source.
+/// Keep the input priority while leaving space for later headings and evidence.
+/// The total includes truncation markers and the blank lines added by `assemble`.
 pub fn budget_grounding_messages(
     messages: &[String],
     max_total_chars: usize,
     max_per_block_chars: usize,
 ) -> Vec<String> {
+    const BLOCK_MARKER: &str = "\n[...truncated to fit budget]";
+    const TOTAL_MARKER: &str = "\n[...truncated to fit total budget]";
+    // 512 scalars leave room for the longest grounding preamble and a
+    // useful excerpt. Shorter blocks release the unused space to earlier ones.
+    const EXCERPT: usize = 512;
+    let lengths: Vec<_> = messages.iter().map(|m| m.chars().count()).collect();
+    let capped_len = |len: usize| {
+        if len > max_per_block_chars {
+            max_per_block_chars.saturating_add(BLOCK_MARKER.len())
+        } else {
+            len
+        }
+    };
+    let mut reserved: usize = lengths
+        .iter()
+        .map(|&len| capped_len(len).min(EXCERPT) + 2)
+        .sum();
     let mut remaining = max_total_chars;
     let mut budgeted = Vec::new();
-
-    for message in messages {
+    for (message, len) in messages.iter().zip(lengths) {
+        let capped = capped_len(len);
+        reserved -= capped.min(EXCERPT) + 2;
+        let available = remaining
+            .saturating_sub(reserved)
+            .max(remaining.min(EXCERPT));
+        let (content, used) = if capped > available {
+            if available <= 200 {
+                break;
+            }
+            let keep = available - TOTAL_MARKER.len();
+            (
+                format!("{}{TOTAL_MARKER}", truncate_chars(message, keep)),
+                available,
+            )
+        } else if len > max_per_block_chars {
+            (
+                format!(
+                    "{}{BLOCK_MARKER}",
+                    truncate_chars(message, max_per_block_chars)
+                ),
+                capped,
+            )
+        } else {
+            (message.clone(), len)
+        };
+        budgeted.push(content);
+        remaining = remaining.saturating_sub(used + 2);
         if remaining == 0 {
             break;
         }
-
-        // Budget is counted in Unicode scalars; TS uses UTF-16 code units.
-        // These blocks emit mostly BMP text, so the two agree in practice.
-        let mut content = message.clone();
-        if content.chars().count() > max_per_block_chars {
-            content = format!(
-                "{}\n[...truncated to fit budget]",
-                truncate_chars(&content, max_per_block_chars)
-            );
-        }
-
-        if content.chars().count() > remaining {
-            if remaining > 200 {
-                content = format!(
-                    "{}\n[...truncated to fit total budget]",
-                    truncate_chars(&content, remaining)
-                );
-                budgeted.push(content);
-            }
-            break;
-        }
-
-        remaining -= content.chars().count();
-        budgeted.push(content);
     }
-
     budgeted
 }
 
@@ -631,6 +648,29 @@ mod tests {
     }
 
     #[test]
+    fn scoped_facts_and_episodes_skip_empty_sections() {
+        let out = format_semantic_memories_block(&[
+            SemanticMemoryItem {
+                is_kg_claim: true,
+                subject: Some("Ada".into()),
+                predicate: Some("likes".into()),
+                object: Some("tea".into()),
+                ..SemanticMemoryItem::default()
+            },
+            SemanticMemoryItem {
+                kind: Some("journal".into()),
+                title: Some("Rain".into()),
+                content: "Rain fell over the garden".into(),
+                ..SemanticMemoryItem::default()
+            },
+        ]);
+        assert!(out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• Ada ➔ likes ➔ tea"), "{out}");
+        assert!(out.contains("[EPISODIC & JOURNAL MEMORIES]\n[JOURNAL] Rain\nRain fell over the garden"), "{out}");
+        assert!(!out.contains("[VERBATIM DIALOGUE MEMORIES]"), "{out}");
+        assert_eq!(out.matches("[GROUNDED LONG-TERM MEMORIES]").count(), 1, "{out}");
+    }
+
+    #[test]
     fn assemble_preserves_block_order() {
         let blocks = vec![
             GroundingBlock::Vlm {
@@ -702,10 +742,7 @@ mod tests {
             300,
         );
         assert!(out.contains("\n[...truncated to fit total budget]"));
-        assert_eq!(
-            out.chars().count(),
-            300 + 1 + "[...truncated to fit total budget]".len()
-        );
+        assert_eq!(out.chars().count(), 300);
 
         // Budgets of 200 or less cannot fit the truncation marker, so the
         // block is dropped entirely.
@@ -718,6 +755,34 @@ mod tests {
             ),
             ""
         );
+    }
+
+    #[test]
+    fn huge_blocks_keep_priority_and_leave_evidence_for_later_blocks() {
+        let blocks = [
+            GroundingBlock::ShortTermMemory {
+                context: "日".repeat(8000),
+            },
+            GroundingBlock::LifetimeMemory {
+                context: "later".repeat(1800),
+            },
+            GroundingBlock::SemanticMemories {
+                memories: vec![SemanticMemoryItem {
+                    content: "evidence".repeat(100),
+                    ..Default::default()
+                }],
+            },
+        ];
+        let out = assemble(
+            &blocks,
+            GroundingBudget {
+                max_total_chars: 7000,
+                max_per_block_chars: 7000,
+            },
+        );
+        assert_eq!(out.chars().count(), 7000);
+        assert!(out.starts_with(&"日".repeat(5000)));
+        assert!(out.find("later").unwrap() < out.find("evidence").unwrap());
     }
 
     #[test]

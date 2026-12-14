@@ -45,6 +45,9 @@
 //! loudly with `runtime-unavailable` instead of drawing. That remaining
 //! desktop-plugin gap is recorded in `docs/feature-parity-checklist.md`.
 
+#[path = "support/allocations.rs"]
+mod allocations;
+
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -411,6 +414,103 @@ impl Drop for Instance {
     fn drop(&mut self) {
         unsafe { anima_vrm_destroy(self.raw) };
     }
+}
+
+fn expression_fixture() -> tempfile::NamedTempFile {
+    let mut bin = Vec::new();
+    for value in [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ] {
+        bin.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    bin.extend_from_slice(png.get_ref());
+    let json = serde_json::json!({
+        "asset": {"version":"2.0"},
+        "buffers": [{"byteLength":bin.len()}],
+        "bufferViews": [
+            {"buffer":0,"byteLength":36},
+            {"buffer":0,"byteOffset":36,"byteLength":36},
+            {"buffer":0,"byteOffset":72,"byteLength":36},
+            {"buffer":0,"byteOffset":108,"byteLength":png.get_ref().len()}
+        ],
+        "accessors": [
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0.25,0,0]},
+            {"bufferView":2,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[0,0.5,0]}
+        ],
+        "images":[{"bufferView":3,"mimeType":"image/png"}],
+        "textures":[{"source":0}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+        "nodes":[
+            {"matrix":[1,0,0,0, 0,1,0,0, 0,0,1,0, 3,4,5,1],"children":[1],"mesh":0},
+            {"translation":[2,0,0],"mesh":1}
+        ],
+        "meshes":[
+            {"primitives":[
+                {"attributes":{"POSITION":0},"material":0,"targets":[{"POSITION":1},{"POSITION":2}]},
+                {"attributes":{"POSITION":0},"material":0,"targets":[{"POSITION":2},{"POSITION":1}]}
+            ]},
+            {"primitives":[{"attributes":{"POSITION":0},"material":0}]}
+        ],
+        "extensionsUsed":["VRMC_vrm"],
+        "extensions":{"VRMC_vrm":{"expressions":{
+            "preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":1}]}},
+            "custom":{"blush":{"morphTargetBinds":[{"node":0,"index":1,"weight":1}]}}
+        }}}
+    });
+    let glb = gltf::binary::Glb {
+        header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+        json: serde_json::to_vec(&json).unwrap().into(),
+        bin: Some(bin.into()),
+    };
+    let file = tempfile::Builder::new().suffix(".vrm").tempfile().unwrap();
+    std::fs::write(file.path(), glb.to_vec().unwrap()).unwrap();
+    file
+}
+
+#[test]
+fn vrm_custom_and_preset_deform_each_primitive_with_its_own_deltas() {
+    let file = expression_fixture();
+    let mut engine = anima_render::vrm::engine::Engine::load(file.path()).unwrap();
+    assert_eq!(engine.available_expressions(), ["blush", "happy"]);
+    for (name, first, second) in [
+        ("happy", [3.25, 4.0], [3.0, 4.5]),
+        ("blush", [3.0, 4.5], [3.25, 4.0]),
+    ] {
+        engine.set_expression_weight(name, 1.0);
+        for _ in 0..6 {
+            engine.tick(100.0);
+        }
+        assert_eq!(&engine.vertex_floats(0).unwrap()[..2], &first);
+        assert_eq!(&engine.vertex_floats(1).unwrap()[..2], &second);
+    }
+}
+
+#[test]
+fn vrm_matrix_survives_ticks_and_frame_counts_allocate_nothing() {
+    let file = expression_fixture();
+    let mut instance = Instance::create();
+    let (id, _) = instance.load(file.path().to_str().unwrap()).unwrap();
+    let (mut v, mut i, mut d) = (0, 0, 0);
+    let (status, allocations) = allocations::measure(|| unsafe {
+        anima_vrm_frame_counts(instance.raw, id, &mut v, &mut i, &mut d)
+    });
+    assert_eq!(status, VRM_OK);
+    assert_eq!(allocations, 0);
+    assert_eq!((v, i, d), (9, 9, 3));
+    let (vertices, indices, draws) = instance.render(id, 0.016);
+    assert_eq!(indices, [0, 1, 2, 0, 1, 2, 0, 1, 2]);
+    assert_eq!(draws[2].vertex_offset + draws[2].vertex_count, v as u32);
+    assert_eq!(draws[2].index_offset + draws[2].index_count, i as u32);
+    let position = |v: Vertex| [v.x, v.y, v.z];
+    assert_eq!(position(vertices[0]), [3.0, 4.0, 5.0]);
+    assert_eq!(position(vertices[6]), [5.0, 4.0, 5.0]);
 }
 
 fn fixture() -> String {

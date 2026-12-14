@@ -33,6 +33,7 @@ class _CardClient extends FakeChatClient {
   List<Map<String, dynamic>> cards;
   final List<String> getIds = <String>[];
   int listCalls = 0;
+  int updateCalls = 0;
   bool listFails = false;
 
   _CardClient(this.cards);
@@ -70,6 +71,7 @@ class _CardClient extends FakeChatClient {
           data: <String, dynamic>{'card': found.isEmpty ? null : found.first},
         );
       case 'cards.update':
+        updateCalls++;
         final id = payload?['id'] as String? ?? '';
         final document = payload?['document'];
         if (document is Map<String, dynamic>) {
@@ -542,6 +544,77 @@ void main() {
     );
   });
 
+  testWidgets('late card detail cannot replace active model', (tester) async {
+    final client = _CardClient(<Map<String, dynamic>>[
+      _card('card-a'),
+      _card('card-b'),
+    ]);
+    addTearDown(client.dispose);
+    final lateA = Completer<RpcReply>();
+    client.onCall = (action, payload) {
+      if (action == 'cards.get' && payload?['id'] == 'card-a') {
+        throw _DeferredReply(lateA.future);
+      }
+      if (action == 'cards.get') {
+        final found = client.cards.where((c) => c['id'] == payload?['id']);
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{
+          'card': found.isEmpty ? null : found.first,
+        });
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{
+        'cards': client.cards,
+        'truncated': false,
+      });
+    };
+
+    await _pumpShell(tester, client, sceneStorageDirectory: temp);
+    // The pending model read keeps its progress indicator animating.
+    await tester.tap(find.text('Stage'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump();
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).cardId,
+      'card-a',
+    );
+    expect(
+      find.descendant(
+        of: find.byType(StageScreen),
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byType(DropdownButton<String?>));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Card card-b').last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).cardId,
+      'card-b',
+    );
+
+    expect(find.text('No display model'), findsOneWidget);
+    // A stale response would replace B's placeholder with an asset error.
+    lateA.complete(RpcReply(action: 'cards.get', ok: true, data: <String, dynamic>{
+      'card': <String, dynamic>{
+        ..._card('card-a'),
+        'extensions': <String, dynamic>{
+          'airi': <String, dynamic>{'vrm': <String, dynamic>{'file': ''}},
+        },
+      },
+    }));
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).cardId,
+      'card-b',
+    );
+    expect(find.text('No display model'), findsOneWidget);
+  });
+
   testWidgets('the scene library is loaded at startup', (tester) async {
     final client = _CardClient(<Map<String, dynamic>>[]);
     addTearDown(client.dispose);
@@ -775,6 +848,21 @@ void main() {
     expect(tester.widget<StageScreen>(find.byType(StageScreen)).cardId, isNull);
   });
 
+  testWidgets('a persisted card supersedes a previous no-card selection', (
+    tester,
+  ) async {
+    final client = _CardClient([_card('card-1'), _card('card-2')]);
+    addTearDown(client.dispose);
+    client.settingsToLoad = {'activeCardId': ''};
+    await _pumpShell(tester, client, sceneStorageDirectory: temp);
+    await _openStage(tester);
+    expect(tester.widget<StageScreen>(find.byType(StageScreen)).cardId, isNull);
+    await _leaveStage(tester);
+    client.settingsToLoad = {'activeCardId': 'card-2'};
+    await _openStage(tester);
+    expect(tester.widget<StageScreen>(find.byType(StageScreen)).cardId, 'card-2');
+  });
+
   testWidgets('a card document restores its per-card backdrop', (tester) async {
     final store = StageSceneStore(storageDirectory: temp);
     await tester.runAsync(() => store.add(tint: '#654321'));
@@ -805,6 +893,50 @@ void main() {
       tester.widget<StageScreen>(find.byType(StageScreen)).background?.tint,
       0xFF654321,
     );
+  });
+
+  testWidgets('adding a tint preserves a daemon-only selection without a card write', (
+    tester,
+  ) async {
+    final seed = StageSceneStore(storageDirectory: temp);
+    final entry = (await tester.runAsync(() => seed.add(tint: '#654321')))!;
+    final client = _CardClient([_cardWithBackground('card-1', entry.id)]);
+    addTearDown(client.dispose);
+    final loaded = Completer<StageSceneStore>();
+    await _pumpShell(
+      tester,
+      client,
+      sceneStorageDirectory: temp,
+      sceneLibraryLoader: (store) async {
+        await tester.runAsync(store.load);
+        loaded.complete(store);
+      },
+    );
+    final store = await loaded.future;
+    await _openStage(tester);
+    await tester.tap(find.byTooltip('Manage scenes'));
+    await tester.pumpAndSettle();
+    expect(store.activeForCard('card-1'), entry.id);
+    final addTint = find.ancestor(
+      of: find.text('Add tint'),
+      matching: find.bySubtype<FilledButton>(),
+    );
+    await tester.tap(addTint);
+    // The store writes through to disk before notifying the shell.
+    for (var i = 0; i < 40; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+      if (tester.widget<FilledButton>(addTint).onPressed != null) break;
+    }
+    expect(tester.widget<FilledButton>(addTint).onPressed, isNotNull);
+    expect(find.text('Tint #171717'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(store.activeForCard('card-1'), entry.id);
+    expect(client.updateCalls, 0);
+    expect(tester.widget<StageScreen>(find.byType(StageScreen)).background?.tint, 0xFF654321);
   });
 
   testWidgets('a Vue active_state-only card restores its per-card backdrop', (

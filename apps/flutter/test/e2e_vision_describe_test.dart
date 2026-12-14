@@ -143,6 +143,72 @@ void main() {
     expect(decoded.model, 'claude-sonnet-4');
   });
 
+  test('Successive images use independent options', () async {
+    final (client, fake) = await _connectedClient();
+
+    final first = client.visionDescribe(
+      imageB64: 'QQ==',
+      mimeType: 'image/png',
+      providerId: 'openai',
+      model: 'gpt-4o-mini',
+      prompt: 'First image.',
+      timeoutMs: 10000,
+    );
+    await _pump();
+    final firstFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(firstFrame['payload'], <String, dynamic>{
+      'imageB64': 'QQ==',
+      'mimeType': 'image/png',
+      'providerId': 'openai',
+      'model': 'gpt-4o-mini',
+      'prompt': 'First image.',
+      'timeoutMs': 10000,
+    });
+    _replyOk(fake, firstFrame, <String, dynamic>{
+      'caption': 'First caption.',
+      'finishReason': 'stop',
+      'providerId': 'openai',
+      'model': 'gpt-4o-mini',
+    });
+    final firstDecoded = await first;
+    expect(firstDecoded.caption, 'First caption.');
+    expect(firstDecoded.providerId, 'openai');
+    expect(firstDecoded.model, 'gpt-4o-mini');
+
+    final second = client.visionDescribe(
+      imageB64: 'Qg==',
+      mimeType: 'image/jpeg',
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4',
+      prompt: 'Second image.',
+      timeoutMs: 45000,
+    );
+    await _pump();
+    final secondFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(secondFrame['type'], 'rpc');
+    expect(secondFrame['action'], 'vision.describe');
+    expect(secondFrame['id'], isNot(firstFrame['id']));
+    expect(secondFrame['payload'], <String, dynamic>{
+      'imageB64': 'Qg==',
+      'mimeType': 'image/jpeg',
+      'providerId': 'anthropic',
+      'model': 'claude-sonnet-4',
+      'prompt': 'Second image.',
+      'timeoutMs': 45000,
+    });
+    _replyOk(fake, secondFrame, <String, dynamic>{
+      'caption': 'Second caption.',
+      'finishReason': 'length',
+      'providerId': 'anthropic',
+      'model': 'claude-sonnet-4',
+    });
+    final secondDecoded = await second;
+    expect(secondDecoded.caption, 'Second caption.');
+    expect(secondDecoded.finishReason, 'length');
+    expect(secondDecoded.providerId, 'anthropic');
+    expect(secondDecoded.model, 'claude-sonnet-4');
+  });
+
   test('visionDescribe promotes rpc error reply to DaemonClientException',
       () async {
     final (client, fake) = await _connectedClient();

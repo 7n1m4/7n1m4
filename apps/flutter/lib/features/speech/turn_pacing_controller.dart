@@ -130,20 +130,7 @@ FillerSynthesizer daemonFillerSynthesizer(
     if (encoded is! String || encoded.isEmpty) return null;
     final bytes = base64Decode(encoded);
     if (bytes.isEmpty) return null;
-    final isWav =
-        bytes.length >= 12 &&
-        String.fromCharCodes(bytes.sublist(0, 4)) == 'RIFF' &&
-        String.fromCharCodes(bytes.sublist(8, 12)) == 'WAVE';
-    if (!isWav) return (bytes, 24000);
-    final source = WavPcmSource.fromBytes(bytes);
-    final samples = await source.open().toList();
-    final out = Uint8List(samples.length * 2);
-    final view = ByteData.sublistView(out);
-    for (var i = 0; i < samples.length; i++) {
-      final clamped = samples[i].clamp(-1.0, 1.0);
-      view.setInt16(i * 2, (clamped * 32767.0).round(), Endian.little);
-    }
-    return (out, source.sampleRate);
+    return WavPcmSource.forPlayback(bytes);
   };
 }
 
@@ -153,11 +140,17 @@ FillerSynthesizer daemonFillerSynthesizer(
 FillerPlayer pcmFillerPlayer(PcmPlayer player) {
   return (pcm16, sampleRate, abort) async {
     if (abort.isAborted) return;
-    final watcher = Timer.periodic(const Duration(milliseconds: 50), (_) {
-      if (abort.isAborted) unawaited(player.stop());
+    final watcher = Timer.periodic(const Duration(milliseconds: 50), (timer) {
+      if (abort.isAborted) {
+        timer.cancel();
+        unawaited(player.stop());
+      }
     });
     try {
-      await player.play(Uint8List.fromList(pcm16), sampleRate: sampleRate);
+      await player.playToEnd(
+        pcm16 is Uint8List ? pcm16 : Uint8List.fromList(pcm16),
+        sampleRate: sampleRate,
+      );
     } finally {
       watcher.cancel();
     }
@@ -321,14 +314,13 @@ final class TurnPacingController {
     } on Object {
       // A playback failure ends the clip either way; disarm below.
     }
-    _playing = false;
     if (_disposed || generation != _generation) return;
+    _playing = false;
     if (identical(_activeAbort, abort)) _activeAbort = null;
-    _turn?.disarm(_nowMs());
-    _releaseAnswer();
-    // Rearm the interval opportunity when the core returned to staging.
-    if (_turn?.phase == PacingPhase.staging) {
-      final eligible = _turn!.nextEligibleAtMs;
+    if (turn.disarm(_nowMs()) != DisarmOutcome.rearmed) {
+      _releaseAnswer();
+    } else {
+      final eligible = turn.nextEligibleAtMs;
       if (eligible != null) {
         _scheduleAt(generation, eligible, () => _onInterval(generation));
       }
@@ -453,7 +445,12 @@ final class TurnPacingController {
     _turn = null;
     _ttft = null;
     _fillers = const <ThinkingFiller>[];
-    if (releaseAnswer) _releaseAnswer();
+    _playing = false;
+    if (releaseAnswer) {
+      _releaseAnswer();
+    } else {
+      _pendingAnswerRelease = null;
+    }
   }
 
   /// Record a successful time-to-first-token sample for deadline
@@ -474,6 +471,7 @@ final class TurnPacingController {
   /// Dispose: disarm everything; no callback fires after dispose.
   void dispose() {
     _disposed = true;
+    _playing = false;
     _generation++;
     _timer?.cancel();
     _timer = null;

@@ -5,6 +5,8 @@
 // (through `call`, which every typed wrapper uses) so they fail if either
 // surface disappears.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -19,18 +21,27 @@ class _RecordingCardsClient extends FakeChatClient {
   bool liked = false;
   bool bookmarked = false;
   bool setFails = false;
+  final pendingSets = <String, Completer<RpcReply>>{};
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
     calls.add((action: action, payload: payload));
     if (action == 'cards.list' || action == 'cards.get') {
-      final card = <String, dynamic>{'id': 'card-1', 'name': 'Card One'};
+      final rawId = payload?['id'];
+      final id = action == 'cards.get' && rawId is String ? rawId : null;
+      final card = id == 'card-2'
+          ? <String, dynamic>{'id': 'card-2', 'name': 'Card Two'}
+          : <String, dynamic>{'id': 'card-1', 'name': 'Card One'};
       return RpcReply(
         action: action,
         ok: true,
         data: <String, dynamic>{
           if (action == 'cards.list')
-            'cards': <Map<String, dynamic>>[card]
+            'cards': <Map<String, dynamic>>[
+              <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+              if (pendingSets.isNotEmpty)
+                <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
+            ]
           else
             'card': card,
         },
@@ -38,6 +49,8 @@ class _RecordingCardsClient extends FakeChatClient {
     }
     if (action == 'cards.metadata' || action == 'cards.metadata.set') {
       if (action == 'cards.metadata.set') {
+        final pending = pendingSets[payload?['id']];
+        if (pending != null) return pending.future;
         if (setFails) {
           return const RpcReply(
             action: 'cards.metadata.set',
@@ -52,9 +65,14 @@ class _RecordingCardsClient extends FakeChatClient {
         action: action,
         ok: true,
         data: <String, dynamic>{
-          'id': 'card-1',
-          'liked': liked,
-          'bookmarked': bookmarked,
+          'id': payload?['id'] as String? ?? 'card-1',
+          if (payload?['id'] == 'card-2') ...<String, dynamic>{
+            'liked': false,
+            'bookmarked': false,
+          } else ...<String, dynamic>{
+            'liked': liked,
+            'bookmarked': bookmarked,
+          },
         },
       );
     }
@@ -178,6 +196,93 @@ void main() {
           .value,
       isFalse,
     );
+  });
+
+  Future<_RecordingCardsClient> switchDuringLike(WidgetTester tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 3200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _RecordingCardsClient();
+    client.pendingSets['card-1'] = Completer<RpcReply>();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: CardsScreen(client: client)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Card One'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Liked'));
+    await tester.pump();
+    expect(client.calls.last.action, 'cards.metadata.set');
+    await tester.tap(find.widgetWithText(ListTile, 'Card Two'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'Liked'),
+          )
+          .value,
+      isFalse,
+    );
+    expect(find.byKey(const ValueKey('card-detail-card-2')), findsOneWidget);
+    return client;
+  }
+
+  testWidgets(
+      'pending like for first card does not affect second card selected '
+      'before completion', (tester) async {
+    final client = await switchDuringLike(tester);
+    client.pendingSets['card-1']!.complete(const RpcReply(
+      action: 'cards.metadata.set',
+      ok: true,
+      data: {'id': 'card-1', 'liked': true, 'bookmarked': false},
+    ));
+    await tester.pumpAndSettle();
+
+    expect(
+      client.calls
+          .where((c) => c.action == 'cards.metadata.set')
+          .map((c) => c.payload),
+      <dynamic>[
+        <String, dynamic>{'id': 'card-1', 'liked': true, 'bookmarked': false},
+      ],
+    );
+    // Completion still targeted card-1, so card-2's Liked stays false.
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'Liked'),
+          )
+          .value,
+      isFalse,
+    );
+  });
+
+  testWidgets('late like failure leaves the second card busy until its own save',
+      (tester) async {
+    final client = await switchDuringLike(tester);
+    final bookmark = find.widgetWithText(CheckboxListTile, 'Bookmarked');
+    expect(tester.widget<CheckboxListTile>(bookmark).enabled, isTrue);
+    final second = Completer<RpcReply>();
+    client.pendingSets['card-2'] = second;
+    await tester.tap(bookmark);
+    await tester.pump();
+    expect(client.calls.last.payload, {
+      'id': 'card-2', 'liked': false, 'bookmarked': true,
+    });
+    client.pendingSets['card-1']!.complete(const RpcReply(
+      action: 'cards.metadata.set',
+      ok: false,
+      error: RpcError(code: 'actions_disabled', message: 'first card failed'),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('first card failed'), findsNothing);
+    expect(tester.widget<CheckboxListTile>(bookmark).enabled, isFalse);
+    second.complete(const RpcReply(
+      action: 'cards.metadata.set',
+      ok: true,
+      data: {'id': 'card-2', 'liked': false, 'bookmarked': true},
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(bookmark).enabled, isTrue);
+    expect(tester.widget<CheckboxListTile>(bookmark).value, isTrue);
   });
 
   testWidgets('card CRUD surface is available', (tester) async {

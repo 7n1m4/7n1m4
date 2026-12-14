@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 use tokio::sync::broadcast;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::capture::{AudioCapture, CaptureConfig, CaptureError, PcmChunk};
 use crate::stt::{
@@ -321,7 +321,7 @@ impl MicService {
     /// Fails if already running, if no capture device is usable, or if the VAD
     /// model cannot be loaded in Auto mode.
     pub async fn start(&mut self) -> Result<(), MicError> {
-        if self.capture.is_some() {
+        if self.pump.is_some() {
             return Err(MicError::AlreadyRunning);
         }
         // M4: fail fast at startup. Auto mode feeds every chunk straight to
@@ -350,29 +350,6 @@ impl MicService {
             Some(streaming) => Some(streaming.connect().await?),
             None => None,
         };
-
-        // Forward the session's interim/final/error events into MicEvent.
-        if let Some(session) = &streaming_session {
-            let mut events_rx = session.events.resubscribe();
-            let events_tx = self.events_tx.clone();
-            tokio::spawn(async move {
-                loop {
-                    match events_rx.recv().await {
-                        Ok(SttEvent::Interim { text }) => {
-                            let _ = events_tx.send(MicEvent::Interim { text });
-                        }
-                        Ok(SttEvent::Final { text }) => {
-                            let _ = events_tx.send(MicEvent::Final { text });
-                        }
-                        Ok(SttEvent::Error { message }) => {
-                            let _ = events_tx.send(MicEvent::Error { message });
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            });
-        }
 
         let capture = AudioCapture::start(self.config.capture.clone())?;
         let capture_rx = capture.rx.resubscribe();
@@ -418,12 +395,14 @@ impl MicService {
     /// Emits [`MicEvent::CaptureStopped`]. Returns [`MicError::NotRunning`] if
     /// called while stopped.
     pub async fn stop(&mut self) -> Result<(), MicError> {
-        let capture = self.capture.take().ok_or(MicError::NotRunning)?;
-        capture.stop(); // drops the ALSA stream; the pump observes Closed and finalizes
-
-        if let Some(pump) = self.pump.take() {
-            let _ = pump.await; // finalize + whole-blob flush happen inside
+        let pump = self.pump.as_mut().ok_or(MicError::NotRunning)?;
+        if let Some(capture) = self.capture.take() {
+            capture.stop();
         }
+        // Retain the handle across cancellation of stop() so a restart cannot
+        // race the old pump and another stop() can finish draining it.
+        let _ = pump.await;
+        self.pump = None;
 
         let _ = self.events_tx.send(MicEvent::CaptureStopped);
         Ok(())
@@ -439,9 +418,28 @@ async fn pump_frames(
     stt: Option<Arc<dyn SttClient>>,
     mut vad: Option<SileroVad>,
     ducked: Arc<AtomicBool>,
-    streaming: Option<SttStream>,
+    mut streaming: Option<SttStream>,
 ) {
     let has_streaming = streaming.is_some();
+    let mut jobs = JoinSet::new();
+    if let Some(session) = &mut streaming {
+        // Keep events already received during microphone startup.
+        let next = session.events.resubscribe();
+        let mut events = std::mem::replace(&mut session.events, next);
+        let tx = events_tx.clone();
+        jobs.spawn(async move {
+            loop {
+                let event = match events.recv().await {
+                    Ok(SttEvent::Interim { text }) => MicEvent::Interim { text },
+                    Ok(SttEvent::Final { text }) => MicEvent::Final { text },
+                    Ok(SttEvent::Error { message }) => MicEvent::Error { message },
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                };
+                let _ = tx.send(event);
+            }
+        });
+    }
     loop {
         match rx.recv().await {
             Ok(chunk) => {
@@ -460,11 +458,17 @@ async fn pump_frames(
                 }
                 match config.mode {
                     MicMode::PushToTalk => {
-                        state
-                            .lock()
-                            .expect("mic state mutex poisoned")
-                            .pcm
-                            .extend_from_slice(&chunk.samples);
+                        // Streaming owns the transcript: frames already went
+                        // to the session above, so buffering them here only
+                        // grows state.pcm until stop discards it via
+                        // `transcribe_segment(..., !has_streaming, ...)`.
+                        if !has_streaming {
+                            state
+                                .lock()
+                                .expect("mic state mutex poisoned")
+                                .pcm
+                                .extend_from_slice(&chunk.samples);
+                        }
                     }
                     MicMode::Auto => {
                         let Some(vad) = vad.as_mut() else {
@@ -495,6 +499,7 @@ async fn pump_frames(
                                             let _ =
                                                 events_tx.send(MicEvent::SpeechEnd { segment_ms });
                                             transcribe_segment(
+                                                &mut jobs,
                                                 segment,
                                                 !has_streaming,
                                                 &stt,
@@ -502,7 +507,12 @@ async fn pump_frames(
                                             );
                                         }
                                         VadEvent::Speaking(speaking) => {
-                                            if speaking {
+                                            // Same guard as PushToTalk: with
+                                            // streaming attached the buffered
+                                            // segment is discarded unheard, so
+                                            // don't accumulate it. VAD events
+                                            // and SpeechStart/End are unaffected.
+                                            if speaking && !has_streaming {
                                                 state
                                                     .lock()
                                                     .expect("mic state mutex poisoned")
@@ -523,6 +533,13 @@ async fn pump_frames(
                 }
             }
             Err(broadcast::error::RecvError::Lagged(_)) => {
+                if let Some(vad) = &mut vad {
+                    vad.reset();
+                }
+                let mut guard = state.lock().expect("mic state mutex poisoned");
+                guard.pcm.clear();
+                guard.speaking = false;
+                drop(guard);
                 let _ = events_tx.send(MicEvent::Error {
                     message: "capture subscriber lagged; audio frames were dropped".into(),
                 });
@@ -531,23 +548,31 @@ async fn pump_frames(
         }
     }
 
-    // Close the streaming session (server flushes terminal events; the forwarder
-    // task re-emits them as MicEvent::Final).
     if let Some(session) = streaming {
-        let _ = session.finish().await;
+        // As in the daemon, allow one second for trailing provider finals.
+        let drain = async {
+            let _ = session.finish().await;
+            let _ = jobs.join_next().await;
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(1), drain).await.is_err() {
+            jobs.shutdown().await;
+        }
+        return;
     }
 
     // Finalize: flush any buffered audio through the whole-blob client (PTT
     // stop, or Auto with a partial in-flight segment).
     let buffered = std::mem::take(&mut state.lock().expect("mic state mutex poisoned").pcm);
     if !buffered.is_empty() {
-        transcribe_segment(buffered, !has_streaming, &stt, &events_tx);
+        transcribe_segment(&mut jobs, buffered, true, &stt, &events_tx);
     }
+    while jobs.join_next().await.is_some() {}
 }
 
 /// Dispatch the whole-blob transcription for one segment; `emit` is false when
 /// a streaming session owns final events.
 fn transcribe_segment(
+    jobs: &mut JoinSet<()>,
     segment: Vec<i16>,
     emit: bool,
     stt: &Option<Arc<dyn SttClient>>,
@@ -565,8 +590,9 @@ fn transcribe_segment(
         });
         return;
     };
+    while jobs.try_join_next().is_some() {}
     let events_tx = events_tx.clone();
-    tokio::spawn(async move {
+    jobs.spawn(async move {
         match stt.transcribe_pcm(SttRequest::from_pcm(segment)).await {
             Ok(text) => {
                 let _ = events_tx.send(MicEvent::Final { text });
@@ -705,15 +731,7 @@ mod tests {
         drop(chunk_tx); // close → pump flushes and exits
         pump.await.unwrap();
 
-        // transcribe_segment spawns a task; give it a moment to emit Final.
-        let mut events = collect_events(&mut events_rx);
-        for _ in 0..50 {
-            if events.iter().any(|e| matches!(e, MicEvent::Final { .. })) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            events = collect_events(&mut events_rx);
-        }
+        let events = collect_events(&mut events_rx);
         let finals: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -724,6 +742,54 @@ mod tests {
         assert_eq!(finals, vec!["hello world".to_string()]);
         assert_eq!(mock.calls.lock().unwrap().len(), 1);
         assert_eq!(mock.calls.lock().unwrap()[0].len(), 1024);
+    }
+
+    #[tokio::test]
+    async fn pump_drains_delayed_final_before_restart() {
+        struct Held(tokio::sync::Notify, tokio::sync::Notify);
+        #[async_trait]
+        impl SttClient for Held {
+            fn id(&self) -> &str { "held" }
+            async fn transcribe_pcm(&self, _: SttRequest) -> Result<String, SttError> {
+                self.0.notify_one();
+                self.1.notified().await;
+                Ok("old".into())
+            }
+        }
+        let held = Arc::new(Held(Default::default(), Default::default()));
+        let (tx, rx) = broadcast::channel(1);
+        let (events, mut listener) = broadcast::channel(8);
+        tx.send(test_chunk(vec![1], 0)).unwrap();
+        drop(tx);
+        let pump = tokio::spawn(pump_frames(
+            rx, MicConfig { mode: MicMode::PushToTalk, ..Default::default() },
+            Default::default(), events.clone(), Some(held.clone()), None, Default::default(), None,
+        ));
+        held.0.notified().await;
+        assert!(!pump.is_finished());
+        held.1.notify_one();
+        pump.await.unwrap();
+        events.send(MicEvent::CaptureStarted).unwrap();
+        assert!(matches!(listener.try_recv(), Ok(MicEvent::Final { text }) if text == "old"));
+        assert!(matches!(listener.try_recv(), Ok(MicEvent::CaptureStarted)));
+    }
+
+    #[tokio::test]
+    async fn lag_discards_incomplete_segment_before_post_gap_audio() {
+        let mock = Arc::new(MockStt { text: "after".into(), calls: Default::default() });
+        let state = Arc::new(Mutex::new(MicState { pcm: vec![1], speaking: true }));
+        let (tx, rx) = broadcast::channel(1);
+        let (events, mut listener) = broadcast::channel(8);
+        tx.send(test_chunk(vec![2], 1)).unwrap();
+        tx.send(test_chunk(vec![3], 2)).unwrap();
+        drop(tx);
+        pump_frames(
+            rx, MicConfig { mode: MicMode::PushToTalk, ..Default::default() },
+            state.clone(), events, Some(mock.clone()), None, Default::default(), None,
+        ).await;
+        assert!(matches!(listener.try_recv(), Ok(MicEvent::Error { .. })));
+        assert!(!state.lock().unwrap().speaking);
+        assert_eq!(*mock.calls.lock().unwrap(), vec![vec![3]]);
     }
 
     #[tokio::test]
@@ -762,6 +828,67 @@ mod tests {
             "ducked frames must not reach STT"
         );
         assert!(collect_events(&mut events_rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn ptt_with_streaming_does_not_buffer_pcm() {
+        use crate::stt::{stream_channels, StreamCommand};
+
+        let (chunk_tx, chunk_rx) = broadcast::channel(16);
+        let (events_tx, _events_rx) = broadcast::channel(16);
+        let config = MicConfig {
+            mode: MicMode::PushToTalk,
+            ..Default::default()
+        };
+        let state = Arc::new(Mutex::new(MicState::default()));
+        let state_for_assert = Arc::clone(&state);
+        let ducked = Arc::new(AtomicBool::new(false));
+
+        // Real streaming session halves (no WebSocket): drain the writer
+        // side and assert chunks arrive there.
+        let channels = stream_channels(false);
+        let SttStream { .. } = channels.stream;
+        let mut audio_rx = channels.audio_rx;
+        let pump = tokio::spawn(pump_frames(
+            chunk_rx,
+            config,
+            state,
+            events_tx,
+            None,
+            None,
+            ducked,
+            Some(channels.stream),
+        ));
+
+        let mut sent = Vec::new();
+        for seq in 0..3u64 {
+            let samples = vec![seq as i16 + 1; crate::FRAME_SAMPLES];
+            sent.extend_from_slice(&samples);
+            chunk_tx.send(test_chunk(samples, seq)).unwrap();
+        }
+        // Wait until the streaming session received every chunk.
+        let mut received = Vec::new();
+        while received.len() < sent.len() {
+            match audio_rx.recv().await {
+                Some(StreamCommand::Pcm(samples)) => received.extend_from_slice(&samples),
+                Some(StreamCommand::Close) => break,
+                None => break,
+            }
+        }
+        // Let the pump consume the final chunk before asserting.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(received, sent, "streaming session must receive all chunks");
+        assert!(
+            state_for_assert.lock().unwrap().pcm.is_empty(),
+            "streaming attached: PTT must not buffer PCM"
+        );
+        drop(chunk_tx);
+        drop(channels.events_tx);
+        pump.await.unwrap();
+        assert!(
+            state_for_assert.lock().unwrap().pcm.is_empty(),
+            "buffer stays empty after pump finalize"
+        );
     }
 
     #[tokio::test]
@@ -937,16 +1064,9 @@ mod auto_tests {
         drop(chunk_tx);
         pump.await.unwrap();
 
-        // Give the spawned transcription task a moment.
         let mut events = Vec::new();
-        for _ in 0..100 {
-            while let Ok(event) = events_rx.try_recv() {
-                events.push(event);
-            }
-            if events.iter().any(|e| matches!(e, MicEvent::Final { .. })) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        while let Ok(event) = events_rx.try_recv() {
+            events.push(event);
         }
 
         assert!(

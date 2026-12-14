@@ -172,4 +172,47 @@ mod tests {
         assert!(tip.iter().all(|v| v.is_finite()));
         assert!(tip[1] < 0.0, "tip should hang below the root");
     }
+
+    #[test]
+    fn chain_recovers_after_collider_release() {
+        let mut chain = SpringChain::new(
+            vec!["h1".into(), "h2".into(), "h3".into()],
+            &[[0.0, 0.0, 0.0], [0.0, -0.05, 0.0], [0.0, -0.1, 0.0]],
+            0.0,
+            1.0,
+            [0.0, 1.0, 0.0],
+            0.1,
+        );
+        // Start inside the sphere with a downward contact normal.
+        let contact = ([0.0, -0.04, 0.0], 0.03);
+        let rest_mid = chain.points[1].pos;
+        assert!(dist(rest_mid, contact.0) < contact.1);
+        chain.tick(1.0 / 60.0, Some(contact));
+        let mid = chain.points[1].pos;
+        assert!(mid[1] < rest_mid[1]);
+        assert!(
+            (dist(mid, contact.0) - contact.1).abs() < 1e-6,
+            "mid joint should reach the sphere surface: {mid:?}"
+        );
+        // Move the collider far away and tick: the chain hangs freely again
+        // with rest segment lengths preserved.
+        let released = ([10.0, 10.0, 10.0], 0.03);
+        for _ in 0..60 {
+            chain.tick(1.0 / 60.0, Some(released));
+        }
+        assert!(dist(chain.points[1].pos, rest_mid) < 1e-6);
+        for pt in chain.points.iter().skip(1) {
+            assert!(dist(pt.pos, released.0) > released.1);
+        }
+        for i in 1..chain.points.len() {
+            let seg = dist(chain.points[i - 1].pos, chain.points[i].pos);
+            assert!(
+                (seg - chain.rest_lengths[i - 1]).abs() < 1e-4,
+                "segment {i} length {seg} != rest {}",
+                chain.rest_lengths[i - 1]
+            );
+        }
+        let tip = chain.points[2].pos;
+        assert!(tip[1] < -0.05, "tip should hang below root after release: {tip:?}");
+    }
 }

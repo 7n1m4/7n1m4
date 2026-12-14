@@ -313,4 +313,70 @@ void main() {
     expect(sizes, <int>[100, 1]);
     expect(await pending, 101);
   });
+
+  test('second batch failure prevents full save', () async {
+    final fixture = _loadFixture();
+    final frames = fixture['frames'] as List;
+    final blocksPayload =
+        ((frames[2] as Map<String, dynamic>)['payload']
+                as Map<String, dynamic>)['blocks']
+            as List;
+    final base = blocksPayload.single as Map<String, dynamic>;
+    final blocks = List<Map<String, dynamic>>.generate(
+      101,
+      (i) => <String, dynamic>{...base, 'id': 'summary-$i'},
+    );
+
+    final (client, transport) = await _connectedClient();
+    addTearDown(client.dispose);
+
+    final pending = client.stmmUpsert(blocks);
+    final first = _lastRequest(transport);
+    expect(first['action'], 'stmm.upsert');
+    expect((first['payload']!['blocks'] as List<dynamic>).length, 100);
+    transport.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'stmm.upsert',
+        'ok': true,
+        'data': <String, dynamic>{'upserted': 100},
+        'id': first['id'],
+      }),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    final second = _lastRequest(transport);
+    expect(second['action'], 'stmm.upsert');
+    expect((second['payload']!['blocks'] as List<dynamic>).length, 1);
+    expect(second['id'], isNot(first['id']));
+    transport.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'stmm.upsert',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'stmm_rejected',
+          'message': 'second batch rejected',
+        },
+        'id': second['id'],
+      }),
+    );
+
+    await expectLater(
+      pending,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.rpc)
+            .having((e) => e.code, 'code', 'stmm_rejected')
+            .having((e) => e.message, 'message', 'second batch rejected'),
+      ),
+      reason: 'a rejected second batch must not resolve as a full save',
+    );
+    await Future<void>.delayed(Duration.zero);
+    final stmmRequests = transport.sent
+        .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
+        .where((request) => request['action'] == 'stmm.upsert')
+        .toList();
+    expect(stmmRequests, hasLength(2));
+  });
 }

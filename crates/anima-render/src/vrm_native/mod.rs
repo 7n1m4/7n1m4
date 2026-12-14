@@ -106,6 +106,8 @@ pub const OUTPUT_SIZE: u32 = 512;
 /// One live VRM model.
 struct Model {
     engine: Engine,
+    /// Immutable topology. Only vertex values change during animation.
+    counts: (usize, usize, usize),
     /// Decoded base-colour pages, one per distinct source image.
     pages: Vec<Image>,
     /// Material index → page index (materials share source images).
@@ -259,8 +261,16 @@ impl VrmNativeRenderer {
         // platform, never an id this driver invents.
         let output_texture_id = self.backend.register_texture(OUTPUT_SIZE, OUTPUT_SIZE)?;
         rollback.track(output_texture_id);
+        let mut counts = (0, 0, 0);
+        for index in 0..engine.primitive_count() {
+            counts.0 += engine.vertex_floats(index).unwrap().len() / 16;
+            let indices = engine.indices(index);
+            counts.1 += indices.len();
+            counts.2 += usize::from(!indices.is_empty());
+        }
         let mut model = Model {
             engine,
+            counts,
             pages,
             page_by_material,
             texture_ids: rollback.commit(),
@@ -320,9 +330,6 @@ impl VrmNativeRenderer {
     }
 
     /// Geometry for the next frame without advancing time or re-shading.
-    ///
-    /// The frozen ABI's frame-count call uses this so sizing a frame does not
-    /// silently render it a second time.
     pub fn frame_geometry(&self, handle: airi_render_handle) -> anyhow::Result<FrameGeometry> {
         Ok(self.model(handle)?.frame().geometry)
     }
@@ -555,9 +562,10 @@ impl Model {
 
     /// The frozen-contract frame for the current output page.
     fn frame(&self) -> RenderFrame {
-        let mut vertices = Vec::new();
-        let mut indices = Vec::new();
-        let mut draws = Vec::new();
+        let (vertex_count, index_count, draw_count) = self.counts;
+        let mut vertices = Vec::with_capacity(vertex_count);
+        let mut indices = Vec::with_capacity(index_count);
+        let mut draws = Vec::with_capacity(draw_count);
         // The shaded output page is the last page; one draw range covers the
         // whole mesh into it.
         let page = self.pages.len() as u32;
@@ -577,11 +585,7 @@ impl Model {
                 });
             }
             let index_offset = indices.len() as u32;
-            if let Some(indices_src) = self.engine.index_bytes(index) {
-                for chunk in indices_src.as_chunks::<4>().0 {
-                    indices.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                }
-            }
+            indices.extend_from_slice(self.engine.indices(index));
             if indices.len() as u32 > index_offset {
                 draws.push(DrawCommand {
                     page,
@@ -862,21 +866,21 @@ pub unsafe extern "C" fn anima_vrm_frame_counts(
     // The counters must describe the next render without shading a frame:
     // the platform calls this before every `anima_vrm_render`, so rendering
     // here doubled the per-frame CPU cost.
-    let frame = match (*renderer).renderer.frame_geometry(handle) {
-        Ok(frame) => frame,
+    let (vertices, indices, draws) = match (*renderer).renderer.model(handle) {
+        Ok(model) => model.counts,
         Err(err) => {
             store_error(renderer, &err.to_string());
             return VRM_ERR;
         }
     };
     if !out_vertices.is_null() {
-        *out_vertices = frame.vertices.len();
+        *out_vertices = vertices;
     }
     if !out_indices.is_null() {
-        *out_indices = frame.indices.len();
+        *out_indices = indices;
     }
     if !out_draws.is_null() {
-        *out_draws = frame.draws.len();
+        *out_draws = draws;
     }
     VRM_OK
 }

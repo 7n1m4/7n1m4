@@ -82,6 +82,45 @@ void main() {
     expect(adapter.emitNext(), isFalse); // script exhausted
   });
 
+  testWidgets('gap recovery renders replayed text once', (
+    WidgetTester tester,
+  ) async {
+    final adapter = ScriptedChatFeedAdapter();
+    final controller = ChatFeedController(adapter);
+    addTearDown(controller.dispose);
+    addTearDown(() async => adapter.close());
+
+    await tester.pumpWidget(_harness(controller));
+
+    adapter.emit(const ChatFeedFrame(seq: 1, text: 'A'));
+    adapter.emit(const ChatFeedFrame(seq: 3, text: 'C'));
+    await tester.pump();
+    expect(controller.gap?.missingSeqs, <int>[2]);
+    expect(controller.renderedText, 'A');
+    expect(find.text('A'), findsOneWidget);
+    expect(find.textContaining('C'), findsNothing);
+
+    // Duplicate/late seq 1 must not re-render.
+    adapter.emit(const ChatFeedFrame(seq: 1, text: 'A'));
+    await tester.pump();
+    expect(controller.renderedText, 'A');
+    expect(find.text('A'), findsOneWidget);
+
+    // Replay fills gap and flushes buffered C exactly once.
+    adapter.emit(const ChatFeedFrame(seq: 2, text: 'B'));
+    await tester.pump();
+    expect(controller.gap, isNull);
+    expect(controller.renderedText, 'ABC');
+    expect(find.text('ABC'), findsOneWidget);
+
+    // Replayed C after recovery must not duplicate.
+    adapter.emit(const ChatFeedFrame(seq: 3, text: 'C'));
+    await tester.pump();
+    expect(controller.renderedText, 'ABC');
+    expect(find.text('ABC'), findsOneWidget);
+    expect(find.text('ABCC'), findsNothing);
+  });
+
   testWidgets(
     'malformed, duplicate and late frames never corrupt order or fabricate text',
     (WidgetTester tester) async {

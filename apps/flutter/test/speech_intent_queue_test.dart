@@ -286,6 +286,26 @@ void main() {
       expect(sink.texts, <String>['active', 'equal']);
     });
 
+    test('Interrupt preserves equal priority FIFO for survivors', () async {
+      final sink = _RecordingSink()..gate = Completer<void>();
+      final queue = SpeechIntentQueue(sink: sink.call, now: _FakeClock().next);
+
+      final active = queue.openIntent(text: 'A', priority: 100);
+      final b = queue.openIntent(text: 'B', priority: 100);
+      final c = queue.openIntent(text: 'C', priority: 100);
+      expect(sink.texts, <String>['A']);
+
+      queue.interrupt();
+      expect(active.canceled, isTrue);
+      expect(b.canceled, isFalse);
+      expect(c.canceled, isFalse);
+
+      final done = _waitForCalls(sink, 3);
+      sink.gate!.complete();
+      await done;
+      expect(sink.texts, <String>['A', 'B', 'C']);
+    });
+
     test('sink failures are reported through onError', () async {
       final errors = <Object>[];
       final queue = SpeechIntentQueue(

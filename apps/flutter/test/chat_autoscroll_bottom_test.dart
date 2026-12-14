@@ -133,6 +133,36 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('returning to bottom resumes delta following', (
+    tester,
+  ) async {
+    final client = _TallHistoryChatClient();
+    addTearDown(client.dispose);
+    final controller = await _pumpScreen(tester, client);
+
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    controller.jumpTo(controller.position.maxScrollExtent - 300);
+    await tester.pump();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent - 300, 1.0));
+
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1.0));
+
+    final longTail = List<String>.generate(80, (i) => 'tail-$i').join(' ');
+    client.emitEvent(tokenDelta(delta: longTail));
+    await tester.pumpAndSettle();
+
+    expect(find.text(longTail), findsOneWidget);
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent, 1.0),
+      reason: 'returning to the bottom must resume following appended deltas',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a scroll before the post-frame callback cancels the follow', (
     tester,
   ) async {

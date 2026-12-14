@@ -466,4 +466,17 @@ mod tests {
         let msg = r#"{"header":{"namespace":"SpeechTranscriber","name":"SentenceBegin","status":20000000},"payload":{"index":1,"time":0}}"#;
         assert_eq!(parse_aliyun_message(msg).event, None);
     }
+
+    #[test]
+    fn interim_then_final_transcript() {
+        let interim = r#"{"header":{"namespace":"SpeechTranscriber","name":"TranscriptionResultChanged","status":20000000},"payload":{"index":1,"time":800,"result":"hi","status":20000000}}"#;
+        let out = parse_aliyun_message(interim);
+        assert_eq!(out.event, Some(SttEvent::Interim { text: "hi".into() }));
+        assert!(!out.started && !out.completed);
+
+        let fin = r#"{"header":{"namespace":"SpeechTranscriber","name":"SentenceEnd","status":20000000},"payload":{"index":1,"time":1500,"begin_time":0,"result":"hi there","confidence":0.98,"status":20000000}}"#;
+        let out = parse_aliyun_message(fin);
+        assert_eq!(out.event, Some(SttEvent::Final { text: "hi there".into() }));
+        assert!(!out.started && !out.completed);
+    }
 }

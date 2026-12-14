@@ -91,6 +91,34 @@ Future<(DaemonClient, _FakeTransport)> _connectedClient() async {
   return (client, fake);
 }
 
+String _permissionEventWithKinds(
+  String requestId,
+  List<String> optionKinds,
+) => jsonEncode(<String, dynamic>{
+  'type': 'event',
+  'topic': 'acp.event',
+  'data': <String, dynamic>{
+    'kind': 'permission',
+    'sessionId': 's1',
+    'seq': 1,
+    'ts_ms': 1700000000000,
+    'requestId': requestId,
+    'toolCall': <String, dynamic>{
+      'title': 'edit_file',
+      'kind': 'edit',
+      'rawInput': <String, dynamic>{'path': 'lib/main.dart'},
+    },
+    'options': <Map<String, dynamic>>[
+      for (final optionKind in optionKinds)
+        <String, dynamic>{
+          'optionId': optionKind,
+          'name': optionKind,
+          'kind': optionKind,
+        },
+    ],
+  },
+});
+
 String _permissionEvent(String requestId) => jsonEncode(<String, dynamic>{
   'type': 'event',
   'topic': 'acp.event',
@@ -127,6 +155,17 @@ Map<String, dynamic>? _lastAnswerFrame(_FakeTransport fake) {
   }
   return null;
 }
+
+List<Map<String, dynamic>> _framesForAction(
+  _FakeTransport fake,
+  String action,
+) => fake.sent
+    .map((raw) => jsonDecode(raw) as Map<String, dynamic>)
+    .where((frame) => frame['action'] == action)
+    .toList();
+
+List<Map<String, dynamic>> _answerFrames(_FakeTransport fake) =>
+    _framesForAction(fake, 'acp.answer_permission');
 
 void _replyAnswer(
   _FakeTransport fake,
@@ -307,5 +346,236 @@ void main() {
       find.widgetWithText(FilledButton, 'Allow once'),
     );
     expect(button.onPressed, isNotNull);
+  });
+
+  testWidgets('overlapping answers keep independent busy state', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    fake.receive(_permissionEvent('req-1'));
+    fake.receive(_permissionEvent('req-2'));
+    await tester.pump();
+    expect(find.text('Pending permissions (2)'), findsOneWidget);
+
+    // Answer req-1 (allow_session) and req-2 (reject) concurrently.
+    await tester.tap(
+      find.widgetWithText(OutlinedButton, 'Allow for session').first,
+    );
+    await tester.pump();
+    final firstFrame = _lastAnswerFrame(fake);
+    expect(firstFrame, isNotNull);
+    expect(firstFrame!['payload'], <String, dynamic>{
+      'requestId': 'req-1',
+      'decision': 'allow_session',
+    });
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Allow for session').first,
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Reject').last,
+          )
+          .onPressed,
+      isNotNull,
+    );
+
+    // Invoke req-2's Reject callback twice before any rebuild: the
+    // synchronous in-flight guard must allow exactly one RPC for it.
+    final reject = tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'Reject').last)
+        .onPressed!;
+    reject();
+    reject();
+    await tester.pump();
+    expect(_answerFrames(fake), hasLength(2));
+    final secondFrame = _lastAnswerFrame(fake);
+    expect(secondFrame, isNotNull);
+    expect(secondFrame!['payload'], <String, dynamic>{
+      'requestId': 'req-2',
+      'decision': 'reject',
+    });
+
+    // Resolve req-2 first (reverse order). req-1 must stay disabled.
+    _replyAnswer(fake, secondFrame, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsOneWidget);
+    expect(find.textContaining('req-2'), findsNothing);
+    expect(find.textContaining('req-1'), findsOneWidget);
+    expect(find.text('Rejected edit_file.'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Allow once'),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    // Fail req-1: its card stays with inline error, buttons re-enable,
+    // and no extra RPC was emitted for the duplicate tap above.
+    _replyAnswer(fake, firstFrame, ok: false, errorMessage: 'boom');
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsOneWidget);
+    expect(
+      find.text('Connection failed. Check the daemon and retry.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Allow once'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    expect(_answerFrames(fake), hasLength(2));
+
+    // Independent retry of req-1 succeeds.
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow once'));
+    await tester.pump();
+    expect(_answerFrames(fake), hasLength(3));
+    final retryFrame = _lastAnswerFrame(fake);
+    expect(retryFrame, isNotNull);
+    expect(retryFrame!['payload'], <String, dynamic>{
+      'requestId': 'req-1',
+      'decision': 'allow_once',
+    });
+    _replyAnswer(fake, retryFrame, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsNothing);
+    expect(find.text('Allowed edit_file once.'), findsOneWidget);
+  });
+
+  testWidgets('run survives the standard RPC timeout awaiting approval', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    // TextFields in order: agent command, args, prompt, session id.
+    await tester.enterText(find.byType(TextField).at(0), 'fake-agent');
+    await tester.enterText(find.byType(TextField).at(2), 'hello agent');
+    await tester.tap(find.widgetWithText(FilledButton, 'Run'));
+    await tester.pump();
+
+    final runFrames = _framesForAction(fake, 'acp.run');
+    expect(runFrames, hasLength(1));
+    final runFrame = runFrames.single;
+    expect(
+      runFrame['payload'],
+      containsPair('permission_policy', 'prompt'),
+    );
+
+    // Advance fake time past the standard RPC timeout (this client is
+    // configured with 2s; the production default is 15s). The run must
+    // still be in flight, not timed out client-side.
+    await tester.pump(const Duration(seconds: 16));
+    expect(find.textContaining('timed out'), findsNothing);
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Run'))
+          .onPressed,
+      isNull,
+    );
+
+    fake.receive(_permissionEvent('req-run'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow once'));
+    await tester.pump();
+    final answerFrame = _lastAnswerFrame(fake);
+    expect(answerFrame, isNotNull);
+    _replyAnswer(fake, answerFrame!, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsNothing);
+    expect(find.text('Allowed edit_file once.'), findsOneWidget);
+
+    // Final result arrives on the original run RPC.
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.run',
+        'ok': true,
+        'data': <String, dynamic>{
+          'sessionId': 's1',
+          'stopReason': 'end_turn',
+          'finalText': 'run finished',
+        },
+        'id': runFrame['id'],
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('run finished'), findsOneWidget);
+    expect(find.textContaining('timed out'), findsNothing);
+  });
+
+  testWidgets('allow_always-only options leave Reject enabled', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    fake.receive(
+      _permissionEventWithKinds('req-always', <String>['allow_always']),
+    );
+    await tester.pump();
+
+    expect(
+      find.text('No one-time approval offered. Only Reject is available.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Allow once'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Allow for session'),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Reject'))
+          .onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(find.widgetWithText(TextButton, 'Reject'));
+    await tester.pump();
+    expect(_answerFrames(fake), hasLength(1));
+    final frame = _lastAnswerFrame(fake);
+    expect(frame, isNotNull);
+    expect(frame!['payload'], <String, dynamic>{
+      'requestId': 'req-always',
+      'decision': 'reject',
+    });
+
+    _replyAnswer(fake, frame, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsNothing);
+    expect(find.text('Rejected edit_file.'), findsOneWidget);
   });
 }

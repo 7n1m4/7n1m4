@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 use crate::base64::base64_encode;
+use crate::event_bus::DEFAULT_LANE_CAPACITY;
 use crate::wire::{
     EventSubscriptionReply, EventTopic, GatewayClientFrame, GatewayEvent, GatewayServerFrame,
 };
@@ -484,13 +485,49 @@ impl GatewayClient {
         }
     }
 
+    /// Send one typed client frame.
+    ///
+    /// [`GatewayClient::rpc`] sends no `id` (`id: None` on the wire) and
+    /// blocks for its own reply, which suits sequential calls. Callers
+    /// that keep an RPC in flight while reading events on the same
+    /// connection set [`GatewayClientFrame::Rpc`] `id` themselves and
+    /// match each [`GatewayServerFrame::Rpc`] reply by the id the server
+    /// echoes back. Sending after [`GatewayClient::close`] is an error.
+    pub fn send_frame(&mut self, frame: &GatewayClientFrame) -> Result<(), GatewayClientError> {
+        if self.closed {
+            return Err(GatewayClientError::Closed {
+                code: None,
+                reason: "client already closed".to_string(),
+            });
+        }
+        self.send_json_frame(frame)
+    }
+
+    /// Read the next server frame, in wire order.
+    ///
+    /// Subscription events buffered while an RPC reply was pending are
+    /// returned first, ahead of subsequent replies; unlike
+    /// [`GatewayClient::next_event`], event and RPC frames are returned
+    /// as-is so a multiplexed caller can interleave the two on one
+    /// connection.
+    pub fn read_frame(&mut self) -> Result<GatewayServerFrame, GatewayClientError> {
+        if let Some(event) = self.pending_events.pop_front() {
+            return Ok(GatewayServerFrame::Event {
+                topic: event.topic,
+                data: event.data,
+                id: event.id,
+            });
+        }
+        self.read_json_frame()
+    }
+
     /// Send a normal close frame. Repeated calls are no-ops.
     pub fn close(&mut self) -> Result<(), GatewayClientError> {
         if self.closed {
             return Ok(());
         }
         let payload = 1000u16.to_be_bytes();
-        let result = self.send_frame(OP_CLOSE, &payload);
+        let result = self.send_ws_frame(OP_CLOSE, &payload);
         self.closed = true;
         result
     }
@@ -546,14 +583,25 @@ impl GatewayClient {
         }
     }
 
+    /// Buffer one event frame, dropping the oldest when the queue is at
+    /// capacity. Mirrors the server lane policy
+    /// ([`crate::DEFAULT_LANE_CAPACITY`]) so a peer flooding events while
+    /// an RPC reply is delayed cannot grow this queue without bound.
+    fn push_pending_event(&mut self, event: GatewayEvent) {
+        if self.pending_events.len() >= DEFAULT_LANE_CAPACITY {
+            self.pending_events.pop_front();
+        }
+        self.pending_events.push_back(event);
+    }
+
     fn send_json_frame(&mut self, frame: &GatewayClientFrame) -> Result<(), GatewayClientError> {
         let payload = serde_json::to_vec(frame).map_err(|err| {
             GatewayClientError::UnexpectedFrame(format!("failed to serialize client frame: {err}"))
         })?;
-        self.send_frame(OP_TEXT, &payload)
+        self.send_ws_frame(OP_TEXT, &payload)
     }
 
-    fn send_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), GatewayClientError> {
+    fn send_ws_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), GatewayClientError> {
         let mask = self.next_mask();
         let frame = encode_frame(opcode, payload, Some(mask));
         self.stream.write_all(&frame)?;
@@ -575,8 +623,7 @@ impl GatewayClient {
         loop {
             match self.read_json_frame()? {
                 GatewayServerFrame::Event { topic, data, id } => {
-                    self.pending_events
-                        .push_back(GatewayEvent { topic, data, id });
+                    self.push_pending_event(GatewayEvent { topic, data, id });
                 }
                 frame => return Ok(frame),
             }
@@ -584,7 +631,7 @@ impl GatewayClient {
     }
 
     fn read_text_frame(&mut self) -> Result<String, GatewayClientError> {
-        let frame = self.read_frame()?;
+        let frame = self.read_ws_frame()?;
         if frame.opcode != OP_TEXT {
             return Err(GatewayClientError::UnexpectedFrame(format!(
                 "expected text frame, got opcode 0x{:x}",
@@ -601,12 +648,12 @@ impl GatewayClient {
         })
     }
 
-    fn read_frame(&mut self) -> Result<Frame, GatewayClientError> {
+    fn read_ws_frame(&mut self) -> Result<Frame, GatewayClientError> {
         loop {
             while let Some(frame) = self.decoder.next_frame()? {
                 match frame.opcode {
                     OP_PING => {
-                        self.send_frame(OP_PONG, &frame.payload)?;
+                        self.send_ws_frame(OP_PONG, &frame.payload)?;
                         continue;
                     }
                     OP_PONG => continue,
@@ -878,5 +925,352 @@ impl GatewayClient {
         ca_cert_pem: &[u8],
     ) -> Result<Self, GatewayClientError> {
         crate::client::daemon_connect_with_ca(uri, token, ca_cert_pem)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{
+        AcpEventData, AcpEventKind, EventPayload, EventTopic, GatewayServerFrame, LipSyncRmsData,
+    };
+    use crate::ws::{accept_key, encode_frame, OP_TEXT};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Regression: `pending_events` must stay bounded at
+    /// [`crate::DEFAULT_LANE_CAPACITY`] while an RPC reply is delayed, and
+    /// overflow must drop the OLDEST buffered events (the newest FIFO
+    /// window survives).
+    ///
+    /// A controlled loopback peer completes the upgrade+auth handshake,
+    /// then writes `capacity + 44` valid server event frames BEFORE the
+    /// RPC reply. The client's reply path (`read_non_event_frame`, the
+    /// loop behind `rpc`) must buffer them capped at capacity; the real
+    /// channel server replies before draining its lane, so it cannot
+    /// hold this deterministic order.
+    #[test]
+    fn pending_events_capped_at_lane_capacity_dropping_oldest() {
+        const TOKEN: &str = "pending-cap-token";
+        const OVERFLOW: u64 = 44;
+        let input_count = DEFAULT_LANE_CAPACITY as u64 + OVERFLOW;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback peer");
+        let port = listener.local_addr().expect("peer addr").port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("peer read timeout");
+            // Upgrade: read headers, find the client key, answer 101.
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("read upgrade");
+                head.push(byte[0]);
+            }
+            let head_text = String::from_utf8_lossy(&head).to_string();
+            let key = head_text
+                .lines()
+                .find_map(|l| {
+                    // Match the header name case-insensitively but keep
+                    // the base64 value's case intact.
+                    let name = "sec-websocket-key:";
+                    (l.len() > name.len() && l[..name.len()].eq_ignore_ascii_case(name)).then(
+                        || {
+                            l[name.len()..]
+                                .trim()
+                                .trim_end_matches('\r')
+                                .trim()
+                                .to_string()
+                        },
+                    )
+                })
+                .expect("client key in upgrade");
+            let accept = accept_key(&key);
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .expect("write 101");
+            // Drain client frames until the rpc request arrives
+            // (auth, subscribe, then the rpc under test).
+            let mut decoder = crate::ws::FrameDecoder::new(1 << 20);
+            let mut buf = [0u8; 8192];
+            let mut saw_rpc = false;
+            while !saw_rpc {
+                let n = stream.read(&mut buf).expect("read client frame");
+                assert!(n > 0, "client closed early");
+                decoder.push(&buf[..n]);
+                while let Some(frame) = decoder.next_frame().expect("decode client frame") {
+                    let text = String::from_utf8_lossy(&frame.payload).to_string();
+                    let auth_ok = text.contains(TOKEN);
+                    let _ = auth_ok;
+                    saw_rpc = text.contains("\"acp.run\"");
+                    if text.contains("\"auth\"") {
+                        let reply = r#"{"type":"auth","ok":true}"#;
+                        stream
+                            .write_all(&encode_frame(OP_TEXT, reply.as_bytes(), None))
+                            .expect("write auth reply");
+                    } else if text.contains("event.subscribe") {
+                        let reply = r#"{"type":"rpc","action":"event.subscribe","ok":true,"data":{"topics":["lip_sync.rms"]}}"#;
+                        stream
+                            .write_all(&encode_frame(OP_TEXT, reply.as_bytes(), None))
+                            .expect("write subscribe reply");
+                    }
+                }
+            }
+            // Events BEFORE the reply: seq 0..input_count on the wire.
+            for seq in 0..input_count {
+                let frame = GatewayServerFrame::Event {
+                    topic: EventTopic::LipSyncRms,
+                    data: EventPayload::LipSyncRms(LipSyncRmsData {
+                        actor_id: "cap-test".to_string(),
+                        level: 0.5,
+                        seq,
+                        ts_ms: 0,
+                    }),
+                    id: None,
+                };
+                let text = serde_json::to_string(&frame).expect("encode event");
+                stream
+                    .write_all(&encode_frame(OP_TEXT, text.as_bytes(), None))
+                    .expect("write event frame");
+            }
+            let reply = GatewayServerFrame::Rpc {
+                action: "acp.run".to_string(),
+                ok: true,
+                data: Some(json!({ "released": true })),
+                error: None,
+                id: Some(json!(7)),
+            };
+            let text = serde_json::to_string(&reply).expect("encode reply");
+            stream
+                .write_all(&encode_frame(OP_TEXT, text.as_bytes(), None))
+                .expect("write reply");
+            stream.flush().expect("flush peer");
+        });
+
+        let url = format!("ws://127.0.0.1:{port}/ws");
+        let mut client = GatewayClient::connect_with_timeout(&url, None, Duration::from_secs(10))
+            .expect("connect to loopback peer");
+        client.authenticate(TOKEN).expect("auth");
+        client
+            .subscribe(&[EventTopic::LipSyncRms])
+            .expect("subscribe lip_sync.rms");
+        client
+            .send_frame(&GatewayClientFrame::Rpc {
+                action: "acp.run".to_string(),
+                payload: Some(json!({})),
+                id: Some(json!(7)),
+            })
+            .expect("send rpc");
+
+        // The reply path buffers every event ahead of the rpc reply.
+        let reply = client.read_non_event_frame().expect("rpc reply");
+        match reply {
+            GatewayServerFrame::Rpc { ok, id, .. } => {
+                assert!(ok, "rpc reply must arrive after the events");
+                assert_eq!(id, Some(json!(7)));
+            }
+            other => panic!("expected rpc reply, got {other:?}"),
+        }
+        let retained = client.pending_events.len();
+        assert_eq!(
+            retained, DEFAULT_LANE_CAPACITY,
+            "buffer must be capped at lane capacity (input {input_count})"
+        );
+
+        // Exact newest FIFO window survives, oldest dropped.
+        let mut seqs = Vec::new();
+        for _ in 0..DEFAULT_LANE_CAPACITY {
+            let event = client.next_event().expect("buffered event");
+            let EventPayload::LipSyncRms(data) = event.data else {
+                panic!("expected lip_sync payload, got {:?}", event.data);
+            };
+            seqs.push(data.seq);
+        }
+        eprintln!(
+            "pending-cap measurement: input={input_count} retained={retained} window={}..={}",
+            seqs.first().unwrap_or(&0),
+            seqs.last().unwrap_or(&0)
+        );
+        assert_eq!(
+            seqs[0], OVERFLOW,
+            "oldest events must be dropped on overflow"
+        );
+        assert_eq!(*seqs.last().unwrap(), input_count - 1);
+        assert!(
+            seqs.windows(2).all(|w| w[1] == w[0] + 1),
+            "buffered events must stay in publish order"
+        );
+        assert_eq!(client.pending_events.len(), 0, "buffer fully drained");
+
+        let _ = client.close();
+        peer.join().expect("peer thread");
+    }
+
+    /// Events buffered across two sequential replies must survive in
+    /// FIFO order: wire order is event A, reply 1, event B, reply 2.
+    /// `rpc` buffers A behind reply 1 and B behind reply 2 without
+    /// consuming either; `next_event` must then yield A before B.
+    #[test]
+    fn buffered_events_survive_two_replies() {
+        const TOKEN: &str = "buffered-two-replies-token";
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback peer");
+        let port = listener.local_addr().expect("peer addr").port();
+        let peer = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("peer read timeout");
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("read upgrade");
+                head.push(byte[0]);
+            }
+            let head_text = String::from_utf8_lossy(&head).to_string();
+            let key = head_text
+                .lines()
+                .find_map(|l| {
+                    let name = "sec-websocket-key:";
+                    (l.len() > name.len() && l[..name.len()].eq_ignore_ascii_case(name)).then(
+                        || l[name.len()..].trim().trim_end_matches('\r').trim().to_string(),
+                    )
+                })
+                .expect("client key in upgrade");
+            let accept = accept_key(&key);
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .expect("write 101");
+            let write_event = |stream: &mut TcpStream, seq: u64| {
+                let frame = GatewayServerFrame::Event {
+                    topic: EventTopic::LipSyncRms,
+                    data: EventPayload::LipSyncRms(LipSyncRmsData {
+                        actor_id: "two-replies".to_string(),
+                        level: 0.5,
+                        seq,
+                        ts_ms: 0,
+                    }),
+                    id: None,
+                };
+                let text = serde_json::to_string(&frame).expect("encode event");
+                stream
+                    .write_all(&encode_frame(OP_TEXT, text.as_bytes(), None))
+                    .expect("write event frame");
+            };
+            let write_reply = |stream: &mut TcpStream, n: u64| {
+                let frame = GatewayServerFrame::Rpc {
+                    action: "acp.run".to_string(),
+                    ok: true,
+                    data: Some(json!({ "replies": n })),
+                    error: None,
+                    id: None,
+                };
+                let text = serde_json::to_string(&frame).expect("encode reply");
+                stream
+                    .write_all(&encode_frame(OP_TEXT, text.as_bytes(), None))
+                    .expect("write reply");
+            };
+            // auth + subscribe, then for each acp.run: event, reply.
+            let mut decoder = crate::ws::FrameDecoder::new(1 << 20);
+            let mut buf = [0u8; 8192];
+            let mut runs = 0u64;
+            while runs < 2 {
+                let n = stream.read(&mut buf).expect("read client frame");
+                assert!(n > 0, "client closed early");
+                decoder.push(&buf[..n]);
+                while let Some(frame) = decoder.next_frame().expect("decode client frame") {
+                    let text = String::from_utf8_lossy(&frame.payload).to_string();
+                    if text.contains("\"auth\"") {
+                        let reply = r#"{"type":"auth","ok":true}"#;
+                        stream
+                            .write_all(&encode_frame(OP_TEXT, reply.as_bytes(), None))
+                            .expect("write auth reply");
+                    } else if text.contains("event.subscribe") {
+                        let reply = r#"{"type":"rpc","action":"event.subscribe","ok":true,"data":{"topics":["lip_sync.rms"]}}"#;
+                        stream
+                            .write_all(&encode_frame(OP_TEXT, reply.as_bytes(), None))
+                            .expect("write subscribe reply");
+                    } else if text.contains("\"acp.run\"") {
+                        runs += 1;
+                        write_event(&mut stream, 100 + runs - 1);
+                        write_reply(&mut stream, runs);
+                    }
+                }
+            }
+            stream.flush().expect("flush peer");
+        });
+
+        let url = format!("ws://127.0.0.1:{port}/ws");
+        let mut client = GatewayClient::connect_with_timeout(&url, None, Duration::from_secs(10))
+            .expect("connect to loopback peer");
+        client.authenticate(TOKEN).expect("auth");
+        client
+            .subscribe(&[EventTopic::LipSyncRms])
+            .expect("subscribe lip_sync.rms");
+
+        let reply1 = client.rpc("acp.run", Some(json!({}))).expect("reply 1");
+        assert_eq!(reply1, json!({ "replies": 1 }));
+        assert_eq!(client.pending_events.len(), 1, "event A buffered behind reply 1");
+
+        let reply2 = client.rpc("acp.run", Some(json!({}))).expect("reply 2");
+        assert_eq!(reply2, json!({ "replies": 2 }));
+        assert_eq!(client.pending_events.len(), 2, "event B buffered behind reply 2");
+
+        let mut seqs = Vec::new();
+        for _ in 0..2 {
+            let event = client.next_event().expect("buffered event");
+            let EventPayload::LipSyncRms(data) = event.data else {
+                panic!("expected lip_sync payload, got {:?}", event.data);
+            };
+            seqs.push(data.seq);
+        }
+        assert_eq!(seqs, vec![100, 101], "events must drain FIFO: A then B");
+        assert_eq!(client.pending_events.len(), 0, "buffer fully drained");
+
+        let _ = client.close();
+        peer.join().expect("peer thread");
+    }
+
+    /// The `acp.event` shape used by the daemon permission flow must
+    /// buffer through the same capped path (event-before-reply intact).
+    #[test]
+    fn pending_permission_event_buffers_before_reply() {
+        // Guard the untagged acp.event payload round-trips through the
+        // typed frame the client buffers.
+        let frame = GatewayServerFrame::Event {
+            topic: EventTopic::AcpEvent,
+            data: EventPayload::AcpEvent(AcpEventData {
+                kind: AcpEventKind::Permission,
+                session_id: "sess-1".to_string(),
+                request_id: Some("acp-perm-1".to_string()),
+                tool_call: None,
+                options: None,
+                update_kind: None,
+                text: None,
+                seq: 0,
+                ts_ms: 0,
+            }),
+            id: None,
+        };
+        let text = serde_json::to_string(&frame).expect("encode acp frame");
+        let decoded: GatewayServerFrame = serde_json::from_str(&text).expect("decode acp frame");
+        assert!(matches!(
+            decoded,
+            GatewayServerFrame::Event {
+                topic: EventTopic::AcpEvent,
+                ..
+            }
+        ));
     }
 }

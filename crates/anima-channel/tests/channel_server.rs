@@ -272,6 +272,104 @@ fn stalled_subscriber_is_closed_on_write_timeout() {
 }
 
 #[test]
+fn unsubscribe_keeps_second_client_live() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let config = ChannelConfig {
+        hostname: "127.0.0.1".to_string(),
+        auth_token: TOKEN.to_string(),
+        tls_config: None,
+        allow_actions: None,
+    };
+    let server = ChannelServer::bind("127.0.0.1", test_port(), &config)
+        .expect("bind channel server");
+    let bus = server.event_bus();
+    let handle = server.spawn().expect("spawn channel server");
+    let port = handle.port();
+
+    // Two authenticated clients, A and B.
+    let connect_authed = |id: &str| {
+        let mut stream = tcp_connect(port);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        let _ = http_upgrade(&mut stream, port);
+        send_masked_text(
+            &mut stream,
+            r#"{"type":"auth","authToken":"integration-test-token"}"#,
+        );
+        assert_eq!(
+            read_text_frame(&mut stream, &mut decoder),
+            serde_json::json!({"type":"auth","ok":true})
+        );
+        (stream, decoder, id.to_string())
+    };
+    let (mut a, mut a_dec, _) = connect_authed("a");
+    let (mut b, mut b_dec, _) = connect_authed("b");
+
+    // Both subscribe to lip_sync.rms.
+    for (stream, decoder, id) in [(&mut a, &mut a_dec, "a-sub"), (&mut b, &mut b_dec, "b-sub")] {
+        send_masked_text(
+            stream,
+            &format!(
+                r#"{{"type":"rpc","action":"event.subscribe","payload":{{"topics":["lip_sync.rms"]}},"id":"{id}"}}"#
+            ),
+        );
+        let reply = read_text_frame(stream, decoder);
+        assert_eq!(reply["type"], "rpc");
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["data"]["topics"], serde_json::json!(["lip_sync.rms"]));
+    }
+
+    // A unsubscribes; B remains subscribed.
+    send_masked_text(
+        &mut a,
+        r#"{"type":"rpc","action":"event.unsubscribe","payload":{"topics":["lip_sync.rms"]},"id":"a-unsub"}"#,
+    );
+    let unsub = read_text_frame(&mut a, &mut a_dec);
+    assert_eq!(unsub["ok"], true);
+    assert_eq!(unsub["id"], "a-unsub");
+    assert_eq!(unsub["data"]["topics"], serde_json::json!([]));
+
+    // Publish: B receives the event; A does not.
+    bus.publish(GatewayEvent::new(
+        EventTopic::LipSyncRms,
+        EventPayload::LipSyncRms(LipSyncRmsData {
+            actor_id: "both".to_string(),
+            level: 0.6,
+            seq: 0,
+            ts_ms: 0,
+        }),
+    ));
+    let event = read_text_frame(&mut b, &mut b_dec);
+    assert_eq!(event["type"], "event");
+    assert_eq!(event["topic"], "lip_sync.rms");
+    assert_eq!(event["data"]["actor_id"], "both");
+
+    // A's next frame must be the reply to a fresh rpc, not the event.
+    send_masked_text(&mut a, r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"a-ping-after"}"#);
+    let reply = read_text_frame(&mut a, &mut a_dec);
+    assert_eq!(reply["type"], "rpc");
+    assert_eq!(reply["action"], "runtime.ping");
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["id"], "a-ping-after");
+
+    // B still receives a second publish after A unsubscribed.
+    bus.publish(GatewayEvent::new(
+        EventTopic::LipSyncRms,
+        EventPayload::LipSyncRms(LipSyncRmsData {
+            actor_id: "second".to_string(),
+            level: 0.7,
+            seq: 0,
+            ts_ms: 0,
+        }),
+    ));
+    let event2 = read_text_frame(&mut b, &mut b_dec);
+    assert_eq!(event2["type"], "event");
+    assert_eq!(event2["data"]["actor_id"], "second");
+
+    handle.stop();
+}
+
+#[test]
 fn bad_token_gets_error_then_close() {
     let _guard = TEST_LOCK.lock().unwrap();
     let handle = start_server();

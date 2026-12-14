@@ -1077,6 +1077,15 @@ pub struct AiriGenerationKnown {
     pub allowed_tools: Option<Vec<String>>,
 }
 
+impl AiriGenerationKnown {
+    /// Only positive whole-token budgets fit the provider request contract.
+    pub(crate) fn token_limit(&self) -> Option<u32> {
+        self.max_tokens
+            .filter(|n| (1.0..=f64::from(u32::MAX)).contains(n) && n.fract() == 0.0)
+            .map(|n| n as u32)
+    }
+}
+
 /// Context compaction strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2373,6 +2382,35 @@ mod png_write_tests {
         let third = write_card_png(&second, &card).expect("third write");
         let extracted = extract_card_from_png(&third).expect("extract");
         assert_eq!(extracted.name(), "Test Character");
+    }
+
+    #[test]
+    fn twice_replaced_card_preserves_png_chunks() {
+        let png = tiny_png();
+        let iend = walk_png_chunks(&png)
+            .expect("fixture chunks")
+            .iter()
+            .find(|c| &png[c.start + 4..c.start + 8] == b"IEND")
+            .expect("IEND")
+            .start;
+        let author = encode_png_chunk(*b"tEXt", b"Author\x00Someone");
+        let mut with_author = png[..iend].to_vec();
+        with_author.extend_from_slice(&author);
+        with_author.extend_from_slice(&png[iend..]);
+        let card_a = sample_card();
+        let mut card_b = sample_card();
+        card_b.data.name = "Replacement B".into();
+        let after_a = write_card_png(&with_author, &card_a).expect("embed A");
+        let after_b = write_card_png(&after_a, &card_b).expect("embed B");
+        assert_eq!(extract_card_from_png(&after_b).expect("extract B").name(), "Replacement B");
+        let texts: Vec<Vec<u8>> = walk_png_chunks(&after_b)
+            .expect("chunks")
+            .iter()
+            .filter(|c| &after_b[c.start + 4..c.start + 8] == b"tEXt")
+            .map(|c| after_b[c.start + 8..c.start + 8 + (c.raw_len - 12)].to_vec())
+            .collect();
+        assert!(texts.iter().any(|d| d == b"Author\x00Someone"), "unrelated tEXt chunk preserved");
+        assert_eq!(texts.iter().filter(|_| true).count(), 2);
     }
 
     #[test]

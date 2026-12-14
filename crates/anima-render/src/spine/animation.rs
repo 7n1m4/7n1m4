@@ -129,6 +129,15 @@ mod tests {
     }
 
     #[test]
+    fn exact_animation_beats_partial_alias() {
+        let available = vec!["idle_long".to_string(), "idle".to_string()];
+        assert_eq!(
+            resolve_animation(&available, "idle").as_deref(),
+            Some("idle")
+        );
+    }
+
+    #[test]
     fn idle_fallback_prefers_idle_then_stand_then_first() {
         let available = names();
         assert_eq!(

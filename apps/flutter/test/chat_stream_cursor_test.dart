@@ -107,4 +107,53 @@ void main() {
     expect(tracker.highWater, 5);
     expect(tracker.gaps, <int>{2, 3, 4});
   });
+
+  test(
+    'repeated gaps and late frames remain message scoped across interleaved streams',
+    () {
+      final a = StreamGapTracker();
+      final b = StreamGapTracker();
+
+      a.observe(1);
+      expect(a.highWater, 1);
+      expect(a.gaps, <int>{});
+      expect(b.highWater, isNull);
+      expect(b.gaps, <int>{});
+
+      a.observe(4);
+      expect(a.highWater, 4);
+      expect(a.gaps, <int>{2, 3});
+      expect(b.highWater, isNull);
+
+      b.observe(1);
+      expect(b.highWater, 1);
+      expect(b.gaps, <int>{});
+      expect(a.highWater, 4);
+      expect(a.gaps, <int>{2, 3});
+
+      a.observe(2);
+      expect(a.highWater, 4);
+      expect(a.gaps, <int>{2, 3});
+      expect(b.highWater, 1);
+      expect(b.gaps, <int>{});
+
+      b.observe(3);
+      expect(b.highWater, 3);
+      expect(b.gaps, <int>{2});
+      expect(a.highWater, 4);
+      expect(a.gaps, <int>{2, 3});
+
+      a.observe(6);
+      expect(a.highWater, 6);
+      expect(a.gaps, <int>{2, 3, 5});
+      expect(b.highWater, 3);
+      expect(b.gaps, <int>{2});
+
+      b.observe(2);
+      expect(b.highWater, 3);
+      expect(b.gaps, <int>{2});
+      expect(a.highWater, 6);
+      expect(a.gaps, <int>{2, 3, 5});
+    },
+  );
 }

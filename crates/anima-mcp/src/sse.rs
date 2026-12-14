@@ -61,17 +61,24 @@ impl SseParser {
     /// frame).
     pub(crate) fn feed(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         let mut frames = Vec::new();
-        self.pending_line.extend_from_slice(chunk);
-        while let Some(pos) = self.pending_line.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.pending_line.drain(..=pos).collect();
-            line.pop(); // the '\n' itself
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if let Some(frame) = self.parse_line(&line) {
+        let mut pending = std::mem::take(&mut self.pending_line);
+        for part in chunk.split_inclusive(|&b| b == b'\n') {
+            let Some(line) = part.strip_suffix(b"\n") else {
+                pending.extend_from_slice(part);
+                break;
+            };
+            let line = if pending.is_empty() {
+                line
+            } else {
+                pending.extend_from_slice(line);
+                pending.as_slice()
+            };
+            if let Some(frame) = self.parse_line(line.strip_suffix(b"\r").unwrap_or(line)) {
                 frames.push(frame);
             }
+            pending.clear();
         }
+        self.pending_line = pending;
         frames
     }
 
@@ -217,6 +224,37 @@ mod tests {
         let frames = parse_all(&[b"data: {\"a\"", b":1}\r", b"\n\r\n"]);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].data, "{\"a\":1}");
+    }
+
+    #[test]
+    fn split_crlf_event_boundaries() {
+        let frames =
+            parse_all(&[b"data: A\r", b"\n\r", b"\n", b"data: B\r", b"\n\r", b"\n"]);
+        assert_eq!(
+            frames,
+            vec![
+                SseFrame { event: None, id: None, data: "A".into() },
+                SseFrame { event: None, id: None, data: "B".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn bytewise_and_contiguous_feeds_agree_for_long_and_many_lines() {
+        for input in [
+            format!("data: {}\r\n\r\n", "é".repeat(32768)),
+            "data:a\n\n".repeat(8192),
+        ] {
+            let bytes = input.as_bytes();
+            let expected = parse_all(&[bytes]);
+            let mut parser = SseParser::new();
+            let mut actual = Vec::new();
+            for byte in bytes.chunks(1) {
+                actual.extend(parser.feed(byte));
+            }
+            actual.extend(parser.finish());
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

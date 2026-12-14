@@ -6,6 +6,8 @@
 // error for an unknown/omitted provider instead of faking a model list.
 // Secrets never appear in a models reply, so no key is ever rendered.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,10 +23,13 @@ class _RecordingProviderClient extends FakeChatClient {
     action,
     payload,
   ) => RpcReply(action: action, ok: true, data: <String, dynamic>{});
+  Future<RpcReply> Function(String action, Map<String, dynamic>? payload)?
+  asyncHandler;
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
     calls.add((action: action, payload: payload));
+    if (asyncHandler != null) return asyncHandler!(action, payload);
     return handler(action, payload);
   }
 
@@ -158,6 +163,82 @@ void main() {
     );
     expect(find.text('gpt-4o'), findsNothing);
   });
+
+  testWidgets(
+    'late models lookup for provider A does not replace current provider B',
+    (tester) async {
+      final pendingA = Completer<RpcReply>();
+      final providerA = <String, dynamic>{
+        ..._seededProvider(),
+        'id': 'p-a',
+        'kind': 'open-ai-compatible',
+      };
+      final providerB = <String, dynamic>{
+        ..._seededProvider(),
+        'id': 'p-b',
+        'kind': 'open-ai-compatible',
+      };
+      final client = await _pump(
+        tester,
+        providers: <Map<String, dynamic>>[providerA, providerB],
+        modelsHandler: (action, payload) => _ok(action, <String, dynamic>{
+          'providerId': payload?['providerId'],
+          'models': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'model-b'},
+          ],
+        }),
+      );
+      client.asyncHandler = (action, payload) async {
+        if (action == 'providers.models' && payload?['providerId'] == 'p-a') {
+          return pendingA.future;
+        }
+        return client.handler(action, payload);
+      };
+
+      DropdownButtonFormField<String> field(String label) => tester
+          .widgetList<DropdownButtonFormField<String>>(
+            find.byType(DropdownButtonFormField<String>),
+          )
+          .singleWhere((d) => d.decoration.labelText == label);
+      DropdownButton<String> modelDropdown() => tester.widget<DropdownButton<String>>(
+        find.descendant(
+          of: find.byWidget(field('Model for chat')),
+          matching: find.byType(DropdownButton<String>),
+        ),
+      );
+      Iterable<String?> modelChoices() =>
+          modelDropdown().items!.map((item) => item.value);
+
+      field('Provider for chat').onChanged!('p-a');
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      field('Provider for chat').onChanged!('p-b');
+      await tester.pumpAndSettle();
+      expect(
+        client.calls
+            .where((call) => call.action == 'providers.models')
+            .map((call) => call.payload?['providerId']),
+        ['p-a', 'p-b'],
+      );
+      expect(modelChoices(), [null, 'model-b']);
+      field('Model for chat').onChanged!('model-b');
+      await tester.pump();
+
+      pendingA.complete(
+        _ok('providers.models', <String, dynamic>{
+          'providerId': 'p-a',
+          'models': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'stale-model-a'},
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(modelChoices(), [null, 'model-b']);
+      expect(find.text('stale-model-a'), findsNothing);
+      expect(modelDropdown().value, 'model-b');
+    },
+  );
 
   testWidgets('models reply never renders a secret', (tester) async {
     await _pump(

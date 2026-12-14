@@ -74,4 +74,38 @@ void main() {
     expect(client.listeners, isEmpty);
   });
 
+  testWidgets('unrelated event allows the next emotion', (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+    );
+    await tester.pump();
+
+    client.emitEvent(emotionTag(tag: 'happy'));
+    await tester.pump();
+    expect(find.text('Emotion cue: happy · character-7'), findsOneWidget);
+
+    client.emitEvent(const GatewayEventFrame(
+      topic: EventTopic.statusChanged,
+      rawTopic: 'status.changed',
+      data: <String, dynamic>{'status': 'idle', 'tag': 'happy'},
+    ));
+    await tester.pump();
+
+    client.emitEvent(emotionTag(
+      tag: 'sad',
+      intensity: 0.5,
+      seq: 44,
+      tsMs: 1700000000400,
+    ));
+    await tester.pump();
+    expect(find.text('Emotion cue: sad · character-7'), findsOneWidget);
+    expect(find.text('Intensity 50% · seq 44 · ts 1700000000400'), findsOneWidget);
+    expect(find.textContaining('Emotion cue: happy'), findsNothing);
+
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    await tester.pump();
+    expect(client.listeners, isEmpty);
+  });
 }

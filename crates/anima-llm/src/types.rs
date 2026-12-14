@@ -63,6 +63,9 @@ pub struct ChatMessage {
     /// Optional tool call id (for [`Role::Tool`] messages).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Assistant invocations answered by subsequent tool messages.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
     /// Image content parts, in order. Empty for text-only messages; skipped
     /// in serialization so legacy text-only payloads stay byte-identical.
     #[serde(default, skip)]
@@ -76,6 +79,7 @@ impl ChatMessage {
             role,
             content: content.into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images: Vec::new(),
         }
     }
@@ -86,6 +90,7 @@ impl ChatMessage {
             role,
             content: content.into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
             images,
         }
     }
@@ -140,7 +145,7 @@ impl ToolSpec {
 
 /// One tool invocation the model asked for.
 ///
-/// Providers report these on a chunk whose `finish_reason` is `"tool_calls"`.
+/// Providers can report these before the terminal finish reason arrives.
 /// `arguments` is the raw JSON object text the model produced; it may be empty
 /// or arrive split across chunks, so callers concatenate before use.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -168,6 +173,9 @@ pub struct ChatRequest {
     /// Temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Nucleus sampling probability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
     /// Max tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
@@ -184,6 +192,7 @@ impl ChatRequest {
             messages,
             system: None,
             temperature: None,
+            top_p: None,
             max_tokens: None,
             tools: Vec::new(),
         }
@@ -207,8 +216,7 @@ pub struct ChatChunk {
     /// Incremental reasoning delta, for providers with a separate reasoning channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
-    /// Tool calls the model requested in this chunk. Non-empty only on the
-    /// `"tool_calls"` finish path.
+    /// Tool calls or incremental argument fragments requested in this chunk.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCall>,
 }

@@ -349,7 +349,7 @@ pub static PROVIDER_DEFS: &[ProviderDef] = &[
     def("byteplus", "BytePlus", LlmProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE)),
     alias("byteplus-coding-plan", "BytePlus Coding Plan", LlmProviderKind::OpenAiCompatible, Some("https://ark.ap-southeast.bytepluses.com/api/coding/v3"), CredentialSchema::openai_standard(), wire(ARK_NOTE), "byteplus"),
     def("cerebras-ai", "Cerebras", LlmProviderKind::OpenAiCompatible, Some("https://api.cerebras.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
-    def("cloudflare-workers-ai", "Cloudflare Workers AI", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::cloudflare(), wire(Some("OpenAI-compatible endpoint lives at /client/v4/accounts/{account_id}/ai/v1; set base_url accordingly"))),
+    def("cloudflare-workers-ai", "Cloudflare Workers AI", LlmProviderKind::OpenAiCompatible, None, CredentialSchema::cloudflare(), wire(Some("OpenAI-compatible endpoint defaults to /client/v4/accounts/{account_id}/ai/v1"))),
     def("comet-api", "CometAPI", LlmProviderKind::OpenAiCompatible, Some("https://api.cometapi.com/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("deepseek", "DeepSeek", LlmProviderKind::OpenAiCompatible, Some("https://api.deepseek.com"), CredentialSchema::openai_standard(), OPENAI_WIRE),
     def("featherless-ai", "Featherless.ai", LlmProviderKind::OpenAiCompatible, Some("https://api.featherless.ai/v1"), CredentialSchema::openai_standard(), OPENAI_WIRE),
@@ -387,6 +387,7 @@ pub static PROVIDER_DEFS: &[ProviderDef] = &[
 
 /// Provider stored config (typed; secrets are opaque strings).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(from = "StoredConfig")]
 pub struct ProviderConfig {
     /// API key or token.
     #[serde(default, alias = "apiKey", skip_serializing_if = "Option::is_none")]
@@ -400,6 +401,35 @@ pub struct ProviderConfig {
     /// Extra JSON options retained at persistence boundary only.
     #[serde(default)]
     pub extra_json: serde_json::Map<String, serde_json::Value>,
+}
+
+// Settings forms emit account_id at the top level. Older stored provider
+// rows already carry provider-specific options under extra_json.
+#[derive(Deserialize)]
+struct StoredConfig {
+    #[serde(alias = "apiKey")]
+    api_key: Option<String>,
+    #[serde(alias = "baseUrl")]
+    base_url: Option<String>,
+    model: Option<String>,
+    #[serde(alias = "accountId")]
+    account_id: Option<String>,
+    #[serde(default)]
+    extra_json: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<StoredConfig> for ProviderConfig {
+    fn from(mut stored: StoredConfig) -> Self {
+        if let Some(account) = stored.account_id {
+            stored.extra_json.insert("account_id".into(), account.into());
+        }
+        Self {
+            api_key: stored.api_key,
+            base_url: stored.base_url,
+            model: stored.model,
+            extra_json: stored.extra_json,
+        }
+    }
 }
 
 impl ProviderConfig {
