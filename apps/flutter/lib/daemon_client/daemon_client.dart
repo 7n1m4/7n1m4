@@ -259,6 +259,63 @@ class DiscordStatus {
   final bool hasToken;
 }
 
+/// Reply of `gaming.ping`: whether the TCP probe connected, and its
+/// round-trip latency in milliseconds (`null` when unreachable).
+class GamingPingResult {
+  const GamingPingResult({required this.reachable, this.latencyMs});
+  final bool reachable;
+  final int? latencyMs;
+}
+
+/// Reply of `sessions.create`: the new session row (id, title, timestamps,
+/// stored metadata object).
+class SessionCreateResult {
+  const SessionCreateResult({
+    required this.sessionId,
+    required this.title,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.metadata,
+  });
+  final String sessionId;
+  final String title;
+  final int createdAt;
+  final int updatedAt;
+  final Map<String, dynamic> metadata;
+}
+
+/// Reply of `llm.complete`: raw completion text, the parsed JSON value when
+/// `responseFormat` was `json`, and the resolved provider/model echoes.
+class LlmCompleteResult {
+  const LlmCompleteResult({
+    required this.text,
+    this.json,
+    this.finishReason,
+    required this.providerId,
+    required this.model,
+  });
+  final String text;
+  final Object? json;
+  final String? finishReason;
+  final String providerId;
+  final String model;
+}
+
+/// Reply of `vision.describe`: the image caption and the resolved
+/// provider/model echoes.
+class VisionDescribeResult {
+  const VisionDescribeResult({
+    required this.caption,
+    this.finishReason,
+    required this.providerId,
+    required this.model,
+  });
+  final String caption;
+  final String? finishReason;
+  final String providerId;
+  final String model;
+}
+
 enum DaemonConnectionState {
   disconnected,
   connecting,
@@ -1054,6 +1111,29 @@ class DaemonClient {
       );
     }
     return data['visible'] as bool;
+  }
+
+  /// Probe one TCP endpoint (`gaming.ping`). Returns whether the connect
+  /// succeeded and its round-trip latency in ms (`null` when unreachable).
+  Future<GamingPingResult> gamingPing(String host, int port) async {
+    final reply = await _callOk(
+      'gaming.ping',
+      payload: <String, dynamic>{'host': host, 'port': port},
+    );
+    final latency = _field(reply, 'latencyMs');
+    int? latencyMs;
+    if (latency is num) {
+      latencyMs = latency.toInt();
+    } else if (latency != null) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid latencyMs in gaming.ping reply.',
+      );
+    }
+    return GamingPingResult(
+      reachable: _requiredBool(reply, 'reachable'),
+      latencyMs: latencyMs,
+    );
   }
 
   /// List models for a provider (`providers.models`).
@@ -1943,6 +2023,82 @@ class DaemonClient {
     );
   }
 
+  /// Bounded one-shot completion (`llm.complete`): caller [messages] over a
+  /// daemon-resolved provider. [providerId] / [model] are optional hints; the
+  /// daemon rejects client-supplied credentials. Null optionals are omitted.
+  Future<LlmCompleteResult> llmComplete({
+    required List<Map<String, dynamic>> messages,
+    String? providerId,
+    String? model,
+    Map<String, dynamic>? schema,
+    String? responseFormat,
+    double? temperature,
+    int? maxTokens,
+    int? timeoutMs,
+  }) async {
+    final payload = <String, dynamic>{'messages': messages};
+    if (providerId != null) payload['providerId'] = providerId;
+    if (model != null) payload['model'] = model;
+    if (schema != null) payload['schema'] = schema;
+    if (responseFormat != null) payload['responseFormat'] = responseFormat;
+    if (temperature != null && temperature.isFinite) {
+      payload['temperature'] = temperature;
+    }
+    if (maxTokens != null) payload['maxTokens'] = maxTokens;
+    if (timeoutMs != null) payload['timeoutMs'] = timeoutMs;
+    final reply = await _callOk('llm.complete', payload: payload);
+    final finishReason = _field(reply, 'finishReason');
+    if (finishReason != null && finishReason is! String) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid finishReason in llm.complete reply.',
+      );
+    }
+    return LlmCompleteResult(
+      text: _requiredString(reply, 'text'),
+      json: _field(reply, 'json'),
+      finishReason: finishReason as String?,
+      providerId: _requiredString(reply, 'providerId'),
+      model: _requiredString(reply, 'model'),
+    );
+  }
+
+  /// Describe one image (`vision.describe`): path-free base64 [imageB64]
+  /// bytes (no data-URL prefix) and [mimeType] over a daemon-resolved
+  /// provider. [providerId] / [model] are optional hints; the daemon rejects
+  /// client-supplied credentials. Null optionals are omitted.
+  Future<VisionDescribeResult> visionDescribe({
+    required String imageB64,
+    required String mimeType,
+    String? providerId,
+    String? model,
+    String? prompt,
+    int? timeoutMs,
+  }) async {
+    final payload = <String, dynamic>{
+      'imageB64': imageB64,
+      'mimeType': mimeType,
+    };
+    if (providerId != null) payload['providerId'] = providerId;
+    if (model != null) payload['model'] = model;
+    if (prompt != null) payload['prompt'] = prompt;
+    if (timeoutMs != null) payload['timeoutMs'] = timeoutMs;
+    final reply = await _callOk('vision.describe', payload: payload);
+    final finishReason = _field(reply, 'finishReason');
+    if (finishReason != null && finishReason is! String) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid finishReason in vision.describe reply.',
+      );
+    }
+    return VisionDescribeResult(
+      caption: _requiredString(reply, 'caption'),
+      finishReason: finishReason as String?,
+      providerId: _requiredString(reply, 'providerId'),
+      model: _requiredString(reply, 'model'),
+    );
+  }
+
   /// One page of character cards (`cards.list`). The daemon's keyset cursor
   /// `{updatedAt, rowId}` is forwarded verbatim; older daemons without a
   /// cursor still get a synthesized numeric offset.
@@ -2307,6 +2463,57 @@ class DaemonClient {
 
   /// Alias mirroring the short call site name used by some screens.
   Future<String> autoTitle(String sessionId) => sessionsAutoTitle(sessionId);
+
+  /// Retag a session with a character id (`sessions.character.set`).
+  ///
+  /// Rewrites only the `characterId` key in the session metadata blob,
+  /// preserving sibling keys. Returns the applied character id.
+  Future<String> sessionsCharacterSet(
+    String sessionId,
+    String characterId,
+  ) async {
+    final reply = await _callOk(
+      'sessions.character.set',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        'character_id': characterId,
+      },
+    );
+    return _requiredString(reply, 'character_id');
+  }
+
+  /// Create a chat session (`sessions.create`).
+  ///
+  /// [title] defaults to "New chat" daemon-side when absent or blank;
+  /// [characterId] / [universeId] are stamped into the session metadata and
+  /// win over caller-supplied [metadata] keys. Returns the new session row.
+  Future<SessionCreateResult> sessionsCreate({
+    String? title,
+    String? characterId,
+    String? universeId,
+    Map<String, dynamic>? metadata,
+  }) async {
+    final payload = <String, dynamic>{};
+    if (title != null) payload['title'] = title;
+    if (characterId != null) payload['characterId'] = characterId;
+    if (universeId != null) payload['universeId'] = universeId;
+    if (metadata != null) payload['metadata'] = metadata;
+    final reply = await _callOk('sessions.create', payload: payload);
+    final storedMetadata = _field(reply, 'metadata');
+    if (storedMetadata is! Map<String, dynamic>) {
+      throw const DaemonClientException(
+        kind: DaemonFailureKind.protocol,
+        message: 'Invalid metadata in sessions.create reply.',
+      );
+    }
+    return SessionCreateResult(
+      sessionId: _requiredString(reply, 'sessionId'),
+      title: _requiredString(reply, 'title'),
+      createdAt: _requiredInt(reply, 'createdAt'),
+      updatedAt: _requiredInt(reply, 'updatedAt'),
+      metadata: storedMetadata,
+    );
+  }
 
 
   // --- MCP bridge -----------------------------------------------------------
