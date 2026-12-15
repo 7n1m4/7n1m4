@@ -22,7 +22,6 @@
 use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
 use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry};
 use crate::contract::frame::RenderFrame;
-use crate::spine::animation::{resolve_animation, EMOTION_TRACK, IDLE_TRACK};
 
 /// Typed diagnostics for the Spine renderer.
 ///
@@ -246,21 +245,3 @@ impl RendererBackend for SpineNativeRenderer {
         self.dispose(handle)
     }
 }
-
-/// Resolve the idle animation name for a skeleton, mirroring the Vue
-/// `setIdle` fallback chain. Exposed so the platform can pick the ambient
-/// loop without re-deriving the convention.
-pub fn idle_animation(available: &[String]) -> Option<String> {
-    crate::spine::animation::resolve_idle(available, "idle")
-}
-
-/// Resolve an emotion animation name against the available set, mirroring the
-/// Vue emotion-track resolution. Exposed for the platform's ACT mapping.
-pub fn emotion_animation(available: &[String], tag: &str) -> Option<String> {
-    resolve_animation(available, tag)
-}
-
-/// The track the renderer layers one-shot emotion animations over.
-pub const EMOTION_ANIMATION_TRACK: usize = EMOTION_TRACK;
-/// The track the renderer keeps the persistent idle loop on.
-pub const IDLE_ANIMATION_TRACK: usize = IDLE_TRACK;

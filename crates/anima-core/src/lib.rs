@@ -36,16 +36,11 @@
 //! - [`sessions`]: session export helpers (JSONL). Search lives on
 //!   `anima_store::SessionRepo`; auto-titling of default-titled sessions runs
 //!   best-effort in `chat` after the assistant's first reply completes.
-//! - [`update`]: check-only updater against GitHub Releases (P8 stage:
-//!   check + notify; no self-replacement).
 //! - [`single_instance`]: named-lock-file single-instance guard.
-//! - [`crashlog`]: panic hook that records crash metadata under
-//!   `<data>/logs/` before chaining to the default hook.
 
 pub mod cards;
 pub mod chat;
 pub mod compaction;
-pub mod crashlog;
 pub mod dating_sim;
 pub mod dating_sim_choices;
 pub mod event_log;
@@ -59,7 +54,6 @@ pub mod sessions;
 pub mod settings;
 pub mod single_instance;
 pub mod tool_bridge;
-pub mod update;
 pub mod util;
 pub mod vault;
 

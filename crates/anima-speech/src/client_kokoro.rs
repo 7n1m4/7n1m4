@@ -386,17 +386,6 @@ impl KokoroSynthesizer {
         }
     }
 
-    /// G2P status surfaced to callers: `"espeak"` when a binary is bound,
-    /// `"degraded"` when the rule-based fallback will be used.
-    #[must_use]
-    pub fn g2p_status(&self) -> &'static str {
-        if self.config.espeak_path.is_some() {
-            "espeak"
-        } else {
-            "degraded"
-        }
-    }
-
     fn download_model(config: &KokoroConfig) -> Result<(), SpeechError> {
         let url = format!("https://huggingface.co/{REPO}/resolve/main/onnx/model.onnx");
         let tmp = config.model_path.with_extension("onnx.download");
