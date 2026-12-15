@@ -18,11 +18,6 @@
 //! sensors stay disarmed — the user's kill switch always wins over the
 //! automatic re-arm. Per-source `armed=false` survives both transitions.
 
-#[cfg(test)]
-pub const SOURCE_NAMES: [&str; 7] = [
-    "sleep", "lock", "media", "network", "power", "screen", "units",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Source {
     Sleep,
@@ -366,7 +361,7 @@ mod tests {
     fn sources_json_shape() {
         let a = Awareness::new();
         let v = a.sources_json();
-        for name in SOURCE_NAMES {
+        for name in Source::ALL.iter().map(|s| s.name()) {
             assert_eq!(v[name], serde_json::json!(true), "missing key {name}");
         }
     }

@@ -49,8 +49,6 @@ pub const WHISPER_MODEL_REL_PATH: &str = "airi-slint/models/ggml-base.en.bin";
 pub const WHISPER_MODEL_ENV: &str = "AIRI_QT_WHISPER_MODEL";
 /// Env var disabling the download path entirely.
 pub const WHISPER_SKIP_DOWNLOAD_ENV: &str = "AIRI_QT_WHISPER_SKIP_DOWNLOAD";
-/// Env var gating the live transcription test.
-pub const WHISPER_TEST_MODEL_ENV: &str = "WHISPER_TEST_MODEL";
 /// Below this size the downloaded file is treated as an error page / truncation.
 const MIN_MODEL_BYTES: u64 = 100_000_000;
 
@@ -634,14 +632,14 @@ mod tests {
     /// otherwise feeds a 1 s tone and only asserts the pipeline runs.
     #[tokio::test]
     async fn live_transcription_roundtrip() {
-        let Ok(model) = std::env::var(WHISPER_TEST_MODEL_ENV) else {
-            eprintln!("skipping live whisper test: {WHISPER_TEST_MODEL_ENV} not set");
+        let Ok(model) = std::env::var("WHISPER_TEST_MODEL") else {
+            eprintln!("skipping live whisper test: WHISPER_TEST_MODEL not set");
             return;
         };
         let model_path = PathBuf::from(model);
         assert!(
             model_path.exists(),
-            "{WHISPER_TEST_MODEL_ENV} points at missing file {model_path:?}"
+            "WHISPER_TEST_MODEL points at missing file {model_path:?}"
         );
         let client = WhisperLocalClient::new(Some(model_path));
         if let Ok(audio) = std::env::var("WHISPER_TEST_AUDIO") {
