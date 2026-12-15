@@ -25,15 +25,6 @@ impl GazeController {
         Self::default()
     }
 
-    /// Feed a `stage:control:mouse` payload.
-    pub fn set_mouse(&mut self, x: f32, y: f32, monitor_w: f32, monitor_h: f32) {
-        // Normalize to [-1, 1] around the monitor center.
-        let nx = (x / monitor_w.max(1.0) - 0.5) * 2.0;
-        let ny = (y / monitor_h.max(1.0) - 0.5) * 2.0;
-        self.target_yaw = (nx * 30.0).clamp(-30.0, 30.0);
-        self.target_pitch = (ny * 30.0).clamp(-30.0, 30.0);
-    }
-
     /// Advance by `dt` seconds; returns (yaw, pitch) in degrees.
     pub fn tick(&mut self, dt: f32) -> (f32, f32) {
         // Critically-damped-ish smoothing (8 Hz bandwidth).
@@ -51,7 +42,6 @@ mod tests {
     #[test]
     fn center_is_forward() {
         let mut g = GazeController::new();
-        g.set_mouse(960.0, 540.0, 1920.0, 1080.0);
         let (y, p) = g.tick(1.0);
         assert!(y.abs() < 1e-3 && p.abs() < 1e-3);
     }
@@ -59,10 +49,10 @@ mod tests {
     #[test]
     fn reversed_gaze_converges_within_limits() {
         let mut g = GazeController::new();
-        g.set_mouse(1920.0, 540.0, 1920.0, 1080.0);
+        g.target_yaw = 30.0;
         let (y_right, _) = g.tick(1.0);
         assert!(y_right > 0.0 && y_right.abs() <= 30.0);
-        g.set_mouse(0.0, 540.0, 1920.0, 1080.0);
+        g.target_yaw = -30.0;
         let (y_left, _) = g.tick(1.0);
         assert!(y_left < 0.0 && y_left.abs() <= 30.0);
     }
@@ -70,11 +60,13 @@ mod tests {
     #[test]
     fn extreme_mouse_then_center_returns_to_forward() {
         let mut g = GazeController::new();
-        g.set_mouse(100.0 * 1920.0, -100.0 * 1080.0, 1920.0, 1080.0);
+        g.target_yaw = 30.0;
+        g.target_pitch = -30.0;
         let (y_extreme, p_extreme) = g.tick(1.0);
         assert!(y_extreme > 25.0 && p_extreme < -25.0);
         assert!(y_extreme.abs() <= 30.0 && p_extreme.abs() <= 30.0);
-        g.set_mouse(960.0, 540.0, 1920.0, 1080.0);
+        g.target_yaw = 0.0;
+        g.target_pitch = 0.0;
         g.tick(1.0);
         let (y, p) = g.tick(1.0);
         assert!(y.abs() < 1e-3 && p.abs() < 1e-3);
@@ -83,7 +75,8 @@ mod tests {
     #[test]
     fn corners_clamp() {
         let mut g = GazeController::new();
-        g.set_mouse(0.0, 0.0, 1920.0, 1080.0);
+        g.target_yaw = -30.0;
+        g.target_pitch = -30.0;
         let (y, p) = g.tick(1.0);
         assert!(y.abs() <= 30.0 && p.abs() <= 30.0);
         assert!(y < -25.0 && p < -25.0);
