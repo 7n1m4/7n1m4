@@ -30,6 +30,10 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   final TextEditingController _args = TextEditingController();
   final TextEditingController _prompt = TextEditingController();
   final TextEditingController _sessionId = TextEditingController();
+  final TextEditingController _modeId = TextEditingController();
+  final TextEditingController _configId = TextEditingController();
+  final TextEditingController _configValue = TextEditingController();
+  bool _configAsBool = false;
 
   List<Map<String, dynamic>> _agents = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _sessions = const <Map<String, dynamic>>[];
@@ -45,6 +49,9 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   bool _cancelling = false;
   String? _createResult;
   String? _cancelResult;
+  final Set<String> _lifecycleBusy = <String>{};
+  String? _lifecycleError;
+  String? _lifecycleResult;
   String _permissionPolicy = 'prompt';
   final List<AcpEventData> _pendingPermissions = <AcpEventData>[];
   final Map<String, String> _permissionErrors = <String, String>{};
@@ -288,6 +295,9 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
     _args.dispose();
     _prompt.dispose();
     _sessionId.dispose();
+    _modeId.dispose();
+    _configId.dispose();
+    _configValue.dispose();
     super.dispose();
   }
 
@@ -448,6 +458,188 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
         });
       }
     }
+  }
+
+  String? _requireSessionId() {
+    final sessionId = _sessionId.text.trim();
+    if (sessionId.isEmpty) {
+      setState(() => _lifecycleError = 'Enter a session id first.');
+      return null;
+    }
+    return sessionId;
+  }
+
+  bool _lifecycleInFlight() =>
+      _lifecycleBusy.isNotEmpty || _creating || _cancelling;
+
+  Future<Map<String, dynamic>?> _runLifecycle(
+    String name,
+    Future<Map<String, dynamic>> Function(String sessionId) action,
+    String Function(Map<String, dynamic> result, String sessionId) describe,
+  ) async {
+    final sessionId = _requireSessionId();
+    if (sessionId == null) return null;
+    if (!_lifecycleBusy.add(name)) return null;
+    setState(() {
+      _lifecycleError = null;
+      _lifecycleResult = null;
+    });
+    try {
+      final result = await action(sessionId);
+      if (!mounted) return null;
+      setState(() => _lifecycleResult = describe(result, sessionId));
+      return result;
+    } on Object catch (error) {
+      if (mounted) {
+        setState(
+          () => _lifecycleError = userSafeConnectionError(
+            error,
+            context: 'acp.$name',
+          ),
+        );
+      }
+      return null;
+    } finally {
+      if (mounted) setState(() => _lifecycleBusy.remove(name));
+    }
+  }
+
+  bool _acknowledged(Map<String, dynamic> result) => result['acknowledged'] == true;
+
+  String _ackedMessage(
+    Map<String, dynamic> result,
+    String sessionId,
+    String verb,
+    String okText,
+  ) {
+    if (_acknowledged(result)) return '$okText $sessionId.';
+    final refusal = result['refusal'];
+    final suffix = refusal is String && refusal.isNotEmpty
+        ? ': $refusal'
+        : '';
+    return 'The agent refused to $verb session $sessionId$suffix.';
+  }
+
+  Future<void> _loadSession() async {
+    await _runLifecycle(
+      'load_session',
+      (id) => widget.client.acpLoadSession(sessionId: id),
+      (result, id) {
+        final returned = (result['sessionId'] ?? id).toString();
+        final count = result['updateCount'];
+        final suffix = count is num ? ' (${count.toInt()} update(s) replayed)' : '';
+        return 'Loaded session $returned$suffix.';
+      },
+    );
+  }
+
+  Future<void> _resumeSession() async {
+    await _runLifecycle(
+      'resume_session',
+      (id) => widget.client.acpResumeSession(sessionId: id),
+      (result, id) {
+        final returned = (result['sessionId'] ?? id).toString();
+        final count = result['updateCount'];
+        final suffix = count is num ? ' (${count.toInt()} update(s) replayed)' : '';
+        return 'Resumed session $returned$suffix.';
+      },
+    );
+  }
+
+  Future<void> _closeSession() async {
+    await _runLifecycle(
+      'close_session',
+      (id) => widget.client.acpCloseSession(sessionId: id),
+      (result, id) => _ackedMessage(result, id, 'close', 'Closed'),
+    );
+  }
+
+  Future<void> _deleteSession() async {
+    final sessionId = _requireSessionId();
+    if (sessionId == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete session?'),
+        content: Text(
+          'Delete session $sessionId? The agent will be asked to delete it permanently.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await _runLifecycle(
+      'delete_session',
+      (id) => widget.client.acpDeleteSession(sessionId: id),
+      (result, id) => _ackedMessage(result, id, 'delete', 'Deleted'),
+    );
+  }
+
+  Future<void> _applyMode() async {
+    final sessionId = _requireSessionId();
+    if (sessionId == null) return;
+    final modeId = _modeId.text.trim();
+    if (modeId.isEmpty) {
+      setState(() => _lifecycleError = 'Enter a mode id first.');
+      return;
+    }
+    await _runLifecycle(
+      'set_mode',
+      (id) => widget.client.acpSetMode(sessionId: id, modeId: modeId),
+      (result, id) =>
+          'Set mode ${result['modeId'] ?? modeId} for session $id.',
+    );
+  }
+
+  Future<void> _applyConfig() async {
+    final sessionId = _requireSessionId();
+    if (sessionId == null) return;
+    final configId = _configId.text.trim();
+    if (configId.isEmpty) {
+      setState(() => _lifecycleError = 'Enter a config id first.');
+      return;
+    }
+    final rawValue = _configValue.text.trim();
+    final Object value;
+    if (_configAsBool) {
+      if (rawValue.toLowerCase() == 'true') {
+        value = true;
+      } else if (rawValue.toLowerCase() == 'false') {
+        value = false;
+      } else {
+        setState(
+          () => _lifecycleError =
+              'Enter true or false for a boolean config value.',
+        );
+        return;
+      }
+    } else {
+      if (rawValue.isEmpty) {
+        setState(
+          () => _lifecycleError = 'Enter a config value first.',
+        );
+        return;
+      }
+      value = rawValue;
+    }
+    await _runLifecycle(
+      'set_config_option',
+      (id) => widget.client.acpSetConfigOption(
+        sessionId: id,
+        configId: configId,
+        value: value,
+      ),
+      (result, id) => 'Set config $configId for session $id.',
+    );
   }
 
   Future<void> _cancel() async {
@@ -642,7 +834,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             ),
           const Divider(),
           const Text(
-            'Create / cancel a session',
+            'Session management',
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
@@ -653,21 +845,98 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             ),
           ),
           const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: <Widget>[
               FilledButton(
-                onPressed: _creating ? null : _createSession,
+                onPressed: _creating || _lifecycleBusy.isNotEmpty
+                    ? null
+                    : _createSession,
                 child: const Text('Create session'),
               ),
-              const SizedBox(width: 8),
               FilledButton(
-                onPressed: _cancelling ? null : _cancel,
+                onPressed: _cancelling || _lifecycleInFlight() || !_connected
+                    ? null
+                    : _cancel,
                 child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: _lifecycleInFlight() || !_connected
+                    ? null
+                    : _loadSession,
+                child: const Text('Load session'),
+              ),
+              FilledButton(
+                onPressed: _lifecycleInFlight() || !_connected
+                    ? null
+                    : _resumeSession,
+                child: const Text('Resume session'),
+              ),
+              FilledButton(
+                onPressed: _lifecycleInFlight() || !_connected
+                    ? null
+                    : _closeSession,
+                child: const Text('Close session'),
+              ),
+              FilledButton(
+                onPressed: _lifecycleInFlight() || !_connected
+                    ? null
+                    : _deleteSession,
+                child: const Text('Delete session'),
               ),
             ],
           ),
-          if (_creating || _cancelling)
+          const SizedBox(height: 8),
+          TextField(
+            controller: _modeId,
+            decoration: const InputDecoration(
+              labelText: 'Mode id',
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton(
+              onPressed: _lifecycleInFlight() || !_connected
+                  ? null
+                  : _applyMode,
+              child: const Text('Apply mode'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _configId,
+            decoration: const InputDecoration(
+              labelText: 'Config id',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _configValue,
+            decoration: InputDecoration(
+              labelText: _configAsBool
+                  ? 'Config value (true or false)'
+                  : 'Config value',
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Boolean value'),
+            value: _configAsBool,
+            onChanged: (value) => setState(() => _configAsBool = value),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: FilledButton(
+              onPressed: _lifecycleInFlight() || !_connected
+                  ? null
+                  : _applyConfig,
+              child: const Text('Apply config'),
+            ),
+          ),
+          if (_creating || _cancelling || _lifecycleBusy.isNotEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Center(child: CircularProgressIndicator()),
@@ -681,6 +950,19 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(_cancelResult!),
+            ),
+          if (_lifecycleError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _lifecycleError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_lifecycleResult != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_lifecycleResult!),
             ),
         ],
       ),

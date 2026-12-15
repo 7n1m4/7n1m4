@@ -3008,6 +3008,115 @@ class DaemonClient {
         : const <String, dynamic>{};
   }
 
+  /// Load an existing ACP session (`acp.load_session`) for [sessionId];
+  /// [cwd] is forwarded only when non-empty. Returns the setup reply
+  /// (`sessionId`, `updateCount`, `updates`, `modes`, `configOptions`).
+  Future<Map<String, dynamic>> acpLoadSession({
+    required String sessionId,
+    String? cwd,
+  }) async {
+    final reply = await _callOk(
+      'acp.load_session',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Resume a suspended ACP session (`acp.resume_session`); same payload
+  /// and setup reply shape as [acpLoadSession].
+  Future<Map<String, dynamic>> acpResumeSession({
+    required String sessionId,
+    String? cwd,
+  }) async {
+    final reply = await _callOk(
+      'acp.resume_session',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        if (cwd != null && cwd.isNotEmpty) 'cwd': cwd,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Close the live ACP session (`acp.close_session`). The reply carries
+  /// `acknowledged` and a nullable `refusal` when the agent refuses.
+  Future<Map<String, dynamic>> acpCloseSession({
+    required String sessionId,
+  }) async {
+    final reply = await _callOk(
+      'acp.close_session',
+      payload: <String, dynamic>{'session_id': sessionId},
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Delete the ACP session (`acp.delete_session`); same acknowledged /
+  /// refusal reply shape as [acpCloseSession].
+  Future<Map<String, dynamic>> acpDeleteSession({
+    required String sessionId,
+  }) async {
+    final reply = await _callOk(
+      'acp.delete_session',
+      payload: <String, dynamic>{'session_id': sessionId},
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Set the session mode (`acp.set_mode`) to [modeId].
+  Future<Map<String, dynamic>> acpSetMode({
+    required String sessionId,
+    required String modeId,
+  }) async {
+    final reply = await _callOk(
+      'acp.set_mode',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        'mode_id': modeId,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
+  /// Set a session config option (`acp.set_config_option`). [value] is
+  /// forwarded verbatim: a string is a value id, a bool is a toggle, and a
+  /// map is accepted by the gateway as an explicit typed value object.
+  Future<Map<String, dynamic>> acpSetConfigOption({
+    required String sessionId,
+    required String configId,
+    required Object value,
+  }) async {
+    final reply = await _callOk(
+      'acp.set_config_option',
+      payload: <String, dynamic>{
+        'session_id': sessionId,
+        'config_id': configId,
+        'value': value,
+      },
+    );
+    final data = reply.data;
+    return data is Map<String, dynamic>
+        ? data
+        : const <String, dynamic>{};
+  }
+
   /// Explicit shutdown: no reconnect is scheduled.
   Future<void> disconnect() async {
     _wantsConnection = false;
