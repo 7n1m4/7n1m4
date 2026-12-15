@@ -1,6 +1,6 @@
 # `change_cos` Dependency Bottleneck — Architecture
 
-> **wave58 rewrite pointer:** Live home: daemon Live2D DSL (`crates/anima-core/src/live2d_dsl/`, `change_cos` VM instruction) + modular outfits (`crates/anima-core/src/cards.rs`). Deleted Vue importer paths below are historical (web-death C3, 2026-12-13).
+> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
 
 Architecture-level pointer. This was the open design question blocking the Live2D DSL
 interpreter: creator packs swap costumes via `change_cos <manifest>.json`, but AIRI has no

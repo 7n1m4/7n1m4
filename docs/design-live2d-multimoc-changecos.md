@@ -1,6 +1,6 @@
 # Multi-MOC Packages & ChangeCos Hot-Swapping — Architecture
 
-> **wave58 rewrite pointer:** Live home: daemon Live2D DSL (`crates/anima-core/src/live2d_dsl/`); Flutter stage model handling (`apps/flutter/lib/features/stage/`). Deleted WebGL/Vue hot-swap paths below are historical (web-death C3, 2026-12-13).
+> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
 
 Architecture-level pointer. This covered the multi-`.moc3` package problem: stateful VTuber
 packs drive `ChangeCos` from motion groups, but ingestion assumed one `.moc3` per card and the

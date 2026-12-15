@@ -1,6 +1,6 @@
 # Live2D Custom Animation & Expression Insights (Special Sauce)
 
-> **wave58 rewrite pointer:** This is a dated model-forensics log (creator-pack pruning notes), preserved as research data. Live Live2D homes: daemon DSL VM (`crates/anima-core/src/live2d_dsl/`); Flutter stage (`apps/flutter/lib/features/stage/`). Windows host paths below are local-machine references, not repo paths.
+> **wave58 rewrite pointer (superseded w7387):** This is a dated model-forensics log (creator-pack pruning notes), preserved as research data. Former live home: daemon DSL VM (`crates/anima-core/src/live2d_dsl/`) RETIRED w7387; Flutter stage (`apps/flutter/lib/features/stage/`). Windows host paths below are local-machine references, not repo paths.
 
 This document logs the custom animation and interactive triggers that were removed from the `.model.json` or `.model3.json` manifests to prevent WebGL runtime crashes. These entries lack a `File`/`file` property but demonstrate sophisticated ways the original creators structured their interactive logic.
 

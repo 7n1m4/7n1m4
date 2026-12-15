@@ -1,6 +1,6 @@
 # Live2D Caption & Motion Labeling Design
 
-> **wave58 rewrite pointer:** Live homes: Flutter captions (`apps/flutter/lib/features/stage/stage_caption_overlay.dart`, `head_tethered_caption.dart`); daemon Live2D DSL VM (`crates/anima-core/src/live2d_dsl/`). The `stage-ui-live2d` TS pointer below was retired (Rust VM port, `bdbf489a`); the `personal_airi/` model path below is a local-machine reference, not a repo path.
+> **wave58 rewrite pointer (superseded w7387):** former live home `crates/anima-core/src/live2d_dsl/` RETIRED w7387; see airi-live2d-dsl-interpreter historical pointer.
 
 > How captions, motion labels, and localized dialogue actually work in AIRI for Live2D models.
 > Written after tracing the full pipeline from `model3.json` → `motionManager.definitions` → caption overlay.

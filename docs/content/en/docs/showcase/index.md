@@ -80,7 +80,7 @@ A visual walkthrough of everything this fork adds to Project Anima. Click any fe
   </div>
   <div class="showcase-card-body">
     <h3 class="showcase-card-title">Live2D Interactive Runtime & DSL — RETIRED wave58</h3>
-    <p class="showcase-card-label">Page purged in wave58; the Rust Live2D DSL VM lives in `crates/anima-core/src/live2d_dsl/`.</p>
+    <p class="showcase-card-label">Page purged in wave58; the former Rust Live2D DSL VM (`crates/anima-core/src/live2d_dsl/`) was RETIRED w7387.</p>
   </div>
 </div>
 

@@ -57,7 +57,7 @@ Start with the [current skill catalog](./project-specialized-skills.md) for impl
 
 Architecture-only Markdown policy: this index and `docs/` keep architecture, decisions and history; per-feature technical detail lives beside the code it documents. The documents below are the source of truth — the `docs/` files that used to carry that detail are architecture pointers only.
 
-- Live2D DSL / runtime — RETIRED with the JS toolchain (waves 55–58; `packages/live2d-runtime` deleted from tracking); live home `crates/anima-core/src/live2d_dsl/` (Rust VM); `packages/stage-ui-live2d/src/runtime/README.md` RETIRED (web-death C3)
+- Live2D DSL / runtime — RETIRED with JS toolchain (waves 55–58) and RETIRED w7387 (Rust VM deleted; former live home `crates/anima-core/src/live2d_dsl/`)
 - Captions & scenes / actor tokens — RETIRED with `packages/stage-ui/src/components/scenes/` (web-death C3); live homes `apps/flutter/lib/features/stage/` (`stage_caption_overlay.dart`, `head_tethered_caption.dart`)
 - TTS transformer (UST) — RETIRED with `packages/stage-ui/src/stores/modules/README-speech-transformer.md` (web-death C3); live home `apps/flutter/lib/speech/ust_transform.dart`
 - Storage / providers / text journal — RETIRED with `packages/stage-ui/src/{database,stores/providers}/README.md` (web-death C2/C3); live homes daemon `crates/anima-core/src/memory/` + `crates/anima-store`
@@ -104,8 +104,8 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | **Whisperbox (Input)** | RETIRED — `packages/stage-ui/src/components/scenarios/chat/WhisperDock.vue` (web-death C3). Live: Flutter chat composer (`chat_composer_controller.dart`). |
 | **Resource Island** | `apps/flutter/lib/features/stage/resource_status_island.dart` |
 | **VRM Character** | `apps/flutter/lib/ui/model_stage.dart` + `packages/flutter_anima_render` (native VRM backend); legacy `stage-ui-three` RETIRED (web-death C3) |
-| **Live2D Character** | RETIRED with the JS toolchain (waves 55–58); DSL VM ported to `crates/anima-core/src/live2d_dsl/`; rendering stays license-gated with no native channel; legacy `stage-ui-live2d` RETIRED (web-death C3) |
-| **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Live harness: Rust `crates/anima-core/src/live2d_dsl/tests_harness.rs`. |
+| **Live2D Character** | RETIRED with JS toolchain (waves 55–58); DSL VM RETIRED w7387 (Rust VM deleted); rendering stays license-gated with no native channel; legacy `stage-ui-live2d` RETIRED (web-death C3) |
+| **Live2D DSL Playground** | RETIRED — `apps/stage-web/src/pages/playground/live2d.vue` (web-death C1). Former harness `crates/anima-core/src/live2d_dsl/tests_harness.rs` RETIRED w7387. |
 | **Spine Character** | `packages/flutter_anima_render` (native Spine channel, Linux) + [`docs/design-spine-model.md`](./design-spine-model.md); legacy `stage-ui-spine` RETIRED (web-death C3) |
 | **MMD Character** | `packages/flutter_anima_render` (native MMD channel, Linux); legacy `stage-ui-mmd` RETIRED (web-death C3) |
 | **Gemini Panel** | RETIRED — `apps/stage-tamagotchi/src/renderer/pages/notice/gemini.vue` + `live-session.ts` (web-death C1/C3). Live: Flutter `apps/flutter/lib/features/speech/` live-session controller. |

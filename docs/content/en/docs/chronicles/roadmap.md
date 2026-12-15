@@ -100,8 +100,8 @@ This document tracks all active pending items, architectural roadmaps, and featu
 *   **Actor & Relationship Schema Integration**: Enhance `layered-memory.ts` and memory repositories with native TypeScript actor properties (`actorId`, `targetActorId`, and `relationship`) for episodic vector indexing.
 
 ### Live2D DSL Manifest Scripting Interpreter
-*Reference: crates/anima-core/src/live2d_dsl/ (repo-root)*
-*   **DSL Virtual Machine Runtime Integration**: Connect the verified interpreter harness (`crates/anima-core/src/live2d_dsl/tests_harness.rs`) to `crates/anima-core/src/dating_sim.rs` and Live2D stage manager.
+*Reference: crates/anima-core/src/live2d_dsl/ (repo-root) — RETIRED w7387*
+*   **DSL Virtual Machine Runtime Integration** (RETIRED w7387 — former harness `crates/anima-core/src/live2d_dsl/tests_harness.rs` deleted): remove or re-scope.
 
 ---
 
