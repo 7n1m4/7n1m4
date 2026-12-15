@@ -3307,22 +3307,6 @@ impl CoreService {
         Ok(anima_store::CardRepo::new(db))
     }
 
-    /// List cards (id + name), newest first, capped at `limit`.
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn card_list(&self, limit: usize) -> Result<Vec<anima_channel::wire::CardInfo>, String> {
-        let repo = self.card_repo()?;
-        let cards = repo
-            .list_recent(limit)
-            .map_err(|_| "store query failed".to_string())?;
-        Ok(cards
-            .into_iter()
-            .map(|c| anima_channel::wire::CardInfo {
-                id: c.id,
-                name: c.name,
-            })
-            .collect())
-    }
-
     /// Get one card document verbatim; `Ok(None)` when the id is unknown.
     ///
     /// The stored text is returned as-is: no decode/re-encode round trip, so
@@ -4643,7 +4627,9 @@ mod tests {
         assert_eq!(got, card_document());
         assert_eq!(got["data"]["x_vendor_probe"]["nested"][2], 3);
 
-        let listed = svc.card_list(50).unwrap();
+        let listed = anima_store::CardRepo::new(svc.db().unwrap())
+            .list_recent(50)
+            .unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, created.id);
         assert_eq!(listed[0].name, "Lain");
@@ -4668,8 +4654,9 @@ mod tests {
             })
             .unwrap();
         }
-        assert_eq!(svc.card_list(2).unwrap().len(), 2);
-        assert_eq!(svc.card_list(0).unwrap().len(), 0);
+        let repo = anima_store::CardRepo::new(svc.db().unwrap());
+        assert_eq!(repo.list_recent(2).unwrap().len(), 2);
+        assert!(repo.list_recent(0).unwrap().is_empty());
     }
 
     #[test]
@@ -4856,7 +4843,13 @@ mod tests {
         assert_eq!(doc["data"]["name"], "New");
         assert_eq!(doc["data"]["x_extra"], true);
         // No name override: the listing name is unchanged.
-        assert_eq!(svc.card_list(50).unwrap()[0].name, "Old");
+        assert_eq!(
+            anima_store::CardRepo::new(svc.db().unwrap())
+                .list_recent(50)
+                .unwrap()[0]
+                .name,
+            "Old"
+        );
 
         let err = svc
             .card_update(&anima_channel::wire::CardUpdateRequest {
@@ -4888,7 +4881,10 @@ mod tests {
             .card_delete(&anima_channel::wire::CardDeleteRequest { id: created.id })
             .unwrap();
         assert!(!second.deleted, "already-gone is a success, not an error");
-        assert!(svc.card_list(50).unwrap().is_empty());
+        assert!(anima_store::CardRepo::new(svc.db().unwrap())
+            .list_recent(50)
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -4913,7 +4909,11 @@ mod tests {
         held_rx.recv().unwrap();
 
         let io_svc = svc.clone();
-        let io = std::thread::spawn(move || io_svc.card_list(10));
+        let io = std::thread::spawn(move || {
+            anima_store::CardRepo::new(io_svc.db().unwrap())
+                .list_recent(10)
+                .map_err(|_| "store query failed".to_string())
+        });
         std::thread::sleep(std::time::Duration::from_millis(100));
         let core_mutex_free = svc.inner.try_lock().is_ok();
 
