@@ -12299,13 +12299,29 @@ mod tests {
             .list_for_prompt(2, None, &Default::default())
             .unwrap()
             .is_empty());
+        let orphan = db
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare(
+                    "select content, vector from memory_embeddings where kind = ?1 order by created_at desc, rowid desc limit ?2",
+                )?;
+                let rows = stmt.query_map(anima_store::params!["journal", 2_i64], |row| {
+                    let content: String = row.get(0)?;
+                    let vector_raw: String = row.get(1)?;
+                    let vector: Vec<f32> = serde_json::from_str(&vector_raw).unwrap_or_default();
+                    Ok((content, vector))
+                })?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                Ok(out)
+            })
+            .unwrap();
         assert_eq!(
-            index
-                .list_latest(2, Some("journal"))
-                .unwrap()
+            orphan
                 .iter()
-                .find(|row| row.vector.is_empty())
-                .map(|row| row.content.as_str()),
+                .find(|(_, vector)| vector.is_empty())
+                .map(|(content, _)| content.as_str()),
             Some("garden")
         );
     }

@@ -78,9 +78,12 @@ impl SpineNativeRenderer {
         }
     }
 
-    /// Wrap an already-built backend. The platform uses this to inject a
-    /// backend of a specific kind (e.g. for diagnostics); the spine renderer
-    /// still only ever drives the spine contract.
+    /// Wrap an already-built backend. Test-only: production always creates
+    /// the backend through [`SpineNativeRenderer::create`] (kind
+    /// [`crate::contract::kind::SPINE`]); this seam exists so tests can
+    /// inject a mismatched backend kind and pin the `load` ->
+    /// [`SpineNativeError::MissingRuntime`] mapping.
+    #[cfg(test)]
     pub fn create_with_backend(backend: RenderBackend) -> Self {
         SpineNativeRenderer { backend }
     }
@@ -242,5 +245,69 @@ impl RendererBackend for SpineNativeRenderer {
 
     fn dispose(&mut self, handle: airi_render_handle) -> anyhow::Result<()> {
         self.dispose(handle)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contract::ffi::kind;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct RecordingRegistry {
+        next: AtomicU32,
+        registered: AtomicU32,
+        released: AtomicU32,
+        last_w: AtomicU32,
+        last_h: AtomicU32,
+    }
+
+    impl RecordingRegistry {
+        fn new() -> Self {
+            RecordingRegistry {
+                next: AtomicU32::new(1),
+                registered: AtomicU32::new(0),
+                released: AtomicU32::new(0),
+                last_w: AtomicU32::new(0),
+                last_h: AtomicU32::new(0),
+            }
+        }
+    }
+
+    unsafe extern "C" fn register(ctx: *mut c_void, w: u32, h: u32) -> u32 {
+        let state = &*(ctx as *const RecordingRegistry);
+        state.last_w.store(w, Ordering::SeqCst);
+        state.last_h.store(h, Ordering::SeqCst);
+        state.registered.fetch_add(1, Ordering::SeqCst);
+        state.next.fetch_add(1, Ordering::SeqCst)
+    }
+
+    unsafe extern "C" fn release(ctx: *mut c_void, _id: u32) {
+        let state = &*(ctx as *const RecordingRegistry);
+        state.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn spine_native_rejects_a_non_spine_kind_as_missing_runtime() {
+        // A Live2D-kind backend has no native spine backend; the reserved kind's
+        // own backend fails loudly ("Cubism Core not present"), which the renderer
+        // surfaces as a typed MissingRuntime rather than an empty frame. (VRM and
+        // MMD now have native backends of their own — see vrm_native_test /
+        // mmd_native_test.)
+        let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+        let registry = TextureRegistry::new(register, release, state);
+        // Build a renderer whose backend is the wrong kind (Live2D): the reserved
+        // kind's backend fails loudly, which the renderer surfaces as a typed
+        // MissingRuntime rather than an empty frame.
+        let backend = RenderBackend::create(kind::LIVE2D, registry);
+        let mut renderer = SpineNativeRenderer::create_with_backend(backend);
+        let err = renderer.load("/nonexistent").unwrap_err();
+        match err {
+            SpineNativeError::MissingRuntime(_) => {}
+            other => panic!("expected MissingRuntime, got {other:?}"),
+        }
+        drop(renderer);
+        unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
     }
 }

@@ -173,16 +173,6 @@ impl ChannelServer {
         Self::bind_common(hostname, port, config, handlers, Some(tls))
     }
 
-    /// Like [`ChannelServer::bind`] but serves `wss://`.
-    pub fn bind_tls(
-        hostname: &str,
-        port: u16,
-        config: &ChannelConfig,
-        tls: Arc<rustls::ServerConfig>,
-    ) -> io::Result<Self> {
-        Self::bind_with_renderer_tls(hostname, port, config, RendererHandlers::new(), tls)
-    }
-
     fn bind_common(
         hostname: &str,
         port: u16,

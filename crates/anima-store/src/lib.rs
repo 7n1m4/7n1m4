@@ -2166,41 +2166,6 @@ impl MemoryEmbeddingRepo {
         Ok(())
     }
 
-    /// List the most recent embeddings, newest first. `kind == None` selects
-    /// both kinds. `limit` caps the rows returned.
-    pub fn list_latest(
-        &self,
-        limit: usize,
-        kind: Option<&str>,
-    ) -> Result<Vec<MemoryEmbeddingRecord>> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let mut out = Vec::new();
-        match kind {
-            Some(kind) => {
-                let mut stmt = conn.prepare(
-                    "select id, kind, content, vector, created_at
-                     from memory_embeddings where kind = ?1 order by created_at desc, rowid desc limit ?2",
-                )?;
-                let rows = stmt.query_map(params![kind, limit], read_embedding_row)?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-            None => {
-                let mut stmt = conn.prepare(
-                    "select id, kind, content, vector, created_at
-                     from memory_embeddings order by created_at desc, rowid desc limit ?1",
-                )?;
-                let rows = stmt.query_map(params![limit], read_embedding_row)?;
-                for row in rows {
-                    out.push(row?);
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
     /// Newest prompt candidates, scoped before the scan cap. The live source
     /// owns scope, including after a retag. Missing sources and obsolete text
     /// cannot qualify. A missing session dimension admits only global rows.
@@ -3078,8 +3043,20 @@ mod tests {
         }
         // Reopen applies migrations idempotently and preserves rows.
         let db = Database::open(&path).expect("reopen");
-        let rows = MemoryEmbeddingRepo::new(db)
-            .list_latest(10, None)
+        let rows: Vec<MemoryEmbeddingRecord> = db
+            .with_connection(|conn| {
+                let mut stmt = conn.prepare(
+                    "select id, kind, content, vector, created_at
+                     from memory_embeddings order by created_at desc, rowid desc limit ?1",
+                )?;
+                let rows = stmt.query_map(params![10_i64], read_embedding_row)?;
+                let mut out = Vec::new();
+                for row in rows {
+                    out.push(row?);
+                }
+                let collected: Result<Vec<MemoryEmbeddingRecord>> = out.into_iter().collect();
+                collected
+            })
             .expect("list");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].vector, vec![0.1_f32, 0.2, 0.3]);
@@ -3088,7 +3065,38 @@ mod tests {
     #[test]
     fn memory_embedding_repo_upsert_list_filter_delete() {
         let db = test_db();
-        let repo = MemoryEmbeddingRepo::new(db);
+        let repo = MemoryEmbeddingRepo::new(db.clone());
+        let latest_by_kind = |kind: Option<&str>| -> Vec<MemoryEmbeddingRecord> {
+            db.with_connection(|conn| {
+                let mut out = Vec::new();
+                match kind {
+                    Some(kind) => {
+                        let mut stmt = conn.prepare(
+                            "select id, kind, content, vector, created_at
+                             from memory_embeddings where kind = ?1 order by created_at desc, rowid desc limit ?2",
+                        )?;
+                        let rows = stmt.query_map(params![kind, 10_i64], read_embedding_row)?;
+                        for row in rows {
+                            out.push(row?);
+                        }
+                    }
+                    None => {
+                        let mut stmt = conn.prepare(
+                            "select id, kind, content, vector, created_at
+                             from memory_embeddings order by created_at desc, rowid desc limit ?1",
+                        )?;
+                        let rows = stmt.query_map(params![10_i64], read_embedding_row)?;
+                        for row in rows {
+                            out.push(row?);
+                        }
+                    }
+                }
+                let collected: Result<Vec<MemoryEmbeddingRecord>> =
+                    out.into_iter().collect();
+                collected
+            })
+            .unwrap()
+        };
         for (id, kind, created_at) in [
             ("j1", "journal", 10_i64),
             ("summary:2026-11-09", "summary", 20_i64),
@@ -3104,7 +3112,7 @@ mod tests {
             .expect("upsert");
         }
         assert_eq!(repo.count().unwrap(), 3);
-        let journals = repo.list_latest(10, Some("journal")).unwrap();
+        let journals = latest_by_kind(Some("journal"));
         assert_eq!(
             journals.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             vec!["j2", "j1"]
@@ -3118,7 +3126,7 @@ mod tests {
             created_at: 40,
         })
         .unwrap();
-        let all = repo.list_latest(10, None).unwrap();
+        let all = latest_by_kind(None);
         assert_eq!(all[0].id, "j1");
         assert_eq!(all[0].content, "updated");
         assert!(repo.delete("j1").unwrap());

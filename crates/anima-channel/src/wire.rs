@@ -1037,26 +1037,6 @@ pub struct StreamCursor {
     pub seq: u64,
 }
 
-/// A streamed chat delta (transport-level, distinct from token.delta event).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatDelta {
-    /// Session id.
-    pub session_id: String,
-    /// Assistant message id.
-    pub message_id: String,
-    /// Delta text.
-    pub delta: String,
-    /// Zero-based token index.
-    pub index: u64,
-    /// True on final.
-    #[serde(rename = "final")]
-    pub final_: bool,
-    /// Optional stream cursor (daemon-authoritative).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<StreamCursor>,
-}
-
 /// Request payload for `chat.cancel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3604,31 +3584,11 @@ mod tests {
     }
 
     #[test]
-    fn stream_cursor_roundtrip_and_none_omission() {
+    fn stream_cursor_roundtrip() {
         let c = StreamCursor { epoch: 7, seq: 42 };
         let v = serde_json::to_value(c).unwrap();
         let dec: StreamCursor = serde_json::from_value(v).unwrap();
         assert_eq!(dec, c);
-        let d = ChatDelta {
-            session_id: "s".into(),
-            message_id: "m".into(),
-            delta: "hi".into(),
-            index: 0,
-            final_: false,
-            cursor: None,
-        };
-        let dv = serde_json::to_value(&d).unwrap();
-        assert!(dv.get("cursor").is_none());
-        let dd: ChatDelta = serde_json::from_value(dv).unwrap();
-        assert_eq!(dd, d);
-        let d2 = ChatDelta {
-            cursor: Some(c),
-            ..d
-        };
-        let dv2 = serde_json::to_value(&d2).unwrap();
-        assert_eq!(dv2["cursor"], json!({"epoch": 7, "seq": 42}));
-        let dd2: ChatDelta = serde_json::from_value(dv2).unwrap();
-        assert_eq!(dd2, d2);
     }
     #[test]
     fn dating_sim_generate_narrative_request_camel_case_and_defaults() {

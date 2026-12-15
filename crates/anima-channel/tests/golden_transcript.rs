@@ -7,8 +7,7 @@
 #[cfg(test)]
 mod golden_transcript {
     use anima_channel::wire::{
-        ChatCancelReply, ChatCancelRequest, ChatDelta, ChatSendReply, ChatSendRequest,
-        GatewayServerFrame,
+        ChatCancelReply, ChatCancelRequest, ChatSendReply, ChatSendRequest, GatewayServerFrame,
     };
     use serde::de::DeserializeOwned;
     use serde::Serialize;
@@ -43,17 +42,6 @@ mod golden_transcript {
     fn chat_send_reply_round_trips() {
         let v = serde_json::json!({"sessionId":"sess-abc","messageId":"msg-1","accepted":true});
         round_trip::<ChatSendReply>(&v);
-    }
-
-    #[test]
-    fn chat_delta_partial_and_final_round_trip() {
-        for (delta, final_) in [("Hello", false), (" world", true)] {
-            let v = serde_json::json!({
-                "sessionId":"sess-abc","messageId":"msg-1","delta":delta,
-                "index": if final_ {1} else {0}, "final":final_
-            });
-            round_trip::<ChatDelta>(&v);
-        }
     }
 
     #[test]

@@ -1304,30 +1304,6 @@ impl ChatService {
             .await
     }
 
-    /// Like [`Self::stream`], but adds the A2UI system instruction for clients
-    /// that can render GenUI surfaces.
-    pub async fn stream_with_a2ui(
-        &self,
-        session: String,
-        provider_id: String,
-        config: ProviderConfig,
-        model: String,
-        messages: Vec<ChatMessage>,
-        cancel: Arc<AtomicBool>,
-    ) -> Result<StreamOutcome> {
-        let request = ChatRequest {
-            model,
-            messages,
-            system: Some(A2UI_SYSTEM_PROMPT.to_string()),
-            temperature: None,
-            top_p: None,
-            max_tokens: None,
-            tools: Vec::new(),
-        };
-        self.stream_inner(session, provider_id, config, request, cancel)
-            .await
-    }
-
     async fn stream_inner(
         &self,
         session: String,
@@ -3181,12 +3157,43 @@ mod tests {
             .unwrap();
 
         // Session was auto-created; only the assistant reply is persisted.
-        let messages = anima_store::MessageRepo::new(verify_db)
+        let messages = anima_store::MessageRepo::new(verify_db.clone())
             .list(&outcome.session_id)
             .unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, "assistant");
         assert_eq!(messages[0].content, "pong");
+
+        // `stream` owns its history, so it creates a separate session and
+        // persists only the assistant reply (no user row).
+        let plain_service = ChatService::new(verify_db.clone());
+        plain_service.register_client(
+            "mock",
+            Arc::new(MockChatClient::recording(&["plain reply"]).0),
+        );
+        let streamed = plain_service
+            .stream(
+                String::new(),
+                "mock".to_string(),
+                ProviderConfig::default(),
+                "mock-model".to_string(),
+                vec![ChatMessage {
+                    role: Role::User,
+                    content: "another question".to_string(),
+                    tool_call_id: None,
+                    tool_calls: Vec::new(),
+                    images: Vec::new(),
+                }],
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await
+            .unwrap();
+        assert_ne!(streamed.session_id, outcome.session_id);
+        let streamed_messages = anima_store::MessageRepo::new(verify_db)
+            .list(&streamed.session_id)
+            .unwrap();
+        assert_eq!(streamed_messages.len(), 1);
+        assert_eq!(streamed_messages[0].content, "plain reply");
     }
 
     #[tokio::test]
@@ -3241,8 +3248,7 @@ mod tests {
         let (client, requests) = MockChatClient::recording(&["plain reply"]);
         service.register_client("mock", Arc::new(client));
 
-        // `stream_with_a2ui` owns its history, so it creates a separate
-        // session; the two `send_message*` turns share this one.
+        // The two `send_message*` turns share one session.
         let session = service.new_session_with_title("Custom title").unwrap();
         // An ordinary turn must not receive the widget instruction.
         let plain = service
@@ -3287,26 +3293,6 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.content, "plain reply");
 
-        let explicit = vec![ChatMessage {
-            role: Role::User,
-            content: "another question".to_string(),
-            tool_call_id: None,
-            tool_calls: Vec::new(),
-            images: Vec::new(),
-        }];
-        let streamed = service
-            .stream_with_a2ui(
-                String::new(),
-                "mock".to_string(),
-                ProviderConfig::default(),
-                "mock-model".to_string(),
-                explicit.clone(),
-                Arc::new(AtomicBool::new(false)),
-            )
-            .await
-            .unwrap();
-        assert_ne!(streamed.session_id, session.id);
-
         let recorded = requests.lock().unwrap();
         // The assistant's first reply may trigger a separate bounded
         // auto-title call; select only the two chat turns by prompt text.
@@ -3327,8 +3313,8 @@ mod tests {
         );
 
         let sent_request = turn_for("hi there");
-        let streamed_request = turn_for("another question");
-        for request in [sent_request, streamed_request] {
+        {
+            let request = sent_request;
             let system = request
                 .system
                 .as_deref()
@@ -3357,8 +3343,6 @@ mod tests {
             .messages
             .iter()
             .all(|m| m.role == Role::User || m.role == Role::Assistant));
-        assert_eq!(streamed_request.messages.len(), 1);
-        assert_eq!(streamed_request.messages[0].role, Role::User);
 
         let repo = MessageRepo::new(db);
         let sent = repo.list(&session.id).unwrap();
@@ -3369,13 +3353,8 @@ mod tests {
         assert_eq!(sent[2].content, "hi there");
         assert_eq!(sent[3].role, "assistant");
         assert_eq!(sent[3].content, "plain reply");
-        let streamed_messages = repo.list(&streamed.session_id).unwrap();
-        assert_eq!(streamed_messages.len(), 1);
-        assert_eq!(streamed_messages[0].content, "plain reply");
         assert!(
-            sent.iter()
-                .chain(streamed_messages.iter())
-                .all(|m| !m.content.contains("a2ui.org")),
+            sent.iter().all(|m| !m.content.contains("a2ui.org")),
             "system prompt must never leak into persisted/user-visible messages"
         );
     }

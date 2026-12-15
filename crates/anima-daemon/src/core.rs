@@ -4786,28 +4786,37 @@ mod tests {
         assert!(svc.card_import(&both).unwrap_err().contains("not both"));
     }
 
-    /// A 1x1 opaque PNG, the minimum `write_card_png` accepts.
-    fn minimal_png() -> Vec<u8> {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD
-            .decode(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
-            )
-            .unwrap()
+    /// A 1x1 opaque PNG carrying `keyword`/`text`, built with the `png` crate
+    /// (the same fixture pattern `anima-core`'s own PNG-read tests use).
+    fn png_with_text_chunk(keyword: &str, text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .add_text_chunk(keyword.to_string(), text.to_string())
+                .unwrap();
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[0, 0, 0]).unwrap();
+        }
+        out
     }
 
     #[test]
     fn card_import_from_png_extracts_embedded_card() {
         let dir = tempdir().unwrap();
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
-        // Build a real PNG with an embedded `chara` payload the same way the
-        // card writer does, then import it through the base64 path.
+        // Build a real PNG with an embedded `chara` payload, then import it
+        // through the base64 path.
         let card = anima_core::cards::parse_card_json(
             serde_json::to_vec(&card_document()).unwrap().as_slice(),
         )
         .unwrap();
-        let png = anima_core::cards::write_card_png(&minimal_png(), &card).unwrap();
         use base64::Engine;
+        let payload = base64::engine::general_purpose::STANDARD
+            .encode(anima_core::cards::card_to_json_bytes(&card).unwrap());
+        let png = png_with_text_chunk("chara", &payload);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
         let imported = svc
             .card_import(&anima_channel::wire::CardImportRequest {

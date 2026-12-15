@@ -661,8 +661,14 @@ fn tls_round_trip_upgrade_auth_and_rpc() {
         tls_config: None,
         allow_actions: None,
     };
-    let server = ChannelServer::bind_tls("127.0.0.1", test_port(), &config, tls)
-        .expect("bind TLS channel server");
+    let server = ChannelServer::bind_with_renderer_tls(
+        "127.0.0.1",
+        test_port(),
+        &config,
+        RendererHandlers::new(),
+        tls,
+    )
+    .expect("bind TLS channel server");
     let server = server.spawn().expect("spawn TLS channel server");
     let port = server.port();
 
