@@ -477,6 +477,108 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('a stale older-page RPC error after reload shows no error or early unlock while the new page is pending', (
+    tester,
+  ) async {
+    final client = _PagingRefreshClient();
+    addTearDown(client.dispose);
+    final key = GlobalKey<ChatScreenState>();
+    client.page = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'role': 'user',
+        'content': 'fresh newest',
+        'createdAt': 30,
+      },
+    ];
+    client.truncated = true;
+    client.nextCursor = 2;
+    await _pumpChat(tester, client, key: key, initialSessionId: 's1');
+    await tester.pumpAndSettle();
+
+    // Hold an older-page read at the pre-reload cursor.
+    final stalePage = Completer<RpcReply>();
+    client.deferredHistory.add(stalePage);
+    await tester.tap(find.byKey(const Key('chat-load-older-history')));
+    await tester.pump();
+    expect(client.requestedCursors, contains(2));
+
+    // Reload installs a fresh transcript/cursor, then start the new page
+    // and hold it behind its own gate.
+    client.page = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'role': 'user',
+        'content': 'reloaded newest',
+        'createdAt': 40,
+      },
+    ];
+    client.nextCursor = 4;
+    final reloading = key.currentState!.reload();
+    await tester.pump();
+    await reloading;
+    await tester.pumpAndSettle();
+    expect(find.text('reloaded newest'), findsOneWidget);
+
+    final newPage = Completer<RpcReply>();
+    client.deferredHistory.add(newPage);
+    await tester.tap(find.byKey(const Key('chat-load-older-history')));
+    await tester.pump();
+    expect(client.requestedCursors, contains(4));
+    expect(find.text('Loading older…'), findsOneWidget);
+    final loadingButton = tester.widget<TextButton>(
+      find.byKey(const Key('chat-load-older-history')),
+    );
+    expect(loadingButton.onPressed, isNull);
+
+    // The obsolete read fails while the new read is still pending. It must
+    // neither surface its error nor clear the new page's loading lock.
+    stalePage.complete(const RpcReply(
+      action: 'chat.history',
+      ok: false,
+      error: RpcError(code: 'stale', message: 'STALE PAGE FAILURE'),
+    ));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.textContaining('STALE PAGE FAILURE'), findsNothing);
+    expect(find.text('Loading older…'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextButton>(
+            find.byKey(const Key('chat-load-older-history')),
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(find.text('reloaded newest'), findsOneWidget);
+
+    // Releasing the current page prepends it exactly once.
+    newPage.complete(const RpcReply(
+      action: 'chat.history',
+      ok: true,
+      data: <String, dynamic>{
+        'messages': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'role': 'user',
+            'content': 'NEW OLDER TEXT',
+            'createdAt': 10,
+          },
+        ],
+        'truncated': false,
+      },
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('NEW OLDER TEXT'), findsOneWidget);
+    expect(find.text('reloaded newest'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('NEW OLDER TEXT')).dy,
+      lessThan(tester.getTopLeft(find.text('reloaded newest')).dy),
+    );
+    expect(find.byKey(const Key('chat-load-older-history')), findsNothing);
+    expect(find.textContaining('STALE PAGE FAILURE'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('a late history reply for the previous session cannot wipe a newly created transcript', (
     tester,
   ) async {

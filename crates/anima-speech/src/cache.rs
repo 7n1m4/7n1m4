@@ -345,3 +345,24 @@ fn get_drops_dangling_entry_and_reaccounts_bytes() {
     assert_eq!(cache.total_bytes(), 4);
     assert_eq!(cache.get("kept").unwrap().bytes, b"next");
 }
+
+#[test]
+fn rename_failure_preserves_survivor_and_retry_evicts_under_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = SpeechAudioCache::open_with_caps(dir.path(), 1, 1024);
+    cache.insert("survivor", "wav", b"keep!").unwrap();
+    let blocked = dir.path().join("retry.wav");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(cache.insert("retry", "wav", b"stale").is_err());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.total_bytes(), 5);
+    assert!(cache.get("retry").is_none());
+    assert_eq!(cache.get("survivor").unwrap().bytes, b"keep!");
+    std::fs::remove_dir(&blocked).unwrap();
+    cache.insert("retry", "wav", b"fresh!").unwrap();
+    assert_eq!(cache.get("retry").unwrap().bytes, b"fresh!");
+    assert!(cache.get("survivor").is_none());
+    assert!(!dir.path().join("survivor.wav").exists());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.total_bytes(), 6);
+}

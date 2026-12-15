@@ -1067,6 +1067,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn whitespace_completion_leaves_no_blank_and_preserves_sibling_then_retry() {
+        let (_dir, db) = test_db();
+        let session_b = seed_session(
+            &db,
+            "sb",
+            "Bravo",
+            &[("user", "bravo lighthouse conversation")],
+        );
+        let scope_a = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let scope_b = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u2".to_string()),
+        };
+        let repo = SummaryRepo::new(db.clone());
+        let sibling = StoredSummary {
+            id: "sibling-a".to_string(),
+            day: "2026-11-10".to_string(),
+            content: "alpha-scope-summary".to_string(),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at: 1,
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        repo.insert(&sibling).unwrap();
+
+        let svc = ShortTermMemoryService::new(db);
+
+        svc.register_client("mock", Arc::new(MockChatClient::scripted(&["  \n\t  "])));
+        let err = svc
+            .summarize_day_scoped(
+                "2026-11-10",
+                std::slice::from_ref(&session_b),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                &scope_b,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("provider returned an empty summary"),
+            "{err:#}"
+        );
+
+        assert!(
+            repo.list_by_day_scoped("2026-11-10", &scope_b)
+                .unwrap()
+                .is_empty(),
+            "failed whitespace completion must write no blank row"
+        );
+        let all_day = repo.list_by_day("2026-11-10").unwrap();
+        assert_eq!(all_day, [sibling]);
+
+        svc.register_client(
+            "mock",
+            Arc::new(MockChatClient::scripted(&["bravo-scope-summary"])),
+        );
+        svc.summarize_day_scoped(
+            "2026-11-10",
+            std::slice::from_ref(&session_b),
+            "mock",
+            ProviderConfig::default(),
+            "mock-model",
+            &scope_b,
+        )
+        .await
+        .unwrap();
+
+        let days = ["2026-11-10".to_string()];
+        let ctx_a = svc.build_context_scoped(&days, &scope_a).unwrap();
+        assert!(ctx_a.contains("alpha-scope-summary"), "{ctx_a}");
+        assert!(!ctx_a.contains("bravo-scope-summary"), "{ctx_a}");
+        let ctx_b = svc.build_context_scoped(&days, &scope_b).unwrap();
+        assert!(ctx_b.contains("bravo-scope-summary"), "{ctx_b}");
+        assert!(!ctx_b.contains("alpha-scope-summary"), "{ctx_b}");
+    }
+
+    #[tokio::test]
     async fn summarize_day_rejects_bad_day_and_unknown_provider() {
         let (_dir, db) = test_db();
         let session = seed_session(&db, "s", "t", &[("user", "hi")]);

@@ -887,6 +887,32 @@ mod tests {
     }
 
     #[test]
+    fn import_jsonl_equal_revision_repeated_id_last_wins_status() {
+        let dir = tempdir().expect("tempdir");
+        let db = Database::open(&dir.path().join("repeated.sqlite")).expect("db");
+        import_jsonl(&db, &session_jsonl("s1", 10, &["m1"])).expect("seed");
+        let original = export_jsonl(&db, "s1").expect("export original");
+        let mut lines = original.lines();
+        let header = lines.next().unwrap();
+        let canonical = lines.next().unwrap();
+        let mut divergent_value: serde_json::Value = serde_json::from_str(canonical).unwrap();
+        divergent_value["message"]["content"] = serde_json::json!("divergent");
+        let divergent = divergent_value.to_string();
+        let canonical_last = format!("{header}\n{divergent}\n{canonical}\n");
+        let divergent_last = format!("{header}\n{canonical}\n{divergent}\n");
+        for (replay, status) in [
+            (&canonical_last, ImportStatus::Duplicate),
+            (&divergent_last, ImportStatus::Conflict),
+            (&canonical_last, ImportStatus::Duplicate),
+        ] {
+            let result = import_jsonl(&db, replay).expect("equal-revision replay");
+            assert_eq!(result.status, status);
+            assert_eq!(result.revision, 10);
+            assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
+        }
+    }
+
+    #[test]
     fn import_jsonl_detects_reformatted_identical_snapshot() {
         let dir = tempdir().expect("tempdir");
         let source = Database::open(&dir.path().join("source.sqlite")).expect("source db");

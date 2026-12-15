@@ -190,6 +190,51 @@ fn same_character_two_universes_isolated_after_reopen() {
 }
 
 #[test]
+fn delete_one_universe_entry_stays_absent_after_reopen() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("delete-reopen-scope.sqlite");
+    let scope_u1 = JournalScope {
+        character_id: Some("char-1".to_string()),
+        universe_id: Some("uni-1".to_string()),
+    };
+    let scope_u2 = JournalScope {
+        character_id: Some("char-1".to_string()),
+        universe_id: Some("uni-2".to_string()),
+    };
+    let (id_u1, id_u2) = {
+        let db = Database::open(&path).expect("open db");
+        let repo = JournalRepo::new(db);
+        let id_u1 = repo
+            .append_scoped("note", "matching searchable text", None, &scope_u1)
+            .expect("append uni1");
+        let id_u2 = repo
+            .append_scoped("note", "matching searchable text", None, &scope_u2)
+            .expect("append uni2");
+        assert!(repo.delete(&id_u1).expect("delete uni1"));
+        (id_u1, id_u2)
+    };
+    let db = Database::open(&path).expect("reopen db");
+    let repo = JournalRepo::new(db);
+    assert!(!repo.delete(&id_u1).expect("repeated delete uni1"));
+    let rows_u1 = repo.search_scoped(&scope_u1, 10).expect("search uni1");
+    assert!(rows_u1.is_empty());
+    let rows_u2 = repo.search_scoped(&scope_u2, 10).expect("search uni2");
+    assert_eq!(rows_u2.len(), 1);
+    assert_eq!(rows_u2[0].id, id_u2);
+    assert_eq!(rows_u2[0].content, "matching searchable text");
+    assert_eq!(rows_u2[0].character_id.as_deref(), Some("char-1"));
+    assert_eq!(rows_u2[0].universe_id.as_deref(), Some("uni-2"));
+    let rows_all = repo
+        .search_scoped(&JournalScope::all(), 10)
+        .expect("search all");
+    assert_eq!(rows_all.len(), 1);
+    assert_eq!(rows_all[0].id, id_u2);
+    assert_eq!(rows_all[0].content, "matching searchable text");
+    assert_eq!(rows_all[0].character_id.as_deref(), Some("char-1"));
+    assert_eq!(rows_all[0].universe_id.as_deref(), Some("uni-2"));
+}
+
+#[test]
 fn stored_journal_entry_constructible() {
     let _ = StoredJournalEntry {
         id: "x".to_string(),

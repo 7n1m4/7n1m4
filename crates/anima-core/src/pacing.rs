@@ -1347,6 +1347,31 @@ mod tests {
     }
 
     #[test]
+    fn cancel_active_filler_ignores_late_disarm_without_new_commitment() {
+        let policy = card_policy(3.0);
+        let samples = window(&[1200.0]);
+        let due = match calculate_initial_deadline(&policy, &samples) {
+            InitialDeadline::AfterMs(delay) => 1000 + delay,
+            InitialDeadline::Disabled => panic!("expected an armed deadline"),
+        };
+        let mut turn = TurnPacing::new(&policy, &samples, 1000);
+        let _ = turn.arm_opportunity(due, Opportunity::Initial);
+        assert!(turn.fire(due + 1));
+        assert_eq!(turn.phase(), PacingPhase::FillerActive);
+        assert_eq!(turn.committed(), 1);
+        assert!(!turn.is_closed());
+        assert!(turn.cancel(CancelReason::Invalidated, due + 2).is_none());
+        assert_eq!(turn.phase(), PacingPhase::Settled);
+        assert!(turn.is_closed());
+        assert_eq!(turn.disarm(due + 500), DisarmOutcome::Ignored);
+        assert!(turn.next_eligible_at_ms().is_none());
+        assert!(turn
+            .arm_opportunity(due + 99_999, Opportunity::Interval)
+            .is_none());
+        assert_eq!(turn.committed(), 1);
+    }
+
+    #[test]
     fn commit_and_attempt_caps_are_enforced() {
         let policy = card_policy(1.0);
         let samples = window(&[1200.0]);

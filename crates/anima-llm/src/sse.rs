@@ -303,4 +303,27 @@ mod tests {
         assert_eq!(p.feed(b"data: first\ndata: second"), vec![]);
         assert_eq!(p.finish(), vec![data("first\nsecond")]);
     }
+
+    #[test]
+    fn nul_id_split_within_frame_keeps_first_id_and_next_frame_is_clean() {
+        let mut p = SseParser::new();
+        assert_eq!(p.feed(b"event: delta\nid: first\nid: bad"), vec![]);
+        assert_eq!(
+            p.feed(b"\0x\ndata: {\"a\":1}\n\n"),
+            vec![SseItem::Frame(SseFrame {
+                event: Some("delta".into()),
+                id: Some("first".into()),
+                data: "{\"a\":1}".into(),
+            })]
+        );
+        assert_eq!(
+            p.feed(b"id: second\ndata: kept\n\n"),
+            vec![SseItem::Frame(SseFrame {
+                event: None,
+                id: Some("second".into()),
+                data: "kept".into(),
+            })]
+        );
+        assert!(p.finish().is_empty());
+    }
 }

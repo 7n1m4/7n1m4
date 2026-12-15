@@ -107,6 +107,41 @@ void main() {
     expect(find.text('chip B'), findsNothing);
   });
 
+  testWidgets('stale A journal error stays hidden during B debounce gap', (
+    tester,
+  ) async {
+    final client = _ScopedMemoryClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(MaterialApp(home: MemoryScreen(client: client)));
+    await tester.pumpAndSettle();
+    final scope = find.byKey(const Key('memory-character-scope'));
+    await tester.enterText(scope, 'A');
+    final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final pending = refresh.onRefresh();
+    await tester.pump();
+    expect(client.scopes.last, 'journal:A');
+    await tester.enterText(scope, 'B');
+    client.heldJournal.complete(const RpcReply(
+      action: 'journal.search',
+      ok: false,
+      error: RpcError(code: 'stale_a', message: 'stale A journal error'),
+    ));
+    await pending;
+    await tester.pump();
+    expect(find.textContaining('stale A journal error'), findsNothing);
+    expect(find.text('entry A'), findsNothing);
+    expect(find.text('chip A'), findsNothing);
+    expect(find.text('entry B'), findsNothing);
+    expect(find.text('chip B'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(find.text('entry B'), findsOneWidget);
+    expect(find.text('chip B'), findsOneWidget);
+    expect(find.text('entry A'), findsNothing);
+    expect(find.text('chip A'), findsNothing);
+    expect(find.textContaining('stale A journal error'), findsNothing);
+  });
+
   testWidgets('stmm rebuild today invokes client and shows status', (tester) async {
     final client = FakeChatClient();
     client.onCall = (action, _) {

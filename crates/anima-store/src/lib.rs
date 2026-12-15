@@ -2780,6 +2780,57 @@ mod tests {
     }
 
     #[test]
+    fn insert_with_new_session_rolls_back_when_final_touch_fails() {
+        let db = test_db();
+        let sessions = SessionRepo::new(db.clone());
+        let messages = MessageRepo::new(db.clone());
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "create trigger block_session_touch before update on sessions
+                 begin
+                     select raise(abort, 'session touch blocked');
+                 end;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let msg = StoredMessage {
+            id: "m-final".to_string(),
+            session_id: "s-final".to_string(),
+            role: "user".to_string(),
+            content: "Hello".to_string(),
+            created_at: 1_700_000_000_000,
+            metadata: serde_json::json!({}),
+        };
+        let err = messages
+            .insert_with_session("Final title", &msg)
+            .expect_err("final session touch failure must propagate");
+        assert!(
+            err.to_string().contains("session touch blocked"),
+            "unexpected error: {err:#}"
+        );
+        assert!(sessions.get("s-final").unwrap().is_none());
+        assert!(messages.get("m-final").unwrap().is_none());
+        assert!(messages.list("s-final").unwrap().is_empty());
+
+        db.with_connection(|conn| {
+            conn.execute_batch("drop trigger block_session_touch;")?;
+            Ok(())
+        })
+        .unwrap();
+        messages.insert_with_session("Final title", &msg).unwrap();
+        let session = sessions.get("s-final").unwrap().unwrap();
+        assert_eq!(session.title, "Final title");
+        assert_eq!(session.created_at, msg.created_at);
+        assert_eq!(session.updated_at, msg.created_at);
+        let stored = messages.list("s-final").unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, "m-final");
+        assert_eq!(stored[0].content, "Hello");
+        assert_eq!(stored[0].created_at, msg.created_at);
+    }
+
+    #[test]
     fn fresh_database_is_schema_v7_with_memory_and_scrub_tables() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("fresh.sqlite");

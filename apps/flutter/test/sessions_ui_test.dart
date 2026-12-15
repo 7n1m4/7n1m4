@@ -390,6 +390,73 @@ void main() {
     expect(find.widgetWithText(ListTile, 'Gamma session'), findsNothing);
   });
 
+  testWidgets('a stale load-more failure after refresh shows no error', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    final oldPage = Completer<RpcReply>();
+    const oldCursor = <String, dynamic>{'updatedAt': 200, 'rowId': 11};
+    const newCursor = <String, dynamic>{'updatedAt': 300, 'rowId': 22};
+    var cursorRequests = 0;
+    client.onCallAsync = (action, payload) {
+      if (action != 'sessions.list') return null;
+      if (payload?['cursor'] != null) {
+        if (++cursorRequests == 1) return oldPage.future;
+        return _listReply(action, [_sess('zeta', 'Zeta session')]);
+      }
+      return _listReply(action, [
+        _sess('delta', 'Delta session'),
+      ], truncated: true, cursor: newCursor);
+    };
+    addTearDown(() {
+      if (!oldPage.isCompleted) {
+        oldPage.complete(
+          const RpcReply(
+            action: 'sessions.list',
+            ok: false,
+            error: RpcError(code: 'rpc', message: 'Stale page failed'),
+          ),
+        );
+      }
+    });
+    await _tapLoadMore(tester);
+    expect(client.listPayloads.last?['cursor'], oldCursor);
+    expect(
+      tester
+          .widget<TextButton>(find.byKey(const Key('sessions-load-more')))
+          .onPressed,
+      isNull,
+    );
+    await tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    await tester.pump();
+    expect(find.widgetWithText(ListTile, 'Delta session'), findsOneWidget);
+    oldPage.complete(
+      const RpcReply(
+        action: 'sessions.list',
+        ok: false,
+        error: RpcError(code: 'rpc', message: 'Stale page failed'),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await _jumpToTop(tester);
+    expect(find.textContaining('Stale page failed'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Delta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Gamma session'), findsNothing);
+    expect(client.listPayloads.last?['cursor'], isNull);
+    await _tapLoadMore(tester);
+    await tester.pumpAndSettle();
+    expect(client.listPayloads.last?['cursor'], newCursor);
+    expect(find.widgetWithText(ListTile, 'Delta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Zeta session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Gamma session'), findsNothing);
+  });
+
   testWidgets('a failed refresh releases the stale page lock for retry', (
     tester,
   ) async {

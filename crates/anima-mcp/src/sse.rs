@@ -348,4 +348,28 @@ mod tests {
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].data, "z");
     }
+
+    #[test]
+    fn split_malformed_utf8_replaces_once_and_clean_eof_frame_has_no_prior_metadata() {
+        let mut parser = SseParser::new();
+        assert!(parser.feed(b"event: bad\nid: old\ndata: pre\xC3").is_empty());
+        assert_eq!(
+            parser.feed(b"\x28post\n\n"),
+            vec![SseFrame {
+                event: Some("bad".into()),
+                id: Some("old".into()),
+                data: "pre\u{fffd}(post".into(),
+            }]
+        );
+        assert!(parser.feed(b"data: clean").is_empty());
+        assert_eq!(
+            parser.finish(),
+            vec![SseFrame {
+                event: None,
+                id: None,
+                data: "clean".into(),
+            }]
+        );
+        assert!(parser.finish().is_empty());
+    }
 }

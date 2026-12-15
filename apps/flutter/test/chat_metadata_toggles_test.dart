@@ -441,4 +441,95 @@ void main() {
       isNotNull,
     );
   });
+
+  testWidgets(
+    'a failed stale read shows no error or flags while the new read is pending',
+    (tester) async {
+      final client = _MetadataClient(
+        cards: const <Map<String, dynamic>>[
+          <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+          <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
+        ],
+      );
+      addTearDown(client.dispose);
+      client.byCard['card-2'] = (liked: true, bookmarked: true);
+      // LatestOperation queues the newer read while busy, so each read
+      // needs its own gate; the first gate then fails the card-1 read.
+      final firstGate = Completer<void>();
+      final secondGate = Completer<void>();
+      client.metadataGate = firstGate;
+      await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      List<Object?> metadataReadIds() =>
+          client.calls
+              .where((c) => c.action == 'cards.metadata')
+              .map((c) => c.payload?['id'])
+              .toList();
+
+      expect(metadataReadIds(), <Object?>['card-1']);
+
+      client.metadataGate = secondGate;
+      await tester.tap(find.byKey(const Key('chat-character-dropdown')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Card Two'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // The card-2 read is queued behind the still-gated card-1 read.
+      expect(metadataReadIds(), <Object?>['card-1']);
+      expect(find.textContaining('stale metadata gone'), findsNothing);
+      expect(find.byKey(const Key('chat-character-metadata')), findsNothing);
+
+      firstGate.completeError(
+        const DaemonClientException(
+          kind: DaemonFailureKind.rpc,
+          message: 'stale metadata gone',
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(metadataReadIds(), <Object?>['card-1', 'card-2']);
+      // The stale failure must not surface, and no stale flags may be
+      // shown (or toggled) while the card-2 read is still gated.
+      expect(find.textContaining('stale metadata gone'), findsNothing);
+      expect(find.text('Liked'), findsNothing);
+      expect(find.text('Not liked'), findsNothing);
+      expect(find.byKey(const Key('chat-character-metadata')), findsNothing);
+      expect(
+        find.byKey(const Key('chat-character-liked')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('chat-character-bookmarked')),
+        findsNothing,
+      );
+
+      secondGate.complete();
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.textContaining('stale metadata gone'), findsNothing);
+      expect(find.text('Liked'), findsOneWidget);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+            .onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+              find.byKey(const Key('chat-character-bookmarked')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+    },
+  );
 }

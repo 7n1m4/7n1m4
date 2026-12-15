@@ -269,4 +269,99 @@ void main() {
     expect(controller.fillerPlaying, isFalse);
     expect(controller.answerBlockedByFiller, isFalse);
   });
+
+  test('superseded clip completion does not release replacement answer', () async {
+    var now = 0;
+    final deadlines = <_Deadline>[];
+    final gates = <Completer<void>>[];
+    final started = List.generate(2, (_) => Completer<void>());
+    final newReleased = Completer<void>();
+
+    final controller = TurnPacingController(
+      synthesize: (_) async => (<int>[1, 0], 24000),
+      play: (_, _, _) {
+        final gate = Completer<void>();
+        gates.add(gate);
+        started[gates.length - 1].complete();
+        return gate.future;
+      },
+      nowMs: () => now,
+      scheduleTimer: (delay, callback) {
+        final deadline = _Deadline(now + delay.inMilliseconds, callback);
+        deadlines.add(deadline);
+        return deadline;
+      },
+    );
+    addTearDown(() {
+      for (final gate in gates) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      controller.dispose();
+    });
+    var oldReleases = 0;
+    var newReleases = 0;
+    const policy = PacingPolicy(
+      enabled: true,
+      fillers: [
+        ThinkingFiller(
+          category: ThinkingFillerCategory.generic,
+          text: 'Hmm',
+          enabled: true,
+        ),
+      ],
+    );
+    Future<void> fireInitial(int clip) async {
+      final initial = deadlines.singleWhere((timer) => timer.isActive);
+      now = initial.at;
+      initial.fire();
+      await started[clip].future.timeout(const Duration(seconds: 2));
+    }
+
+    controller.startTurn(
+      policy: policy,
+      ttft: TtftWindow(),
+      providerId: 'test',
+      voice: null,
+      onAnswerReady: () => oldReleases++,
+    );
+    await fireInitial(0);
+    expect(gates, hasLength(1));
+    expect(controller.answerBlockedByFiller, isTrue);
+
+    // Superseding releases only the old answer gate, then plays the new
+    // clip which holds the new answer until its own completion.
+    controller.startTurn(
+      policy: policy,
+      ttft: TtftWindow(),
+      providerId: 'test',
+      voice: null,
+      onAnswerReady: () {
+        newReleases++;
+        if (!newReleased.isCompleted) newReleased.complete();
+      },
+    );
+    expect(oldReleases, 1);
+    expect(newReleases, 0);
+    await fireInitial(1);
+    expect(gates, hasLength(2));
+    expect(controller.answerBlockedByFiller, isTrue);
+    controller.onAnswer();
+    await Future<void>.delayed(Duration.zero);
+    expect(newReleases, 0);
+    expect(controller.answerBlockedByFiller, isTrue);
+
+    gates[0].complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.fillerPlaying, isTrue);
+    expect(controller.answerBlockedByFiller, isTrue);
+    expect(oldReleases, 1);
+    expect(newReleases, 0);
+
+    gates[1].complete();
+    await newReleased.future.timeout(const Duration(seconds: 2));
+    expect(controller.fillerPlaying, isFalse);
+    expect(controller.answerBlockedByFiller, isFalse);
+    expect(oldReleases, 1);
+    expect(newReleases, 1);
+  });
 }

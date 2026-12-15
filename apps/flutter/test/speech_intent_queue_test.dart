@@ -449,5 +449,61 @@ void main() {
       expect(sink.texts, <String>['active', 'B', 'C']);
       expect(errors, isEmpty);
     });
+
+    test('held first sink failure reports once then survivor runs once', () async {
+      final firstGate = Completer<void>();
+      final survivorStarted = Completer<void>();
+      final texts = <String>[];
+      final events = <String>[];
+      final aborts = <AbortHandle?>[];
+      final errors = <(Object, IntentState)>[];
+      final queue = SpeechIntentQueue(
+        sink: (text, {abort}) async {
+          texts.add(text);
+          events.add(text);
+          aborts.add(abort);
+          if (text == 'first') {
+            await firstGate.future;
+            throw StateError('engine down');
+          }
+          if (!survivorStarted.isCompleted) survivorStarted.complete();
+        },
+        onError: (error, intent) {
+          errors.add((error, intent));
+          events.add('error:${intent.text}');
+        },
+      );
+
+      try {
+        final first = queue.openIntent(text: 'first');
+        await _settle();
+        expect(texts, <String>['first']);
+
+        final survivor = queue.openIntent(text: 'survivor');
+        expect(survivor.canceled, isFalse);
+        expect(survivor.abort.isAborted, isFalse);
+        await _settle();
+        expect(texts, <String>['first']);
+        expect(events, <String>['first']);
+        expect(survivorStarted.isCompleted, isFalse);
+
+        firstGate.complete();
+        await survivorStarted.future.timeout(const Duration(seconds: 2));
+        await _settle();
+
+        expect(events, <String>['first', 'error:first', 'survivor']);
+        expect(errors, hasLength(1));
+        expect(errors.single.$1, isA<StateError>());
+        expect(identical(errors.single.$2, first), isTrue);
+        expect(texts, <String>['first', 'survivor']);
+        expect(aborts, hasLength(2));
+        expect(identical(aborts[1], survivor.abort), isTrue);
+        expect(survivor.canceled, isFalse);
+        expect(survivor.abort.isAborted, isFalse);
+      } finally {
+        if (!firstGate.isCompleted) firstGate.complete();
+        await _settle();
+      }
+    });
   });
 }

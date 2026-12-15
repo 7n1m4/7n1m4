@@ -275,4 +275,90 @@ void main() {
     gates['world']!.complete();
     await _settle();
   });
+
+  test(
+    'same-session cancelled partial is dropped and next clean turn speaks',
+    () async {
+      final controller = LipSyncController(
+        actorId: 'pet',
+        engine: _ControlledEngine(
+          _ControlledPcmSource(const Stream<double>.empty()),
+        ),
+      );
+      addTearDown(controller.dispose);
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final gate = Completer<void>();
+      final firstStarted = Completer<void>();
+      final nextStarted = Completer<void>();
+      final aborts = <AbortHandle?>[];
+      final spoken = <String>[];
+      final local = SpeechIntentQueue(
+        sink: (text, {abort}) async {
+          spoken.add(text);
+          aborts.add(abort);
+          final startedCompleter =
+              spoken.length == 1 ? firstStarted : nextStarted;
+          if (!startedCompleter.isCompleted) {
+            startedCompleter.complete();
+          }
+          if (spoken.length == 1) {
+            await gate.future;
+          }
+        },
+      );
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+      addTearDown(local.stopAll);
+      speakCompletedTurns(client, controller, queue: local);
+
+      client.emitEvent(
+        tokenDelta(
+          delta: 'hello',
+          isFinal: true,
+          reason: 'complete',
+          sessionId: 's1',
+        ),
+      );
+      await firstStarted.future
+          .timeout(const Duration(seconds: 2));
+      expect(aborts[0]!.isAborted, isFalse);
+      client.emitEvent(
+        tokenDelta(
+          delta: 'cancelled-frag',
+          isFinal: false,
+          sessionId: 's1',
+        ),
+      );
+      client.emitEvent(
+        tokenDelta(
+          delta: '',
+          isFinal: false,
+          reason: 'cancelled',
+          sessionId: 's1',
+        ),
+      );
+      await _settle();
+      expect(aborts[0]!.isAborted, isTrue);
+      if (!gate.isCompleted) gate.complete();
+      await _settle();
+      expect(spoken, ['hello']);
+
+      client.emitEvent(
+        tokenDelta(
+          delta: 'clean',
+          isFinal: true,
+          reason: 'complete',
+          sessionId: 's1',
+        ),
+      );
+      await nextStarted.future
+          .timeout(const Duration(seconds: 2));
+      expect(spoken, ['hello', 'clean']);
+      expect(aborts[1]!.isAborted, isFalse);
+      await _settle();
+      expect(spoken, ['hello', 'clean']);
+    },
+  );
 }

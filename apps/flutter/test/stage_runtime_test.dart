@@ -123,6 +123,58 @@ void main() {
     },
   );
 
+  test(
+    'late failed superseded load does not replace ready successor',
+    () async {
+      const timeout = Duration(seconds: 2);
+      final entered = Completer<void>();
+      final gate = Completer<void>();
+      var calls = 0;
+      backend.onLoad = (_) async {
+        calls++;
+        if (calls == 1) {
+          entered.complete();
+          await gate.future;
+          throw StateError('late superseded failure');
+        }
+      };
+      final pending = runtime.load(_vrm(asset.path));
+      try {
+        await entered.future.timeout(timeout);
+        await runtime.load(_vrm(asset.path)).timeout(timeout);
+        final replacement = runtime.snapshot.handle;
+        expect(runtime.snapshot.status, ModelStageStatus.ready);
+        expect(replacement, isNotNull);
+        gate.complete();
+        await pending.timeout(timeout);
+        expect(runtime.snapshot.status, ModelStageStatus.ready);
+        expect(runtime.snapshot.handle, same(replacement));
+        expect(backend.disposed, isEmpty);
+        expect(
+          snapshots.map((s) => s.status),
+          isNot(contains(ModelStageStatus.failed)),
+        );
+        await runtime.lipSync(
+          const LipSyncRmsData(
+            actorId: 'pet-1',
+            level: 0.5,
+            seq: 7,
+            tsMs: 3000,
+          ),
+        );
+        expect(backend.lipSyncWeights, hasLength(1));
+        expect(
+          backend.lipSyncWeights.single,
+          greaterThan(0),
+        );
+        await runtime.clear();
+        expect(backend.disposed.single, same(replacement));
+      } finally {
+        if (!gate.isCompleted) gate.complete();
+      }
+    },
+  );
+
   test('a missing asset fails loudly and never reaches the backend', () async {
     await runtime.load(_vrm('${temp.path}/missing.vrm'));
 
