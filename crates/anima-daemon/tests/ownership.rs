@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anima_core::memory::TextJournalService;
+use anima_core::memory::{JournalKind, TextJournalService};
 use anima_daemon::core::CoreService;
 use anima_store::Database;
 use anima_store::MessageRepo;
@@ -114,7 +114,7 @@ fn stmm_and_journal_daemon_store_appends() {
 
     // Journal: TextJournalService appends against the daemon-owned store.
     let journal = TextJournalService::new(db);
-    let id = journal.append_note("a note").unwrap();
+    let id = journal.append(JournalKind::Note, "a note").unwrap();
     assert!(!id.is_empty());
     assert_eq!(journal.count().unwrap(), 1);
 
@@ -222,11 +222,13 @@ fn stmm_and_journal_services_daemon_owned() {
             universe_id: None,
         })
         .unwrap();
-    let ctx = stmm.build_context(&["2026-11-21".to_string()]).unwrap();
+    let days = ["2026-11-21".to_string()];
+    let rows_by_day = vec![summaries.list_by_day("2026-11-21").unwrap()];
+    let ctx = stmm.build_context_from_day_rows(&days, &rows_by_day);
     assert!(ctx.contains("more"));
 
     let journal = svc.journal_service().unwrap();
-    let id = journal.append_note("daemon note").unwrap();
+    let id = journal.append(JournalKind::Note, "daemon note").unwrap();
     assert!(!id.is_empty());
     assert_eq!(journal.count().unwrap(), 1);
 

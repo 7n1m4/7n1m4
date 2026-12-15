@@ -9,8 +9,9 @@
 //! delete operations.
 //!
 //! The repository indexes every append atomically for lexical recall. A
-//! precomputed vector supplied via [`TextJournalService::append_with_embedding`]
-//! also enables semantic matching without a provider call on write.
+//! precomputed vector supplied via
+//! [`TextJournalService::append_with_embedding_scoped`] also enables semantic
+//! matching without a provider call on write.
 
 use anima_store::{Database, JournalRepo, JournalScope, StoredJournalEntry};
 use anyhow::Result;
@@ -60,38 +61,6 @@ impl TextJournalService {
         }
     }
 
-    /// Append a `note` entry; returns the entry id.
-    pub fn append_note(&self, content: &str) -> Result<String> {
-        self.append_note_scoped(content, &JournalScope::all())
-    }
-
-    /// Append a `note` entry with an explicit scope; returns the entry id.
-    pub fn append_note_scoped(&self, content: &str, scope: &JournalScope) -> Result<String> {
-        self.repo
-            .append_scoped(JournalKind::Note.as_str(), content, None, scope)
-    }
-
-    /// Append a `milestone` entry; returns the entry id.
-    pub fn append_milestone(&self, content: &str) -> Result<String> {
-        self.repo.append_scoped(
-            JournalKind::Milestone.as_str(),
-            content,
-            None,
-            &JournalScope::all(),
-        )
-    }
-
-    /// Append a `dream` entry recording a dream-gate outcome; returns the
-    /// entry id.
-    pub fn append_dream_gate_outcome(&self, content: &str) -> Result<String> {
-        self.repo.append_scoped(
-            JournalKind::Dream.as_str(),
-            content,
-            None,
-            &JournalScope::all(),
-        )
-    }
-
     /// Append an entry of the given kind, without an embedding.
     pub fn append(&self, kind: JournalKind, content: &str) -> Result<String> {
         self.append_scoped(kind, content, &JournalScope::all())
@@ -108,22 +77,12 @@ impl TextJournalService {
         self.repo.append_scoped(kind.as_str(), content, None, scope)
     }
 
-    /// Append an entry with a precomputed embedding vector; returns the
-    /// entry id.
+    /// Append an entry with a precomputed embedding vector and explicit
+    /// scope; returns the entry id.
     ///
     /// This is the admission seam for lane ② (retrieval): the vector is
     /// stored as a JSON array in the `embedding` column. No embedding is
     /// computed here — callers supply their own.
-    pub fn append_with_embedding(
-        &self,
-        kind: JournalKind,
-        content: &str,
-        embedding: Vec<f32>,
-    ) -> Result<String> {
-        self.append_with_embedding_scoped(kind, content, embedding, &JournalScope::all())
-    }
-
-    /// Append an entry with a precomputed embedding vector and explicit scope.
     pub fn append_with_embedding_scoped(
         &self,
         kind: JournalKind,
@@ -170,10 +129,12 @@ mod tests {
     #[test]
     fn append_helpers_write_expected_kinds() {
         let (_dir, service) = journal();
-        service.append_note("a note").unwrap();
-        service.append_milestone("shipped P6").unwrap();
+        service.append(JournalKind::Note, "a note").unwrap();
         service
-            .append_dream_gate_outcome("dream gate: 2 threads")
+            .append(JournalKind::Milestone, "shipped P6")
+            .unwrap();
+        service
+            .append(JournalKind::Dream, "dream gate: 2 threads")
             .unwrap();
         service
             .append(JournalKind::Summary, "weekly roll-up")
@@ -189,12 +150,12 @@ mod tests {
     #[test]
     fn empty_content_is_rejected_for_every_entrypoint() {
         let (_dir, service) = journal();
-        assert!(service.append_note("  ").is_err());
-        assert!(service.append_milestone("").is_err());
-        assert!(service.append_dream_gate_outcome("\n\t").is_err());
+        assert!(service.append(JournalKind::Note, "  ").is_err());
+        assert!(service.append(JournalKind::Milestone, "").is_err());
+        assert!(service.append(JournalKind::Dream, "\n\t").is_err());
         assert!(service.append(JournalKind::Note, "   ").is_err());
         assert!(service
-            .append_with_embedding(JournalKind::Note, "", vec![1.0])
+            .append_with_embedding_scoped(JournalKind::Note, "", vec![1.0], &JournalScope::all())
             .is_err());
         assert_eq!(service.count().unwrap(), 0);
     }
@@ -203,14 +164,19 @@ mod tests {
     fn embedding_write_path_round_trips() {
         let (_dir, service) = journal();
         let id = service
-            .append_with_embedding(JournalKind::Note, "embedded", vec![0.125_f32, -2.5, 1024.0])
+            .append_with_embedding_scoped(
+                JournalKind::Note,
+                "embedded",
+                vec![0.125_f32, -2.5, 1024.0],
+                &JournalScope::all(),
+            )
             .unwrap();
         let entries = service.list_recent(1).unwrap();
         assert_eq!(entries[0].id, id);
         assert_eq!(entries[0].embedding, Some(vec![0.125_f32, -2.5, 1024.0]));
 
         // Default append leaves the embedding NULL.
-        service.append_note("not embedded").unwrap();
+        service.append(JournalKind::Note, "not embedded").unwrap();
         let entries = service.list_recent(1).unwrap();
         assert_eq!(entries[0].embedding, None);
     }
@@ -219,7 +185,9 @@ mod tests {
     fn list_between_is_chronological_and_limited() {
         let (_dir, service) = journal();
         for i in 0..5 {
-            service.append_note(&format!("note {i}")).unwrap();
+            service
+                .append(JournalKind::Note, &format!("note {i}"))
+                .unwrap();
         }
         let all = service.list_between(0, i64::MAX, 10).unwrap();
         assert_eq!(all.len(), 5);
@@ -280,7 +248,7 @@ mod tests {
             universe_id: Some("uni-b".to_string()),
         };
         let id = service
-            .append_note_scoped("scoped quasar note", &scope_a)
+            .append_scoped(JournalKind::Note, "scoped quasar note", &scope_a)
             .unwrap();
 
         let in_scope = service.repo.search_scoped(&scope_a, 10).unwrap();

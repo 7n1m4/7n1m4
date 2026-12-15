@@ -16,7 +16,8 @@
 //!   [`SummaryRepo::prune_over_days`](anima_store::SummaryRepo::prune_over_days).
 //! - Transcript cap of [`MAX_SOURCE_CHARS_PER_DAY`] (24_000 chars).
 //! - `window_size` days (default 3, mirroring `windowSize`) considered for
-//!   prompt injection via [`ShortTermMemoryService::build_context`].
+//!   prompt injection via
+//!   [`ShortTermMemoryService::build_context_from_day_rows`].
 //!
 //! Not ported (Electron-only, single-user desktop): character cards as
 //! summarizer context (the Rust core has no card store yet),
@@ -484,58 +485,16 @@ impl ShortTermMemoryService {
         Ok(record)
     }
 
-    /// Build the prompt-injection context for the given days' summaries.
-    ///
-    /// Blocks are emitted chronologically (oldest day first) in the Electron
-    /// `[PAST CONTINUITY / DAILY SUMMARIES]` format, one `Date: <day>`
-    /// section per stored summary. The combined budget is
-    /// `days.len() * token_budget_per_day`; a block that would exceed the
-    /// remaining budget is skipped entirely (never partially injected).
-    /// Returns an empty string when there is nothing worth injecting.
-    ///
-    /// Global-only compatibility wrapper over
-    /// [`Self::build_context_scoped`] with [`SummaryScope::all`]: under
-    /// PROMPT semantics an absent scope dimension admits only NULL
-    /// (global) rows, so this injects fully-global summaries only.
-    /// Production prompt assembly must use the scoped variant (or load
-    /// rows unscoped and filter with [`prompt_summary_matches`]) so
-    /// another character's or universe's summaries never leak into a turn.
-    pub fn build_context(&self, days: &[String]) -> Result<String> {
-        self.build_context_scoped(days, &SummaryScope::all())
-    }
-
-    /// [`Self::build_context`] restricted to `scope`, with PROMPT
-    /// semantics (see [`prompt_summary_matches`]): a row is injected only
-    /// when, per dimension, it is NULL (legacy/global) or equals the
-    /// scope value; an absent (`None`) scope dimension admits only NULL
-    /// rows for that dimension. This deliberately differs from the store
-    /// filter ([`SummaryScope::matches`], where `None` imposes no filter)
-    /// so an unscoped or partially-scoped caller cannot leak scoped rows
-    /// into a wrong-scope prompt.
-    pub fn build_context_scoped(&self, days: &[String], scope: &SummaryScope) -> Result<String> {
-        let mut unique: Vec<String> = days.to_vec();
-        unique.sort();
-        unique.dedup();
-        let mut day_rows: Vec<Vec<StoredSummary>> = Vec::with_capacity(unique.len());
-        for day in &unique {
-            let rows = self
-                .summaries
-                .list_by_day(day)?
-                .into_iter()
-                .filter(|row| prompt_summary_matches(scope, row))
-                .collect();
-            day_rows.push(rows);
-        }
-        Ok(self.build_context_from_day_rows(&unique, &day_rows))
-    }
-
     /// Format already-loaded summary rows as prompt context, applying the
-    /// same chronological order and combined budget as
-    /// [`Self::build_context_scoped`]. `rows_by_day[i]` holds the (already
-    /// scope-filtered) summaries for `days[i]`; lengths are zipped, so a
-    /// shorter rows slice simply yields fewer blocks. Lets prompt assembly
-    /// load each day's rows once and reuse them for both continuity and
-    /// recent-topics instead of querying twice.
+    /// same chronological order and combined budget. Callers load each
+    /// day's rows once, filter with [`prompt_summary_matches`] (PROMPT
+    /// semantics: per dimension NULL or equal to scope; an absent scope
+    /// dimension admits only NULL rows), and pass them here.
+    /// `rows_by_day[i]` holds the (already scope-filtered) summaries for
+    /// `days[i]`; lengths are zipped, so a shorter rows slice simply yields
+    /// fewer blocks. Lets prompt assembly load each day's rows once and
+    /// reuse them for both continuity and recent-topics instead of
+    /// querying twice.
     pub fn build_context_from_day_rows(
         &self,
         days: &[String],
@@ -770,6 +729,28 @@ mod tests {
         (dir, db)
     }
 
+    /// Live prompt-continuity surface (chat.rs): load each day's rows,
+    /// filter with prompt semantics, format via build_context_from_day_rows.
+    fn scoped_context(
+        svc: &ShortTermMemoryService,
+        db: &Database,
+        days: &[String],
+        scope: &SummaryScope,
+    ) -> String {
+        let repo = SummaryRepo::new(db.clone());
+        let rows_by_day: Vec<Vec<StoredSummary>> = days
+            .iter()
+            .map(|day| {
+                repo.list_by_day(day)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| prompt_summary_matches(scope, row))
+                    .collect()
+            })
+            .collect();
+        svc.build_context_from_day_rows(days, &rows_by_day)
+    }
+
     fn seed_session(
         db: &Database,
         id: &str,
@@ -872,9 +853,12 @@ mod tests {
         assert_eq!(summary.character_id.as_deref(), Some("hero"));
         assert_eq!(summary.universe_id.as_deref(), Some("u1"));
 
-        let stored = SummaryRepo::new(db)
-            .list_by_day_scoped("2026-11-10", &hero_u1)
-            .unwrap();
+        let stored: Vec<_> = SummaryRepo::new(db)
+            .list_by_day("2026-11-10")
+            .unwrap()
+            .into_iter()
+            .filter(|row| hero_u1.matches(row))
+            .collect();
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, summary.id);
     }
@@ -912,7 +896,13 @@ mod tests {
         }
         let b_before: Vec<Vec<StoredSummary>> = ["2026-11-01", "2026-11-02", "2026-11-03"]
             .iter()
-            .map(|day| repo.list_by_day_scoped(day, &universe_b).unwrap())
+            .map(|day| {
+                repo.list_by_day(day)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| universe_b.matches(row))
+                    .collect()
+            })
             .collect();
 
         let svc = ShortTermMemoryService::new(db.clone());
@@ -950,10 +940,20 @@ mod tests {
             .unwrap();
         }
 
-        let a_day1 = repo.list_by_day_scoped("2026-11-01", &universe_a).unwrap();
+        let a_day1: Vec<_> = repo
+            .list_by_day("2026-11-01")
+            .unwrap()
+            .into_iter()
+            .filter(|row| universe_a.matches(row))
+            .collect();
         assert_eq!(a_day1.len(), 1);
         assert!(a_day1[0].content.contains("rebuild-a-v1"));
-        let a_day2 = repo.list_by_day_scoped("2026-11-02", &universe_a).unwrap();
+        let a_day2: Vec<_> = repo
+            .list_by_day("2026-11-02")
+            .unwrap()
+            .into_iter()
+            .filter(|row| universe_a.matches(row))
+            .collect();
         assert_eq!(a_day2.len(), 2);
         assert!(a_day2
             .iter()
@@ -961,13 +961,24 @@ mod tests {
         assert!(a_day2
             .iter()
             .any(|row| row.content.contains("rebuild-a-v2")));
-        let a_day3 = repo.list_by_day_scoped("2026-11-03", &universe_a).unwrap();
+        let a_day3: Vec<_> = repo
+            .list_by_day("2026-11-03")
+            .unwrap()
+            .into_iter()
+            .filter(|row| universe_a.matches(row))
+            .collect();
         assert_eq!(a_day3.len(), 1);
         assert!(a_day3[0].content.contains("rebuild-a-v2"));
 
         let b_after: Vec<Vec<StoredSummary>> = ["2026-11-01", "2026-11-02", "2026-11-03"]
             .iter()
-            .map(|day| repo.list_by_day_scoped(day, &universe_b).unwrap())
+            .map(|day| {
+                repo.list_by_day(day)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| universe_b.matches(row))
+                    .collect()
+            })
             .collect();
         assert_eq!(b_before, b_after);
     }
@@ -1030,9 +1041,12 @@ mod tests {
         .await
         .unwrap();
 
-        let ctx = svc
-            .build_context(&["2026-11-10".to_string(), "2026-11-09".to_string()])
-            .unwrap();
+        let ctx = scoped_context(
+            &svc,
+            &db,
+            &["2026-11-10".to_string(), "2026-11-09".to_string()],
+            &SummaryScope::all(),
+        );
         assert!(ctx.contains("[PAST CONTINUITY / DAILY SUMMARIES]"));
         assert!(ctx.contains("Date: 2026-11-09"));
         assert!(ctx.contains("Date: 2026-11-10"));
@@ -1096,7 +1110,7 @@ mod tests {
         };
         repo.insert(&sibling).unwrap();
 
-        let svc = ShortTermMemoryService::new(db);
+        let svc = ShortTermMemoryService::new(db.clone());
 
         svc.register_client("mock", Arc::new(MockChatClient::scripted(&["  \n\t  "])));
         let err = svc
@@ -1116,8 +1130,11 @@ mod tests {
         );
 
         assert!(
-            repo.list_by_day_scoped("2026-11-10", &scope_b)
+            repo.list_by_day("2026-11-10")
                 .unwrap()
+                .into_iter()
+                .filter(|row| scope_b.matches(row))
+                .collect::<Vec<_>>()
                 .is_empty(),
             "failed whitespace completion must write no blank row"
         );
@@ -1140,10 +1157,10 @@ mod tests {
         .unwrap();
 
         let days = ["2026-11-10".to_string()];
-        let ctx_a = svc.build_context_scoped(&days, &scope_a).unwrap();
+        let ctx_a = scoped_context(&svc, &db, &days, &scope_a);
         assert!(ctx_a.contains("alpha-scope-summary"), "{ctx_a}");
         assert!(!ctx_a.contains("bravo-scope-summary"), "{ctx_a}");
-        let ctx_b = svc.build_context_scoped(&days, &scope_b).unwrap();
+        let ctx_b = scoped_context(&svc, &db, &days, &scope_b);
         assert!(ctx_b.contains("bravo-scope-summary"), "{ctx_b}");
         assert!(!ctx_b.contains("alpha-scope-summary"), "{ctx_b}");
     }
@@ -1225,17 +1242,20 @@ mod tests {
                 max_days: 365,
             },
         );
-        let ctx = tight
-            .build_context(&["2026-11-09".to_string(), "2026-11-10".to_string()])
-            .unwrap();
+        let ctx = scoped_context(
+            &tight,
+            &db,
+            &["2026-11-09".to_string(), "2026-11-10".to_string()],
+            &SummaryScope::all(),
+        );
         assert_eq!(ctx, "");
     }
 
     #[test]
     fn build_context_empty_days_is_empty() {
         let (_dir, db) = test_db();
-        let svc = ShortTermMemoryService::new(db);
-        assert_eq!(svc.build_context(&[]).unwrap(), "");
+        let svc = ShortTermMemoryService::new(db.clone());
+        assert_eq!(scoped_context(&svc, &db, &[], &SummaryScope::all()), "");
     }
 
     // Wave63 slices 19/22: scoped prompt context must keep the active
@@ -1262,14 +1282,12 @@ mod tests {
         seed("b", "bravo-scope-fact", Some("villain"), Some("u2"));
         seed("global", "global-fact", None, None);
 
-        let svc = ShortTermMemoryService::new(db);
+        let svc = ShortTermMemoryService::new(db.clone());
         let hero_u1 = SummaryScope {
             character_id: Some("hero".to_string()),
             universe_id: Some("u1".to_string()),
         };
-        let ctx = svc
-            .build_context_scoped(&["2026-11-10".to_string()], &hero_u1)
-            .unwrap();
+        let ctx = scoped_context(&svc, &db, &["2026-11-10".to_string()], &hero_u1);
         assert!(ctx.contains("alpha-scope-fact"), "A must be present: {ctx}");
         assert!(
             ctx.contains("global-fact"),
@@ -1305,16 +1323,12 @@ mod tests {
         seed("null-u1", "global-char-u1-fact", None, Some("u1"));
         seed("villain", "villain-fact", Some("villain"), Some("u2"));
 
-        let svc = ShortTermMemoryService::new(db);
+        let svc = ShortTermMemoryService::new(db.clone());
         let days = ["2026-11-10".to_string()];
 
         // (a)+(c): fully absent scope admits only the NULL/NULL row, and
-        // the legacy build_context wrapper (all-None scope) is global-only.
-        for ctx in [
-            svc.build_context_scoped(&days, &SummaryScope::all())
-                .unwrap(),
-            svc.build_context(&days).unwrap(),
-        ] {
+        // the all-None scope is global-only.
+        for ctx in [scoped_context(&svc, &db, &days, &SummaryScope::all())] {
             assert!(ctx.contains("global-fact"), "global must be present: {ctx}");
             for leaked in [
                 "hero-u1-fact",
@@ -1332,7 +1346,7 @@ mod tests {
             character_id: Some("hero".to_string()),
             universe_id: None,
         };
-        let ctx = svc.build_context_scoped(&days, &hero_only).unwrap();
+        let ctx = scoped_context(&svc, &db, &days, &hero_only);
         assert!(ctx.contains("global-fact"), "global must be present: {ctx}");
         assert!(
             ctx.contains("hero-global-uni-fact"),
@@ -1348,7 +1362,7 @@ mod tests {
             character_id: Some("hero".to_string()),
             universe_id: Some("u1".to_string()),
         };
-        let ctx = svc.build_context_scoped(&days, &hero_u1).unwrap();
+        let ctx = scoped_context(&svc, &db, &days, &hero_u1);
         for present in [
             "global-fact",
             "hero-u1-fact",

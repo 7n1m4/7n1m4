@@ -1721,22 +1721,6 @@ impl SummaryRepo {
             .collect()
     }
 
-    /// List summaries for one day visible under `scope`, oldest first.
-    ///
-    /// Rows with a NULL scope column are global and match every scope
-    /// (R-047); a row with a non-NULL column matches only its own scope.
-    pub fn list_by_day_scoped(
-        &self,
-        day: &str,
-        scope: &SummaryScope,
-    ) -> Result<Vec<StoredSummary>> {
-        Ok(self
-            .list_by_day(day)?
-            .into_iter()
-            .filter(|row| scope.matches(row))
-            .collect())
-    }
-
     /// List the most recent summaries visible under `scope`, newest day
     /// first. NULL-scoped (legacy/global) rows match every scope (R-047).
     pub fn list_recent_scoped(
@@ -3263,7 +3247,12 @@ mod tests {
             character_id: Some("hero".to_string()),
             universe_id: Some("u1".to_string()),
         };
-        let rows = repo.list_by_day_scoped("2026-11-10", &hero_u1).unwrap();
+        let rows: Vec<_> = repo
+            .list_by_day("2026-11-10")
+            .unwrap()
+            .into_iter()
+            .filter(|row| hero_u1.matches(row))
+            .collect();
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["global", "hero-u1"]);
         assert_eq!(rows[1].character_id.as_deref(), Some("hero"));
