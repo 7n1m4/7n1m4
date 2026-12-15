@@ -278,11 +278,6 @@ impl Session {
         outcome
     }
 
-    /// Number of deferred RPCs currently outstanding on this session.
-    pub fn deferred_len(&self) -> usize {
-        self.deferred.len()
-    }
-
     /// Handle one inbound text message.
     pub fn handle_text(&mut self, raw: &str) -> SessionOutcome {
         let value: Value = match serde_json::from_str(raw) {
@@ -974,12 +969,12 @@ mod tests {
         let out =
             s.handle_text(r#"{"type":"rpc","action":"acp.run","payload":{"prompt":"hi"},"id":1}"#);
         assert!(out.replies.is_empty(), "deferred start must not reply yet");
-        assert_eq!(s.deferred_len(), 1);
+        assert_eq!(s.deferred.len(), 1);
 
         // Heartbeat/ping passes while the turn is still pending.
         let out = s.handle_text(r#"{"type":"ping"}"#);
         assert_eq!(out.replies, vec![r#"{"type":"pong"}"#]);
-        assert_eq!(s.deferred_len(), 1);
+        assert_eq!(s.deferred.len(), 1);
 
         // A second RPC (the permission answer) is dispatched and replied
         // synchronously on the same session while acp.run is pending.
@@ -999,7 +994,7 @@ mod tests {
         assert_eq!(replies[0]["ok"], true);
         assert_eq!(replies[0]["data"], json!({ "done": true }));
         assert_eq!(replies[0]["id"], 1);
-        assert_eq!(s.deferred_len(), 0);
+        assert_eq!(s.deferred.len(), 0);
     }
 
     #[test]
@@ -1023,7 +1018,7 @@ mod tests {
             ));
             assert!(out.replies.is_empty(), "id {id} must defer");
         }
-        assert_eq!(s.deferred_len(), MAX_DEFERRED_PER_CONNECTION);
+        assert_eq!(s.deferred.len(), MAX_DEFERRED_PER_CONNECTION);
 
         // One past the bound: immediate typed error, no worker spawned.
         let out = s.handle_text(r#"{"type":"rpc","action":"acp.run","payload":{},"id":99}"#);
@@ -1036,12 +1031,12 @@ mod tests {
             .unwrap()
             .contains("too many deferred"));
         assert_eq!(replies[0]["id"], 99);
-        assert_eq!(s.deferred_len(), MAX_DEFERRED_PER_CONNECTION);
+        assert_eq!(s.deferred.len(), MAX_DEFERRED_PER_CONNECTION);
 
         // The outstanding four expire via polling with the typed timeout,
         // in start order, ids intact. Replies never touch the event lane.
         let replies = poll_until_replies(&mut s, MAX_DEFERRED_PER_CONNECTION);
-        assert_eq!(s.deferred_len(), 0);
+        assert_eq!(s.deferred.len(), 0);
         for (index, reply) in replies.iter().enumerate() {
             assert_eq!(reply["action"], "acp.run");
             assert_eq!(reply["ok"], false);
@@ -1072,7 +1067,7 @@ mod tests {
         assert_eq!(replies[0]["ok"], true);
         assert_eq!(replies[0]["data"], json!({ "inline": true }));
         assert_eq!(replies[0]["id"], "inline-1");
-        assert_eq!(s.deferred_len(), 0);
+        assert_eq!(s.deferred.len(), 0);
     }
 
     #[test]

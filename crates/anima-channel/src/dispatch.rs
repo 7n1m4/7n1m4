@@ -1089,8 +1089,14 @@ mod tests {
             json!(["lip_sync.rms", "emotion.tag"]),
             "reply carries the resulting topic set"
         );
-        assert!(ctx.event_lane().is_subscribed(EventTopic::LipSyncRms));
-        assert!(ctx.event_lane().is_subscribed(EventTopic::EmotionTag));
+        assert!(ctx
+            .event_lane()
+            .subscribed_topics()
+            .contains(&EventTopic::LipSyncRms));
+        assert!(ctx
+            .event_lane()
+            .subscribed_topics()
+            .contains(&EventTopic::EmotionTag));
 
         // Idempotent add, then an unsubscribe that leaves one topic.
         let out =
@@ -1104,7 +1110,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out["topics"], json!(["emotion.tag"]));
-        assert!(!ctx.event_lane().is_subscribed(EventTopic::LipSyncRms));
+        assert!(!ctx
+            .event_lane()
+            .subscribed_topics()
+            .contains(&EventTopic::LipSyncRms));
     }
 
     #[test]
@@ -1303,7 +1312,10 @@ mod tests {
         let a = server_ctx.for_session();
         let b = server_ctx.for_session();
         dispatch_no_renderers(&a, EVENT_SUBSCRIBE, &json!({"topics": ["lip_sync.rms"]})).unwrap();
-        assert!(a.event_lane().is_subscribed(EventTopic::LipSyncRms));
+        assert!(a
+            .event_lane()
+            .subscribed_topics()
+            .contains(&EventTopic::LipSyncRms));
         assert!(
             b.event_lane().subscribed_topics().is_empty(),
             "subscriptions must not leak between connections"

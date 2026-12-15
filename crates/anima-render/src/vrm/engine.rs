@@ -620,11 +620,6 @@ impl Engine {
         v
     }
 
-    /// Whether the document has spring-bone chains.
-    pub fn has_spring_bones(&self) -> bool {
-        !self.chains.is_empty()
-    }
-
     /// Whether spring chains have collider support enabled.
     pub fn has_colliders(&self) -> bool {
         self.has_colliders
@@ -1016,7 +1011,7 @@ mod engine_tests {
         let mut engine = Engine::load(&path).expect("load bundled model");
         assert_eq!(engine.primitive_count(), 7);
         assert!(!engine.available_expressions().is_empty());
-        assert!(engine.has_spring_bones());
+        assert!(engine.spring_bone_chain_count() > 0);
         assert_eq!(engine.primitive_count(), 7);
         // Every AvatarSample_A material ships an embedded mainTex.
         for m in 0..7u32 {

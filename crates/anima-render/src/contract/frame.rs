@@ -32,17 +32,8 @@ pub struct TexturePayload {
     pub format: TextureFormat,
     /// Whether texels are stored premultiplied by alpha.
     pub premultiplied_alpha: bool,
-    /// Row-major pixel bytes, `width * height * bytes_per_pixel` long.
+    /// Row-major pixel bytes, `width * height * 4` long.
     pub pixels: Vec<u8>,
-}
-
-impl TexturePayload {
-    /// Bytes per pixel for this payload's format.
-    pub fn bytes_per_pixel(&self) -> usize {
-        match self.format {
-            TextureFormat::Rgba8 => 4,
-        }
-    }
 }
 
 /// How a draw command composites with the framebuffer.

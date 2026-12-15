@@ -302,7 +302,7 @@ fn updated_frame_metadata_matches_page_pixels() {
         let output = &pages[frame.geometry.draws[0].page as usize];
         assert_eq!(output.name, "vrm-output");
         assert_eq!((output.width, output.height), (OUTPUT_SIZE, OUTPUT_SIZE));
-        let stride = output.width as usize * output.bytes_per_pixel();
+        let stride = output.width as usize * 4;
         assert_eq!(stride, OUTPUT_SIZE as usize * 4);
         assert_eq!(output.pixels.len(), stride * output.height as usize);
         assert!(

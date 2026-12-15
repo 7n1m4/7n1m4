@@ -102,15 +102,6 @@ impl EventLane {
         set.iter().copied().collect()
     }
 
-    /// True when `topic` is currently subscribed.
-    pub fn is_subscribed(&self, topic: EventTopic) -> bool {
-        self.inner
-            .topics
-            .read()
-            .expect("event topic lock poisoned")
-            .contains(&topic)
-    }
-
     /// Drop every buffered event without sending it (used pre-auth and on
     /// fresh authentication).
     pub fn clear(&self) {

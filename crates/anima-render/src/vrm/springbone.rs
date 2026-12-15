@@ -137,13 +137,6 @@ impl SpringBoneSim {
             c.tick(dt, head_sphere);
         }
     }
-
-    /// Current offsets of chain `i` (for head/tip rendering).
-    pub fn chain_offsets(&self, i: usize) -> Option<[[f32; 3]; 4]> {
-        let c = self.chains.get(i)?;
-        let p = |k: usize| c.points.get(k).map(|pt| pt.pos).unwrap_or([0.0; 3]);
-        Some([p(0), p(1), p(2), p(3)])
-    }
 }
 
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -188,7 +181,7 @@ mod tests {
         for _ in 0..(60 * 5) {
             sim.tick(1.0 / 60.0, Some(([0.0, 0.02, 0.0], 0.06)));
         }
-        let tip = sim.chain_offsets(0).unwrap()[2];
+        let tip = sim.chains[0].points[2].pos;
         assert!(tip.iter().all(|v| v.is_finite()));
         assert!(tip[1] < 0.0, "tip should hang below the root");
     }
