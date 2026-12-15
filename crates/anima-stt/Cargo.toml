@@ -5,7 +5,7 @@ name = "anima-stt"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Native capture + Silero VAD + STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) for the Anima Slint rewrite"
+description = "STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) for the Anima Slint rewrite"
 
 [dependencies]
 serde_json = { workspace = true }
@@ -22,7 +22,6 @@ futures-util = { workspace = true }
 bytes = { workspace = true }
 dirs = { workspace = true }
 reqwest = { workspace = true }
-ort = "2.0.0-rc.15"
 # Keep tokio-tungstenite on the 0.24 line: a single
 # tungstenite major in the lock file instead of 0.24 + 0.30.
 tokio-tungstenite = { version = "0.24", default-features = false, features = [
@@ -33,7 +32,6 @@ sha2 = { workspace = true }
 whisper-rs = "0.16.0"
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = [
   "macros",
   "rt-multi-thread"

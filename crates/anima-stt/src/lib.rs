@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-//! Silero VAD and speech-to-text clients.
+//! Speech-to-text clients.
 //!
-//! No toolkit dependencies — pure tokio / `ort` / reqwest. The model
-//! download paths live on [`vad::model_path`] and
-//! [`stt::whisper_local::model_path`].
+//! No toolkit dependencies — pure tokio / reqwest. The model
+//! download path lives on [`stt::whisper_local::model_path`].
 //!
 //! Module map:
 //!
-//! - [`vad`]: [`SileroVad`] ONNX inference plus [`VadHysteresis`], a pure
-//!   speech/silence state machine, and the [`VadEvent`] vocabulary.
 //! - [`stt`]: the whole-blob [`stt::SttClient`] trait plus streaming
 //!   [`stt::SttStream`] sessions over the shared [`stt::SttEvent`] vocabulary.
 //! - [`stt::openai`]: [`stt::OpenAiTranscribeClient`] — OpenAI-compatible
@@ -23,11 +20,9 @@
 //!
 //! # Testing
 //!
-//! `cargo test -p anima-stt --all-targets`. The hysteresis state machine is
-//! deterministic and needs no model; the OpenAI-compatible path runs against an
-//! in-process mock TCP server (`tests/common/mod.rs`, raw HTTP/1.1).
-//! Silero and Whisper tests skip gracefully when their model cannot be
-//! obtained; set `SILERO_SKIP_DOWNLOAD=1` /
+//! `cargo test -p anima-stt --all-targets`. The OpenAI-compatible path runs
+//! against an in-process mock TCP server (`tests/common/mod.rs`, raw HTTP/1.1).
+//! Whisper tests skip gracefully when their model cannot be obtained; set
 //! `AIRI_QT_WHISPER_SKIP_DOWNLOAD=1` to exercise only the cache-hit path.
 //!
 //! # Deliberately out of scope
@@ -40,15 +35,11 @@
 //! - Hot-swapping streaming providers mid-session.
 
 pub mod stt;
-pub mod vad;
 
-/// Mono sample rate (Hz) shared by VAD and every STT provider.
+/// Mono sample rate (Hz) shared by every STT provider.
 pub const SAMPLE_RATE_HZ: u32 = 16_000;
-/// Samples per 32 ms frame at [`SAMPLE_RATE_HZ`] — the Silero VAD window.
-pub const FRAME_SAMPLES: usize = 512;
 
 pub use stt::{
     AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, OpenAiTranscribeClient, SttClient,
     SttError, SttEvent, SttRequest, SttStream, WhisperLocalClient,
 };
-pub use vad::{SileroVad, VadConfig, VadEvent, VadHysteresis};
