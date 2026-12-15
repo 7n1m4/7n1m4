@@ -14,7 +14,7 @@ Rust workspace, Flutter client and rendering plugin, and bundled font notices.
 in this client until the maintainer records the legal/release review as
 resolved; the proprietary Cubism Core is user-fetched after the user accepts the
 Live2D terms and is never committed. The policy is
-[`docs/design-live2d-legal-gate.md`](docs/design-live2d-legal-gate.md) (bead
+[`docs/design-live2d-legal-gate.md`](../../../../docs/design-live2d-legal-gate.md) (bead
 `airi-l4qa`). Do not add Live2D or Cubism notices to this file, to `LICENSES/`
 or to any build artifact until the maintainer records that review as resolved.
 Section 7 records the pointer only.
@@ -41,7 +41,7 @@ covered by the MIT license above and may not be relicensed under it.
 Current and historical runtimes:
 
 - Vendored C++ runtime (`spine-cpp` only, no editor, no sample projects), pinned
-  in [`third-party/spine-runtimes/VERSIONS.md`](third-party/spine-runtimes/VERSIONS.md):
+  in [`third-party/spine-runtimes/VERSIONS.md`](../../../../third-party/spine-runtimes/VERSIONS.md):
   `4.0.64/` (tag `4.0.64`), `4.1.00/` (tag `4.1.00`), `4.2/` (branch `4.2` @
   `5cb78e77d3711ddcd80c7bd043bb11cf70fcc88c`). Each tree keeps its own
   `LICENSE`; those files are the license text for that line and are read-only.
@@ -230,7 +230,7 @@ listed it. The Live2D model kind is unavailable at runtime
 (`ModelRuntimeBlocker.cubismLicense` in
 `apps/flutter/lib/features/stage/model_runtime.dart`) and the Cubism Core is
 never committed. The gate, the consent flow and the release-approval requirement
-are recorded in [`docs/design-live2d-legal-gate.md`](docs/design-live2d-legal-gate.md).
+are recorded in [`docs/design-live2d-legal-gate.md`](../../../../docs/design-live2d-legal-gate.md).
 Add the Live2D/Cubism notices only after the maintainer records the legal review
 as resolved.
 
