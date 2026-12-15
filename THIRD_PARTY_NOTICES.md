@@ -153,7 +153,7 @@ the locked version:
 
 | Component (locked version) | License | Text |
 | --- | --- | --- |
-| `genui`, `path_provider*`, `url_launcher*`, `flutter_markdown_plus`, Flutter SDK | BSD-3-Clause | `LICENSES/BSD-3-Clause.txt` |
+| `genui`, `path_provider*`, `url_launcher*`, `flutter_markdown_plus`, `material_ui` `1.14.0`, `cupertino_ui` `1.1.8`, Flutter SDK | BSD-3-Clause | `LICENSES/BSD-3-Clause.txt` |
 | `a2ui_core` `0.1.1` | Apache-2.0 | `LICENSES/Apache-2.0.txt` plus its bundled `eval/bin/transcrypt` MIT notice (Copyright 2019-2025 James Murty, Copyright 2014-2020 Aaron Bull Schaefer) reproduced in §5.1 |
 | `audioplayers*` | MIT (Blue Fire) | `LICENSES/MIT.txt` |
 | `dbus` `0.8.1` | MPL-2.0 | `LICENSES/MPL-2.0.txt` |
