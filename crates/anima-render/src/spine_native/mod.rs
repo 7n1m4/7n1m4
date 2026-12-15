@@ -2,11 +2,12 @@
 //! The first real Spine 4.2 renderer behind the frozen render contract.
 //!
 //! This module is the per-format driver the platform binds to the
-//! [`RendererBackend`] trait. It composes the existing session / draw
-//! collection logic ([`crate::spine::SpineSession`]) with the frozen C ABI
-//! ([`crate::contract::ffi::RenderBackend`]) and the animation-name
-//! conventions ([`crate::spine::animation`]); it does not reimplement
-//! skeleton parsing, posing or draw collection.
+//! [`RendererBackend`] trait. It composes the frozen C ABI
+//! ([`crate::contract::ffi::RenderBackend`]) with the animation-name
+//! conventions ([`crate::spine::animation`]). Skeleton posing and draw
+//! collection happen in the C++ shell (`cpp/spine_shell.cpp`); the Rust
+//! side only hosts the ZIP load shim in [`crate::spine::session`]
+//! (`anima_spine_load_zip`, called from `cpp/render_contract.cpp`).
 //!
 //! Texture registration is the platform's: the backend is created with the
 //! platform's [`TextureRegistry`] and never mints a texture id itself. A
