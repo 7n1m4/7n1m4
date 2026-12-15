@@ -5,6 +5,8 @@
 > This comparison is authored and maintained by the creator of the `dasilva333/airi` fork. It was born out of frustration with superficial marketing checklists (e.g. *"Supports VRM: Yes/No"* or *"Has Memory: Yes/No"*) that conceal fundamental architectural differences—such as whether speech synthesis runs in-process on WebGPU versus requiring an external background server daemon, or whether memory is a flat sliding context window versus a structured temporal hierarchy.
 >
 > All assessments are anchored in commit-pinned primary source code, local repository checkouts, and runtime logs audited as of **September 2026**. This is a living comparison: **corrections, clarifications, and pull requests from users and maintainers of all featured projects are actively welcomed.**
+>
+> **Correction (2026-12-16, HEAD `582facb5`):** the "this fork" rows in the panels below were corrected against current source. `crates/anima-speech/src/config.rs` (`TTS_PROVIDER_DEFS`) defines **26** TTS providers: 20 `Ported`, 2 `Partial` (Kokoro local, AWS Polly), and 4 `Unsupported` (virtual-audio-studio, moss-nano-local, pocket-tts-local, ming3-local). Pocket/MOSS are therefore **not** shipped in-process cloning engines, BYOS sync is design-in-progress (see §3, Upstream AIRI), Live2D rendering is a license-gated stub, and there is no Text-to-VRMA diffusion or V-HACK code in the tree. Rows for other projects are unchanged.
 
 ---
 
@@ -27,7 +29,7 @@
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
 | **AITuberKit** | ◐ WebSocket event abort | ◐ External Server / Cloud | ❌ | ❌ | **10** (VOICEVOX, Aivis, Style-Bert, GSVI, ElevenLabs, OpenAI, Azure, Google, Cartesia) | Local Server Daemon + Cloud API |
 | **Amica** | ✅ Silero VAD with abort | ◐ Cloud API Only (ElevenLabs) | ❌ | ❌ | **6 (+1 RVC)** (ElevenLabs, OpenAI, Coqui, Piper, Kokoro, SpeechT5 + RVC filter) | Cloud API + Local Conversion Filter |
-| **dasilva333/airi** (This Fork) | ✅ Silero VAD + token flush | ✅ In-Process Reference Cloning (Pocket, MOSS) | ✅ Kokoro, Pocket-TTS, MOSS | ✅ Thinking fillers & asides | **23** (Kokoro, Pocket, MOSS, ElevenLabs, Polly, Azure, vLLM, CosyVoice, Gemini, Grok, etc.) | In-Process WebGPU/WASM + Local Server + Cloud |
+| **dasilva333/airi** (This Fork) | ✅ Silero VAD + token flush | ❌ Pocket/MOSS catalogued `Unsupported` in `TTS_PROVIDER_DEFS`; no in-process reference cloning ships | ◐ Kokoro local is `Partial` (in-process ONNX); Pocket/MOSS/Ming3/Virtual Audio Studio are `Unsupported`; remaining engines are server/cloud HTTP providers | ✅ Thinking fillers & asides | **26 defs** (20 Ported, 2 Partial, 4 Unsupported per `crates/anima-speech/src/config.rs`) | Rust daemon + Flutter client; local ONNX (Partial) + local-server + cloud API providers |
 | **Komorebi** | ◐ Sequential turn queue | ❌ (Fixed Models) | ❌ | ❌ | **2** (Piper ONNX offline, GPT-SoVITS HTTP client) | Local In-Process Engine (Fixed) |
 | **NekoGPT** | ◐ Sequential turn queue | ◐ External Server / Cloud | ❌ | ❌ | **10** (Piper, Kokoro, S2Cpp, OmniVoice, Fish, ElevenLabs, Fish Cloud, Azure, Google, Web Speech) | Local Server Daemon + Cloud API |
 | **Open-LLM-VTuber** | ◐ WebSocket VAD interrupt | ◐ External Server / Cloud | ❌ | ❌ | **19** (Azure, Bark, Edge, pyttsx3, CosyVoice 1/2, Melo, XTTS, GPT-SoVITS, Coqui, Fish, MiniMax, Piper, etc.) | Local Server Daemon + Cloud API |
@@ -47,7 +49,7 @@
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **AITuberKit** | ❌ (External Dify UI) | Flat context window / external Dify | ◐ Random chatter loop | ❌ | ❌ Single turn | User-managed local browser storage |
 | **Amica** | ❌ (Browser storage inspector) | Flat sliding context window | ◐ Idle secondary gesture timer | ❌ (Manual webcam) | ❌ Single turn | User-managed IndexedDB storage |
-| **dasilva333/airi** (This Fork) | ✅ Dedicated 4-Quadrant Hub | 4-Tier Hierarchy (STMM + LTMM + Lifetime + Echoes) | ✅ Ambient proactivity (`NO_REPLY`, nan0 heartbeat) | ✅ Cascaded Salience Gating (OCR/VLM) | ✅ Bounded Tool Loop (maxSteps: 10) + text_journal & MCP | BYOS (User S3 / Cloudflare R2 / KV Sync, Zero Accounts) |
+| **dasilva333/airi** (This Fork) | ✅ Dedicated 4-Quadrant Hub | 4-Tier Hierarchy (STMM + LTMM + Lifetime + Echoes) | ✅ Ambient proactivity (`NO_REPLY`, nan0 heartbeat) | ✅ Cascaded Salience Gating (OCR/VLM) | ✅ Bounded Tool Loop (maxSteps: 10) + text_journal & MCP | Local daemon SQLite; BYOS user-cloud sync is design-in-progress, not shipped (see §3) |
 | **Komorebi** | ❌ | Single-tier SQLite FTS5 store | ◐ `proactive.rs` topic initiator | ✅ `xcap` window/desktop capture | ✅ Rust `tool_loop.rs` + `enigo` automation | 100% Local SQLite files |
 | **NekoGPT** | ❌ | 2-Phase SQLite cache with worker sync | ❌ | ❌ | ✅ 4-Step bounded tool loop | Local SQLite databases |
 | **Open-LLM-VTuber** | ❌ | Letta (MemGPT) archival daemon | ❌ | ◐ BrowserBase automated browsing | ◐ Supported (Subject to schema bugs) | Local SQLite / Letta daemon state |
@@ -67,7 +69,7 @@
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **AITuberKit** | VRM 0.0/1.0, Live2D, MotionPNGTuber | ❌ | ❌ | ❌ | Next.js Web / Custom Source-Available (v2.0+) |
 | **Amica** | 3D VRM (0.0 / 1.0) | ❌ | ❌ | ❌ | MIT Open Source · Web / Tauri |
-| **Anima** (this fork of `dasilva333/airi`) | VRM 0.0/1.0, Live2D, Spine 2D, MMD | ✅ (`<\|ACTOR\|>` tokens) | ✅ Text-to-VRMA Diffusion | ✅ V-HACK Avatar Studio (Mesh & AI Textures) | MIT (Anima code) · Rust daemon (`crates/anima-daemon`) + Flutter desktop/mobile |
+| **Anima** (this fork of `dasilva333/airi`) | VRM 0.0/1.0, Spine 2D, MMD (native, Linux host); Live2D license-gated stub (`docs/design-live2d-legal-gate.md`) | ✅ (`<\|ACTOR\|>` tokens) | ❌ No Text-to-VRMA / text2vrma code in tree; pre-baked VRMA playback only | ❌ No V-HACK texture editor in tree; outfit/model metadata editing only | MIT (Anima code) · Rust daemon (`crates/anima-daemon`) + Flutter desktop/mobile |
 | **Komorebi** | Live2D Cubism | ❌ | ❌ | ❌ | Open Source · Tauri 2 / Rust Desktop |
 | **NekoGPT** | Live2D Cubism | ❌ | ❌ | ❌ | Commercial Steam Product (`Shinobu`) |
 | **Open-LLM-VTuber** | Live2D, VRM | ❌ | ❌ | ❌ | MIT Open Source · Python Backend + Web/Desktop Client |
@@ -91,7 +93,7 @@ Every companion in this ecosystem was built to solve a specific problem. Underst
 ### 🦀 Komorebi (Interactive Assistant)
 - **Where it shines:** Native Rust efficiency, instant boot times, and minimal memory footprint. Built on Tauri 2, it runs completely offline using local Piper ONNX and llama.cpp. It is the only companion with a local training engine that adapts character personality LoRAs directly from user response feedback.
 - **Architectural trade-off:** Embodiment is strictly limited to 2D Live2D avatars, and its tool execution and voice pipelines rely on sequential, single-threaded processing loops.
-- **How Anima Approaches This:** Komorebi achieves offline execution by bundling Piper ONNX; Anima runs **100% offline directly in-process** via native neural speech engines (Kokoro-WebGPU, Pocket-TTS with 26 voice embeddings, and MOSS-TTS) alongside local in-browser LLMs—delivering local offline presence without background server daemons while supporting 3D VRM, Live2D, Spine, and MMD embodiment.
+- **How Anima Approaches This:** Komorebi achieves offline execution by bundling Piper ONNX; Anima's local story is narrower than earlier drafts claimed: Kokoro local is a **Partial** in-process ONNX engine in the Rust daemon, while Pocket-TTS and MOSS are catalogued `Unsupported` in `TTS_PROVIDER_DEFS` and the deleted WebGPU/WASM engines (waves 55–58) no longer ship. Native embodiment covers VRM, Spine, and MMD on Linux; Live2D rendering is a license-gated stub.
 
 ### 🎭 Project N.E.K.O.
 - **Where it shines:** Desktop OS task automation and database transparency. Features an active web-based CRUD table for direct inspection, search, and deletion of live SQLite memory rows, alongside an agent server for real-time computer use and desktop screen perception.
@@ -101,7 +103,7 @@ Every companion in this ecosystem was built to solve a specific problem. Underst
 ### 🎙️ Open-LLM-VTuber
 - **Where it shines:** Unmatched speech-provider breadth. Integrates 19 distinct individual synthesis engines (spanning CosyVoice, MeloTTS, Sherpa-ONNX, XTTS-v2, and Cartesia), making it the premier multi-engine voice testbed for VTuber streaming setups.
 - **Architectural trade-off:** Operates as a split-architecture client/server system (Python backend requiring conda/venv environments + separate web/desktop frontend) rather than an integrated standalone companion application.
-- **How Anima Approaches This:** Open-LLM-VTuber is a specialized backend voice and streaming router; Anima is an all-in-one standalone companion runtime that pairs 23 registered speech interfaces with in-process voice cloning, conversational turn pacing (thinking fillers and subconscious asides), and dynamic actor voice switching mid-dialogue.
+- **How Anima Approaches This:** Open-LLM-VTuber is a specialized backend voice and streaming router; Anima is an all-in-one standalone companion runtime that pairs 26 catalogued TTS definitions (20 Ported, 2 Partial, 4 Unsupported — Pocket/MOSS cloning engines are Unsupported, not shipped) with conversational turn pacing (thinking fillers and subconscious asides), and dynamic actor voice switching mid-dialogue.
 
 ### 🌐 Amica
 - **Where it shines:** Clean, focused 3D VRM presentation with zero installation. Amica runs effortlessly in modern web browsers, rendering 3D VRMs with smooth blendshapes, look-at camera tracking, and client-side Silero VAD voice interruption.

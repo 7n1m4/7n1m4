@@ -6,14 +6,12 @@
 > journal record shape; this doc only maps the parts. The `ImageJournalEntry`
 > fields live verbatim in the JSDoc of the type file.
 
-## Where the truth lives
+## Where the truth lives (live homes first; deleted TS sources are historical)
 
-| Concern | Canonical source |
-| :--- | :--- |
-| Entry types (`ImageJournalEntry`, `CreateImageJournalEntryInput`) | [`packages/stage-ui/src/types/image-journal.ts`](packages/stage-ui/src/types/image-journal.ts) |
-| Live gallery / persistence (`type: 'journal'` entries, per-character scoping) | [`packages/stage-ui/src/stores/background.ts`](packages/stage-ui/src/stores/background.ts) |
-| LLM tool (`image_journal` `create` / `apply` (with `set_as_background` as an alias for `apply`)) | [`apps/stage-tamagotchi/src/renderer/stores/tools/builtin/image-journal.ts`](apps/stage-tamagotchi/src/renderer/stores/tools/builtin/image-journal.ts) |
-| Card flag (`extensions.airi.imageJournal.selfie`) | [`packages/stage-ui/src/types/card.schema.ts`](packages/stage-ui/src/types/card.schema.ts) |
+| Concern | Live source (current tree) | Historical deleted TS source (reference only — paths do not exist) |
+| :--- | :--- | :--- |
+| Card flag (`extensions.airi.imageJournal.selfie`) | `AiriImageJournal` in `crates/anima-core/src/cards.rs`; Flutter chat/composer in `apps/flutter/lib/features/chat/chat_composer_controller.dart` | `packages/stage-ui/src/types/card.schema.ts` |
+| Entry types / gallery / `image_journal` tool | No direct live equivalent verified in the Rust/Flutter tree beyond the card flag above; AI image generation is disabled/stubbed and the journal is read-only history plus live apply/storage per the pointer at top | `packages/stage-ui/src/types/image-journal.ts`; `packages/stage-ui/src/stores/background.ts`; `apps/stage-tamagotchi/src/renderer/stores/tools/builtin/image-journal.ts` |
 
 ## Model
 

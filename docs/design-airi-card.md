@@ -7,14 +7,14 @@
 > the canonical code. Examples and code live verbatim in the JSDoc of the files
 > below.
 
-## Where the truth lives
+## Where the truth lives (live homes first; deleted TS sources are historical)
 
-| Concern | Canonical source |
-| :--- | :--- |
-| Card schema (Valibot, runtime) | [`packages/stage-ui/src/types/card.schema.ts`](packages/stage-ui/src/types/card.schema.ts) — `AiriCardSchema`, `AiriExtensionSchema`, `AiriOutfitSchema` |
-| Card store + runtime `AiriExtension`/`AiriOutfit` interfaces, `applyOutfit`, import/export state | [`packages/stage-ui/src/stores/modules/airi-card.ts`](packages/stage-ui/src/stores/modules/airi-card.ts) |
-| CCv2/V3 codec (`Card`, `exportToJSON`, `Asset`, `CharacterBook`, `Extensions`) | [`packages/ccc/src/`](packages/ccc/src) — `exportToJSON` in [`export/json.ts`](packages/ccc/src/export/json.ts), types in [`export/types/`](packages/ccc/src/export/types) |
-| Image journal entry types | [`packages/stage-ui/src/types/image-journal.ts`](packages/stage-ui/src/types/image-journal.ts) |
+| Concern | Live source (current tree) | Historical deleted TS source (reference only — paths do not exist) |
+| :--- | :--- | :--- |
+| Card schema / `extensions.airi` types incl. outfits | `AiriCard`/`AiriExtension`/`AiriOutfit` in `crates/anima-core/src/cards.rs` | `packages/stage-ui/src/types/card.schema.ts` — `AiriCardSchema`, `AiriExtensionSchema`, `AiriOutfitSchema` |
+| Card CRUD / import-export state | Daemon `cards.*` RPCs in `crates/anima-daemon/src/gateway.rs`; Flutter `apps/flutter/lib/features/cards/cards_screen.dart` | `packages/stage-ui/src/stores/modules/airi-card.ts` (Pinia store, `applyOutfit`) |
+| CCv2/V3 codec | Daemon card schema/serialization in `crates/anima-core/src/cards.rs` | `packages/ccc/src/` — `exportToJSON` in `export/json.ts` |
+| Image journal config types | `AiriImageJournal` in `crates/anima-core/src/cards.rs` | `packages/stage-ui/src/types/image-journal.ts` |
 
 ## Shape (see JSDoc for the full field list)
 

@@ -1,5 +1,8 @@
 # Port Manifest — Pinia Stores
 
+> **RETIRED / HISTORICAL (2026-12-16):** this port manifest inventories the deleted TS/Vue/Electron tree. Its generator (`scripts/gen-manifest/gen-manifest.mjs`) is untracked/deleted (`scripts/` has no tracked files) and cannot be re-run; source paths below do not exist in the tracked tree. Unchecked `[ ]` boxes and tick sidecars are historical snapshot state, not pending work. Live status: `docs/feature-parity-checklist.md`.
+
+
 Generated from `packages/stage-ui/src/stores/**` and `apps/stage-tamagotchi/src/renderer/stores/**` (excluding `.test.ts`).
 
 Total store/module files: **189** (stage-ui 173 + renderer 16)

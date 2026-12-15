@@ -3,10 +3,9 @@
 > RETIRED (2026-12-14, wave57): this catalog describes the deleted JS/Vitest suite — wave55 removed all JS/TS tooling; kept as historical record.
 
 **Document ID:** `docs/project-testing-parity.md`
-**Status:** Living Canonical Catalog & Strategy · Active
-**Last Verified Baseline:** 2026-11-08 (Coverage Pass: root wiring of nan0-runtime / speech-transformer-chem / speech-transformer-math + full catalog reconciliation; verified with `pnpm vitest run`, `--coverage`, and `node scripts/audit-test-catalog.mjs`)
-**Monorepo Coverage Baseline:** **372 root-collected test suites · 4,437 root-collected tests (4,429 passing, 8 skipped, 0 failures)** — this catalog records 367 suites / 4,438 tests; see the §1.1 note for the reconciliation scope
-**CI Automated Enforcement:** Active via `.github/workflows/ci.yml` (`unit-test` job)
+**Status:** RETIRED / Historical — not a living catalog. Nothing below is runnable: the JS toolchain, `pnpm vitest`, `node scripts/audit-test-catalog.mjs` (`scripts/` has no tracked files), and the old CI `unit-test` job no longer exist. Most relative links below point at deleted `packages/` files and are broken by design; they are retained only as a record of what the deleted suite covered.
+**Historical baseline (2026-11-08, deleted suite):** 372 root-collected suites / 4,437 tests in the retired Vitest run. Do not use as current coverage.
+**Current verification:** Rust + Flutter only — `cargo test` (workspace/crate-scoped), `flutter test` / `flutter analyze` in `apps/flutter`, clippy/fmt, and the golden wire fixtures under `crates/anima-channel/fixtures/golden/`. Routing and proportionality: `.agents/skills/airi-codebase-verification/SKILL.md`. CI (`.github/workflows/ci.yml`) runs `fmt-clippy`, `rust-test`, `flutter-desktop-hosts`, and `flutter-anima-render` jobs; there is no `unit-test` JS job.
 **Related Documents:**
 - [`AGENTS.md`](../AGENTS.md) — Critical git status reporting and commit/release safety rules.
 - [`docs/rosetta-stone.md`](./rosetta-stone.md) — Canonical concept-to-file path index.
@@ -14,12 +13,14 @@
 - [`docs/archive/architecture-chat-orchestrator-decomposition.md`](./archive/architecture-chat-orchestrator-decomposition.md) — Core agent seam extraction specification.
 - [`docs/UPSTREAM_RADAR.md`](./UPSTREAM_RADAR.md) — Upstream commit delta & PR tracking ledger.
 
-> [!IMPORTANT]
-> **Consult Section 1 of this catalog before assuming a feature lacks test coverage or authoring duplicate test files.** Whenever adding, renaming, or refactoring test suites, update this catalog and run `node scripts/audit-test-catalog.mjs` to maintain repository integrity.
+> [!NOTE]
+> Historical guidance only — do not follow for new work. For current coverage, inspect the crate's `#[cfg(test)]` modules / `tests/` and `apps/flutter/test/` directly, and follow `.agents/skills/airi-codebase-verification/SKILL.md`. Do not run `node scripts/audit-test-catalog.mjs` (untracked/deleted) and do not update this catalog for new suites.
 
 ---
 
-## 1. Canonical Test Suite Catalog & Domain Inventory
+## 1. Canonical Test Suite Catalog & Domain Inventory (HISTORICAL — deleted JS/Vitest suite)
+
+> Everything in §1–§2 below describes the deleted TypeScript/Vue suite. Paths such as `packages/stage-ui/.../*.test.ts` do not exist in the tracked tree. The Rust/Flutter rows inserted at the end of §1.1 were the only live part and are superseded by the verification routing above.
 
 ### 1.1 Monorepo Package Summary
 | Package / Workspace | Test Suites (Files) | Total Tests | Primary Subsystem Focus |

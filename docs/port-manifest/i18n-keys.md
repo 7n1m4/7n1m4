@@ -1,5 +1,8 @@
 # Port Manifest — i18n Locale Layout and Key Counts
 
+> **RETIRED / HISTORICAL (2026-12-16):** this port manifest inventories the deleted TS/Vue/Electron tree. Its generator (`scripts/gen-manifest/gen-manifest.mjs`) is untracked/deleted (`scripts/` has no tracked files) and cannot be re-run; source paths below do not exist in the tracked tree. Unchecked `[ ]` boxes and tick sidecars are historical snapshot state, not pending work. Live status: `docs/feature-parity-checklist.md`.
+
+
 Generated from `packages/i18n/src/locales/<locale>/**/*.yaml`. Leaf-key counts produced by `scripts/gen-manifest/gen-manifest.mjs` (indentation-aware minimal parser; block scalars count as one key).
 
 Locale layout: `base.yaml` (prompt/edition/toaster), `settings.yaml`, `stage.yaml` (chat/speech), `onboarding.yaml`, `docs/*.yaml`, `tamagotchi/{settings,stage}.yaml`, `tamagotchi/electron/tray.yaml`, `server/*.yaml` (id only).

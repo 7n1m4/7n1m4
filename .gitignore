@@ -25,7 +25,6 @@ twitter-session.json
 # Audio binaries (local media)
 *.pcm
 *.wav
-!packages/stage-ui/src/assets/voices/*.wav
 *.ogg
 *.mp3
 .beads-credential-key
@@ -38,10 +37,6 @@ out/
 bundle/
 coverage/
 **/.cache/
-.eslintcache
-**/.vitepress/cache/
-**/tsconfig*.tsbuildinfo
-components.d.ts
 **/typed-router.d.ts
 .wxt
 

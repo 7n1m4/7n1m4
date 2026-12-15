@@ -2,7 +2,7 @@
 
 ![Situational Awareness & Pacing](/showcase/hero-08-situational-awareness.avif)
 
-The **Situational Awareness & Pacing** engine grants characters continuous peripheral perception of your digital workspace. Rather than waiting passively for typed prompts, characters observe your active windows, monitor system telemetry, track idle periods, and engage in natural conversational pacing with contextual spoken fillers. In the live tree this awareness is daemon-owned (`crates/anima-daemon` screen/observe + `crates/anima-core`) and rendered by the Flutter client (`apps/flutter/lib/features/vision/`); the former Vue settings simulator surfaces below are retained as behaviour reference (screenshots may predate the Flutter client).
+The **Situational Awareness & Pacing** engine grants characters continuous peripheral perception of your digital workspace. Rather than waiting passively for typed prompts, characters observe your active windows, monitor system telemetry, track idle periods, and engage in natural conversational pacing with contextual spoken fillers. In the live tree this awareness is daemon-owned (`crates/anima-daemon/src/screen.rs` + `crates/anima-daemon/src/observe/` + `crates/anima-core`, with bounded `vision.describe` in `crates/anima-daemon/src/gateway.rs`) and surfaced in Flutter via `apps/flutter/lib/features/stage/presence_event_state.dart` (there is no `features/vision/` directory); the former Vue settings simulator surfaces below are retained as behaviour reference (screenshots may predate the Flutter client).
 
 ---
 

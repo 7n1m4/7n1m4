@@ -6,14 +6,13 @@
 > for the outfit data model and switching logic; this doc only maps the parts.
 > The `AiriOutfit` shape lives verbatim in the JSDoc of the files below.
 
-## Where the truth lives
+## Where the truth lives (live homes first; deleted TS sources are historical)
 
-| Concern | Canonical source |
-| :--- | :--- |
-| Outfit schema (`AiriOutfitSchema`) | [`packages/stage-ui/src/types/card.schema.ts`](packages/stage-ui/src/types/card.schema.ts) |
-| Runtime `AiriOutfit` interface + `applyOutfit(id)` (base-zeroing / overlay-toggle) | [`packages/stage-ui/src/stores/modules/airi-card.ts`](packages/stage-ui/src/stores/modules/airi-card.ts) |
-| Wardrobe editor UI | [`packages/stage-ui/src/components/scenarios/settings/model-settings/`](packages/stage-ui/src/components/scenarios/settings/model-settings) (`vrm-expressions.vue`, `ModelCustomizer.vue`) |
-| Island wardrobe view | [`packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue`](packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue) (wardrobe popover at line 2462, `wardrobeItems`/`triggerWardrobeItem`/`applyOutfit`) |
+| Concern | Live source (current tree) | Historical deleted TS source (reference only — paths do not exist) |
+| :--- | :--- | :--- |
+| Outfit schema / runtime type | `AiriOutfit` / `AiriOutfitType` in `crates/anima-core/src/cards.rs`; written via `cards.outfits.set` (daemon gateway) | `packages/stage-ui/src/types/card.schema.ts` (`AiriOutfitSchema`); `packages/stage-ui/src/stores/modules/airi-card.ts` (`applyOutfit(id)`) |
+| Wardrobe editor UI | Flutter model customizer `apps/flutter/lib/features/models/model_customizer_screen.dart`; cards UI `apps/flutter/lib/features/cards/cards_screen.dart` | `packages/stage-ui/src/components/scenarios/settings/model-settings/` (`vrm-expressions.vue`, `ModelCustomizer.vue`) |
+| Stage wardrobe view | Flutter stage/control strip `apps/flutter/lib/features/stage/stage_control_strip.dart` | `packages/stage-ui/src/components/scenarios/layout/ControlStrip.vue` |
 
 ## Model (see JSDoc for fields)
 

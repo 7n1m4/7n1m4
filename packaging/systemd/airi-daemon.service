@@ -8,7 +8,7 @@
 # standalone dev run fails loudly instead of double-owning.
 [Unit]
 Description=AIRI awareness daemon (user session)
-Documentation=https://github.com/anlmalabs/airi
+Documentation=https://github.com/7n1m4/7n1m4
 After=graphical-session.target
 PartOf=graphical-session.target
 # Not Requires=: a running-but-inert daemon on a headless/degraded boot is

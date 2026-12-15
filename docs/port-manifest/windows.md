@@ -1,5 +1,8 @@
 # Port Manifest — Electron BrowserWindow Surfaces
 
+> **RETIRED / HISTORICAL (2026-12-16):** this port manifest inventories the deleted TS/Vue/Electron tree. Its generator (`scripts/gen-manifest/gen-manifest.mjs`) is untracked/deleted (`scripts/` has no tracked files) and cannot be re-run; source paths below do not exist in the tracked tree. Unchecked `[ ]` boxes and tick sidecars are historical snapshot state, not pending work. Live status: `docs/feature-parity-checklist.md`.
+
+
 Generated from `apps/stage-tamagotchi/src/main/windows/**/index.ts`.
 The 13 named surfaces map onto this inventory; RPC helper files (`*/rpc/index.electron.ts`) are grouped under each window entry.
 

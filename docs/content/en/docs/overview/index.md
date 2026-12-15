@@ -32,10 +32,10 @@ The character has an identity that can be carried, senses that can be changed, a
 | **Perception** | Hearing, screen vision perception, image understanding, desktop awareness, and attention gating |
 | **Mind** | Interchangeable cloud or local LLM brains, prompt synthesis, and cognitive streaming pipelines |
 | **Voice** | Swappable speech (TTS) and transcription (STT) engines, voice profiles, Audio Studio, and sub-second live audio |
-| **Body** | Live2D, VRM (3D), MMD, and Spine renderers with tactile touch, expressions, and wardrobe customization |
-| **Agency** | Proactivity heartbeats, MCP tools, generative artistry, roleplay directors, and autonomous background loops |
-| **World** | Desktop stages, docked Control Strip, web and pocket mobile companions, and Discord bot integration |
-| **Sovereignty** | Local-first storage, portable character data, optional user-owned cloud sync (BYOS), and zero third-party telemetry |
+| **Body** | Native VRM (3D), Spine, and MMD rendering on the Linux host with tactile touch, expressions, and wardrobe customization; Live2D rendering is a license-gated stub |
+| **Agency** | Proactivity heartbeats, MCP tools, roleplay directors, and autonomous background loops (image generation is disabled/deprecated) |
+| **World** | Flutter desktop/mobile stage with docked Control Strip; Discord is a local status/settings stub, not a bot integration. There is no web or pocket-companion client |
+| **Sovereignty** | Local-first daemon SQLite storage, portable character data, zero third-party telemetry; user-owned cloud sync (BYOS) is planned and unshipped |
 
 ---
 

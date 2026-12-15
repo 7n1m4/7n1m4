@@ -9,4 +9,4 @@ description: How to use Web version of Project Anima
 
 The browser build of Anima was the `stage-web` app: a Vite/Vue host that reuses the same `stage-ui` core (character, chat, memory, voice, rendering) as the desktop build, served as a static site.
 
-See the code-colocated [stage-web README](https://github.com/7n1m4/AnimA/blob/main/apps/stage-web/README.md) for the app entry point and host wiring; the shared interaction model was documented in [Ways to Talk & Interact — RETIRED wave58](../interacting), and desktop-specific controls were in [Desktop Controls & Shortcuts — RETIRED wave58](../desktop-controls).
+See the code-colocated [stage-web README](https://github.com/7n1m4/AnimA/blob/main/apps/stage-web/README.md) for the app entry point and host wiring; the shared interaction model was documented in Ways to Talk & Interact — RETIRED wave58 (page purged, unlinked), and desktop-specific controls were in Desktop Controls & Shortcuts — RETIRED wave58 (page purged, unlinked).

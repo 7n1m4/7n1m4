@@ -1,7 +1,11 @@
 # Anima Pending Items Catalog
-> **NOTE (wave58, 2026-12-14):** pending-items catalog retained for its still-live Rust/Flutter items; Vue/TS/Electron/web items below describe deleted surfaces and are historical — the live backlog is the parity checklist (`docs/feature-parity-checklist.md`), not this list. Broken relative `../../../../` references were repointed to repo-root paths where the target survives.
+> **NOTE (wave58, 2026-12-14; clarified 2026-12-16):** pending-items catalog retained for its still-live Rust/Flutter items; Vue/TS/Electron/web items below describe deleted surfaces and are historical — the live backlog is the parity checklist (`docs/feature-parity-checklist.md`), not this list. Broken relative `../../../../` references were repointed to repo-root paths where the target survives.
 
-This document tracks all active pending items, architectural roadmaps, and feature branches for the Anima project, grouped by system layers. Completed items are removed to keep this document strictly focused on actionable and pending work.
+**How to read this page (2026-12-16):** this is **not** a strictly active pending list. Most items below reference deleted TS/Vue/Electron/WebGPU surfaces (`packages/stage-ui`, `.vue` components, Electron N-API addons, in-browser WebGPU workers) and are historical proposals for a product that no longer exists. A small subset (for example memory-RAG actor scoping, raw-audio input, proactivity enrichments) could be re-scoped to the Rust daemon + Flutter client, but none should be started from this page without first checking `docs/feature-parity-checklist.md` for current status and re-verifying the proposal against live source. Treat every item below as unverified until so checked.
+
+This document tracks pending items, architectural roadmaps, and feature branches for the Anima project, grouped by system layers. Completed items are removed to keep this document strictly focused on actionable and pending work. *(Historical framing; see the reading note above.)*
+
+> Historical TS/Electron/WebGPU sections: Core Infrastructure & Network Services (BYOS/Apeira/AnimaDex), Local Runtimes & Desktop Automation (WebGPU RWKV, Edge0/MiniCPM tiers, code-painting, computer-use MCP, Discord group dynamics), and most Visual Manifestation items. Live-pending candidates requiring re-scoping: later Consciousness, Memory & Grounding, Speech & Audio, and Pluggable Integration items.
 
 ---
 
@@ -75,7 +79,7 @@ This document tracks all active pending items, architectural roadmaps, and featu
 
 ### Prefix Cache Alignment & Prompt Compilation Controls
 *Reference: [proposal-prefix-cache-alignment.md](../../../../proposal-prefix-cache-alignment.md)*
-*   **Unified Context Builder & Settings Store**: Implement `useContextBuilder` to dry up prompt construction across Proactivity/Destiny 2/Producer and create `useSettingsLlmPerformance`. Prefix alignment logic verified with `scripts/validate-prefix-cache.js`.
+*   **Unified Context Builder & Settings Store**: Implement `useContextBuilder` to dry up prompt construction across Proactivity/Destiny 2/Producer and create `useSettingsLlmPerformance`. *(Historical note: the former verification script `scripts/validate-prefix-cache.js` no longer exists — `scripts/` has no tracked files — so prefix-alignment verification must be re-established against the Rust prompt builder before this item is actionable.)*
 
 ### Proactivity System Enrichments
 *Reference: [project-proactivity-enrichment-roadmap.md](../../../../project-proactivity-enrichment-roadmap.md)*

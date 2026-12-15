@@ -1,6 +1,6 @@
-name: 'CI: Monorepo Verification'
+name: 'CI: Rust + Flutter Verification'
 
-# Monorepo verification is heavy, so nightly runs cover the whole matrix; on
+# Rust + Flutter verification is heavy, so nightly runs cover the whole matrix; on
 # push and pull request only the push/PR's own tree is verified.
 on:
   push:

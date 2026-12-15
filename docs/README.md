@@ -42,8 +42,8 @@ For wire changes, Rust and Flutter share serde JSON fixtures in `crates/anima-ch
   or the [live skill map](./rosetta-stone.md#live-rust-and-flutter-skill-map). The numbered
   Rosetta Stone sections also preserve historical TypeScript paths. See [retired topics](./project-specialized-skills.md#retired-topics)
   for former guides and their current counterparts where available.
-- **Engineering references** include the [data catalog](./data-catalog.md) and [testing parity guide](./project-testing-parity.md).
-- **Migration history** includes `settings-yaml.md`, `port-manifest/features.md` and the [Godot renderer spike](./research-godot-renderer-spike.md). The former Vue, Electrobun and Capacitor clients survive in version history.
+- **Engineering references** include the [data catalog](./data-catalog.md). ([testing parity guide](./project-testing-parity.md) is **RETIRED/historical** — it catalogues the deleted JS/Vitest suite; current verification is Rust/Flutter per “Scoped verification” above and `.agents/skills/airi-codebase-verification/SKILL.md`.)
+- **Migration history** includes `settings-yaml.md`, `port-manifest/features.md` (RETIRED/historical port manifest) and the [Godot renderer spike](./research-godot-renderer-spike.md) (retired research, retained as historical context). The former Vue, Electrobun and Capacitor clients survive in version history.
 - **Architecture blueprints** — how things work today or the approved design for what
   lands next. Prefixes: `arch-*` (subsystem architecture), `design-*` (feature/system
   design; the authoritative ones), `research-*` / `analysis-*` / `blueprint-*`

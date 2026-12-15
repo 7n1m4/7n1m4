@@ -24,21 +24,30 @@ Local vault only; remote/cloud sync is separate and unstarted.
 ## Core (`crates/anima-core/src/vault.rs`)
 - Stored ZIP via `zip_stored`/`zip_read`; `/` entries, never absolute/`..`;
   `manifest.json` (`format:"airi-vault"`, `version`, `created_at`, `includes_secrets`).
-- `VaultSelection::parse`/`all()`: `characters|chats|memory|providers|backgrounds`.
-  Core can export `providers` (keys) and card files from given `card_dirs`; gateway forbids it.
-- `backgrounds` is present-but-empty (`backgrounds/.unsupported` only) — no files archived.
+- `VaultSelection` fields: `characters`, `chats`, `memory`, `providers` — no
+  `backgrounds` field. `parse`/`all()` accept only
+  `characters|chats|memory|providers`; unknown ids (including `backgrounds`)
+  are ignored in core. Core can export `providers` (keys) and card files from
+  given `card_dirs`; gateway forbids it.
+- There is no `backgrounds` vault domain: backgrounds are Flutter
+  client-local state (`scenes.json`, written by
+  `apps/flutter/lib/features/stage/stage_scene_manager.dart`); the daemon
+  keeps no background store, so the gateway rejects the domain outright
+  (Gateway section below) instead of archiving an empty placeholder.
 - `inspect_archive`/`InspectionReport`: read-only manifest check, `includes_secrets`, counts.
   Errors: `archive has no manifest.json`, `not an airi-vault archive`.
 - `commit_archive`/`CommitReport`: manifest validated pre-write; only `chats`+`memory`
   applied via `INSERT OR IGNORE` (existing wins, nothing deleted). `not_applied` lists
-  only present `providers/`/`characters/` prefixes; `backgrounds` is neither applied nor listed.
+  only present `providers/`/`characters/` prefixes.
 - `stats`/`VaultStats`/`DomainStats`/`VaultRowCounts` feed `vault.status`.
 - `scrub_session_media`: extracts `data:image/*;base64,…` to `<dir>/scrubbed/<fnv>.<ext>`,
   rewrites to `airi-asset://…`; optional pre-scrub archive in `scrub-backups/`.
 
 ## Gateway (`crates/anima-daemon/src/gateway.rs`)
-- `VAULT_ARCHIVE_DOMAINS=[characters,chats,memory,backgrounds]`; `providers` excluded
-  (credentials). `vault_archive_selection` rejects unknown/credential domains, never drops.
+- `VAULT_ARCHIVE_DOMAINS=[characters,chats,memory]`; `providers` excluded
+  (credentials). `vault_archive_selection` rejects any other domain —
+  including `backgrounds`, which lives client-side in Flutter `scenes.json` —
+  with `unsupported vault archive domain: <domain>`, never silently drops it.
 - `collect` passes `&[]` card_dirs: gateway `characters` carries no card bytes — do not
   overclaim character file export.
 - `collect`/`apply` are `gated(...)`; `status`/`inspect`/`secret_key_policy` read-only.
@@ -48,7 +57,8 @@ Local vault only; remote/cloud sync is separate and unstarted.
   `CoreService::db()` = `None` → `core unavailable`.
 
 ## Flutter (`apps/flutter/lib/features/data/data_screen.dart`)
-- `_archiveDomains` mirrors gateway (no `providers`); defaults all-selected, order kept;
+- `_archiveDomains` mirrors gateway (no `providers`, no `backgrounds` —
+  client-local `scenes.json`); defaults all-selected, order kept;
   empty selection never calls client; counts only for daemon-reported domains.
 - Export: `vaultArchiveCollect(domains)` → reject `bytes.length > _maxArchiveBytes` (unsaved) → `saveZip`.
 - Import: `pickZip` → reject picked `size` > limit → inspect → reject `includesSecrets`/

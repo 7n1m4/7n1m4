@@ -203,11 +203,13 @@ If the payload is compatibility-only, AIRI should:
 
 ## ZIP Wiring: Reuse Data Vault, Narrow To One Character
 
+> **Historical / deleted-TS note (2026-12-16, R01):** this section describes the deleted TypeScript Data Vault (`packages/stage-ui/src/utils/data-vault/archive.ts`, JSZip) and its domain list (`characters` / `chat-sessions` / `memory` / `providers` / `settings` / `backgrounds`). That code and those domains do not exist in the current product — retained below as design history only. Current reality: the daemon vault (`vault.archive.collect` in `crates/anima-daemon/src/gateway.rs`) accepts only `characters`, `chats`, and `memory`; `backgrounds` is explicitly rejected (`unsupported vault archive domain: backgrounds`) because backgrounds/scenes are Flutter client-local `scenes.json` (`apps/flutter/lib/features/stage/stage_scene_manager.dart`) with no daemon store, and `providers`/`settings` are likewise not client-selectable vault domains (providers are credential-bearing and must not cross the gateway wire; `vault.status` reports counts only). See `docs/data-catalog.md` (“Daemon vault archive domains”).
+
 > Findings (2026-09-28 audit of `Settings -> Data` top export). Do not reinvent the wheel: the vault already solves archiving, full-fidelity session dump, multi-pillar memory dump, and binary-in-ZIP. The single-card ZIP reuses its accessors and patterns, with a different layout.
 >
 > Implemented 2026-09-28: `importCardZipPackage()` in `use-data-maintenance.ts` + `.zip` branch in the `inputFiles` watcher (`index.vue`). Port notes: this fork's `addDisplayModel` returns `void` (upstream returned the model), so the fresh model id is resolved by diffing the in-memory catalog.
 
-### What the vault already does
+### What the (deleted TS) vault already did — historical
 
 - `exportDataVaultArchive(selection)` in `packages/stage-ui/src/composables/use-data-maintenance.ts:628-714` builds an `ArchivePayload` per selected domain and zips it via `createDataVaultArchive()` (`packages/stage-ui/src/utils/data-vault/archive.ts:67-143`, `JSZip.generateAsync({ type: 'blob' })`). Import mirrors it via `extractDataVaultArchive()` + `commitVaultImport()`.
 - Chat: `chatStore.exportSessions()` (`session-store.ts:1103-1135`) dumps the **full** `{ format: 'chat-sessions-index:v1', index, sessions: Record<sessionId, { meta, messages }> }` — index plus every transcript, read from `chat-sessions.repo` with in-memory fallback.

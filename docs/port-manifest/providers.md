@@ -1,5 +1,8 @@
 # Port Manifest — Providers
 
+> **RETIRED / HISTORICAL (2026-12-16):** this port manifest inventories the deleted TS/Vue/Electron tree. Its generator (`scripts/gen-manifest/gen-manifest.mjs`) is untracked/deleted (`scripts/` has no tracked files) and cannot be re-run; source paths below do not exist in the tracked tree. Unchecked `[ ]` boxes and tick sidecars are historical snapshot state, not pending work. Live status: `docs/feature-parity-checklist.md`.
+
+
 Generated from `packages/stage-ui/src/libs/providers/providers/<id>/index.ts`.
 Provider ids detected from directory layout: **44**; registered import fleet in `providers/index.ts`: **44** (302-ai, aihubmix, alibaba-cloud, amazon-bedrock, anthropic, atlascloud, azure-ai-foundry, azure-openai, byteplus, byteplus-coding-plan, cerebras-ai, cloudflare-workers-ai, comet-api, deepseek, featherless-ai, fireworks-ai, google-generative-ai, groq, kilo, laya-local, lm-studio, mimo, minimax, mistral-ai, modelscope, moonshot-ai, n1n, novita-ai, nvidia, ollama, openai, openai-compatible, opencode-go, openjev-local, openpaths, openrouter-ai, opper, perplexity-ai, pollinations, together-ai, typesafe-ai, volcengine-coding-plan, xai, zai).
 

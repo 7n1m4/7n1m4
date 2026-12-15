@@ -2,11 +2,13 @@
 
 > **wave58 rewrite pointer:** Note: the `docs/chronicles/` detail links below were deleted (wave58 purge); this catalog entry stands as the historical record. Live capability status: `docs/feature-parity-checklist.md` (Flutter column only). Validate with `cargo test --workspace --locked` and `flutter analyze`/`flutter test`.
 
+> **RETIRED-surface qualification (2026-12-16, HEAD `582facb5`):** this is a historical catalog of the deleted TS/Vue/Electron product, **not** a live feature list. ✅ marks below record that a surface shipped in that retired product; several no longer exist in the Rust daemon + Flutter tree — notably the AnimaDex wizard (§3, no Flutter/Rust implementation found), Live2D Hacker/Texture Deck (§9; Live2D rendering is a license-gated stub), the WebGPU WD14 tagger (§16/§23), the Discord voice/widgets revamp (§24; current Discord is a local status/settings stub), V-HACK/L-HACK (§31), and BYOS cloud sync (§28, design-in-progress). Where a section describes a deleted surface, it is retained as history and must not be read as currently shipped. Live status is always `docs/feature-parity-checklist.md`.
+
 This document catalogs the high-level feature systems added to this fork, sourced from feature reports, release notes (34 stable releases, March–July 2026), the roadmap, and the README. Each entry is a distinct, user-facing capability that does not exist in upstream `moeru-ai/airi`.
 
-Detailed sub-features and technical specifics live in [`docs/chronicles/feature-report.md`](./chronicles/feature-report.md) (deleted wave58). Pending/planned work lives in [`docs/chronicles/roadmap.md`](./chronicles/roadmap.md) (deleted wave58).
+Detailed sub-features and technical specifics formerly lived in `docs/chronicles/feature-report.md` (deleted wave58). Pending/planned work formerly lived in `docs/chronicles/roadmap.md` (deleted wave58).
 
-> **Status legend:** ✅ shipped & stable · 🚧 in progress / partially shipped · ⚠️ deprecated / disabled
+> **Status legend (historical):** ✅ shipped in the retired product at time of writing · 🚧 in progress / partially shipped · ⚠️ deprecated / disabled — see qualification above for current-tree status.
 
 ---
 
@@ -42,9 +44,11 @@ Upstream main only supports 1:1 character-cards — one character per card, with
 
 ---
 
-## 3. AnimaDex Guided Card Creator
+## 3. AnimaDex Guided Card Creator — RETIRED (historical only)
 
-A standalone multi-step wizard for creating new AIRI character cards from scratch. Integrates dataset-driven character metadata (series, archetypes), WD14 auto-tagging for visual indexing, and AI story idea suggestions. Steps include visual roster/model binding, voice auto-assignment via an extensible provider registry, per-character idle animation selection, and speech/UST pipeline integration. Batch auto-assign utilities in the Studio panel let you manage voices and motions for existing cards. Action-split confirmation with backup-on-apply. (✅)
+A standalone multi-step wizard for creating new AIRI character cards from scratch. Integrates dataset-driven character metadata (series, archetypes), WD14 auto-tagging for visual indexing, and AI story idea suggestions. Steps include visual roster/model binding, voice auto-assignment via an extensible provider registry, per-character idle animation selection, and speech/UST pipeline integration. Batch auto-assign utilities in the Studio panel let you manage voices and motions for existing cards. Action-split confirmation with backup-on-apply. (✅ in the retired product)
+
+> **Current tree:** no AnimaDex wizard exists in `apps/flutter` or the Rust crates. Card creation lives in the Flutter cards screen (`apps/flutter/lib/features/cards/cards_screen.dart`). Do not treat this section as a shipped feature.
 
 ---
 
@@ -105,7 +109,7 @@ Standardizes the Live2D experience to match the premium VRM feature set.
 - **Customization & Parity**: Reorganized into Character Customizations, Scene, and Advanced panels. Hold-to-Map interaction for binding expressions to ACT emotion tokens. Compact UI mode. All customization persisted and exported within AiriCard.
 - **Multi-Moc3 Zip Import & Normalization**: Import a single zip file containing multiple `.moc3` files, and the importer automatically splits and normalizes them into separate, individually selectable models. Auto-discovery heals expression files, manifest naming, and motions dictionaries on the fly.
 - **Tactile Interaction**: Interactive hit-zone clicking on Live2D models triggers both audio playback and on-screen captions for the associated sound file. Dynamic Tactile Expression Pooling — clicking specific body zones triggers contextually appropriate expression files from available pools. Global tactile interaction decoupled from VRM orbit camera restrictions.
-- **Live2D Hacker (lhack)**: A specialized panel for real-time model modification. Texture Deck for surgical upload/download of model textures. Surgical Eraser to remove or hide specific model components. Export stability ensures custom tweaks persist across sessions.
+- **Live2D Hacker (lhack) — RETIRED**: A specialized panel for real-time model modification. Texture Deck for surgical upload/download of model textures. Surgical Eraser to remove or hide specific model components. Export stability ensures custom tweaks persist across sessions. Current tree: no lhack/Texture Deck code; Live2D rendering is a license-gated stub (`docs/design-live2d-legal-gate.md`).
 - **Self-Healing Imports**: Automatically heals expression files nested inside subdirectories when importing new cards.
 - **Motion Audio Playback**: Motion-associated audio playback for Live2D characters. (✅)
 
@@ -187,9 +191,11 @@ A dedicated Vision-Language Model system independent from the primary Chat LLM (
 - **Direct Response (Impersonator)**: The VLM responds directly in the character's voice — the character "sees" the image and replies as if looking at it themselves. This is the simpler path where the vision model and chat model are one and the same turn.
 - **"Forward to LLM"**: The VLM generates neutral descriptions/tags (e.g. WD14 tagger, Kimi 2.5 captioning) which are injected into the text stream. The primary chat LLM then responds in its authentic character voice, informed by the VLM's description rather than impersonating the VLM. This decouples sight from voice. (🚧 — mostly implemented, needs timing tuning)
 
-### WD14 Local Image Tag Extractor & Model Collection Scouting
+### WD14 Local Image Tag Extractor & Model Collection Scouting — RETIRED (historical only)
 
-A standalone local image tag extractor modal powered by WebGPU WD v3 tagger. Beyond generating prompts, it scouts through your entire model collection and decorates every model with associated tags (e.g. "blonde hair", "school uniform", "cat ears"). These tags power search, filtering, and organization across the model selector, CardImportWizard, Concept Builder, and Control Strip avatar popover. (✅)
+A standalone local image tag extractor modal powered by WebGPU WD v3 tagger. Beyond generating prompts, it scouts through your entire model collection and decorates every model with associated tags (e.g. "blonde hair", "school uniform", "cat ears"). These tags power search, filtering, and organization across the model selector, CardImportWizard, Concept Builder, and Control Strip avatar popover. (✅ in the retired product)
+
+> **Current tree:** the WebGPU/WASM inference stack was deleted with the JS toolchain (waves 55–58); there is no WebGPU WD14 tagger in the Rust/Flutter product.
 
 ---
 
@@ -273,9 +279,11 @@ The Settings → Models → Select Model dialog is night-and-day different from 
 
 ---
 
-## 24. Discord Integration Revamp
+## 24. Discord Integration Revamp — RETIRED (historical only)
 
 A ground-up Discord bot integration that upstream does not have in functional form.
+
+> **Current tree:** no Discord voice pipeline, Gemini Live audio bridge, slash commands, or dashboard widgets ship. The live Discord surface is a local stub only: daemon `discord.status`/`discord.start`/`discord.stop` lifecycle verbs plus a secret-free `settings/discord` section and the Flutter modules editor (`apps/flutter/lib/features/modules/modules_screen.dart`). The bullets below describe the deleted product.
 
 - **Classic TTS Voice Pipeline**: Discord Audio → STT → Custom LLM → Custom TTS → Discord Audio. Browser-side 24kHz PCM resampling with raw PCM streaming into the active connection's voice player. WAV merging for complete voice notes. Self-speaker muting to prevent echo-back. STT ingestion auto-injects voice channel transcripts into chat sessions.
 - **Bidirectional Gemini Live Audio Bridge**: Pure JS audio bridge connecting Discord voice channels directly to Gemini Live sessions. Audio-to-audio — zero text involved. Auto-session lifecycle with auto-start/stop triggered by channel activity. `/summon` and `/leave` voice commands.

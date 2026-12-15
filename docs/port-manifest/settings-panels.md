@@ -1,5 +1,8 @@
 # Port Manifest — Settings Panels / Sections
 
+> **RETIRED / HISTORICAL (2026-12-16):** this port manifest inventories the deleted TS/Vue/Electron tree. Its generator (`scripts/gen-manifest/gen-manifest.mjs`) is untracked/deleted (`scripts/` has no tracked files) and cannot be re-run; source paths below do not exist in the tracked tree. Unchecked `[ ]` boxes and tick sidecars are historical snapshot state, not pending work. Live status: `docs/feature-parity-checklist.md`.
+
+
 Generated from renderer settings pages, stage-ui settings scenario components, and settings stores.
 `bindings:` is a best-effort regex extraction of `use*Store` references, `settings.*` keys, and store import paths — verify against source during port.
 

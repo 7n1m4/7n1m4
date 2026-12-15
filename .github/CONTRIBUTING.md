@@ -135,9 +135,9 @@ cargo run -q -p anima-daemon -- --foreground
 
 Documentation is Markdown under `docs/content/en/docs` and read by the in-app manual viewer in the Flutter app. There is no docs site build.
 
-### Discord bot integration
+### Discord (stub surface)
 
-Discord ships in the daemon crate (`crates/anima-discord`), in-process. Run the daemon (above) and configure the bot token through the Flutter settings UI (`settings/discord/token`); the daemon connects it. No standalone bot service, database, or Docker is involved.
+Discord is a stub surface only — there is no `crates/anima-discord` crate and the daemon never connects a bot. `discord.status`/`discord.start`/`discord.stop` flip a local in-memory running flag (replies are stub-shaped: `{ok:true, connected:false, stub:true}`; `running=true` is not a live Discord login) and never read a token or open a Discord gateway connection. Settings are secret-free: the Flutter modules editor (`settingsGet/settingsSet('discord')` in `modules_screen.dart`) shows only the token-free projection (`hasToken`, never a stored token); a token can be written only from a fresh typed entry and is never echoed back. Run the daemon (above) to use the settings/status surface; no standalone bot service, database, or Docker is involved.
 
 ## Commit
 

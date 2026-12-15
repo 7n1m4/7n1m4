@@ -2,51 +2,41 @@
 
 A comprehensive inventory of every persisted store, namespace, and key in the AIRI codebase — their shapes, file locations, sync behaviors, and relationships. Intended as a reference for implementing selective sync, adding new stores, or debugging persistence issues.
 
-**Architecture note:** the Rust daemon/backend is the single source of truth for daemon-mode state. The Flutter window companion is the maintained full-parity renderer/client of that backend; the Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3) and survive only in git history; the Godot renderer is retired; the TypeScript-owned stores inventoried below are migration reference only (deleted with the web tree / JS toolchain, waves 55–58) where the daemon has not yet ported a domain. The `airi-3cp`/`airi-h8du` TS remote-sync cutover is complete; gateway trust gates remain in force.
+**Architecture note:** the Rust daemon is the single source of truth for daemon-owned state and the single writer for its SQLite database. Flutter (`apps/flutter`) is the sole shipped client/renderer and holds only view/client-local state (for example composer drafts and the client-local scene library). The Vue web UI and Electrobun desktop app were deleted 2026-12-13 (web-death C1–C3) and survive only in git history.
+
+**How to read this catalog:** the operative inventory is the daemon SQLite section immediately below (tables/repos in `crates/anima-store/src/lib.rs`: SettingsRepo, ProviderRepo, DatingSimStateRepo, EchoChipRepo, SessionRepo, MessageRepo, SummaryRepo, JournalRepo, MemoryEmbeddingRepo, ScrubRunRepo, CardMetadataRepo, CardRepo, StickerRepo) plus the Flutter client-local keys noted there. Everything from §1 onward that describes IndexedDB/`unstorage`/`localforage`/`localStorage` stores, `storage.ts`, Pinia stores, and the BYOS outbox is **retired migration reference** for the deleted TS/Vue tree (waves 55–58) — retained so deleted key shapes remain decipherable in git history. Present-tense TS claims in those sections (e.g. "remain TS-written") are historical and must not be read as live behavior; no TS store writes state in the current product. Schema details below are only as verified against `crates/anima-store/src/lib.rs` / `crates/anima-daemon/src/gateway.rs`; do not infer new schemas from the retired sections.
 
 ---
 
 ## Storage Layer Architecture
 
-AIRI uses **three** persistence backends, each suited to different data profiles:
+**Current (operative):**
 
-| Layer | Backend | Use Case | Key Pattern |
-| :--- | :--- | :--- | :--- |
-| **Structured data** | IndexedDB via `unstorage` (base: `airi-local`) | App data that needs querying, merging, and cross-device sync | `local:{namespace}/{...}` |
-| **Blob/binary data** | IndexedDB via `localforage` (auto-managed DB) | Large binary assets (images, models, audio) | `{prefix}-{id}` |
-| **Settings/preferences** | Browser `localStorage` | Small key-value config, credentials, UI state | `settings/{group}/{key}` |
+| Layer | Backend | Use Case |
+| :--- | :--- | :--- |
+| **Daemon-owned structured data** | SQLite `airi.sqlite` under `<data_dir>/airi-slint/` (`crates/anima-store/src/lib.rs`, `crates/anima-daemon/src/core.rs`) | Cards, sessions/messages, memory, echo chips, dating-sim state, settings sections, provider instances |
+| **Daemon settings** | SQLite `settings` table, one row per `settings/<section>` blob via `settings.get`/`settings.set` | The 24 typed daemon settings sections |
+| **Flutter client-local state** | Small JSON files in the Flutter client's storage (e.g. `composer_drafts.json` via `path_provider`, `apps/flutter/lib/features/chat/composer_draft_store.dart`; `scenes.json` via `StageSceneStore` in `apps/flutter/lib/features/stage/stage_scene_manager.dart`) | Unsent drafts, view/client-local libraries (incl. stage scenes/backgrounds) — never daemon state, never uploaded, never in a vault archive |
 
-### Unified Storage Layer (`database/storage.ts`)
+**Daemon vault archive domains (2026-12-16, R01):** `vault.archive.collect` accepts only `characters`, `chats`, and `memory` (`VAULT_ARCHIVE_DOMAINS` + `vault_archive_selection` in `crates/anima-daemon/src/gateway.rs`). `backgrounds` is **not** a vault domain: backgrounds/scenes are Flutter client-local `scenes.json` with no daemon store, so the daemon rejects that domain explicitly (`unsupported vault archive domain: backgrounds`, covered by `vault_archive_selection_rejects_backgrounds_explicitly`) instead of emitting a silently empty archive marker. `providers` is likewise rejected at the gateway (credential-bearing rows must not cross the wire; `vault.status` reports only byte counts) even though `VaultSelection` in `crates/anima-core/src/vault.rs` can still parse it internally. Any older text implying backgrounds (or providers) export via the daemon vault is stale. Backgrounds export, if needed, is a client-local file copy — the daemon vault never carries them.
 
-The core abstraction is `unstorage` with an in-memory base driver and two IndexedDB mounts:
-
-```typescript
-const storage = createStorage({ driver: memoryDriver() })
-storage.mount('local', indexedDbDriver({ base: 'airi-local' })) // main data
-storage.mount('outbox', indexedDbDriver({ base: 'airi-sync-queue' })) // sync queue
-```
-
-**All** `storage.setItem`, `storage.setItemRaw`, and `storage.removeItem` calls are monkey-patched in `storage.ts` to automatically enqueue sync operations into the `outbox:` namespace (unless `storageState.isImportingRemoteData` is `true`).
-
-**File:** `packages/stage-ui/src/database/storage.ts`
-**Repos directory:** `packages/stage-ui/src/database/repos/`
+**Retired (historical reference only — deleted with the web/Electron tree):** IndexedDB via `unstorage` (`local:*` / `outbox:*` under `packages/stage-ui/src/database/storage.ts`), IndexedDB via `localforage` for blobs (`{prefix}-{id}`), and browser `localStorage` (`settings/{group}/{key}`). None of these backends exists in the shipped Rust+Flutter product; §1–§4 below inventory their deleted key shapes for migration archaeology only.
 
 
 ### Daemon-owned SQLite (Rust core)
 
 The Rust daemon owns `<data>/airi-slint/airi.sqlite` (schema version tracked by
 `PRAGMA user_version` in `crates/anima-store/src/lib.rs`). It is the single writer for
-daemon mode. The client-side `local:*` mirrors of daemon state are `local:characters` and
-`local:providers`: the Vue store keeps optimistic `likes`/`bookmarks` in
-`local:characters` and reconciles them from `cards.metadata`, and the provider
-catalog is mirrored via `local:providers` against daemon `providers.*` RPCs
-(`packages/stage-ui/src/stores/characters.ts`, `stores/provider-catalog.ts`).
-**Other `local:*` keys are not daemon mirrors and remain TS-written state** — notably
+daemon mode. (Historical note: the deleted Vue client once mirrored `likes`/`bookmarks`
+and provider catalog into `local:characters` / `local:providers`; those mirrors died
+with the web tree — `packages/stage-ui/src/stores/characters.ts` and
+`stores/provider-catalog.ts` are deleted paths, cited here only as history.)
+**All other `local:*` keys are likewise retired TS state, not live mirrors** — notably
 the IndexedDB chat session store (`local:chat/sessions/*`, `local:chat/index/*`) with
 its BYOS outbox/`sync-engine.ts` reconciliation (§1, §6), memory lanes, and the
-`local:airi-cards` cache (daemon now owns card CRUD via `cards.create`/`cards.get`/
+`local:airi-cards` cache. The daemon owns card CRUD via `cards.create`/`cards.get`/
 `cards.list`/`cards.update`/`cards.delete`/`cards.import` (schema v7 `cards` table);
-`local:airi-cards` remains a TS-written client cache, not a daemon mirror).
+Flutter consumes daemon RPCs and keeps no `local:airi-cards` cache.
 
 | Table | Shape | Repository | Sync |
 | :--- | :--- | :--- | :--- |
@@ -118,7 +108,9 @@ Notices must travel inside the AAB/IPA. Authoritative source is repo-root `THIRD
 ---
 
 
-## 1. IndexedDB — Structured Data (`local:*`)
+## 1. IndexedDB — Structured Data (`local:*`) — RETIRED TS/Vue inventory (historical reference only)
+
+> Sections 1–4 in this document describe the deleted TypeScript/Vue persistence layer. They are kept verbatim as migration history; the operative stores are daemon SQLite (above) and Flutter client-local files.
 
 All keys in this namespace go through `storage.setItemRaw` / `storage.getItemRaw` and are automatically tracked by the sync engine's outbox.
 
@@ -833,7 +825,10 @@ There is also a second background store in `packages/stage-layouts/src/stores/ba
 
 `apps/flutter/lib/features/stage/stage_scene_manager.dart` persists user-added
 scenes in the application-support file `scenes.json` (`entries`, `activeId`,
-`activeByCard`); it never writes daemon or IndexedDB state. `load()` seeds the
+`activeByCard`); it never writes daemon or IndexedDB state. This file is
+client-local only: it is **not** a daemon vault archive domain (see
+"Daemon vault archive domains" above) — `vault.archive.collect` with
+`backgrounds` is rejected with `unsupported vault archive domain: backgrounds`. `load()` seeds the
 same two `builtin:*` ids Vue defines in
 `packages/stage-ui/src/stores/background.ts:33-44` when absent, materializing
 visual JPEG exports of the Vue AVIF assets from
