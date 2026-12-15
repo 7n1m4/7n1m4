@@ -1,32 +1,13 @@
-// SPDX-License-Identifier: MIT
-//! Proves the MMD native renderer drives the frozen contract end to end:
-//!
-//!   * a synthetic PMX (built byte-by-byte, no committed binary) loads and
-//!     produces non-empty geometry, a decoded base-colour page and a shaded
-//!     output page,
-//!   * the vowel lip-sync channel is independent and additive: setting it
-//!     moves the `あ` morph while the blink loop keeps running, and switching
-//!     emotion preserves both,
-//!   * a model with no vowel morph fails loudly at load (never a mute model),
-//!   * a missing / corrupt file fails loudly with a typed error — never an
-//!     empty frame and never a fabricated texture,
-//!   * texture registration and release happen exclusively through the
-//!     injected recording platform double, and dispose is idempotent.
+use super::common::*;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anima_render::contract::frame::TextureFormat;
-use anima_render::contract::{airi_render_handle, CueStamp, TextureRegistry};
-use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot, OUTPUT_SIZE};
+use super::super::*;
+use crate::contract::frame::TextureFormat;
 
-#[path = "support/allocations.rs"]
+#[path = "../../../tests/support/allocations.rs"]
 mod allocations;
-#[path = "../../anima-mmd/tests/common/mod.rs"]
-mod common;
-use common::*;
-
-// --- Synthetic PMX fixtures (byte-by-byte; no binaries committed) ----------
 
 const ENC: u8 = ENC_UTF8;
 
@@ -330,9 +311,13 @@ fn additional_uv2_keeps_uv0_at_rest_while_primary_uv_moves_it() {
         w_u32(&mut motion, 0);
         w_f32(&mut motion, 1.0);
         motion.extend_from_slice(&[0; 12]);
-        renderer
-            .set_motion(handle, anima_mmd::VmdMotion::parse(&motion).unwrap())
-            .unwrap();
+        {
+            let m = renderer.model_mut(handle).unwrap();
+            m.motion = Some(anima_mmd::VmdMotion::parse(&motion).unwrap());
+            m.time_seconds = 0.0;
+            m.pose = Pose::default();
+            m.tick(0.0);
+        }
         let vertex = renderer.render(handle, 0.016).unwrap().geometry.vertices[0];
         assert_eq!([vertex.u, vertex.v], expected);
     }
@@ -450,8 +435,13 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
 
     // Lip-sync moves the `あ` slot and only the `あ` slot.
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
-    assert_eq!(renderer.slot_weight(handle, MorphSlot::Blink), 0.0);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
+    assert_eq!(
+        renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Blink)],
+        0.0
+    );
     assert!((renderer.lip_sync(handle).expect("read back") - 1.0).abs() < 1e-6);
 
     // A blink cue is a separate channel: it does not disturb the mouth.
@@ -462,7 +452,7 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
     assert!(
-        (renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-3,
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-3,
         "an emotion switch must not fade the independent lip-sync channel"
     );
 
@@ -473,10 +463,12 @@ fn mmd_native_lip_sync_is_independent_and_survives_emotion_switch() {
     for _ in 0..30 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
-    assert!(renderer.slot_weight(handle, MorphSlot::Sad) > 0.7);
-    assert!(renderer.slot_weight(handle, MorphSlot::Smile) < 0.01);
+    assert!(renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Sad)] > 0.7);
+    assert!(renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] < 0.01);
     // The mouth channel is untouched by the second switch (sad owns no vowel).
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-3);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-3
+    );
 
     // An unknown tag is a loud failure, not a silent no-op.
     let err = renderer
@@ -560,7 +552,13 @@ fn mmd_group_morph_uses_member_weights_without_index_multiplication() {
     let vmd_path = dir.path().join("group.vmd");
     std::fs::write(&vmd_path, &vmd_bytes).expect("write VMD");
     let vmd = anima_mmd::VmdMotion::from_path(&vmd_path).expect("synthetic VMD parses");
-    renderer.set_motion(handle, vmd).expect("bind group motion");
+    {
+        let m = renderer.model_mut(handle).unwrap();
+        m.motion = Some(vmd);
+        m.time_seconds = 0.0;
+        m.pose = Pose::default();
+        m.tick(0.0);
+    }
     let frame = renderer.render(handle, 0.0).expect("frame");
     // The vowel's vertex morph offsets vertex 0 by +0.5 x. The group's own
     // 0.5 VMD weight and the member's 0.5 weight combine to +0.125; scaling

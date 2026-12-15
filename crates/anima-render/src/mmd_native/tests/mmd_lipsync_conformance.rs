@@ -1,27 +1,9 @@
-// SPDX-License-Identifier: MIT
-//! Lip-sync conformance for the MMD vowel mixer.
-//!
-//! The Vue stage (`packages/stage-ui-mmd/src/composables/mmd/lip-sync.ts` and
-//! `components/scenes/MMD.vue`) drives the mouth with the vowel morphs, writes
-//! `mouthOpenSize * 0.7` into `vowelA`, and fails loudly when the model has no
-//! vowel morphs. These tests pin the same contract on the native driver:
-//!
-//!   * the mouth-open weight lands on the `あ` slot, capped at 0.7,
-//!   * the slot weight is clamped to `[0, 1]` and never touches the blink slot,
-//!   * an emotion switch does not fade the lip-sync channel,
-//!   * a model without vowel morphs is rejected loudly, and a one-shot
-//!     `set_lip_sync` on such a model would be too (the renderer never gets
-//!     one, because load fails).
+use super::common::*;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anima_render::contract::{airi_render_handle, CueStamp, TextureRegistry};
-use anima_render::mmd_native::{MmdNativeError, MmdNativeRenderer, MorphSlot, VOWEL_SLOTS};
-
-#[path = "../../anima-mmd/tests/common/mod.rs"]
-mod common;
-use common::*;
+use super::super::*;
 
 const ENC: u8 = ENC_UTF8;
 
@@ -185,18 +167,31 @@ fn mouth_open_lands_on_the_vowel_a_slot_capped_at_point_seven() {
     assert_eq!(VOWEL_SLOTS.len(), 5);
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
     assert!((renderer.lip_sync(handle).expect("read back") - 1.0).abs() < 1e-6);
 
     // A half-open mouth is half of the cap.
     renderer.set_lip_sync(handle, 0.5).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.35).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.35).abs()
+            < 1e-6
+    );
 
     // Out-of-range weights clamp instead of tearing the face.
     renderer.set_lip_sync(handle, 5.0).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
     renderer.set_lip_sync(handle, -3.0).expect("lip sync");
-    assert_eq!(renderer.slot_weight(handle, MorphSlot::VowelA), 0.0);
+    assert_eq!(
+        renderer
+            .model(handle)
+            .map(|model| model.weights[slot_index(MorphSlot::VowelA)])
+            .unwrap_or(0.0),
+        0.0
+    );
 }
 
 #[test]
@@ -205,16 +200,21 @@ fn lip_sync_never_touches_the_blink_slot() {
     let (mut renderer, handle) = load(dir.path(), "m.pmx", &[("あ", "a"), ("まばたき", "blink")]);
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    assert_eq!(renderer.slot_weight(handle, MorphSlot::Blink), 0.0);
+    assert_eq!(
+        renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Blink)],
+        0.0
+    );
     for _ in 0..20 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
     assert_eq!(
-        renderer.slot_weight(handle, MorphSlot::Blink),
+        renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Blink)],
         0.0,
         "the blink loop is a separate channel"
     );
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
 }
 
 #[test]
@@ -233,8 +233,10 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-3);
-    assert!(renderer.slot_weight(handle, MorphSlot::Smile) > 0.7);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-3
+    );
+    assert!(renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] > 0.7);
 
     // A second, opposite emotion cross-fades the expression slots only.
     renderer
@@ -243,9 +245,11 @@ fn an_emotion_switch_does_not_fade_the_lip_sync_channel() {
     for _ in 0..60 {
         renderer.render(handle, 1.0 / 60.0).expect("render");
     }
-    assert!(renderer.slot_weight(handle, MorphSlot::Anger) > 0.7);
-    assert!(renderer.slot_weight(handle, MorphSlot::Smile) < 0.01);
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-3);
+    assert!(renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Anger)] > 0.7);
+    assert!(renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] < 0.01);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-3
+    );
 }
 
 #[test]
@@ -279,5 +283,11 @@ fn lip_sync_on_a_disposed_handle_fails_loudly() {
         renderer.set_lip_sync(handle, 1.0).is_err(),
         "set_lip_sync on a disposed handle must fail loudly"
     );
-    assert_eq!(renderer.slot_weight(handle, MorphSlot::VowelA), 0.0);
+    assert_eq!(
+        renderer
+            .model(handle)
+            .map(|model| model.weights[slot_index(MorphSlot::VowelA)])
+            .unwrap_or(0.0),
+        0.0
+    );
 }

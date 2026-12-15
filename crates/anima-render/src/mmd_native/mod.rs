@@ -1325,30 +1325,6 @@ impl MmdNativeRenderer {
         Ok(())
     }
 
-    /// Bind a parsed VMD motion to a loaded model.
-    ///
-    /// The motion's bone and morph channels are sampled at `frame / 30` on
-    /// every tick; AIRI-owned morph slots keep their logical weights, so a VMD
-    /// morph that shares a name with a vowel/blink slot does not fight the
-    /// mixer.
-    pub fn set_motion(
-        &mut self,
-        handle: airi_render_handle,
-        motion: VmdMotion,
-    ) -> anyhow::Result<()> {
-        let model = self.model_mut(handle)?;
-        model.motion = Some(motion);
-        model.time_seconds = 0.0;
-        model.pose = Pose::default();
-        model.tick(0.0);
-        Ok(())
-    }
-
-    /// The VMD time in seconds (diagnostics).
-    pub fn motion_time(&self, handle: airi_render_handle) -> anyhow::Result<f32> {
-        Ok(self.model(handle)?.time_seconds)
-    }
-
     /// Set a continuous idle/ambient motion phase in `[0, 1]`.
     pub fn set_ambient_phase(
         &mut self,
@@ -1395,13 +1371,6 @@ impl MmdNativeRenderer {
         self.model(handle)
             .map(|model| model.mixer.resolved_vowels())
             .unwrap_or_default()
-    }
-
-    /// The current weight of a logical slot, as the mixer applied it.
-    pub fn slot_weight(&self, handle: airi_render_handle, slot: MorphSlot) -> f32 {
-        self.model(handle)
-            .map(|model| model.weights[slot_index(slot)])
-            .unwrap_or(0.0)
     }
 
     /// How many models are live (diagnostics).
@@ -1978,4 +1947,16 @@ unsafe fn store_error(renderer: *mut MmdCInstance, message: &str) {
     error.clear();
     error.extend_from_slice(message.as_bytes());
     error.push(b'\0');
+}
+
+#[cfg(test)]
+mod tests {
+    #[path = "../../../../anima-mmd/tests/common/mod.rs"]
+    pub(super) mod common;
+    #[path = "mmd_lipsync_conformance.rs"]
+    mod mmd_lipsync_conformance;
+    #[path = "mmd_native_test.rs"]
+    mod mmd_native_test;
+    #[path = "mmd_vmd_playback.rs"]
+    mod mmd_vmd_playback;
 }

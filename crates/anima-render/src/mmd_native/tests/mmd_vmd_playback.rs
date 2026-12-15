@@ -1,23 +1,6 @@
-// SPDX-License-Identifier: MIT
-//! Deterministic, no-GPU proof of MMD playback at known timestamps.
-//!
-//! A synthetic PMX (built byte-by-byte, no committed binaries) carries a
-//! centre bone at the origin plus vertex morphs named `センター` (bone track),
-//! `頂点変形` (vertex morph track) and `あ` (the vowel lip-sync slot). A
-//! synthetic VMD keys the centre bone's translation at frames 0/30/60 and the
-//! `頂点変形` morph at frames 0/30, so `frame / 30` sampling is pinned exactly:
-//!
-//!   * t=0 → rest pose (identity translation, morph weight 0),
-//!   * t=1/30 → the frame-30 key (translation `[0,0,1]`, morph weight 1),
-//!   * t=1 → the frame-60 key (translation `[0,0,2]`),
-//!   * t=2 → clamped past the last key (no extrapolation),
-//!   * lip-sync at t=1 overrides the VMD `あ` track (AIRI owns the slot).
+use super::common::*;
 
-use anima_render::mmd_native::{MmdNativeRenderer, MorphSlot};
-
-#[path = "../../anima-mmd/tests/common/mod.rs"]
-mod common;
-use common::*;
+use super::super::*;
 
 const ENC: u8 = ENC_UTF8;
 
@@ -227,7 +210,7 @@ fn build_vmd() -> Vec<u8> {
 /// Minimal platform double: mints monotonic ids, counts releases.
 struct Harness {
     next: &'static std::sync::atomic::AtomicU32,
-    registry: Option<anima_render::contract::TextureRegistry>,
+    registry: Option<crate::contract::TextureRegistry>,
 }
 
 unsafe extern "C" fn register(ctx: *mut std::ffi::c_void, _w: u32, _h: u32) -> u32 {
@@ -243,11 +226,8 @@ impl Harness {
             next: Box::leak(Box::new(std::sync::atomic::AtomicU32::new(1))),
             registry: None,
         }));
-        let registry = anima_render::contract::TextureRegistry::new(
-            register,
-            release,
-            raw as *mut std::ffi::c_void,
-        );
+        let registry =
+            crate::contract::TextureRegistry::new(register, release, raw as *mut std::ffi::c_void);
         unsafe { (*raw).registry = Some(registry) };
         let next = unsafe { (*raw).next };
         let registry = unsafe { (*raw).registry.take() }.expect("registry present");
@@ -257,17 +237,12 @@ impl Harness {
         }
     }
 
-    fn take(&mut self) -> anima_render::contract::TextureRegistry {
+    fn take(&mut self) -> crate::contract::TextureRegistry {
         self.registry.take().expect("registry taken once")
     }
 }
 
-fn load(
-    dir: &std::path::Path,
-) -> (
-    MmdNativeRenderer,
-    anima_render::contract::airi_render_handle,
-) {
+fn load(dir: &std::path::Path) -> (MmdNativeRenderer, crate::contract::airi_render_handle) {
     let pmx = dir.join("model.pmx");
     std::fs::write(&pmx, build_pmx()).expect("write pmx");
     let vmd = dir.join("motion.vmd");
@@ -279,7 +254,13 @@ fn load(
         .load(pmx.to_str().expect("utf-8"))
         .expect("synthetic PMX loads");
     let motion = anima_mmd::VmdMotion::from_path(&vmd).expect("synthetic VMD parses");
-    renderer.set_motion(handle, motion).expect("bind motion");
+    {
+        let m = renderer.model_mut(handle).unwrap();
+        m.motion = Some(motion);
+        m.time_seconds = 0.0;
+        m.pose = Pose::default();
+        m.tick(0.0);
+    }
     (renderer, handle)
 }
 
@@ -287,11 +268,11 @@ fn load(
 /// The 0-dt read does not advance the clock.
 fn vertex0_at(
     renderer: &mut MmdNativeRenderer,
-    handle: anima_render::contract::airi_render_handle,
+    handle: crate::contract::airi_render_handle,
     time_seconds: f32,
 ) -> [f32; 3] {
     let target = (time_seconds * 30.0).round() as u32;
-    let now = (renderer.motion_time(handle).expect("time") * 30.0).round() as u32;
+    let now = (renderer.model(handle).unwrap().time_seconds * 30.0).round() as u32;
     for _ in now..target {
         renderer.render(handle, 1.0 / 30.0).expect("render");
     }
@@ -306,7 +287,7 @@ fn vmd_bone_and_morph_keys_sample_at_known_timestamps() {
     let (mut renderer, handle) = load(dir.path());
 
     // t=0 (frame 0): rest translation, zero morph weight.
-    assert_eq!(renderer.motion_time(handle).expect("time"), 0.0);
+    assert_eq!(renderer.model(handle).unwrap().time_seconds, 0.0);
     assert_eq!(vertex0_at(&mut renderer, handle, 0.0), [-1.0, 0.0, 0.0]);
 
     // t=1.0 (frame 30): translation +1 z, morph weight 1 (+1 x on vertex 0).
@@ -319,17 +300,17 @@ fn vmd_bone_and_morph_keys_sample_at_known_timestamps() {
         (at30[2] - 1.0).abs() < 1e-5,
         "z = rest 0 + bone +1, got {at30:?}"
     );
-    assert!((renderer.motion_time(handle).expect("time") - 1.0).abs() < 1e-5);
+    assert!((renderer.model(handle).unwrap().time_seconds - 1.0).abs() < 1e-5);
 
     // t=2.0 (frame 60): translation +2 z.
     let at60 = vertex0_at(&mut renderer, handle, 2.0);
     assert!((at60[2] - 2.0).abs() < 1e-5, "z = bone +2, got {at60:?}");
-    assert!((renderer.motion_time(handle).expect("time") - 2.0).abs() < 1e-5);
+    assert!((renderer.model(handle).unwrap().time_seconds - 2.0).abs() < 1e-5);
 
     // Past the last key clamps (no extrapolation); the clock keeps running.
     let past = vertex0_at(&mut renderer, handle, 3.0);
     assert!((past[2] - 2.0).abs() < 1e-5, "clamped z, got {past:?}");
-    assert!((renderer.motion_time(handle).expect("time") - 3.0).abs() < 1e-5);
+    assert!((renderer.model(handle).unwrap().time_seconds - 3.0).abs() < 1e-5);
 }
 
 #[test]
@@ -376,8 +357,14 @@ fn rewind_restores_interpolated_pose() {
     // Rewind: rebinding the motion resets the clock and pose to frame 0.
     let motion =
         anima_mmd::VmdMotion::from_path(dir.path().join("motion.vmd")).expect("VMD parses");
-    renderer.set_motion(handle, motion).expect("rewind");
-    assert_eq!(renderer.motion_time(handle).expect("time"), 0.0);
+    {
+        let m = renderer.model_mut(handle).unwrap();
+        m.motion = Some(motion);
+        m.time_seconds = 0.0;
+        m.pose = Pose::default();
+        m.tick(0.0);
+    }
+    assert_eq!(renderer.model(handle).unwrap().time_seconds, 0.0);
 
     // Sampling the midpoint again reproduces the identical interpolated pose.
     let rewound = vertex0_at(&mut renderer, handle, 0.5);
@@ -399,7 +386,9 @@ fn cp932_japanese_morph_name_resolves_vowel_slot() {
         .expect("CP932-model loads");
     assert_eq!(renderer.resolved_vowels(handle), vec![MorphSlot::VowelA]);
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
 }
 
 #[test]
@@ -409,10 +398,15 @@ fn lip_sync_overrides_the_vmd_vowel_track() {
 
     // The VMD `あ` track is 1.0 at frame 0, but AIRI owns the slot: with no
     // mouth-open weight the vowel sits at 0.
-    assert_eq!(renderer.slot_weight(handle, MorphSlot::VowelA), 0.0);
+    assert_eq!(
+        renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)],
+        0.0
+    );
 
     renderer.set_lip_sync(handle, 1.0).expect("lip sync");
-    assert!((renderer.slot_weight(handle, MorphSlot::VowelA) - 0.7).abs() < 1e-6);
+    assert!(
+        (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)] - 0.7).abs() < 1e-6
+    );
     let frame = renderer.render(handle, 0.0).expect("frame");
     let v = frame.geometry.vertices[0];
     // The `あ` morph offsets vertex 0 by +1 y at weight 0.7.
