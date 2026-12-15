@@ -8,7 +8,6 @@
 //! models and credential requirements are the ones the frontend ships. Wire-shape
 //! fidelity per family is documented on each def and in the phase note.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -156,18 +155,6 @@ pub fn find_tts_provider(id: &str) -> Option<&'static TtsProviderDef> {
     TTS_PROVIDER_DEFS.iter().find(|d| d.id == id)
 }
 
-/// Registry ids, in catalog order.
-#[must_use]
-pub fn tts_provider_ids() -> Vec<&'static str> {
-    TTS_PROVIDER_DEFS.iter().map(|d| d.id).collect()
-}
-
-/// Map from id → def for O(1) lookups.
-#[must_use]
-pub fn tts_provider_map() -> HashMap<&'static str, &'static TtsProviderDef> {
-    TTS_PROVIDER_DEFS.iter().map(|d| (d.id, d)).collect()
-}
-
 fn merged_base_url(
     cfg: &TtsProviderConfig,
     def: Option<&'static TtsProviderDef>,
@@ -246,8 +233,8 @@ fn merged_voice(
 ///
 /// # Errors
 ///
-/// Returns [`SpeechError::InvalidConfig`] for unknown ids, missing required credentials or
-/// missing base URLs, and [`SpeechError::UnsupportedProvider`] for catalog entries that are
+/// Returns `SpeechError::InvalidConfig` for unknown ids, missing required credentials or
+/// missing base URLs, and `SpeechError::UnsupportedProvider` for catalog entries that are
 /// registered but intentionally not ported.
 pub fn build_tts_client(cfg: TtsProviderConfig) -> Result<Arc<dyn SpeechSynthesizer>, SpeechError> {
     build_tts_client_with_voice(cfg, "")

@@ -79,14 +79,6 @@ pub fn resolve_idle(available: &[String], preferred: &str) -> Option<String> {
     resolved
 }
 
-/// Find the first `hit_*` animation (used by the poke gesture).
-pub fn find_hit_animation(available: &[String]) -> Option<String> {
-    available
-        .iter()
-        .find(|name| name.to_lowercase().starts_with("hit_"))
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,11 +153,5 @@ mod tests {
 
         let single = vec!["jump".to_string()];
         assert_eq!(resolve_idle(&single, "celebrate").as_deref(), Some("jump"));
-    }
-
-    #[test]
-    fn hit_animation_found() {
-        assert_eq!(find_hit_animation(&names()).as_deref(), Some("hit_body"));
-        assert_eq!(find_hit_animation(&["idle".to_string()]).as_deref(), None);
     }
 }

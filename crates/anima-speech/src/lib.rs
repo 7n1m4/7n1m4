@@ -102,7 +102,6 @@ mod wav;
 
 pub use client_kokoro::{KokoroConfig, KokoroSynthesizer};
 pub use config::{
-    build_tts_client, find_tts_provider, tts_provider_ids, tts_provider_map, TtsProviderConfig,
-    TtsProviderKind, TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
 };
 pub use types::{AudioFormat, SynthesizeOptions};
