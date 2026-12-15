@@ -233,7 +233,6 @@ dependencies = [
  "anyhow",
  "cc",
  "dirs",
- "encoding_rs",
  "gltf",
  "image",
  "serde",

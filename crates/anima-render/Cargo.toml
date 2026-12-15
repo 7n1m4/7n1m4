@@ -20,7 +20,6 @@ anima-mmd = { path = "../anima-mmd" }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-encoding_rs = "0.8"
 
 [build-dependencies]
 cc = "1"

@@ -84,13 +84,43 @@ pub fn w_str(buf: &mut Vec<u8>, enc: u8, s: &str) {
     }
 }
 
+/// CP932 encoding for the closed set of non-ASCII fixture names that reach
+/// [`w_fixed`] (センター / センタ / 頂点変形 / あ — 9 distinct chars, all
+/// literal call sites). Vendored so this shared test module needs no
+/// `encoding_rs` dep of its own in whichever crate bin includes it via
+/// `#[path]` (anima-render test binaries previously had to carry that
+/// dev-dependency solely for this call). Byte correctness is pinned by
+/// existing tests: `vmd_parse.rs` asserts the exact `name_raw` CP932 bytes
+/// for センタ, and the render playback tests require VMD track names to
+/// decode-match their PMX names. Unlisted char → panic (fail-loud test
+/// infra, never lossy-replace); extend the table when adding fixtures.
+fn encode_fixture_cp932(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            'あ' => out.extend_from_slice(&[0x82, 0xa0]),
+            'セ' => out.extend_from_slice(&[0x83, 0x5a]),
+            'ン' => out.extend_from_slice(&[0x83, 0x93]),
+            'タ' => out.extend_from_slice(&[0x83, 0x5e]),
+            'ー' => out.extend_from_slice(&[0x81, 0x5b]),
+            '頂' => out.extend_from_slice(&[0x92, 0xb8]),
+            '点' => out.extend_from_slice(&[0x93, 0x5f]),
+            '変' => out.extend_from_slice(&[0x95, 0xcf]),
+            '形' => out.extend_from_slice(&[0x8c, 0x60]),
+            c if c.is_ascii() => out.push(c as u8),
+            c => panic!("encode_fixture_cp932: unlisted non-ASCII char {c:?} in {s:?}; extend the fixture CP932 table in common/mod.rs"),
+        }
+    }
+    out
+}
+
 /// Write a raw fixed-width name field (VMD-style), NUL-padded, truncated to
 /// `width` bytes if the encoded name is longer.
 pub fn w_fixed(buf: &mut Vec<u8>, s: &str, width: usize) {
     let raw = if s.is_ascii() {
         s.as_bytes().to_vec()
     } else {
-        encoding_rs::SHIFT_JIS.encode(s).0.into_owned()
+        encode_fixture_cp932(s)
     };
     let raw = raw.as_slice();
     let mut field = vec![0_u8; width];

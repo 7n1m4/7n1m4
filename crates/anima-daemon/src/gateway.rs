@@ -2931,7 +2931,10 @@ impl Gateway {
                     let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
                     let svc = anima_core::DatingSimService::new(db);
                     let state = svc.get_state(character_id).map_err(|e| e.to_string())?;
-                    Ok(serde_json::json!({ "state_json": state.unwrap_or_default() }))
+                    serde_json::to_value(anima_channel::wire::DatingSimStateReply {
+                        state_json: state.unwrap_or_default(),
+                    })
+                    .map_err(|e| e.to_string())
                 }),
             );
         }
