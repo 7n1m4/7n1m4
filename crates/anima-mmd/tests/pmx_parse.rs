@@ -138,7 +138,7 @@ fn w_standard_sections(
     w_f32(buf, 1.5); // edge size
     w_index_signed(buf, 1, 0); // texture index
     w_index_signed(buf, 1, -1); // sphere index: none
-    w_u8(buf, sphere_mode::NONE);
+    w_u8(buf, 0u8);
     w_u8(buf, 1); // toon mode 1 = built-in
     w_u8(buf, 5); // built-in toon id
     w_str(buf, enc, "mat-memo");
@@ -164,7 +164,7 @@ fn w_standard_sections(
     w_f32(buf, 0.0); // edge size
     w_index_signed(buf, 1, -1); // texture index: none
     w_index_signed(buf, 1, 0); // sphere index -> textures[0]
-    w_u8(buf, sphere_mode::ADD);
+    w_u8(buf, 2u8);
     w_u8(buf, 0); // toon mode 0 = texture index
     w_index_signed(buf, 1, 0); // toon texture index
     w_str(buf, enc, "");
@@ -181,14 +181,8 @@ fn w_standard_sections(
     }
     w_index_signed(buf, 2, -1); // parent: none
     w_i32(buf, 0); // layer
-    w_u16(
-        buf,
-        bone_flags::ROTATABLE
-            | bone_flags::TRANSLATABLE
-            | bone_flags::VISIBLE
-            | bone_flags::ENABLED,
-    ); // 0x001E
-       // tail: no TAIL_INDEX bit -> offset
+    w_u16(buf, 0x0002u16 | 0x0004u16 | 0x0008u16 | 0x0010u16); // 0x001E
+                                                               // tail: no TAIL_INDEX bit -> offset
     for v in [0.0_f32, -4.0, 0.0] {
         w_f32(buf, v);
     }
@@ -203,7 +197,7 @@ fn w_standard_sections(
     w_i32(buf, 1); // layer
     w_u16(
         buf,
-        bone_flags::ROTATABLE | bone_flags::VISIBLE | bone_flags::ENABLED | bone_flags::TAIL_INDEX,
+        0x0002u16 | 0x0008u16 | 0x0010u16 | bone_flags::TAIL_INDEX,
     ); // 0x001B
     w_index_signed(buf, 2, 0); // tail: bone 0
 
@@ -319,7 +313,7 @@ fn parses_utf8_minimal_model() {
     assert_f32(m0.edge_size, 1.5);
     assert_eq!(m0.texture_index, 0);
     assert_eq!(m0.sphere_texture_index, -1);
-    assert_eq!(m0.sphere_mode, sphere_mode::NONE);
+    assert_eq!(m0.sphere_mode, 0u8);
     assert_eq!(m0.toon, MmdToon::Builtin(5));
     assert_eq!(m0.comment, "mat-memo");
     assert_eq!(m0.vertex_count, 3);
@@ -327,7 +321,7 @@ fn parses_utf8_minimal_model() {
     let m1 = &model.materials[1];
     assert_eq!(m1.texture_index, -1);
     assert_eq!(m1.sphere_texture_index, 0);
-    assert_eq!(m1.sphere_mode, sphere_mode::ADD);
+    assert_eq!(m1.sphere_mode, 2u8);
     assert_eq!(m1.toon, MmdToon::Index(0));
     assert_eq!(m1.comment, "");
     assert_eq!(m1.vertex_count, 3);
@@ -339,13 +333,7 @@ fn parses_utf8_minimal_model() {
     assert_eq!(b0.position, [0.0, 10.0, 0.0]);
     assert_eq!(b0.parent_index, -1);
     assert_eq!(b0.layer, 0);
-    assert_eq!(
-        b0.flags,
-        bone_flags::ROTATABLE
-            | bone_flags::TRANSLATABLE
-            | bone_flags::VISIBLE
-            | bone_flags::ENABLED
-    );
+    assert_eq!(b0.flags, 0x0002u16 | 0x0004u16 | 0x0008u16 | 0x0010u16);
     assert_eq!(b0.tail, BoneTail::Offset([0.0, -4.0, 0.0]));
     assert!(b0.grant.is_none());
     assert!(b0.ik.is_none());
@@ -358,7 +346,7 @@ fn parses_utf8_minimal_model() {
     assert_eq!(b1.tail, BoneTail::Bone(0));
     assert_eq!(
         b1.flags,
-        bone_flags::ROTATABLE | bone_flags::VISIBLE | bone_flags::ENABLED | bone_flags::TAIL_INDEX
+        0x0002u16 | 0x0008u16 | 0x0010u16 | bone_flags::TAIL_INDEX
     );
 }
 
@@ -567,8 +555,8 @@ fn grant_and_ik_bones_decode() {
     w_i32(&mut buf, 0);
     w_u16(
         &mut buf,
-        bone_flags::VISIBLE
-            | bone_flags::ENABLED
+        0x0008u16
+            | 0x0010u16
             | bone_flags::GRANT_ROTATION
             | bone_flags::GRANT_TRANSLATION
             | bone_flags::GRANT_LOCAL,
@@ -587,10 +575,7 @@ fn grant_and_ik_bones_decode() {
     }
     w_index_signed(&mut buf, 2, -1); // parent: none
     w_i32(&mut buf, 0);
-    w_u16(
-        &mut buf,
-        bone_flags::VISIBLE | bone_flags::ENABLED | bone_flags::IK,
-    );
+    w_u16(&mut buf, 0x0008u16 | 0x0010u16 | bone_flags::IK);
     for v in [0.0_f32, -4.0, 0.0] {
         w_f32(&mut buf, v); // tail offset
     }
@@ -681,7 +666,7 @@ fn ik_link_angle_limit_flag_invalid_returns_error() {
     }
     w_index_signed(&mut buf, 2, -1);
     w_i32(&mut buf, 0);
-    w_u16(&mut buf, bone_flags::ENABLED | bone_flags::IK);
+    w_u16(&mut buf, 0x0010u16 | bone_flags::IK);
     for v in [0.0_f32, 0.0, 0.0] {
         w_f32(&mut buf, v); // tail offset
     }

@@ -29,10 +29,7 @@ fn w_bone(buf: &mut Vec<u8>, name: &str, parent: i32, pos: [f32; 3]) {
     }
     w_index_signed(buf, 2, parent);
     w_i32(buf, 0);
-    w_u16(
-        buf,
-        anima_mmd::bone_flags::ROTATABLE | anima_mmd::bone_flags::ENABLED,
-    );
+    w_u16(buf, 0x0002u16 | 0x0010u16);
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v);
     }
@@ -58,7 +55,7 @@ fn w_material(buf: &mut Vec<u8>) {
     w_f32(buf, 1.0);
     w_index_signed(buf, 1, -1); // no texture
     w_index_signed(buf, 1, -1);
-    w_u8(buf, anima_mmd::sphere_mode::NONE);
+    w_u8(buf, 0u8);
     w_u8(buf, 0);
     w_index_signed(buf, 1, -1);
     w_str(buf, ENC, "");

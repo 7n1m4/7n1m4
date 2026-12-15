@@ -40,10 +40,7 @@ fn w_bone(buf: &mut Vec<u8>, enc: u8, name: &str, name_global: &str, parent: i32
     }
     w_index_signed(buf, 2, parent);
     w_i32(buf, 0); // layer
-    w_u16(
-        buf,
-        bone_flags::ROTATABLE | bone_flags::VISIBLE | bone_flags::ENABLED,
-    );
+    w_u16(buf, 0x0002u16 | 0x0008u16 | 0x0010u16);
     // TAIL_INDEX clear -> tail offset
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v);
@@ -94,7 +91,7 @@ fn build_synthetic_model() -> Vec<u8> {
     w_f32(&mut buf, 1.0); // edge size
     w_index_signed(&mut buf, 1, 0); // texture index
     w_index_signed(&mut buf, 1, -1); // sphere: none
-    w_u8(&mut buf, sphere_mode::NONE);
+    w_u8(&mut buf, 0u8);
     w_u8(&mut buf, 0); // toon mode: texture index
     w_index_signed(&mut buf, 1, -1); // toon: none
     w_str(&mut buf, enc, "synthetic memo");

@@ -95,39 +95,6 @@ pub enum MmdToon {
     Builtin(u8),
 }
 
-/// PMX material flags (bitfield re-exported for convenience).
-///
-/// Only presence bits are named here; unknown bits are preserved in
-/// [`MmdMaterial::flags`].
-pub mod material_flags {
-    /// Draw with double-sided faces (inverted cull).
-    pub const DRAW_DOUBLES: u8 = 0x01;
-    /// Render drops shadows onto this material.
-    pub const GROUND_SHADOW: u8 = 0x02;
-    /// Draw shadow map for this material.
-    pub const DRAW_SHADOW: u8 = 0x04;
-    /// Receive shadows on this material.
-    pub const RECEIVE_SHADOW: u8 = 0x08;
-    /// Has edge (inverted-hull) enabled.
-    pub const EDGE_ENABLED: u8 = 0x10;
-    /// Vertex color is multiplied into the diffuse term.
-    pub const VERTEX_COLOR: u8 = 0x20;
-    /// Point drawing mode.
-    pub const POINT_DRAW: u8 = 0x40;
-    /// Line drawing mode.
-    pub const LINE_DRAW: u8 = 0x80;
-}
-
-/// Sphere (environment map) blend mode from the material's sphere flag byte.
-pub mod sphere_mode {
-    /// No sphere map.
-    pub const NONE: u8 = 0;
-    /// Multiply (`.sph`) sphere map.
-    pub const MULTIPLY: u8 = 1;
-    /// Add (`.spa`) sphere map.
-    pub const ADD: u8 = 2;
-}
-
 /// A PMX material record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MmdMaterial {
@@ -143,7 +110,7 @@ pub struct MmdMaterial {
     pub specular_strength: f32,
     /// Ambient RGB (used as the toon shade color).
     pub ambient: [f32; 3],
-    /// Drawing flags bitfield (see [`material_flags`]).
+    /// Drawing flags bitfield (`0x10` = edge enabled).
     pub flags: u8,
     /// Edge (inverted-hull) color RGBA.
     pub edge_color: [f32; 4],
@@ -153,7 +120,7 @@ pub struct MmdMaterial {
     pub texture_index: i32,
     /// Index into the texture table for the sphere map, or -1 for none.
     pub sphere_texture_index: i32,
-    /// Sphere blend mode (see [`sphere_mode`]).
+    /// Sphere blend mode byte (`0` = none, `1` = multiply, `2` = add).
     pub sphere_mode: u8,
     /// Toon reference (texture-table index or built-in ramp id).
     pub toon: MmdToon,
@@ -252,14 +219,6 @@ pub struct MmdBone {
 pub mod bone_flags {
     /// Tail reference is a bone index rather than a position offset.
     pub const TAIL_INDEX: u16 = 0x0001;
-    /// Bone may be rotated.
-    pub const ROTATABLE: u16 = 0x0002;
-    /// Bone may be translated.
-    pub const TRANSLATABLE: u16 = 0x0004;
-    /// Bone is shown in the keyframe editor.
-    pub const VISIBLE: u16 = 0x0008;
-    /// Bone may be manipulated in the editor.
-    pub const ENABLED: u16 = 0x0010;
     /// Bone carries an IK definition.
     pub const IK: u16 = 0x0020;
     /// Grant (inheritance) is evaluated in local frame (see [`super::BoneGrant::local`]).
@@ -296,10 +255,6 @@ pub mod morph_types {
     pub const ADDITIONAL_UV_4: u8 = 7;
     /// Material morph — per-material parameter offsets.
     pub const MATERIAL: u8 = 8;
-    /// Flip morph.
-    pub const FLIP: u8 = 9;
-    /// Display-frame morph.
-    pub const DISPLAY_FRAME: u8 = 10;
 }
 
 /// One offset entry inside an [`MmdMorph`].

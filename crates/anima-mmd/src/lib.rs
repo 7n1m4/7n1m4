@@ -99,10 +99,10 @@ mod vmd;
 
 pub use error::MmdError;
 pub use model::{
-    bone_flags, material_flags, morph_types, sphere_mode, BoneGrant, BoneIk, BoneIkLink, BoneTail,
-    Deform, MmdBone, MmdMaterial, MmdModel, MmdMorph, MmdMorphOffset, MmdToon, MmdVertex,
-    PmxEncoding, MAX_ADDITIONAL_UV, MAX_BONES, MAX_FACE_INDICES, MAX_IK_LINKS, MAX_MATERIALS,
-    MAX_MORPHS, MAX_MORPH_OFFSETS, MAX_TEXTURES, MAX_VERTICES,
+    bone_flags, morph_types, BoneGrant, BoneIk, BoneIkLink, BoneTail, Deform, MmdBone, MmdMaterial,
+    MmdModel, MmdMorph, MmdMorphOffset, MmdToon, MmdVertex, PmxEncoding, MAX_ADDITIONAL_UV,
+    MAX_BONES, MAX_FACE_INDICES, MAX_IK_LINKS, MAX_MATERIALS, MAX_MORPHS, MAX_MORPH_OFFSETS,
+    MAX_TEXTURES, MAX_VERTICES,
 };
 pub use rest_pose::{
     RestPoseEngine, RestPoseMaterial, RestPosePrimitive, RestPoseTexture, VERTEX_STRIDE,

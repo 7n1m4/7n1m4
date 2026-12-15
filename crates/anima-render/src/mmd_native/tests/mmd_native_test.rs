@@ -39,12 +39,7 @@ fn w_bone(buf: &mut Vec<u8>, name: &str, name_global: &str, parent: i32, pos: [f
     }
     w_index_signed(buf, 2, parent);
     w_i32(buf, 0); // layer
-    w_u16(
-        buf,
-        anima_mmd::bone_flags::ROTATABLE
-            | anima_mmd::bone_flags::VISIBLE
-            | anima_mmd::bone_flags::ENABLED,
-    );
+    w_u16(buf, 0x0002u16 | 0x0008u16 | 0x0010u16);
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v); // tail offset
     }
@@ -70,7 +65,7 @@ fn w_material(buf: &mut Vec<u8>, name: &str, texture: i32, vertex_count: u32) {
     w_f32(buf, 1.0); // edge size
     w_index_signed(buf, 1, texture);
     w_index_signed(buf, 1, -1); // sphere: none
-    w_u8(buf, anima_mmd::sphere_mode::NONE);
+    w_u8(buf, 0u8);
     w_u8(buf, 0); // toon mode: texture index
     w_index_signed(buf, 1, -1); // toon: none
     w_str(buf, ENC, "");
@@ -609,7 +604,7 @@ fn mmd_native_rejects_unsupported_morph_type_loudly() {
         w_str(buf, ENC, "flipmorph");
         w_str(buf, ENC, "flipmorph");
         w_u8(buf, 4); // panel: other
-        w_u8(buf, anima_mmd::morph_types::FLIP);
+        w_u8(buf, 9u8);
         w_u32(buf, 0); // no offsets: parses, but the type is unsupported
     });
     let path = write_model(dir.path(), "flip.pmx", &bytes);

@@ -22,10 +22,7 @@ fn w_bone(buf: &mut Vec<u8>, enc: u8, name: &str, parent: i32, pos: [f32; 3]) {
     }
     w_index_signed(buf, BONE_INDEX_SIZE, parent);
     w_i32(buf, 0); // layer
-    w_u16(
-        buf,
-        bone_flags::ROTATABLE | bone_flags::VISIBLE | bone_flags::ENABLED,
-    );
+    w_u16(buf, 0x0002u16 | 0x0008u16 | 0x0010u16);
     for v in [0.0_f32, -1.0, 0.0] {
         w_f32(buf, v); // tail offset
     }
@@ -124,7 +121,7 @@ fn w_material(
     w_f32(buf, 1.0); // edge size
     w_index_signed(buf, 1, texture_index); // texture
     w_index_signed(buf, 1, -1); // sphere: none
-    w_u8(buf, sphere_mode::NONE);
+    w_u8(buf, 0u8);
     w_u8(buf, 0); // toon mode: texture index
     w_index_signed(buf, 1, -1); // toon: none
     w_str(buf, enc, ""); // comment
