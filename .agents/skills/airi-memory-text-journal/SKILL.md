@@ -14,7 +14,7 @@ Daemon-owned SQLite journal; Flutter only calls RPC and renders results.
 ## Anchors
 
 - Store: `crates/anima-store/src/lib.rs` — `Database`, `JournalRepo`, `StoredJournalEntry`, `JournalScope`, `JOURNAL_KINDS`, `append_scoped`, `search_scoped`, `delete`.
-- Core: `crates/anima-core/src/memory/journal.rs` — `TextJournalService`, `JournalKind` (`note|dream|milestone|summary`), `append_note_scoped`, `append_with_embedding_scoped`.
+- Core: `crates/anima-core/src/memory/journal.rs` — `TextJournalService`, `JournalKind` (`note|dream|milestone|summary`), `append_scoped`, `append_with_embedding_scoped`. (The former per-kind append helpers retired; callers pass the kind explicitly.)
 - Gateway: `crates/anima-daemon/src/gateway.rs` — gated `journal.append`, `journal.search`, gated `journal.delete`.
 - Flutter: `apps/flutter/lib/daemon_client/daemon_client.dart` (`journalAppend`, `journalSearch`, `journalDelete`); `apps/flutter/lib/features/memory/memory_screen.dart` (scope keys `memory-character-scope`/`memory-universe-scope`, debounced search, append, delete).
 

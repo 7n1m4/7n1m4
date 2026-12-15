@@ -17,14 +17,14 @@ description: >-
 
 ## Core hybrid retrieval (chat grounding)
 
-1. `crates/anima-core/src/memory/retrieval.rs`: `MemoryRetrieval::search` / `search_scoped` / `search_expanded` / `build_prompt_block`, `MemoryIndexer`, `hybrid_score`, `cosine`, `lexical_overlap`, `five_w::FiveWAnalysis`.
+1. `crates/anima-core/src/memory/retrieval.rs`: `MemoryRetrieval::search` / `search_scoped`, `hybrid_score`, `cosine`, `lexical_overlap`. (`search_expanded`/`build_prompt_block`, `MemoryIndexer`, and `five_w::FiveWAnalysis` retired in the conveyor waves.)
 2. `crates/anima-core/src/memory/embedding.rs`: `Embedder` trait, `EmbeddingClient` (OpenAI-compatible `POST {base_url}/embeddings`), `DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"`, `EmbeddingError::{Transport,Empty,Decode,InvalidConfig}`.
 3. Table `memory_embeddings` (migration v3) via `MemoryEmbeddingRepo::list_for_prompt`; at most `MAX_EMBEDDINGS_SCANNED = 2000` most-recent rows scored per query.
 4. Score: `hybrid = 0.75 * cosine + 0.25 * Jaccard-token-overlap` (`SEMANTIC_WEIGHT`/`LEXICAL_WEIGHT`). Sort desc by score, tie-break `source_id` asc, truncate `top_k`. Empty query or `top_k == 0` returns empty without touching the DB.
 5. Embedding failure degrades, never fails: if the embedder errors/returns empty, or no candidate has a vector, `semantic` is `None` and ranking is lexical-only. DB errors still propagate as `Err`.
-6. `search_expanded` must not be treated as LLM 5W analysis: `five_w` is a documented extractive placeholder (`when`/`who`/`what` heuristics; `where_`/`why` fall back to the trimmed query). `expanded_query()` only feeds `search`.
+6. There is no live 5W expansion path: `search_expanded` and `five_w` retired; `search`/`search_scoped` take the query as given.
 7. `kind` filters: `'journal'` | `'summary'`; `None` searches both. `search_scoped` applies `SummaryScope` (character/universe) before ranking — scope is a filter, not a re-ranking hint, in core retrieval.
-8. Indexing: `MemoryIndexer::index_journal_entry` (kind `journal`, source = journal id), `index_summary` (kind `summary`, source `summary:<id>`), `index_missing` backfills rows missing vectors. Journal append writes text + supplied vector atomically; retrieval never writes the journal/summary source tables.
+8. Indexing: journal append writes text + supplied vector atomically; retrieval never writes the journal/summary source tables. (The former `MemoryIndexer` backfill path retired.)
 
 ## Daemon wire verbs (separate paths — do not conflate)
 
@@ -32,7 +32,7 @@ description: >-
    - `retrieval.status` -> `{"available": core.available()}`; acks even when unavailable.
    - `retrieval.search` -> stub `{"available": false, "entries": [], "results": []}`. Only this verb lacks an embeddings backend; it never returns hits today. Do not "fix" ranking here, and do not generalize the stub to the chat path below.
    - `journal.search` -> LTMM search over `journal_entries`: optional `queryEmbedding`/`query_embedding` (capped `JOURNAL_EMBEDDING_MAX_DIM = 4096`) enables cosine ranking against the stored `embedding` column; without it, order is `created_at desc, rowid desc`. Bounded by `JOURNAL_SEARCH_SCAN_CAP = 100_000` rows and `JOURNAL_SEARCH_MAX_SCAN_BYTES = 8 MiB`; sets `truncated` when exceeded. `character_id`/`universe_id`: missing/null leaves that dimension unfiltered (not global-only, not an error).
-10. Chat grounding is separate: `crates/anima-core/src/chat.rs` builds `MemoryRetrieval::new(db, retrieval_embedder)` only under `grounding_memory_enabled` (with `retrieval_embedder()`), and maps hits into grounding items so only one header appears. `build_prompt_block` is the standalone formatter for other callers. `crates/anima-daemon/src/core.rs` also constructs a `MemoryRetrieval`; neither is the `retrieval.search` wire stub.
+10. Chat grounding is separate: `crates/anima-core/src/chat.rs` builds `MemoryRetrieval::new(db, retrieval_embedder)` only under `grounding_memory_enabled` (with `retrieval_embedder()`), and maps hits into grounding items so only one header appears. The former standalone prompt-block formatter retired; hits are mapped directly. `crates/anima-daemon/src/core.rs` also constructs a `MemoryRetrieval`; neither is the `retrieval.search` wire stub.
 
 ## Flutter consumption
 

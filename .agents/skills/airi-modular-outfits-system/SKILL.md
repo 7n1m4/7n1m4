@@ -2,7 +2,7 @@
 name: airi-modular-outfits-system
 description: >-
   Implement/debug card outfits and display-model wardrobe slots: AiriOutfit
-  persistence via cards.outfits.set, apply_outfit expression transitions,
+  persistence via cards.outfits.set, outfit expression transitions (retired Rust transition helper; verb remains live),
   meshes/expressions/defaultEnabled authoring, saved metadata versus active
   playback. Mesh authoring UI uses airi-model-customizer; Live2D change_cos
   execution uses airi-live2d-dsl-interpreter.
@@ -55,12 +55,9 @@ wrong-typed fields fail closed and write nothing. Independent of card outfits.
 
 ## 3. Active playback (separate from saved metadata)
 
-`apply_outfit(&[AiriOutfit], &AiriActiveState, outfit_id)` in
-`crates/anima-core/src/cards.rs` mutates only `active_expressions`
-(preserving `display_model_id`, background, and unowned keys): unknown id is
-a no-op; `base` zeroes other-base keys then applies target weights last;
-`overlay` toggles off (zeroing its own keys) when all weights are within
-`0.05` of current. No consumer was found in
+The former Rust outfit transition helper in `crates/anima-core/src/cards.rs`
+retired with no live successor; saved outfit metadata persists via the
+`cards.outfits.set` verb above. No consumer was found in
 `apps/flutter/lib/features/stage/` or `crates/anima-render/src/vrm/` — runtime
 mesh switching is unconfirmed, not implied by saved state.
 
@@ -72,7 +69,7 @@ edits must survive outfit selection locally.
 
 ## Verify
 
-- Repo root: `cargo test --locked -p anima-core apply_outfit`
+- Repo root: `cargo test --locked -p anima-daemon card_outfits_set` (outfit persistence; the former transition-helper test retired with the helper)
 - Repo root: `cargo test --locked -p anima-daemon card_outfits_set_reopens_at_the_original_source`
 - `apps/flutter`: `flutter test test/cards_crud_test.dart --name outfit`
   (reopen survival, draft preservation, unreadable-entry guard)

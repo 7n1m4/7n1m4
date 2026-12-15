@@ -618,7 +618,7 @@ mod tests {
     #[test]
     fn semantic_memories_formatter_emits_one_header_for_all_items() {
         // chat.rs maps search hits straight into items; a second header from
-        // the old build_prompt_block wrapper must not reappear inside content.
+        // the old prompt-block wrapper must not reappear inside content.
         let items = vec![
             SemanticMemoryItem {
                 kind: Some("journal".into()),

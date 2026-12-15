@@ -41,7 +41,7 @@ Owns prompt composition inside the Rust daemon and the wire-shaped persona it jo
 ## Symptoms
 
 - Context missing every turn: check card opt-in flags (`groundingMemoryEnabled`, `groundingTopicsEnabled`) and scope filtering before blaming retrieval; unknown session admits only global rows.
-- Duplicate or nested semantic header: map hits to `SemanticMemoryItem` directly; wrapping `build_prompt_block` text nests its header inside the SemanticMemories header.
+- Duplicate or nested semantic header: map hits to `SemanticMemoryItem` directly; wrapping hits as prompt-block text nests its header inside the SemanticMemories header.
 - Newest day of continuity clipped: per-block cap reverted to 2500; chat must lift it (see invariant 4).
 - History vanishes after threshold: expected winnow at 75% budget, except the current user turn; verify with `cap_prompt_history` tests rather than changing persisted rows.
 - Unexpected dating-sim text in prompt: the Flutter composer does not populate those Rust fields; check whether a non-Flutter client sent them rather than assuming storyline replacement happened.

@@ -31,7 +31,7 @@ is a client and never opens the database. Storage here is local SQLite only.
 ## Core
 
 - `settings.rs`: `SettingsStore` wraps `SettingsRepo` and emits a broadcast event on save; use its `save_pair`/`save_section` for atomic related keys.
-- `sessions.rs`: `export_bounded`/`export_jsonl`/`import_jsonl` with `EXPORT_MAX_BYTES` and `ImportOutcome`; JSONL is plain text end-to-end.
+- `sessions.rs`: `export_bounded` (live; former unbounded JSONL export retired)/`import_jsonl` with `EXPORT_MAX_BYTES` and `ImportOutcome`; JSONL is plain text end-to-end.
 - `vault.rs`: `stats`/`stats_with_counts` → `VaultStats`; `collect_archive` → ZIP via `zip_stored` (rejects absolute/`..` entry names), `inspect_archive` → `InspectionReport`, `commit_archive` → `CommitReport`, selected by `VaultSelection`. Media scrub (`scrub_session_media`) extracts inline images to files and logs a `ScrubRunRepo` row.
 
 ## Daemon wiring

@@ -24,8 +24,8 @@ only; the daemon is sole authority for rows. No BYOS/cloud sync for STMM.
   (`crates/anima-daemon/src/core.rs`, `with_shared_providers`). Wire DTO
   `anima_channel::wire::StmmSummary` (`crates/anima-channel/src/wire.rs`).
 - **Consumption:** `ShortTermMemoryService::build_context_from_day_rows`
-  (used by `crates/anima-core/src/chat.rs`; scoped loaders `build_context_scoped`;
-  unscoped `build_context` is a legacy wrapper) feeds
+  (used by `crates/anima-core/src/chat.rs`; the former scoped/unscoped
+  context loaders retired in favor of this single live surface) feeds
   `GroundingBlock::ShortTermMemory` in `crates/anima-core/src/grounding.rs`.
   See [airi-prompt-builder-engine](../airi-prompt-builder-engine/SKILL.md).
 - **UI only:** `apps/flutter/lib/features/memory/memory_screen.dart` calling
@@ -74,7 +74,8 @@ only; the daemon is sole authority for rows. No BYOS/cloud sync for STMM.
 - Stale draft resurrects / deleted row reappears: local state treated as
   authority. Flutter must overwrite draft with daemon row; delete must survive
   re-list. Locked by `stmm_authority_execution_test.dart`.
-- Wrong character/universe continuity: unscoped `build_context` used, or scoped
+- Wrong character/universe continuity: scope filter bypassed before
+  `build_context_from_day_rows`, or scoped
   rebuild sweeping unscoped sessions. Use `SummaryScope` from `session_scope`.
 - Missing day summary: only system/tool/empty messages that day, or rebuild
   counted it in `skipped` (provider failure).

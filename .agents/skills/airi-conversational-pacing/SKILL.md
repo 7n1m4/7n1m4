@@ -15,12 +15,12 @@ prewarm, or reasoning channel exists on the live client yet.
 
 ## Source map
 
-- Rust pure core (decision-only, no consumer/wire/timers yet):
-  `crates/anima-core/src/pacing.rs` — `TtftWindow`,
-  `calculate_initial_deadline`, `CategoryClassifier`, `TurnPacing`.
+- Rust pure core (`crates/anima-core/src/pacing.rs`, including `TurnPacing`)
+  retired in the conveyor waves; the Dart core below is the live decision
+  core. No Rust pacing consumer/wire/timer remains.
 - Rust card policy: `crates/anima-core/src/cards.rs` — `AiriPacing`,
   `AiriThinkingFiller` under `extensions.airi.acting.pacing`.
-- Flutter pure core (Rust mirror, must stay value-identical):
+- Flutter pure core (live decision core; the former Rust mirror retired):
   `apps/flutter/lib/features/speech/pacing_decisions.dart` — `TtftWindow`,
   `PacingPolicy`, `CategoryClassifier`, `TurnPacing`, `FillerSelection`.
 - Flutter live wiring: `apps/flutter/lib/features/speech/turn_pacing_controller.dart`
@@ -65,8 +65,8 @@ prewarm, or reasoning channel exists on the live client yet.
 
 ## Checks
 
-- Rust inline tests in `crates/anima-core/src/pacing.rs`: ring eviction,
-  EMA/deadline bounds, classifier, arm/fire/disarm/cancel, caps, saturation.
+- The former Rust inline pacing tests retired with `pacing.rs`; coverage
+  for the surviving rules lives in the Dart tests below.
 - `apps/flutter/test/pacing_decisions_test.dart`: invalid-sample rejection,
   pinned EMA, preset boundaries, chunk-invariant classification, both
   opportunity kinds, skipped-initial rearm, u64 saturation, zero-budget skip.

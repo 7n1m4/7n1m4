@@ -1149,7 +1149,7 @@ impl ChatService {
                 {
                     Ok(hits) => {
                         // Map hits straight into grounding items: wrapping
-                        // `build_prompt_block` text would nest its header
+                        // wrapping the hits as prompt-block text would nest its header
                         // inside the SemanticMemories header.
                         let memories: Vec<SemanticMemoryItem> = hits
                             .into_iter()

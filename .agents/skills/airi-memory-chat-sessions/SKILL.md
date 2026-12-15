@@ -21,7 +21,7 @@ consumption/UI only: list, fork, activate, retag, import/export, delete.
   `ensure_session`, `send_message`, `persist_assistant`, `register_cancel`).
   User turn persists immediately; assistant once on stream finish; stopped
   turns persist non-empty partial text, cancelled turns none.
-- Snapshots: `export_bounded`, `export_jsonl`, `import_jsonl`,
+- Snapshots: `export_bounded` (live export; the former unbounded JSONL export retired), `import_jsonl`,
   `ExportOutcome`, `ImportOutcome`, `ImportStatus`, `EXPORT_MAX_BYTES` in
   `crates/anima-core/src/sessions.rs`. Pure SQLite; callers transport payload.
 - Daemon verbs in `crates/anima-daemon/src/gateway.rs`: `sessions.create`,

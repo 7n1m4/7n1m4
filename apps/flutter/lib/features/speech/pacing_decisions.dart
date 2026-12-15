@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-/// Pure conversational-pacing decision rules, mirrored from
-/// `crates/anima-core/src/pacing.rs`.
+/// Pure conversational-pacing decision rules. (The former Rust core
+/// `crates/anima-core/src/pacing.rs` retired; this Dart core is live.)
 ///
 /// This library is a read-only rules asset. It owns no store, no wire type, no
 /// timer, no daemon verb and no cue/speech transport: all timing is supplied by

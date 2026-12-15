@@ -1,6 +1,6 @@
 # Conversational Pacing and Thinking Fillers
 
-> **wave58 rewrite pointer:** Live homes: daemon pacing (`crates/anima-core/src/pacing.rs`); Flutter pacing/speech (`apps/flutter/lib/features/speech/turn_pacing_controller.dart`, `pacing_decisions.dart`). Deleted Vue chat/session stores below are historical (web-death C3, 2026-12-13).
+> **wave58 rewrite pointer:** Live homes: Flutter pacing/speech (`apps/flutter/lib/features/speech/turn_pacing_controller.dart`, `pacing_decisions.dart`); the Rust pacing core retired. Deleted Vue chat/session stores below are historical (web-death C3, 2026-12-13).
 
 **Revision:** 2026-09-05 — consolidated implementation contract 2
 **Status:** Active implementation. The supplied handoff reports Phases 0–5 complete; Phase 6 is specified here; Phase 7 remains planned. This document revision does not independently certify the latest application build.
