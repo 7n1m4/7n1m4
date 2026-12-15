@@ -320,20 +320,6 @@ impl VmdMotion {
         let bytes = std::fs::read(path)?;
         Self::parse(&bytes)
     }
-
-    /// Frame range covered by the bone keys, as `(min, max)`.
-    ///
-    /// Returns `None` when the motion carries no bone keys.
-    pub fn bone_frame_range(&self) -> Option<(u32, u32)> {
-        let mut range: Option<(u32, u32)> = None;
-        for key in &self.bones {
-            range = Some(match range {
-                None => (key.frame, key.frame),
-                Some((lo, hi)) => (lo.min(key.frame), hi.max(key.frame)),
-            });
-        }
-        range
-    }
 }
 
 // Exercise the constant sanity relationship in debug builds: the parsed

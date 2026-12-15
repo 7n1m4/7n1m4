@@ -124,7 +124,12 @@ fn live_vmd_companion_loads_from_env() {
         Ok(motion) => eprintln!(
             "companion motion: {} bone keys, frame range {:?}",
             motion.bones.len(),
-            motion.bone_frame_range()
+            motion
+                .bones
+                .iter()
+                .map(|key| key.frame)
+                .min()
+                .zip(motion.bones.iter().map(|key| key.frame).max())
         ),
         Err(e) => eprintln!("companion VMD unavailable (not fatal): {e}"),
     }

@@ -16,6 +16,16 @@ use common::{assert_f32, w_f32, w_fixed, w_u32, w_u8};
 const SIGNATURE_0002: &[u8; 30] = b"Vocaloid Motion Data 0002\0\0\0\0\0";
 const SIGNATURE_0001: &[u8; 30] = b"Vocaloid Motion Data 0001\0\0\0\0\0";
 
+/// `(min, max)` frame over `motion.bones`, or `None` when empty.
+fn frame_range_of_bones(motion: &VmdMotion) -> Option<(u32, u32)> {
+    motion
+        .bones
+        .iter()
+        .map(|key| key.frame)
+        .min()
+        .zip(motion.bones.iter().map(|key| key.frame).max())
+}
+
 /// Build a VMD buffer: signature + model name + sections.
 ///
 /// Section payloads (already serialized, without their counts; counts are
@@ -220,7 +230,7 @@ fn parses_synthetic_motion_all_sections() {
     assert_eq!(motion.shadow_count, 1);
     assert_eq!(motion.trailing_bytes, 9);
 
-    assert_eq!(motion.bone_frame_range(), Some((0, 10)));
+    assert_eq!(frame_range_of_bones(&motion), Some((0, 10)));
 }
 
 #[test]
@@ -238,7 +248,7 @@ fn bone_frame_range_is_order_independent() {
         },
     );
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
-    assert_eq!(motion.bone_frame_range(), Some((3, 10)));
+    assert_eq!(frame_range_of_bones(&motion), Some((3, 10)));
     assert_eq!(motion.camera_count, 0);
     assert_eq!(motion.light_count, 0);
     assert_eq!(motion.shadow_count, 0);
@@ -262,7 +272,7 @@ fn unordered_tracks_keep_frame_bounds() {
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
 
     // Global bounds span both unordered tracks.
-    assert_eq!(motion.bone_frame_range(), Some((3, 30)));
+    assert_eq!(frame_range_of_bones(&motion), Some((3, 30)));
 
     // File order is preserved (not sorted/grouped): A30, B12, A3.
     let tracks: Vec<(&str, u32)> = motion
@@ -294,7 +304,7 @@ fn empty_motion_has_no_frame_range() {
     let bytes = build_vmd(SIGNATURE_0002, "m", &Sections::empty());
     let motion = VmdMotion::parse(&bytes).expect("fixture must parse");
     assert!(motion.bones.is_empty());
-    assert_eq!(motion.bone_frame_range(), None);
+    assert_eq!(frame_range_of_bones(&motion), None);
 }
 
 #[test]
@@ -480,7 +490,7 @@ fn vmd_optional_sections_begin_at_eight_bytes() {
     bytes.extend_from_slice(&[0xff; 7]);
 
     let motion = VmdMotion::parse(&bytes).expect("seven-byte tail must parse");
-    assert_eq!(motion.bone_frame_range(), Some((17, 17)));
+    assert_eq!(frame_range_of_bones(&motion), Some((17, 17)));
     assert_eq!(motion.light_count, 0);
     assert_eq!(motion.shadow_count, 0);
     assert_eq!(motion.trailing_bytes, 7);
@@ -558,7 +568,7 @@ fn repo_vmds_all_parse() {
                     motion.light_count,
                     motion.shadow_count,
                     motion.trailing_bytes,
-                    motion.bone_frame_range(),
+                    frame_range_of_bones(&motion),
                 );
                 parsed += 1;
             }
