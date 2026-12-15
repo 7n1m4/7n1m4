@@ -14,8 +14,7 @@
 //!   [`SttStream::events`]. Drop the stream after [`SttStream::finish`] —
 //!   the server emits its terminal event and the pump tasks exit.
 //!
-//! [`SttEvent`] is the common interim/final vocabulary shared with the mic
-//! orchestration ([`crate::mic`]).
+//! [`SttEvent`] is the common interim/final vocabulary for streaming sessions.
 
 pub mod aliyun;
 pub mod deepgram;

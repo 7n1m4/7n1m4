@@ -25,8 +25,6 @@
 //!   `SpeechTranscriber` WS streaming.
 //! - [`stt::whisper_local`]: [`stt::WhisperLocalClient`] — on-device
 //!   whisper.cpp whole-blob transcription.
-//! - [`mic`]: [`MicService`] — start/stop capture, fan frames to the VAD, PTT
-//!   and Auto modes, broadcast [`MicEvent`]s.
 //!
 //! # Testing
 //!
@@ -40,8 +38,7 @@
 //!
 //! # Deliberately out of scope
 //!
-//! - Echo cancellation / duplex self-listening (the
-//!   [`mic::MicConfig::duck_while_speaking`] hook only sheds frames).
+//! - Echo cancellation / duplex self-listening.
 //! - Composer transcript injection (bridge wiring, later phase).
 //! - Resampling: non-16 kHz devices error out.
 //! - Aliyun AK/SK token exchange — [`stt::AliyunNlsConfig::token`] is
@@ -49,7 +46,6 @@
 //! - Hot-swapping streaming providers mid-session.
 
 pub mod capture;
-pub mod mic;
 pub mod stt;
 pub mod vad;
 
@@ -59,7 +55,6 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 pub const FRAME_SAMPLES: usize = 512;
 
 pub use capture::{AudioCapture, AudioLevel, CaptureConfig, CaptureError, PcmChunk};
-pub use mic::{MicConfig, MicError, MicEvent, MicMode, MicService, StreamingStt, SttConfig};
 pub use stt::{
     AliyunNlsClient, AliyunNlsConfig, DeepgramStreamingClient, OpenAiTranscribeClient, SttClient,
     SttError, SttEvent, SttRequest, SttStream, WhisperLocalClient,

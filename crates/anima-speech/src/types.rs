@@ -103,7 +103,7 @@ pub type AudioStream = Pin<Box<dyn Stream<Item = Result<Bytes, SpeechError>> + S
 /// Correlation id for one synthesized+played sentence.
 pub type SentenceId = String;
 
-/// Events emitted by [`crate::SpeechPipeline`] on its broadcast bus.
+/// Events emitted on a speech playback broadcast bus.
 ///
 /// Mirrors `airi-core`'s `ChatEvent` pattern: one-way `tokio::sync::broadcast`,
 /// Slint (or any consumer) pumps these on its own thread.

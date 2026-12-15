@@ -28,7 +28,7 @@ pub trait SpeechSynthesizer: Send + Sync {
     /// - `voice == ""` means "use the provider default voice".
     /// - The returned stream yields raw bytes of the provider's audio container
     ///   (mp3/wav/opus/pcm-wrapped-wav …). Consumers collect the stream; see
-    ///   [`crate::SpeechPipeline`].
+    ///   a playback pipeline.
     async fn synthesize(
         &self,
         text: &str,

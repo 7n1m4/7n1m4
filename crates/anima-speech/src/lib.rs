@@ -4,21 +4,15 @@
 //! AIRI speech (TTS) crate — P5 lane.
 //!
 //! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`,
-//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients, an LRU disk cache, and a rodio-based playback pipeline
+//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients and an LRU disk cache
 //!
 //! - [`SpeechSynthesizer`]: the provider trait. Implementations are plain HTTP clients
 //!   (plus one noop) and one in-process ONNX engine, [`KokoroSynthesizer`]; the
 //!   in-process/WASM adapters the Vue app has (Moss, Pocket TTS, Ming) are not here.
 //! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
 //!   is the full registry catalog (26 ids) with per-provider port status.
-//! - [`SpeechPipeline`]: text → synthesize (or cache) → decode → amplitude tap → sink,
-//!   emitting [`SpeechEvent`]s (`Started` / `Amplitude` / `Done` / `Aborted` / `Error`).
 //! - [`SpeechAudioCache`]: disk LRU (200 entries / 50 MB), keyed by
 //!   `sha256(scope | model | voice | format | speed | pitch | text)`.
-//! - [`list_output_devices`]: rodio/cpal output device names; the pipeline selects a
-//!   device via [`RodioSinkFactory::new`] and falls back to the default.
-//! - [`CaptureSinkFactory`]: test sink that drains samples into memory (used by the
-//!   mock end-to-end test).
 //!
 //! Layering: no toolkit, no `airi-core`. The stage bridge (airi-slint) consumes `SpeechEvent`s
 //! on its own thread — wire-up is a later integration step, not this crate's concern.
@@ -96,12 +90,7 @@
 //!
 //! # Testing
 //!
-//! `cargo test -p anima-speech --all-targets` — Polly signing unit tests plus a
-//! mock-TTS end-to-end test: a `mockito` server answers `POST /v1/audio/speech` with a
-//! canned WAV, and the test asserts the request payload (model/input/voice + Bearer),
-//! ≥ 3 amplitude events, Started/Done/Error events, disk-cache persistence (exactly one
-//! HTTP hit across two speaks) and graceful `Error` mapping for HTTP 500. The abort test
-//! uses a stash sink to verify `Cancel → Aborted` with `Done` suppressed.
+//! `cargo test -p anima-speech --all-targets` — Polly signing unit tests.
 
 mod cache;
 mod client_common;
@@ -119,8 +108,6 @@ mod client_unspeech;
 mod client_voicevox;
 mod config;
 mod error;
-mod pipeline;
-mod player;
 mod synth;
 mod tap;
 mod types;
@@ -134,8 +121,6 @@ pub use config::{
     TTS_PROVIDER_DEFS,
 };
 pub use error::SpeechError;
-pub use pipeline::{CacheStats, SpeechPipeline};
-pub use player::{list_output_devices, CaptureSinkFactory, RodioSinkFactory, SpeechSinkFactory};
 pub use synth::SpeechSynthesizer;
 pub use tap::{AmplitudeTap, BoxedSource};
 pub use types::{AudioFormat, AudioStream, SentenceId, SpeechEvent, SynthesizeOptions};
