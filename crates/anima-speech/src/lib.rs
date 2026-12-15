@@ -6,7 +6,7 @@
 //! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`,
 //! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients.
 //!
-//! - [`SpeechSynthesizer`]: the provider trait. Implementations are plain HTTP clients
+//! - `SpeechSynthesizer`: the provider trait. Implementations are plain HTTP clients
 //!   (plus one noop) and one in-process ONNX engine, [`KokoroSynthesizer`]; the
 //!   in-process/WASM adapters the Vue app has (Moss, Pocket TTS, Ming) are not here.
 //! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
@@ -35,11 +35,11 @@
 //! - **Unsupported:** `moss-nano-local`, `pocket-tts-local`, `ming3-local` (in-process
 //!   adapters, no wire contract) and `virtual-audio-studio` (Vue-only FX composition).
 //!   They stay in the catalog so a UI can enumerate and explain them;
-//!   [`build_tts_client`] yields [`SpeechError::UnsupportedProvider`] with the reason.
+//!   [`build_tts_client`] yields `SpeechError::UnsupportedProvider` with the reason.
 //!
 //! Stub convention (single, crate-wide; mirrors `anima-llm`): catalog rows
 //! with no port fail at [`build_tts_client`] with
-//! [`SpeechError::UnsupportedProvider`] carrying the row note — there is no
+//! `SpeechError::UnsupportedProvider` carrying the row note — there is no
 //! buildable stub synthesizer and no faked wire. `speech-noop` is a real
 //! synthesizer (silent WAV), not a stub.
 //!
