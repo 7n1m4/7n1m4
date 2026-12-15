@@ -1405,7 +1405,8 @@ mod tests {
             .model(handle)
             .unwrap()
             .engine
-            .expression_weight(&lip);
+            .expressions()
+            .weight(&lip);
         assert!(rest_aa < 0.05, "silent aa must stay closed, got {rest_aa}");
         // Blink is a discrete event (2–6 s apart); the loop is proven by observing
         // a blink inside a window, not by sampling one instant.
@@ -1417,7 +1418,8 @@ mod tests {
                 .model(handle)
                 .unwrap()
                 .engine
-                .expression_weight(&blink)
+                .expressions()
+                .weight(&blink)
                 > 0.0
             {
                 saw_blink = true;
@@ -1430,7 +1432,8 @@ mod tests {
                 .model(handle)
                 .unwrap()
                 .engine
-                .expression_weight(&lip)
+                .expressions()
+                .weight(&lip)
                 < 0.05,
             "silence must keep the mouth closed while blinking"
         );
@@ -1443,13 +1446,15 @@ mod tests {
             .model(handle)
             .unwrap()
             .engine
-            .expression_weight(&lip);
+            .expressions()
+            .weight(&lip);
         assert!(open_aa > 0.7, "aa must follow the rms frame, got {open_aa}");
         let blink_before = renderer
             .model(handle)
             .unwrap()
             .engine
-            .expression_weight(&blink);
+            .expressions()
+            .weight(&blink);
         assert!(
             (0.0..=1.0).contains(&blink_before),
             "blink weight out of range"
@@ -1467,7 +1472,8 @@ mod tests {
             .model(handle)
             .unwrap()
             .engine
-            .expression_weight(&lip);
+            .expressions()
+            .weight(&lip);
         assert!(
             (after_aa - open_aa).abs() < 0.2,
             "emotion switch disturbed lip-sync: {open_aa} -> {after_aa}"
@@ -1476,7 +1482,8 @@ mod tests {
             .model(handle)
             .unwrap()
             .engine
-            .expression_weight(&blink);
+            .expressions()
+            .weight(&blink);
         assert!(
             (0.0..=1.0).contains(&blink_after),
             "emotion switch broke the blink loop"
@@ -1488,7 +1495,13 @@ mod tests {
                 .engine
                 .blink_raw()
                 .iter()
-                .any(|p| renderer.model(handle).unwrap().engine.expression_weight(p) > 0.0)
+                .any(|p| renderer
+                    .model(handle)
+                    .unwrap()
+                    .engine
+                    .expressions()
+                    .weight(p)
+                    > 0.0)
                 || blink_after > 0.0,
             "no blink preset is animating after the emotion switch"
         );
@@ -1509,7 +1522,8 @@ mod tests {
                 .model(handle)
                 .unwrap()
                 .engine
-                .expression_weight(&lip)
+                .expressions()
+                .weight(&lip)
                 < 0.05,
             "aa must decay back to rest"
         );
@@ -1559,7 +1573,8 @@ mod tests {
                     .model(handle)
                     .unwrap()
                     .engine
-                    .expression_weight("happy")
+                    .expressions()
+                    .weight("happy")
                     - smile)
                     .abs()
                     < 1e-5
@@ -1569,7 +1584,8 @@ mod tests {
                     .model(handle)
                     .unwrap()
                     .engine
-                    .expression_weight("aa")
+                    .expressions()
+                    .weight("aa")
                     - speech)
                     .abs()
                     < 1e-5

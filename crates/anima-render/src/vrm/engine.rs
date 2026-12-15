@@ -559,10 +559,10 @@ impl Engine {
         &self.blink_raw
     }
 
-    /// The weight the expression engine currently applies to `preset`
-    /// (0.0 when the preset is not driven).
-    pub fn expression_weight(&self, preset: &str) -> f32 {
-        self.expressions.weight(preset)
+    /// Crate-internal test/diagnostic read surface over the expression engine.
+    #[cfg(test)]
+    pub(crate) fn expressions(&self) -> &ExpressionEngine {
+        &self.expressions
     }
 
     /// Number of spring-bone chains being simulated.
@@ -1063,7 +1063,7 @@ mod engine_tests {
         for _ in 0..40 {
             engine.tick(16.0);
         }
-        let happy_before = engine.expression_weight(&happy_preset);
+        let happy_before = engine.expressions.weight(&happy_preset);
         assert!(
             (happy_before - 1.0).abs() < 1e-3,
             "happy settled at {happy_before}"
@@ -1073,8 +1073,8 @@ mod engine_tests {
         for _ in 0..6 {
             engine.tick(16.0);
         }
-        let happy_mid = engine.expression_weight(&happy_preset);
-        let sad_mid = engine.expression_weight(&sad_preset);
+        let happy_mid = engine.expressions.weight(&happy_preset);
+        let sad_mid = engine.expressions.weight(&sad_preset);
         assert!(
             happy_mid < happy_before && happy_mid > 0.0,
             "happy mid-tradeoff {happy_mid} vs {happy_before}"
@@ -1085,14 +1085,14 @@ mod engine_tests {
             engine.tick(16.0);
         }
         assert!(
-            engine.expression_weight(&happy_preset) < happy_mid,
+            engine.expressions.weight(&happy_preset) < happy_mid,
             "happy keeps falling"
         );
         assert!(
-            engine.expression_weight(&sad_preset) > sad_mid,
+            engine.expressions.weight(&sad_preset) > sad_mid,
             "sad keeps rising"
         );
-        assert!((engine.expression_weight(&sad_preset) - 1.0).abs() < 1e-3);
+        assert!((engine.expressions.weight(&sad_preset) - 1.0).abs() < 1e-3);
     }
 }
 
