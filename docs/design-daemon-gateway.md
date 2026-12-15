@@ -8,7 +8,7 @@ The gateway (`anima-channel`, WS on 6121) moves from the desktop app into the
 always-on user-session daemon. The app becomes another thin WS client.
 
 ```text
-external clients (Slint app, VS Code, scripts)
+external clients (Flutter app, VS Code, scripts)
         │ ws://[host]:6121   wss://[host]:6121 (TLS flag)
         ▼
    anima-daemon          org.moeru.airi.Daemon1 (D-Bus control)
@@ -115,7 +115,7 @@ pipe ACLs) instead of the shared auth token on disk, no port to contend for
 
 Why it's not the data plane:
 
-- **The largest current consumer can't use it.** The Electrobun/CEF renderer
+- **The largest consumer at the time couldn't use it.** The then Electrobun/CEF renderer (since deleted)
   is a browser context: no raw sockets, no named pipes. A local-socket design
   either leaves the renderer on WS (the abstraction buys nothing) or adds a
   main-process WS↔socket proxy (strictly worse than loopback WS).

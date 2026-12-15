@@ -82,7 +82,7 @@ flowchart TB
   end
 
   subgraph surfaces["Active renderer / daemon-driven client"]
-    FLUTTER["Flutter full stage UI — desktop + mobile<br/>NET-NEW · closeable<br/>chat · settings · stage/model + native VRM/Live2D/MMD/Spine<br/>captions · modules · backgrounds · providers · cards"]
+    FLUTTER["Flutter full stage UI — desktop + mobile<br/>SHIPPED · closeable (diagram dated 2026-11-21; see Wave 0/3 shipped)<br/>chat · settings · stage/model + native VRM/Live2D/MMD/Spine<br/>captions · modules · backgrounds · providers · cards"]
     MOBILE["Same Flutter app on mobile<br/>REMOTE thin client<br/>libp2p / Cloudflare Tunnel / tunnel+libp2p<br/>(no embedded core, no local daemon)"]
     VUE["Vue WEB UI + Electrobun DESKTOP app<br/>DELETED 2026-12-13 (web-death C1–C3) — git history only"]
   end
@@ -90,8 +90,8 @@ flowchart TB
   subgraph daemon["anima-daemon — Rust, long-lived (the only state owner)"]
     GW["anima-channel gateway :6121<br/>auth handshake · TLS · typed frames<br/>+ server→client event lane<br/>+ libp2p / tunnel transport for remote mobile"]
     CORE["anima-core services<br/>settings · chat · cards · memory<br/>(Slint bridge logic moves here)"]
-    PIPE["LLM stage — NET-NEW wiring (audio superseded)<br/>anima-llm token stream · emotion tags<br/>VAD/STT + TTS playback are client-local<br/>(decision-bridge-scope.md)"]
-    BUS["Event fan-out bus — NET-NEW<br/>emotion · token · presence · status<br/>(lip_sync.rms is client-generated, not daemon-published)"]
+    PIPE["LLM stage — SHIPPED wiring (audio superseded; diagram dated 2026-11-21)<br/>anima-llm token stream · emotion tags<br/>VAD/STT + TTS playback are client-local<br/>(decision-bridge-scope.md)"]
+    BUS["Event fan-out bus — SHIPPED<br/>emotion · token · presence · status<br/>(lip_sync.rms is client-generated, not daemon-published)"]
     AWARE["Awareness / audit / plugins<br/>(already daemon-side)"]
     GW --> CORE
     GW --> BUS
@@ -139,7 +139,7 @@ Invariants implied by the diagram:
 
 ### 4.1 Ports from Slint bridges into the daemon
 
-Every row is a *verified* current location. "Destination" is where the responsibility lands;
+Every row was a *verified* location at the 2026-11-21 pivot baseline (Slint/Electrobun since deleted — see Wave 1/6 shipped status below). "Destination" is where the responsibility lands;
 exact Rust module layout is a Wave-1 implementation detail.
 
 | Current location (verified) | What it owns today | Destination | Notes |
@@ -217,12 +217,12 @@ daemon-owned. Verified line by line:
 |---|---|---|
 | Rust daemon exists | `crates/anima-daemon` with WS gateway (`gateway.rs`), D-Bus control plane (`control.rs:39`), core status handler (`gateway.rs:444-453`), systemd activation | **Reused** (already shipped) |
 | Headless / tray operation | Daemon is headless and D-Bus-activated; **no tray process-lifecycle implementation exists** | **Partly real / net-new tray** |
-| Rust owns VAD/STT/LLM/TTS *(proposal claim; audio superseded)* | Crates exist: `anima-stt` (Silero VAD v5, 16 kHz mono capture, RMS), `anima-llm` (streaming), `anima-speech` (`SpeechEvent`, barge-in, RMS tap), `anima-render/src/vrm/lipsync.rs`. But `anima-daemon/Cargo.toml:17-29` links **none** of them; Slint bridges are intent-only (`hearing.rs:22-23`, `speech.rs:44`) | **Net-new integration — audio scope superseded:** only the LLM stage may be daemon-owned; VAD/STT/TTS stay client-local (`decision-bridge-scope.md`) |
+| Rust owns VAD/STT/LLM/TTS *(proposal claim; audio superseded)* | Crates exist: `anima-stt` (Silero VAD v5, 16 kHz mono capture, RMS), `anima-llm` (streaming), `anima-speech` (`SpeechEvent`, barge-in, RMS tap), `anima-render/src/vrm/lipsync.rs`. But at the 2026-11-21 baseline `anima-daemon/Cargo.toml` linked **none** of them (since: anima-llm/anima-speech/anima-stt now linked, Cargo.toml:32-35; audio capture/playback remains client-local per decision-bridge-scope) (`hearing.rs:22-23`, `speech.rs:44`) | **Net-new integration — audio scope superseded:** only the LLM stage may be daemon-owned; VAD/STT/TTS stay client-local (`decision-bridge-scope.md`) |
 | Server broadcasts RMS / emotion / token streams *(proposal claim; RMS superseded)* | **Historical (2026-11-21 baseline):** `GatewayServerFrame` had **no event frame** (`wire.rs:220-275`); all server frames were replies (`session.rs:95-101`); 4 built-in RPC actions (`dispatch.rs:255-258`) and 1 daemon handler (`core.status`). The daemon has since gained a full RPC handler set plus a daemon-published token/emotion stream. | **Net-new for emotion/token; `lip_sync.rms` is client-generated, not daemon-published** (`decision-bridge-scope.md`) — Wave 0 blocks everything |
-| "~30-60 Hz" lip-sync RMS | In-tree tap emits ~15-40 Hz sample-aligned windows (`anima-speech/src/types.rs:118-120`); existing live lip-sync is a TS BroadcastChannel (`beat-sync/eventa.ts:21-31`); VRM smoothing exists (`lipsync.rs:3-7`) | **Number not verified** — the rate belongs to the client-side TTS playback path, not a daemon event rate; do not copy 30-60 Hz |
+| "~30-60 Hz" lip-sync RMS | In-tree tap emits ~15-40 Hz sample-aligned windows (`anima-speech/src/types.rs:118-120`); the then live lip-sync was a deleted TS BroadcastChannel (`beat-sync/eventa.ts:21-31`); live lip-sync is client-local Flutter TTS playback; VRM smoothing exists (`lipsync.rs:3-7`) | **Number not verified** — the rate belongs to the client-side TTS playback path, not a daemon event rate; do not copy 30-60 Hz |
 | MessagePack over local WS | Gateway speaks JSON text frames (`wire.rs:3-10`, `session.rs`); no codec abstraction for a second format | **Net-new, unjustified** — parked (decision 9) |
 | Unix Domain Sockets | Already evaluated and parked for browser/CEF + mobile incompatibility and dual-transport cost (`design-daemon-gateway.md:110-157`) | **Parked, not adopted** |
-| Flutter full stage-UI client | Daemon client shipped for control/chat (`apps/flutter/lib/daemon_client/`, `apps/flutter/test/` golden-fixtures suite; `flutter test` green); full Vue stage-UI parity — native model rendering above all — is remaining work, not the intended endpoint. Holds view state only; no core state. | **Shipped (control/chat first)** — see `docs/README.md`. |
+| Flutter full stage-UI client | Daemon client shipped for control/chat (`apps/flutter/lib/daemon_client/`, `apps/flutter/test/` golden-fixtures suite; `flutter test` green); native model rendering (VRM/Spine/MMD on Linux) has since shipped (`packages/flutter_anima_render`, `apps/flutter/lib/ui/model_stage.dart`); remaining per-capability gaps are in docs/feature-parity-checklist.md (Live2D remains a license-gated stub). Holds view state only; no core state. | **Shipped (control/chat first)** — see `docs/README.md`. |
 | Godot 4 pet renderer | Thin WS client shipped (`godot/scripts/Net/`, `godot/tests/` xUnit suite) with placeholder renderers. | **RETIRED 2026-11-25** — purged from the active architecture; not a current surface. |
 | Tray-driven lifecycle | No tray implementation exists in `crates/anima-daemon`; planned per §3 diagram ("Tray / launcher — NET-NEW"). | **Net-new** — tray remains unimplemented; process lifecycle still manual. |
 

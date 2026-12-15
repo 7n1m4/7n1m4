@@ -56,7 +56,7 @@ For wire changes, Rust and Flutter share serde JSON fixtures in `crates/anima-ch
 - **History**: `archive/` — completed handoffs, point-in-time model reviews, resolved
   bug investigations, superseded proposals, and the Qt→Slint port record
   (`archive/qt-port/`). The archive README indexes every entry.
-- **Docs content**: `content/en` holds user-facing guides for the in-app docs viewer; technical root docs remain in `docs/*.md`.
+- **Docs content**: `content/en` holds user-facing guides for the external docs site (Flutter About links out via url_launcher; there is no in-app docs viewer); technical root docs remain in `docs/*.md`.
 
 ## Migrated to code docs
 

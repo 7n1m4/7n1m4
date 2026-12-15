@@ -225,7 +225,7 @@ Free-tier gateways need both — e.g. Kilo serves `:free` models keyless, but th
 same endpoint answers `401 PAID_MODEL_AUTH_REQUIRED` keyless for paid models. A
 boolean cannot express "optional, and still show the field".
 
-**Use the helpers** in `libs/providers/types.ts`, never a raw comparison:
+**Historical only — do not apply:** the TS helpers in `libs/providers/types.ts` are deleted; live credential handling is daemon `providers.*` + wire `hasCredentials` bits (`crates/anima-channel/src/wire.rs:266`):
 
 ```ts
 isKeylessProvider(x) // strictly keyless, no field
@@ -239,14 +239,14 @@ while `isOptionalKeyProvider` gates *affordance* ("should the input still be
 rendered"). Collapsing them into one `!== false`-style check is how the original
 bug shipped — it also made `isProviderConfigured` a tautology.
 
-Every credential gate must go through one of these three helpers:
+In the deleted TS client, every credential gate went through one of these three helpers:
 `stores/providers/selectors/config.ts`, `stores/providers/runtime/instances.ts`
 (the keyless connect path), `stores/providers/runtime/validation.ts`, and the
 onboarding consciousness/hearing steps.
 
-> **Kilo precedent:** `libs/providers/providers/kilo/index.ts` is the reference
+> **Historical Kilo precedent:** `libs/providers/providers/kilo/index.ts` was the reference
 > optional-key provider. Any provider declaring `requiresCredentials: true` whose
-> free tier works keyless should migrate to `{ optional: true }`.
+> free tier worked keyless migrated to `{ optional: true }`.
 
 ### Provider Contract — RETIRED (deleted web-death C2/C3; live contract is daemon `providers.*` RPC + wire DTOs in `crates/anima-channel/src/wire.rs`)
 Every provider implements this shape (defined in `providers.ts`):
@@ -423,7 +423,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 ### Echo Chips — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon `crates/anima-core/src/memory/echo.rs` + `echo_chips` table
 - **Store**: RETIRED — `packages/stage-ui/src/stores/echo-chips.ts` (web-death C3)
 - **Repo**: RETIRED — `packages/stage-ui/src/database/repos/echo-chips.repo.ts` — `local:memory/echo-chips/{userId}` (web-death C3); live: daemon `echo_chips` table
-- **Salience Gate (provenance)**: Echo-Chips now rides on a 0.1B RWKV-7 WebGPU state-vector salience sensor (Phase 4b provenance: L9–L11 Δh vote-2of3 @ 1.5× gave Recall 0.818 / Precision 0.90 / F1 0.857 / FPR 0.125). It marks high-intensity turns before the Echo-Chips batch is considered; the 0.1B model itself does **not** generate the tags (Phase 3 showed 0/14 structured output — capability ceiling on raw prompt completion). (Historical provenance retained.)
+- **Salience Gate (provenance)**: Echo-Chips in the deleted TS design rode on a 0.1B RWKV-7 WebGPU state-vector salience sensor (Phase 4b provenance: L9–L11 Δh vote-2of3 @ 1.5× gave Recall 0.818 / Precision 0.90 / F1 0.857 / FPR 0.125). It marks high-intensity turns before the Echo-Chips batch is considered; the 0.1B model itself does **not** generate the tags (Phase 3 showed 0/14 structured output — capability ceiling on raw prompt completion). (Historical provenance retained.)
 
 ### Director Notes
 
@@ -633,7 +633,7 @@ Cross-window communication historically relied on named `BroadcastChannel` insta
 | `scripts/` | RETIRED — was: utility scripts (`yaml-manager.js`, `pr_summary.sh`); 0 tracked files under `scripts/` at HEAD (`git ls-files scripts/` is empty), deleted with the JS toolchain (waves 55–58) |
 | `crates/` | Rust runtime core: `anima-daemon` (owns state; hosts the WS/wss gateway via `anima-channel`), `anima-core`, and domain crates (stt / llm / speech / render / store / sync / ...). The Slint native shell was removed; the Godot renderer is retired and Flutter is the sole active renderer. |
 | `docs/` | Proposal docs, reference sheets, how-to guides |
-| `docs/content/en/docs/` | In-app manual content |
+| `docs/content/en/docs/` | User-guide source content for the external docs site (no in-app Flutter viewer; About links out) |
 | `scripts/motion-export/` | RETIRED (historical lineage) — was: ONNX texture-export scripts (`compile_onnx.py`, `inspect_sampler.py`, `test_onnx_parity.py`); 0 tracked files under `scripts/` at HEAD |
 | `docs/proposal-echo-chips-rwkv-synthesis.md` | Echo chips synthesis proposal (historical) |
 | `docs/memory_lab/` | Memory-lab experimental docs (rich journal, activation, STMM/LTMM specs) (historical) |

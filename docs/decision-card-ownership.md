@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Decision: Character/card ownership in the daemon world
 
-- **Status:** accepted (2026-11-25)
+- **Status:** accepted (2026-11-25) — **body below is the decision as written then; the split since resolved (see Amendment, wave58, at end). Do not read Context/Decision present-tense TS/Flutter card-gap claims as current.**
 - **Bead:** `airi-2ll` (parity criterion 2 ADR path)
 - **Scope:** who owns character cards (the `AiriCard` document and its display-model/voice/background references), how the current split is allowed to persist, what a future daemon implementation must do, and what tests must prove. This is an ownership decision, **not** an implementation and **not** a claim that card parity is green.
 
