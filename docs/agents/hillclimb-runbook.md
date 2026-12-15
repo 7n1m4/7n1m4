@@ -40,7 +40,7 @@ Done when — the log shows the red command and its verbatim output dated before
 Run two tiers of checks from the checklist below before review starts.
 
 - **Tier 1 — Strict Scoped Gates (blocking):** every applicable command must exit 0 on the touched path set. Skip a command when its input type was not touched; run scoped variants (`cargo test -p <touched_crate>`, `node --test <touched>.test.mjs`) rather than workspace-wide ones. Self-fix at most twice; on a third failure, block the lane and record the blocker in the ledger.
-- **Tier 2 — Repo-Wide Health Audits (informational):** run once per wave at wave end for visibility (`flutter analyze lib`, `audit-doc-citations.mjs --all-docs`). Compare against the previous wave's recorded count in the active Beads ledger, record this wave's count with `bd --sandbox update <id> --append-notes ...`, and block only if the count increases above that baseline. On the first wave, record the baseline without blocking.
+- **Tier 2 — Repo-Wide Health Audits (informational):** run once per wave at wave end for visibility (`flutter analyze`, `audit-doc-citations.mjs --all-docs`). Compare against the previous wave's recorded count in the active Beads ledger, record this wave's count with `bd --sandbox update <id> --append-notes ...`, and block only if the count increases above that baseline. On the first wave, record the baseline without blocking.
 
 Done when — all applicable Tier 1 commands exited 0 before review began, every skipped Tier 1 command carries a matrix-backed reason in the active Beads ledger note (or the fallback receipt when `bd` is unavailable), any lane failing a Tier 1 command after two self-fixes is blocked in the ledger, each Tier 2 audit has a prior-wave baseline plus this wave's recorded count, and zero Tier 2 audits regressed above baseline.
 
@@ -88,6 +88,7 @@ Curated gate commands across four toolchains. Run from the repo root; a Flutter 
 cargo fmt -p anima-core -p anima-daemon -p anima-channel --check
 cargo clippy -p <touched_crate> --locked -- -D warnings
 (cd apps/flutter && flutter analyze lib/<touched>.dart)                 # skip if no lib/**.dart touched
+(cd apps/flutter && flutter analyze test/<touched>_test.dart)           # skip if no test/**.dart touched
 (cd apps/flutter && flutter test test/<touched>_test.dart)              # skip if no .dart touched
 cargo test -p <touched_crate> --locked                                  # workspace-wide tests belong in §7
 cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
@@ -95,7 +96,7 @@ cargo run -p anima-channel --example export-golden-fixtures --locked -- --check
 
 # Tier 2: Repo-Wide Health Audits — compare to prior-wave count; record this wave's count; block only on increase
 cargo test --workspace --locked
-(cd apps/flutter && flutter analyze lib)
+(cd apps/flutter && flutter analyze)
 ```
 
 ## State ledger

@@ -105,6 +105,7 @@ phases (see `docs/plan-flutter-native-model-rendering.md`).
 ## Testing
 
 ```
+cd packages/flutter_anima_render && dart analyze
 cd packages/flutter_anima_render && flutter test
 ```
 
