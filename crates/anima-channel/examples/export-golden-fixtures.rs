@@ -17,18 +17,18 @@ use std::path::{Path, PathBuf};
 
 use anima_channel::provider::{ProviderValidationHash, ProviderValidationState};
 use anima_channel::wire::{
-    AcpEventData, AcpEventKind, AcpPermissionOption, CapabilitiesReply, CardCreateReply,
-    CardCreateRequest, CardDeleteReply, CardDeleteRequest, CardGetReply, CardImportReply,
-    CardImportRequest, CardInfo, CardListReply, CardMetadataReply, CardMetadataSetRequest,
-    CardUpdateReply, CardUpdateRequest, CharacterStatsData, ChatSendRequest, CoreStatusReply,
-    DiscordStatusReply, DomainStatsData, EmotionTagData, EventPayload, EventSubscriptionReply,
-    EventTopic, GatewayAuthReply, GatewayConfigReply, GatewayEvent, GatewayServerFrame,
-    HeartbeatData, HeartbeatKind, LipSyncRmsData, MemoryStatsData, OnboardingCommitStarterReply,
-    OnboardingCommitStarterRequest, PersonaPrompt, ProviderInfo, ProviderModelInfo,
-    ProviderStatsData, ProvidersListReply, ProvidersModelsReply, RpcErrorObject, RuntimePingReply,
-    RuntimeStatusReply, SessionDeleteReply, SessionDeleteRequest, SessionImportReply,
-    SessionImportStatus, SettingsChangedData, SettingsGetReply, SettingsSetReply,
-    StatusChangedData, TokenDeltaData, VaultStatsData, VaultStatusReply,
+    AcpEventData, AcpEventKind, AcpPermissionOption, CardCreateReply, CardCreateRequest,
+    CardDeleteReply, CardDeleteRequest, CardGetReply, CardImportReply, CardImportRequest, CardInfo,
+    CardListReply, CardMetadataReply, CardMetadataSetRequest, CardUpdateReply, CardUpdateRequest,
+    CharacterStatsData, ChatSendRequest, CoreStatusReply, DiscordStatusReply, DomainStatsData,
+    EmotionTagData, EventPayload, EventSubscriptionReply, EventTopic, GatewayAuthReply,
+    GatewayConfigReply, GatewayEvent, GatewayServerFrame, HeartbeatData, HeartbeatKind,
+    LipSyncRmsData, MemoryStatsData, OnboardingCommitStarterReply, OnboardingCommitStarterRequest,
+    PersonaPrompt, ProviderInfo, ProviderModelInfo, ProviderStatsData, ProvidersListReply,
+    ProvidersModelsReply, RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionDeleteReply,
+    SessionDeleteRequest, SessionImportReply, SessionImportStatus, SettingsChangedData,
+    SettingsGetReply, SettingsSetReply, StatusChangedData, TokenDeltaData, VaultStatsData,
+    VaultStatusReply,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -523,17 +523,6 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
         (
             "sessions.delete.reply",
             serde_json::to_value(SessionDeleteReply { deleted: true })?,
-        ),
-        (
-            "capabilities.reply",
-            serde_json::to_value(CapabilitiesReply {
-                has_expressions: true,
-                has_motions: true,
-                expression_count: 12,
-                motion_count: 30,
-                vocab_limit: 64,
-                truncated: false,
-            })?,
         ),
         (
             "discord_status.reply",

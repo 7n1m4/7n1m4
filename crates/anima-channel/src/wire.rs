@@ -520,29 +520,6 @@ pub struct DiscordStatusReply {
     pub has_token: bool,
 }
 
-/// `data` payload of a `capabilities.get` reply.
-///
-/// Model-capability discovery: readiness bits and bounded vocabulary counts
-/// only. The daemon reads uploaded model bytes and reports what it can drive;
-/// no file paths, prompts, raw config, tokens or other secret material ever
-/// cross the gateway wire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CapabilitiesReply {
-    /// Whether expression vocabulary discovery is available.
-    pub has_expressions: bool,
-    /// Whether motion vocabulary discovery is available.
-    pub has_motions: bool,
-    /// Discovered expression tags, after the size cap.
-    pub expression_count: u32,
-    /// Discovered motion tags, after the size cap.
-    pub motion_count: u32,
-    /// Maximum vocabulary entries the daemon will report per kind.
-    pub vocab_limit: u32,
-    /// Whether either vocabulary was truncated to `vocab_limit`.
-    pub truncated: bool,
-}
-
 /// `data` payload of a `vault.status` reply.
 ///
 /// Vault statistics (counts and byte sizes only, no secret material).
@@ -1107,23 +1084,6 @@ pub struct StmmSummary {
     pub universe_id: Option<String>,
 }
 
-/// A stored journal entry surfaced to thin clients.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JournalEntry {
-    /// Entry id.
-    pub id: String,
-    /// Entry kind.
-    pub kind: String,
-    /// Entry body.
-    pub content: String,
-    /// Embedding.
-    pub embedding: Option<Vec<f32>>,
-    /// Created timestamp.
-    pub created_at: i64,
-    /// Updated timestamp.
-    pub updated_at: i64,
-}
-
 /// Opaque dating-sim state reply (state stays JSON-opaque).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatingSimStateReply {
@@ -1519,13 +1479,6 @@ pub struct CardMetadataSetRequest {
     pub liked: bool,
     /// Desired bookmarked state.
     pub bookmarked: bool,
-}
-
-/// Reply payload for `sessions.export`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionExportReply {
-    /// JSONL export.
-    pub jsonl: String,
 }
 
 /// Request payload for `sessions.delete`.
