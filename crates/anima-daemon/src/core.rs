@@ -3649,6 +3649,30 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    fn cards_recent(
+        db: &anima_store::Database,
+        limit: usize,
+    ) -> Result<Vec<anima_store::StoredCard>, String> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "select id, name, document, created_at, updated_at from cards order by updated_at desc, rowid desc limit ?1",
+            )?;
+            let rows = stmt.query_map(anima_store::params![limit], |row| {
+                Ok(anima_store::StoredCard {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    document: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?;
+            let cards = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(cards)
+        })
+        .map_err(|e| e.to_string())
+    }
+
     /// Replay persisted messages via the live paged read (the `chat.history`
     /// handler surface), uncapped so assertions see the whole session.
     fn history_rows(svc: &CoreService, session_id: &str) -> Vec<anima_store::StoredMessage> {
@@ -4627,9 +4651,7 @@ mod tests {
         assert_eq!(got, card_document());
         assert_eq!(got["data"]["x_vendor_probe"]["nested"][2], 3);
 
-        let listed = anima_store::CardRepo::new(svc.db().unwrap())
-            .list_recent(50)
-            .unwrap();
+        let listed = cards_recent(&svc.db().unwrap(), 50).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, created.id);
         assert_eq!(listed[0].name, "Lain");
@@ -4654,9 +4676,9 @@ mod tests {
             })
             .unwrap();
         }
-        let repo = anima_store::CardRepo::new(svc.db().unwrap());
-        assert_eq!(repo.list_recent(2).unwrap().len(), 2);
-        assert!(repo.list_recent(0).unwrap().is_empty());
+        let db = svc.db().unwrap();
+        assert_eq!(cards_recent(&db, 2).unwrap().len(), 2);
+        assert!(cards_recent(&db, 0).unwrap().is_empty());
     }
 
     #[test]
@@ -4843,13 +4865,7 @@ mod tests {
         assert_eq!(doc["data"]["name"], "New");
         assert_eq!(doc["data"]["x_extra"], true);
         // No name override: the listing name is unchanged.
-        assert_eq!(
-            anima_store::CardRepo::new(svc.db().unwrap())
-                .list_recent(50)
-                .unwrap()[0]
-                .name,
-            "Old"
-        );
+        assert_eq!(cards_recent(&svc.db().unwrap(), 50).unwrap()[0].name, "Old");
 
         let err = svc
             .card_update(&anima_channel::wire::CardUpdateRequest {
@@ -4881,10 +4897,7 @@ mod tests {
             .card_delete(&anima_channel::wire::CardDeleteRequest { id: created.id })
             .unwrap();
         assert!(!second.deleted, "already-gone is a success, not an error");
-        assert!(anima_store::CardRepo::new(svc.db().unwrap())
-            .list_recent(50)
-            .unwrap()
-            .is_empty());
+        assert!(cards_recent(&svc.db().unwrap(), 50).unwrap().is_empty());
     }
 
     #[test]
@@ -4910,9 +4923,8 @@ mod tests {
 
         let io_svc = svc.clone();
         let io = std::thread::spawn(move || {
-            anima_store::CardRepo::new(io_svc.db().unwrap())
-                .list_recent(10)
-                .map_err(|_| "store query failed".to_string())
+            let db2 = io_svc.db().unwrap();
+            cards_recent(&db2, 10)
         });
         std::thread::sleep(std::time::Duration::from_millis(100));
         let core_mutex_free = svc.inner.try_lock().is_ok();

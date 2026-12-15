@@ -2241,6 +2241,26 @@ mod tests {
         Database::open(&dir.path().join("test.sqlite")).expect("open db")
     }
 
+    fn cards_recent(db: &Database, limit: usize) -> Result<Vec<StoredCard>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "select id, name, document, created_at, updated_at from cards order by updated_at desc, rowid desc limit ?1",
+            )?;
+            let rows = stmt.query_map(params![limit], |row| {
+                Ok(CardRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    document: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })?;
+            rows.map(|r| r.map_err(Into::into).and_then(row_to_card))
+                .collect()
+        })
+    }
+
     #[test]
     fn settings_crud_and_json() {
         let db = test_db();
@@ -3844,7 +3864,7 @@ mod tests {
         assert_eq!(got.document, doc);
         assert_eq!(got.created_at, card.created_at);
         assert_eq!(got.updated_at, card.updated_at);
-        let recent = repo.list_recent(10).unwrap();
+        let recent = cards_recent(&db, 10).unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].document, doc);
     }
@@ -3852,16 +3872,16 @@ mod tests {
     #[test]
     fn card_repo_list_recent_orders_newest_first_and_honours_limit() {
         let db = test_db();
-        let repo = CardRepo::new(db);
+        let repo = CardRepo::new(db.clone());
         for i in 1..=3 {
             repo.insert(&format!("c{i}"), &format!("doc {i}"), &format!("Card {i}"))
                 .unwrap();
         }
-        let recent = repo.list_recent(2).unwrap();
+        let recent = cards_recent(&db, 2).unwrap();
         assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].id, "c3");
         assert_eq!(recent[1].id, "c2");
-        assert!(repo.list_recent(0).unwrap().is_empty());
+        assert!(cards_recent(&db, 0).unwrap().is_empty());
     }
 
     #[test]
@@ -3936,10 +3956,7 @@ mod tests {
             })
             .expect("inspect");
         assert_eq!(exists, 1);
-        assert!(CardRepo::new(db.clone())
-            .list_recent(10)
-            .unwrap()
-            .is_empty());
+        assert!(cards_recent(&db, 10).unwrap().is_empty());
         assert!(CardMetadataRepo::new(db).get("c1").unwrap().liked);
     }
 
@@ -4209,26 +4226,6 @@ impl CardRepo {
     /// Create card repository.
     pub fn new(db: Database) -> Self {
         Self { db }
-    }
-
-    /// List most recent cards by updated_at.
-    pub fn list_recent(&self, limit: usize) -> Result<Vec<StoredCard>> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let mut stmt = conn.prepare(
-            "select id, name, document, created_at, updated_at from cards order by updated_at desc, rowid desc limit ?1",
-        )?;
-        let rows = stmt.query_map(params![limit], |row| {
-            Ok(CardRow {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                document: row.get(2)?,
-                created_at: row.get(3)?,
-                updated_at: row.get(4)?,
-            })
-        })?;
-        rows.map(|r| r.map_err(Into::into).and_then(row_to_card))
-            .collect()
     }
 
     /// Get a card by id.
