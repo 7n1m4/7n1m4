@@ -197,24 +197,10 @@ impl ChannelServer {
         })
     }
 
-    /// Override the dead-peer TTL. Exists so tests can use a short TTL;
-    /// production keeps [`DEAD_PEER_TTL`].
-    pub fn with_dead_peer_ttl(mut self, ttl: Duration) -> Self {
-        self.conn.dead_peer_ttl = ttl;
-        self
-    }
-
     /// Override the registered-handler deadline. Exists so tests can use a
     /// short deadline; production keeps [`HANDLER_DEADLINE`].
     pub fn with_handler_deadline(mut self, deadline: Duration) -> Self {
         self.conn.handler_deadline = deadline;
-        self
-    }
-
-    /// Override the post-upgrade write timeout. Exists so tests can use a
-    /// short timeout; production keeps [`WRITE_TIMEOUT`].
-    pub fn with_write_timeout(mut self, timeout: Duration) -> Self {
-        self.conn.write_timeout = timeout;
         self
     }
 
@@ -648,4 +634,255 @@ fn write_http_error(stream: &mut impl Write, code: u16, reason: &str) -> io::Res
         body.len()
     );
     stream.write_all(response.as_bytes())
+}
+#[cfg(test)]
+mod knob_tests {
+    use super::*;
+    use crate::wire::{EventPayload, EventTopic, GatewayEvent, LipSyncRmsData};
+
+    const CLIENT_KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
+    const TOKEN: &str = "integration-test-token";
+    const TEST_TTL: Duration = Duration::from_millis(300);
+
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn test_port() -> u16 {
+        std::env::var("CHANNEL_TEST_PORT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn start_server_with_ttl(ttl: Duration) -> ServerHandle {
+        let config = ChannelConfig {
+            hostname: "127.0.0.1".to_string(),
+            auth_token: TOKEN.to_string(),
+            tls_config: None,
+            allow_actions: None,
+        };
+        let mut server =
+            ChannelServer::bind("127.0.0.1", test_port(), &config).expect("bind channel server");
+        server.conn.dead_peer_ttl = ttl;
+        server.spawn().expect("spawn channel server")
+    }
+
+    fn tcp_connect(port: u16) -> TcpStream {
+        let stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("write timeout");
+        stream
+    }
+
+    /// Send the HTTP upgrade request; return the response header block.
+    fn http_upgrade(stream: &mut TcpStream, port: u16) -> String {
+        let request = format!(
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {CLIENT_KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n",
+        );
+        stream.write_all(request.as_bytes()).expect("send upgrade");
+
+        let mut response = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let n = stream.read(&mut chunk).expect("read upgrade response");
+            assert!(n > 0, "server closed connection during upgrade");
+            response.extend_from_slice(&chunk[..n]);
+            if response.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8(response).expect("utf8 response")
+    }
+
+    /// Send a masked text frame (client → server frames must be masked).
+    fn send_masked_text(stream: &mut TcpStream, text: &str) {
+        stream
+            .write_all(&encode_frame(
+                OP_TEXT,
+                text.as_bytes(),
+                Some([0x11, 0x22, 0x33, 0x44]),
+            ))
+            .expect("send text frame");
+    }
+
+    /// Read exactly one frame from the server (unmasked).
+    fn read_frame(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> Frame {
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(frame) = decoder.next_frame().expect("decode frame") {
+                return frame;
+            }
+            let n = stream.read(&mut chunk).expect("read frame");
+            assert!(n > 0, "server closed connection while a frame was expected");
+            decoder.push(&chunk[..n]);
+        }
+    }
+
+    fn read_text_frame(stream: &mut TcpStream, decoder: &mut FrameDecoder) -> serde_json::Value {
+        let frame = read_frame(stream, decoder);
+        assert_ne!(
+            frame.opcode, OP_CLOSE,
+            "server unexpectedly closed the connection"
+        );
+        serde_json::from_slice(&frame.payload).expect("json frame")
+    }
+
+    #[test]
+    fn stalled_subscriber_is_closed_on_write_timeout() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let config = ChannelConfig {
+            hostname: "127.0.0.1".to_string(),
+            auth_token: TOKEN.to_string(),
+            tls_config: None,
+            allow_actions: None,
+        };
+        let mut server =
+            ChannelServer::bind("127.0.0.1", test_port(), &config).expect("bind channel server");
+        server.conn.dead_peer_ttl = TEST_TTL;
+        server.conn.write_timeout = Duration::from_millis(10);
+        let bus = server.event_bus();
+        let handle = server.spawn().expect("spawn channel server");
+        let port = handle.port();
+
+        let mut stalled = tcp_connect(port);
+        let mut stalled_decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        let _ = http_upgrade(&mut stalled, port);
+        send_masked_text(
+            &mut stalled,
+            r#"{"type":"auth","authToken":"integration-test-token"}"#,
+        );
+        let auth = read_text_frame(&mut stalled, &mut stalled_decoder);
+        assert_eq!(auth, serde_json::json!({"type":"auth","ok":true}));
+        send_masked_text(
+            &mut stalled,
+            r#"{"type":"rpc","action":"event.subscribe","payload":{"topics":["lip_sync.rms"]},"id":"stall-sub"}"#,
+        );
+        let subscribed = read_text_frame(&mut stalled, &mut stalled_decoder);
+        assert_eq!(subscribed["type"], "rpc");
+        assert_eq!(subscribed["ok"], true);
+        assert_eq!(subscribed["id"], "stall-sub");
+
+        // Fill both socket buffers without reading from the stalled client. The
+        // server's next event write must time out and drop the connection.
+        let padding = vec![0u8; 64 * 1024 * 1024];
+        let frame = encode_frame(OP_TEXT, &padding, Some([0x55, 0x66, 0x77, 0x88]));
+        let _ = stalled.write_all(&frame);
+        std::thread::sleep(Duration::from_millis(100));
+        bus.publish(GatewayEvent::new(
+            EventTopic::LipSyncRms,
+            EventPayload::LipSyncRms(LipSyncRmsData {
+                actor_id: "stall".to_string(),
+                level: 0.9,
+                seq: 0,
+                ts_ms: 0,
+            }),
+        ));
+        std::thread::sleep(Duration::from_millis(100));
+
+        let mut chunk = vec![0u8; 64 * 1024 * 1024];
+        let mut drained = 0usize;
+        loop {
+            let n = stalled.read(&mut chunk).expect("read stalled connection");
+            if n == 0 {
+                break;
+            }
+            drained += n;
+            assert!(
+                drained <= padding.len() + 1024,
+                "server kept writing to a stalled peer: {drained} bytes"
+            );
+        }
+
+        handle.stop();
+    }
+
+    #[test]
+    fn silent_authenticated_peer_is_reaped_after_ttl() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let handle = start_server_with_ttl(TEST_TTL);
+        let port = handle.port();
+        let mut stream = tcp_connect(port);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+
+        let _ = http_upgrade(&mut stream, port);
+        send_masked_text(
+            &mut stream,
+            r#"{"type":"auth","authToken":"integration-test-token"}"#,
+        );
+        let auth = read_text_frame(&mut stream, &mut decoder);
+        assert_eq!(auth["type"], "auth");
+
+        // Go silent. The server must close with 1001 once the TTL elapses.
+        let frame = read_frame(&mut stream, &mut decoder);
+        assert_eq!(
+            frame.opcode, OP_CLOSE,
+            "expected close frame for a dead peer"
+        );
+        let code = u16::from_be_bytes([frame.payload[0], frame.payload[1]]);
+        assert_eq!(code, 1001, "dead-peer reap must use close code 1001");
+
+        handle.stop();
+    }
+
+    #[test]
+    fn heartbeat_ping_keeps_peer_alive() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let handle = start_server_with_ttl(TEST_TTL);
+        let port = handle.port();
+        let mut stream = tcp_connect(port);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+
+        let _ = http_upgrade(&mut stream, port);
+        send_masked_text(
+            &mut stream,
+            r#"{"type":"auth","authToken":"integration-test-token"}"#,
+        );
+        let _ = read_text_frame(&mut stream, &mut decoder);
+
+        // ~3× TTL of heartbeat traffic: the peer must NOT be reaped.
+        for _ in 0..12 {
+            send_masked_text(
+                &mut stream,
+                r#"{"type":"transport:connection:heartbeat","data":{"kind":"ping"}}"#,
+            );
+            let pong = read_text_frame(&mut stream, &mut decoder);
+            assert_eq!(pong["data"]["kind"], "pong");
+            std::thread::sleep(Duration::from_millis(80));
+        }
+
+        handle.stop();
+    }
+
+    #[test]
+    fn rpc_frame_refreshes_last_seen() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let handle = start_server_with_ttl(TEST_TTL);
+        let port = handle.port();
+        let mut stream = tcp_connect(port);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+
+        let _ = http_upgrade(&mut stream, port);
+        send_masked_text(
+            &mut stream,
+            r#"{"type":"auth","authToken":"integration-test-token"}"#,
+        );
+        let _ = read_text_frame(&mut stream, &mut decoder);
+
+        // ~3× TTL of ordinary RPC traffic: the peer must NOT be reaped.
+        for _ in 0..12 {
+            send_masked_text(
+                &mut stream,
+                r#"{"type":"rpc","action":"runtime.ping","payload":{}}"#,
+            );
+            let rpc = read_text_frame(&mut stream, &mut decoder);
+            assert_eq!(rpc["type"], "rpc");
+            assert_eq!(rpc["ok"], true);
+            std::thread::sleep(Duration::from_millis(80));
+        }
+
+        handle.stop();
+    }
 }
