@@ -378,7 +378,10 @@ fn registration_after_stdout_eof_fails_even_with_writable_stdin() {
     .unwrap();
     client.reader.take().unwrap().join().unwrap();
     let (tx, _) = mpsc::channel();
-    assert!(matches!(client.pending_insert(1, tx), Err(McpError::Closed)));
+    assert!(matches!(
+        client.pending_insert(1, tx),
+        Err(McpError::Closed)
+    ));
     assert!(client.pending.lock().unwrap().is_empty());
     client.write_line("\n").unwrap();
     assert!(client.child.as_mut().unwrap().wait().unwrap().success());

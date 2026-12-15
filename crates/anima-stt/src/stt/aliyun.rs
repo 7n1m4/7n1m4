@@ -476,7 +476,12 @@ mod tests {
 
         let fin = r#"{"header":{"namespace":"SpeechTranscriber","name":"SentenceEnd","status":20000000},"payload":{"index":1,"time":1500,"begin_time":0,"result":"hi there","confidence":0.98,"status":20000000}}"#;
         let out = parse_aliyun_message(fin);
-        assert_eq!(out.event, Some(SttEvent::Final { text: "hi there".into() }));
+        assert_eq!(
+            out.event,
+            Some(SttEvent::Final {
+                text: "hi there".into()
+            })
+        );
         assert!(!out.started && !out.completed);
     }
 

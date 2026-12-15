@@ -503,10 +503,7 @@ mod tests {
     #[test]
     fn snapshot_after_conditional_mutation_then_clear() {
         let mut store = ReactiveVarStore::from(|| 0.0);
-        assert!(store.apply_all(&[
-            vf1("OpenChat", "equal 0"),
-            vf2("OpenChat", "assign 1"),
-        ]));
+        assert!(store.apply_all(&[vf1("OpenChat", "equal 0"), vf2("OpenChat", "assign 1"),]));
         let snap = store.snapshot();
         assert_eq!(snap.get("OpenChat"), Some(&1.0));
         store.clear();

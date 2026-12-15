@@ -114,14 +114,17 @@ impl ChatProvider for GoogleGeminiClient {
                     None => pending.get(result_index),
                 };
                 if let Some(call) = call {
-                    let mut response = serde_json::json!({"name":call.name,"response":{"output":m.content}});
+                    let mut response =
+                        serde_json::json!({"name":call.name,"response":{"output":m.content}});
                     if let Some(id) = &call.id {
                         response["id"] = id.as_str().into();
                     }
                     if result_index == 0 {
                         contents.push(serde_json::json!({"role":"user", "parts":[]}));
                     }
-                    contents.last_mut().unwrap()["parts"].as_array_mut().unwrap()
+                    contents.last_mut().unwrap()["parts"]
+                        .as_array_mut()
+                        .unwrap()
                         .push(serde_json::json!({"functionResponse":response}));
                     result_index += 1;
                     continue;
@@ -129,7 +132,11 @@ impl ChatProvider for GoogleGeminiClient {
             }
             pending = &m.tool_calls;
             result_index = 0;
-            let role = if m.role == Role::Assistant { "model" } else { "user" };
+            let role = if m.role == Role::Assistant {
+                "model"
+            } else {
+                "user"
+            };
             contents.push(serde_json::json!({
                 "role": role,
                 "parts": common::gemini_parts(m),
@@ -208,10 +215,13 @@ impl ChatProvider for GoogleGeminiClient {
                         .unwrap_or("gemini stream error");
                     return Err(LlmError::Provider(msg.to_owned()));
                 }
-                if let Some(reason) = v["promptFeedback"]["blockReason"].as_str()
+                if let Some(reason) = v["promptFeedback"]["blockReason"]
+                    .as_str()
                     .filter(|reason| !reason.is_empty() && *reason != "BLOCK_REASON_UNSPECIFIED")
                 {
-                    return Err(LlmError::Provider(format!("Gemini prompt blocked: {reason}")));
+                    return Err(LlmError::Provider(format!(
+                        "Gemini prompt blocked: {reason}"
+                    )));
                 }
                 let candidate = v
                     .get("candidates")

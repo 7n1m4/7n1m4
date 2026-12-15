@@ -354,8 +354,8 @@ pub(crate) fn spawn_ws_pump(
             match msg {
                 Ok(Message::Text(text)) => {
                     let output = parse(&text);
-                    let rejected = pending.is_some()
-                        && matches!(output.event, Some(SttEvent::Error { .. }));
+                    let rejected =
+                        pending.is_some() && matches!(output.event, Some(SttEvent::Error { .. }));
                     if output.started && !rejected {
                         if let Some(tx) = pending.take() {
                             let _ = tx.send(true);
@@ -399,29 +399,48 @@ mod tests {
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
-            assert_eq!(ws.next().await.unwrap().unwrap(), Message::Text("start".into()));
-            ws.send(Message::Text(r#"{"header":{"status":40000001}}"#.into())).await.unwrap();
+            assert_eq!(
+                ws.next().await.unwrap().unwrap(),
+                Message::Text("start".into())
+            );
+            ws.send(Message::Text(r#"{"header":{"status":40000001}}"#.into()))
+                .await
+                .unwrap();
             // Keep the socket open until the client drops it.
             while let Some(Ok(frame)) = ws.next().await {
                 assert!(!frame.is_binary());
             }
         });
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+            .await
+            .unwrap();
         let channels = stream_channels(true);
         for _ in 0..channels.stream.audio_tx.capacity() {
             channels.stream.send_pcm(&[1]).await.unwrap();
         }
-        let mut stream = spawn_ws_pump(ws, channels, WsPumpConfig {
-            close_message: "stop".into(),
-            parse: aliyun::parse_aliyun_message,
-            pre_text: Some("start".into()),
-        });
+        let mut stream = spawn_ws_pump(
+            ws,
+            channels,
+            WsPumpConfig {
+                close_message: "stop".into(),
+                parse: aliyun::parse_aliyun_message,
+                pre_text: Some("start".into()),
+            },
+        );
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            assert!(matches!(stream.events.recv().await, Ok(SttEvent::Error { .. })));
-            assert!(matches!(stream.send_pcm(&[2]).await, Err(SttError::Finished)));
+            assert!(matches!(
+                stream.events.recv().await,
+                Ok(SttEvent::Error { .. })
+            ));
+            assert!(matches!(
+                stream.send_pcm(&[2]).await,
+                Err(SttError::Finished)
+            ));
             stream.finish().await.unwrap();
             server.await.unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[test]
@@ -462,9 +481,19 @@ mod tests {
             u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize,
             joined.len() * 2
         );
-        assert_eq!(&wav[44..], joined.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>().as_slice());
+        assert_eq!(
+            &wav[44..],
+            joined
+                .iter()
+                .flat_map(|s| s.to_le_bytes())
+                .collect::<Vec<_>>()
+                .as_slice()
+        );
         for (i, &sample) in joined.iter().enumerate() {
-            assert_eq!(i16::from_le_bytes([wav[44 + i * 2], wav[45 + i * 2]]), sample);
+            assert_eq!(
+                i16::from_le_bytes([wav[44 + i * 2], wav[45 + i * 2]]),
+                sample
+            );
         }
         assert_eq!(&joined[..first.len()], first.as_slice());
         assert_eq!(&joined[first.len()..], second.as_slice());
@@ -490,7 +519,10 @@ mod tests {
         chunked.extend_from_slice(&s16le_bytes(&second));
         assert_eq!(&single[..], chunked.as_slice());
         for (i, &sample) in joined.iter().enumerate() {
-            assert_eq!(i16::from_le_bytes([single[i * 2], single[i * 2 + 1]]), sample);
+            assert_eq!(
+                i16::from_le_bytes([single[i * 2], single[i * 2 + 1]]),
+                sample
+            );
         }
     }
 

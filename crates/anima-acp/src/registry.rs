@@ -564,9 +564,14 @@ mod tests {
         let session_b = registry
             .create_session_on(&client_b, None)
             .expect("session B");
-        assert_eq!((session_a.as_str(), session_b.as_str()), ("sess-a", "sess-b"));
+        assert_eq!(
+            (session_a.as_str(), session_b.as_str()),
+            ("sess-a", "sess-b")
+        );
 
-        let events = registry.take_permission_events().expect("permission receiver");
+        let events = registry
+            .take_permission_events()
+            .expect("permission receiver");
 
         let prompt_on = |session: &str| {
             let registry = Arc::clone(&registry);
@@ -607,8 +612,14 @@ mod tests {
                 .expect("forwarded answer failed");
         }
 
-        let ra = pa.join().expect("prompt A panicked").expect("prompt A failed");
-        let rb = pb.join().expect("prompt B panicked").expect("prompt B failed");
+        let ra = pa
+            .join()
+            .expect("prompt A panicked")
+            .expect("prompt A failed");
+        let rb = pb
+            .join()
+            .expect("prompt B panicked")
+            .expect("prompt B failed");
         assert_eq!(ra.final_text, "allow-a", "A got its own forwarded reply");
         assert_eq!(rb.final_text, "reject-b", "B got its own forwarded reply");
         registry.clear();
@@ -631,18 +642,18 @@ mod tests {
                 "--nocapture".into(),
             ],
         );
-        spec.env = Some(vec![(
-            "ANIMA_ACP_REGISTRY_MOCK_SUFFIX".into(),
-            "a".into(),
-        )]);
+        spec.env = Some(vec![("ANIMA_ACP_REGISTRY_MOCK_SUFFIX".into(), "a".into())]);
         spec.request_timeout = Duration::from_secs(5);
         spec.prompt_timeout = Duration::from_secs(5);
         let client = registry.spawn(&spec).expect("spawn agent");
         let session = registry.create_session_on(&client, None).expect("session");
-        let events = registry.take_permission_events().expect("permission receiver");
+        let events = registry
+            .take_permission_events()
+            .expect("permission receiver");
         let prompt_registry = Arc::clone(&registry);
         let prompt_session = session.clone();
-        let prompt = std::thread::spawn(move || prompt_registry.prompt(&prompt_session, "please read"));
+        let prompt =
+            std::thread::spawn(move || prompt_registry.prompt(&prompt_session, "please read"));
         let forwarded = events
             .recv_timeout(Duration::from_secs(5))
             .expect("timed out waiting for forwarded permission request");
@@ -659,7 +670,10 @@ mod tests {
         registry
             .answer_permission(&forwarded.request_id, PromptDecision::AllowOnce)
             .expect("valid forwarded answer after malformed ids failed");
-        let result = prompt.join().expect("prompt panicked").expect("prompt failed");
+        let result = prompt
+            .join()
+            .expect("prompt panicked")
+            .expect("prompt failed");
         assert_eq!(result.final_text, "allow-a");
         registry.clear();
     }

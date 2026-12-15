@@ -8,7 +8,7 @@ use std::env;
 use std::io::{self, BufRead, Write};
 
 use anima_mcp::{McpError, McpStdioClient, McpToolContent};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 const CHILD_ENV: &str = "ANIMA_MCP_STDIO_MOCK_CHILD";
 
@@ -173,14 +173,20 @@ fn repeated_calls_share_fixture_process() {
         .tools_call("echo", serde_json::json!({"text": "first"}))
         .expect("first tools/call");
     assert_eq!(first.text(), r#"echo:{"text": "first"}"#);
-    assert_eq!(first.structured_content.as_ref().unwrap()["echo"]["text"], "first");
+    assert_eq!(
+        first.structured_content.as_ref().unwrap()["echo"]["text"],
+        "first"
+    );
     assert!(!first.is_error);
 
     let second = client
         .tools_call("echo", serde_json::json!({"text": "second"}))
         .expect("second tools/call");
     assert_eq!(second.text(), r#"echo:{"text": "second"}"#);
-    assert_eq!(second.structured_content.as_ref().unwrap()["echo"]["text"], "second");
+    assert_eq!(
+        second.structured_content.as_ref().unwrap()["echo"]["text"],
+        "second"
+    );
     assert!(!second.is_error);
     assert_eq!(client.pid(), Some(pid));
 

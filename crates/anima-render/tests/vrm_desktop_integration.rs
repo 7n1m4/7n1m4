@@ -419,9 +419,8 @@ impl Drop for Instance {
 fn expression_fixture() -> tempfile::NamedTempFile {
     let mut bin = Vec::new();
     for value in [
-        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ] {
         bin.extend_from_slice(&value.to_le_bytes());
     }
@@ -465,7 +464,11 @@ fn expression_fixture() -> tempfile::NamedTempFile {
         }}}
     });
     let glb = gltf::binary::Glb {
-        header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
         json: serde_json::to_vec(&json).unwrap().into(),
         bin: Some(bin.into()),
     };
@@ -714,19 +717,30 @@ fn vrm_c_abi_undecodable_material_image_fails_before_texture_registration() {
     let bad_offset = bin.len();
     let bad_bytes = b"not a decodable image";
     bin.extend_from_slice(bad_bytes);
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&glb.json).expect("fixture json");
+    let mut json: serde_json::Value = serde_json::from_slice(&glb.json).expect("fixture json");
     json["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
-    json["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({
-        "buffer":0,"byteOffset":bad_offset,"byteLength":bad_bytes.len()
-    }));
-    json["images"].as_array_mut().unwrap().push(serde_json::json!({
-        "bufferView":4,"mimeType":"image/png"
-    }));
-    json["textures"].as_array_mut().unwrap().push(serde_json::json!({"source":1}));
-    json["materials"].as_array_mut().unwrap().push(serde_json::json!({
-        "pbrMetallicRoughness":{"baseColorTexture":{"index":1}}
-    }));
+    json["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "buffer":0,"byteOffset":bad_offset,"byteLength":bad_bytes.len()
+        }));
+    json["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "bufferView":4,"mimeType":"image/png"
+        }));
+    json["textures"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"source":1}));
+    json["materials"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":1}}
+        }));
     json["meshes"][0]["primitives"][1]["material"] = serde_json::json!(1);
     glb.json = serde_json::to_vec(&json).unwrap().into();
     glb.bin = Some(bin.into());

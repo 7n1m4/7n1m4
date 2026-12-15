@@ -4,9 +4,8 @@
 pub fn expression_fixture() -> tempfile::NamedTempFile {
     let mut bin = Vec::new();
     for value in [
-        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-        0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
     ] {
         bin.extend_from_slice(&value.to_le_bytes());
     }
@@ -43,7 +42,11 @@ pub fn expression_fixture() -> tempfile::NamedTempFile {
         }}}}
     });
     let glb = gltf::binary::Glb {
-        header: gltf::binary::Header { magic: *b"glTF", version: 2, length: 0 },
+        header: gltf::binary::Header {
+            magic: *b"glTF",
+            version: 2,
+            length: 0,
+        },
         json: serde_json::to_vec(&json).unwrap().into(),
         bin: Some(bin.into()),
     };

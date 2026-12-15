@@ -241,12 +241,10 @@ mod tests {
 
     #[test]
     fn empty_alternatives_then_final() {
-        let empty =
-            r#"{"type":"Results","channel":{"alternatives":[]},"is_final":false}"#;
+        let empty = r#"{"type":"Results","channel":{"alternatives":[]},"is_final":false}"#;
         assert_eq!(parse_deepgram_message(empty).event, None);
 
-        let final_msg =
-            r#"{"type":"Results","channel":{"alternatives":[{"transcript":"hello"}]},"is_final":true}"#;
+        let final_msg = r#"{"type":"Results","channel":{"alternatives":[{"transcript":"hello"}]},"is_final":true}"#;
         assert_eq!(
             parse_deepgram_message(final_msg).event,
             Some(SttEvent::Final {

@@ -192,7 +192,7 @@ fn decode_string(raw: &[u8], encoding: crate::model::PmxEncoding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cursor, decode_string};
+    use super::{decode_string, Cursor};
     use crate::error::MmdError;
     use crate::model::PmxEncoding;
 

@@ -776,48 +776,78 @@ impl MorphOutput<'_> {
         };
         for offset in &morph.offsets {
             match offset {
-                MmdMorphOffset::Group { morph_index, weight: member } => {
+                MmdMorphOffset::Group {
+                    morph_index,
+                    weight: member,
+                } => {
                     // Members are driven through the group independently of their own slots.
                     if depth < 9 && *morph_index >= 0 && *member != 0.0 {
                         self.apply(morphs, *morph_index as usize, weight * member, depth + 1);
                     }
                 }
-                MmdMorphOffset::Vertex { vertex_index, offset } => {
+                MmdMorphOffset::Vertex {
+                    vertex_index,
+                    offset,
+                } => {
                     if let Some(p) = self.positions.get_mut(*vertex_index as usize) {
                         for c in 0..3 {
                             p[c] += offset[c] * weight;
                         }
                     }
                 }
-                MmdMorphOffset::Bone { bone_index, position, rotation } => {
+                MmdMorphOffset::Bone {
+                    bone_index,
+                    position,
+                    rotation,
+                } => {
                     if *bone_index < 0 {
                         continue;
                     }
-                    let pose = self.bone_morph_offsets.entry(*bone_index as usize).or_insert(BonePose {
-                        position: [0.0; 3],
-                        rotation: [0.0, 0.0, 0.0, 1.0],
-                    });
+                    let pose = self
+                        .bone_morph_offsets
+                        .entry(*bone_index as usize)
+                        .or_insert(BonePose {
+                            position: [0.0; 3],
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                        });
                     for c in 0..3 {
                         pose.position[c] += position[c] * weight;
                     }
                     pose.rotation = slerp(pose.rotation, *rotation, weight);
                 }
-                MmdMorphOffset::Uv { vertex_index, offset } => {
+                MmdMorphOffset::Uv {
+                    vertex_index,
+                    offset,
+                } => {
                     if let Some(uv) = self.uv0.get_mut(*vertex_index as usize) {
                         uv[0] += offset[0] * weight;
                         uv[1] += offset[1] * weight;
                     }
                 }
-                MmdMorphOffset::AdditionalUv { uv_index, vertex_index, offset } => {
-                    let uv = self.uv_offsets.entry((*uv_index, *vertex_index)).or_default();
+                MmdMorphOffset::AdditionalUv {
+                    uv_index,
+                    vertex_index,
+                    offset,
+                } => {
+                    let uv = self
+                        .uv_offsets
+                        .entry((*uv_index, *vertex_index))
+                        .or_default();
                     for c in 0..4 {
                         uv[c] += offset[c] * weight;
                     }
                 }
-                MmdMorphOffset::Material { material_index, mode, diffuse, .. } => {
+                MmdMorphOffset::Material {
+                    material_index,
+                    mode,
+                    diffuse,
+                    ..
+                } => {
                     let targets = if *material_index < 0 {
                         &mut *self.material_diffuse
-                    } else if let Some(material) = self.material_diffuse.get_mut(*material_index as usize) {
+                    } else if let Some(material) =
+                        self.material_diffuse.get_mut(*material_index as usize)
+                    {
                         std::slice::from_mut(material)
                     } else {
                         continue;

@@ -648,11 +648,7 @@ mod tests {
         }
 
         // (vertex, texture, material, bone, morph, rigid-body) widths.
-        let width_sets: [[u8; 6]; 3] = [
-            [1, 2, 4, 1, 2, 4],
-            [2, 4, 1, 2, 4, 1],
-            [4, 1, 2, 4, 1, 2],
-        ];
+        let width_sets: [[u8; 6]; 3] = [[1, 2, 4, 1, 2, 4], [2, 4, 1, 2, 4, 1], [4, 1, 2, 4, 1, 2]];
         for encoding in [UTF8, UTF16LE] {
             for [vertex_w, texture_w, material_w, bone_w, morph_w, rigid_w] in width_sets {
                 let mut buf = Vec::new();
@@ -755,8 +751,8 @@ mod tests {
                                 &mut buf,
                                 &[
                                     1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 5.0, 0.1, 0.1, 0.1, 0.0,
-                                    0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
-                                    1.0, 1.0, 1.0,
+                                    0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+                                    1.0, 1.0, 1.0, 1.0,
                                 ],
                             );
                         }

@@ -613,7 +613,11 @@ impl SpeechSynthesizer for KokoroSynthesizer {
         voice: &str,
         options: &crate::types::SynthesizeOptions,
     ) -> Result<AudioStream, SpeechError> {
-        let voice = if voice.is_empty() { &self.config.voice } else { voice };
+        let voice = if voice.is_empty() {
+            &self.config.voice
+        } else {
+            voice
+        };
         validate_voice_id(voice)?;
         self.ensure_model().await?;
         let voice = voice.to_owned();
@@ -694,7 +698,9 @@ mod tests {
         std::fs::create_dir(config.model_path.with_extension("onnx.download")).unwrap();
         config.auto_download = true;
         let synth = KokoroSynthesizer::with_config(config).unwrap();
-        let result = synth.synthesize("hello", "af_heart", &Default::default()).await;
+        let result = synth
+            .synthesize("hello", "af_heart", &Default::default())
+            .await;
         assert!(matches!(result, Err(SpeechError::Io(_))));
     }
 

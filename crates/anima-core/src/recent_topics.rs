@@ -466,7 +466,11 @@ mod tests {
         // yields the "blue moon" bigram; its repetition outweighs "red sun"
         // despite "red sun" being the most recent (distance-0) turn.
         let scored = score_recent_topics(&RecentTopicsInput {
-            turns: vec!["blue moon".into(), "the blue moon!".into(), "red sun".into()],
+            turns: vec![
+                "blue moon".into(),
+                "the blue moon!".into(),
+                "red sun".into(),
+            ],
             ..Default::default()
         });
         let blue_moon = weight(&scored, "blue moon").expect("blue moon missing");
@@ -542,7 +546,10 @@ mod tests {
             echo_chips: vec!["Garden Roses!".into()],
         });
         assert_eq!(
-            scored.iter().filter(|item| item.topic == "garden roses").count(),
+            scored
+                .iter()
+                .filter(|item| item.topic == "garden roses")
+                .count(),
             1
         );
         close(
@@ -555,7 +562,10 @@ mod tests {
             scored.iter().filter(|item| item.topic == "garden").count(),
             1
         );
-        close(weight(&scored, "garden").expect("garden missing"), 0.5 + 0.4);
+        close(
+            weight(&scored, "garden").expect("garden missing"),
+            0.5 + 0.4,
+        );
         assert_eq!(scored.first().expect("no topics").topic, "garden roses");
     }
 }

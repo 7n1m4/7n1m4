@@ -98,7 +98,10 @@ mod tests {
         l.set_rms(0.4);
         for _ in 0..30 {
             let w = l.tick(0.016);
-            assert!(w >= 0.4 && w <= 1.0, "weight {w} must not fall below gap rms 0.4");
+            assert!(
+                w >= 0.4 && w <= 1.0,
+                "weight {w} must not fall below gap rms 0.4"
+            );
         }
         assert!((l.weight() - 0.4).abs() < 0.05);
         // Second pulse after partial silence rebounds from the floored weight.

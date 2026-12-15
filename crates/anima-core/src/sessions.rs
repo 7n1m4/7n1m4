@@ -738,7 +738,10 @@ mod tests {
         if let Some(before) = original {
             assert_eq!(export_jsonl(db, "target").unwrap(), before);
         } else {
-            assert!(SessionRepo::new(db.clone()).get("target").unwrap().is_none());
+            assert!(SessionRepo::new(db.clone())
+                .get("target")
+                .unwrap()
+                .is_none());
             assert!(MessageRepo::new(db.clone())
                 .list("target")
                 .unwrap()

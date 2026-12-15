@@ -2426,7 +2426,10 @@ mod tests {
         }
         assert_eq!(repo.list_keys(Some("a%")).unwrap(), vec!["a%b".to_string()]);
         assert_eq!(repo.list_keys(Some("a_")).unwrap(), vec!["a_b".to_string()]);
-        assert_eq!(repo.list_keys(Some("a\\")).unwrap(), vec!["a\\b".to_string()]);
+        assert_eq!(
+            repo.list_keys(Some("a\\")).unwrap(),
+            vec!["a\\b".to_string()]
+        );
         assert_eq!(
             repo.list_keys(Some("a")).unwrap(),
             vec![

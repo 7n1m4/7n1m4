@@ -386,7 +386,9 @@ fn expression_and_lipsync_reset_independently() {
         assert!((vertex.y - 0.5 * speech).abs() < 1e-5);
     };
     let set_smile = |renderer: &mut VrmNativeRenderer, weight| {
-        renderer.set_emotion(handle, "happy", "emotion", weight, CueStamp::default()).unwrap();
+        renderer
+            .set_emotion(handle, "happy", "emotion", weight, CueStamp::default())
+            .unwrap();
     };
     settled_pose(&mut renderer, 0.0, 0.0);
     set_smile(&mut renderer, 1.0);
@@ -463,7 +465,10 @@ fn vrm_native_load_rolls_back_page_when_output_registration_is_refused() {
     let err = renderer
         .load(file.path().to_str().unwrap())
         .expect_err("platform refusal after the first page must fail loudly");
-    assert!(matches!(err, VrmNativeError::Load(_)), "unexpected error: {err}");
+    assert!(
+        matches!(err, VrmNativeError::Load(_)),
+        "unexpected error: {err}"
+    );
     assert_eq!(state.registered.load(Ordering::SeqCst), 2);
     assert_eq!(state.released.load(Ordering::SeqCst), 1);
     assert_eq!(renderer.model_count(), 0);

@@ -2923,7 +2923,13 @@ mod tests {
         }
         // Frame 1: rpc reply with id + media metadata preserved verbatim in data.
         match &decoded[1] {
-            GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+            GatewayServerFrame::Rpc {
+                action,
+                ok,
+                data,
+                error,
+                id,
+            } => {
                 assert_eq!(action, "chat.send");
                 assert!(*ok && error.is_none());
                 assert_eq!(id.as_ref(), Some(&json!("turn-9")));
@@ -2948,7 +2954,13 @@ mod tests {
         }
         // Frame 3: rpc reply with numeric id, no media metadata.
         match &decoded[3] {
-            GatewayServerFrame::Rpc { action, ok, data, error, id } => {
+            GatewayServerFrame::Rpc {
+                action,
+                ok,
+                data,
+                error,
+                id,
+            } => {
                 assert_eq!(action, "runtime.ping");
                 assert!(*ok && error.is_none());
                 assert_eq!(id.as_ref(), Some(&json!(7)));

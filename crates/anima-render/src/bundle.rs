@@ -542,10 +542,10 @@ mod tests {
         assert_eq!(read(&b, "model.txt"), b"alpha-two-bytes!!");
         assert_eq!(read(&a, "skeleton.json"), br#"{"model":"alpha"}"#);
         assert_eq!(read(&b, "skeleton.json"), br#"{"model":"alpha-two"}"#);
-        let a2 =
-            ModelBundle::open_bytes_with_root(&zip_a, "model-alpha", &cache_root).expect("reopen a");
-        let b2 =
-            ModelBundle::open_bytes_with_root(&zip_b, "model-alpha2", &cache_root).expect("reopen b");
+        let a2 = ModelBundle::open_bytes_with_root(&zip_a, "model-alpha", &cache_root)
+            .expect("reopen a");
+        let b2 = ModelBundle::open_bytes_with_root(&zip_b, "model-alpha2", &cache_root)
+            .expect("reopen b");
         assert!(a2.cache_hit && b2.cache_hit);
         assert_eq!(read(&a2, "model.txt"), b"alpha-bytes");
         assert_eq!(read(&b2, "model.txt"), b"alpha-two-bytes!!");
@@ -590,16 +590,26 @@ mod tests {
         zip_paths.sort_unstable();
         assert_eq!(zip_paths, vec!["alpha/skeleton.json", "beta/texture.txt"]);
         let read = |b: &ModelBundle, path: &str| {
-            let entry = b.entries.iter().find(|e| e.zip_path == path).expect("entry present");
+            let entry = b
+                .entries
+                .iter()
+                .find(|e| e.zip_path == path)
+                .expect("entry present");
             b.read_entry(entry).expect("read entry")
         };
-        assert_eq!(read(&bundle, "alpha/skeleton.json"), br#"{"model":"alpha"}"#);
+        assert_eq!(
+            read(&bundle, "alpha/skeleton.json"),
+            br#"{"model":"alpha"}"#
+        );
         assert_eq!(read(&bundle, "beta/texture.txt"), b"beta-bytes");
         let reopened = ModelBundle::open_bytes_with_root(&zip, "multi-root", &cache_root)
             .expect("reopen from cache");
         assert!(reopened.cache_hit);
         assert_eq!(reopened.root, bundle.root);
-        assert_eq!(read(&reopened, "alpha/skeleton.json"), br#"{"model":"alpha"}"#);
+        assert_eq!(
+            read(&reopened, "alpha/skeleton.json"),
+            br#"{"model":"alpha"}"#
+        );
         assert_eq!(read(&reopened, "beta/texture.txt"), b"beta-bytes");
     }
 }

@@ -120,7 +120,11 @@ fn build_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
     })
 }
 
-fn pmx_with_materials(textures: &[&str], channels: u8, morphs: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+fn pmx_with_materials(
+    textures: &[&str],
+    channels: u8,
+    morphs: impl FnOnce(&mut Vec<u8>),
+) -> Vec<u8> {
     let mut buf = base_header(ENC, channels);
     w_names(&mut buf, ENC);
     w_u32(&mut buf, 4);
@@ -274,7 +278,10 @@ fn consecutive_morph_frames_restore_geometry() {
         .map(|v| (v.x, v.y, v.z))
         .collect();
     // Vertex 0 carries the あ morph's +x offset; untouched vertices stay put.
-    assert!((deformed[0].0 - (baseline[0].0 + 0.35)).abs() < 1e-6, "{baseline:?} -> {deformed:?}");
+    assert!(
+        (deformed[0].0 - (baseline[0].0 + 0.35)).abs() < 1e-6,
+        "{baseline:?} -> {deformed:?}"
+    );
     assert_eq!(deformed[0].1, baseline[0].1);
     assert_eq!(deformed[1..], baseline[1..]);
 
@@ -323,7 +330,9 @@ fn additional_uv2_keeps_uv0_at_rest_while_primary_uv_moves_it() {
         w_u32(&mut motion, 0);
         w_f32(&mut motion, 1.0);
         motion.extend_from_slice(&[0; 12]);
-        renderer.set_motion(handle, anima_mmd::VmdMotion::parse(&motion).unwrap()).unwrap();
+        renderer
+            .set_motion(handle, anima_mmd::VmdMotion::parse(&motion).unwrap())
+            .unwrap();
         let vertex = renderer.render(handle, 0.016).unwrap().geometry.vertices[0];
         assert_eq!([vertex.u, vertex.v], expected);
     }
@@ -336,7 +345,8 @@ fn equal_length_pngs_keep_distinct_pages_and_release_once() {
     let green = [0u8, 255, 0, 255];
     for (file, pixel) in [("red.png", red), ("green.png", green)] {
         image::RgbaImage::from_pixel(1, 1, image::Rgba(pixel))
-            .save(dir.path().join(file)).unwrap();
+            .save(dir.path().join(file))
+            .unwrap();
     }
     let len = |file: &str| std::fs::metadata(dir.path().join(file)).unwrap().len();
     assert_eq!(len("red.png"), len("green.png"));
@@ -611,7 +621,10 @@ fn mmd_native_rejects_unsupported_morph_type_loudly() {
     match renderer.load(&path) {
         Err(MmdNativeError::UnsupportedDocument(msg)) => {
             assert!(msg.contains("flipmorph"), "unexpected message {msg}");
-            assert!(msg.contains("unsupported morph type 9"), "unexpected message {msg}");
+            assert!(
+                msg.contains("unsupported morph type 9"),
+                "unexpected message {msg}"
+            );
         }
         other => panic!("expected a loud UnsupportedDocument, got {other:?}"),
     }

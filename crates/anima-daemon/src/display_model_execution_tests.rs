@@ -272,7 +272,7 @@ fn unknown_then_known_model_resolves() {
     handlers
         .get("settings.set")
         .expect("settings.set registered")("settings.set", &seed)
-        .expect("real gated settings.set must ack");
+    .expect("real gated settings.set must ack");
 
     // Same handler: missing id first misses, then the fixture model resolves.
     let err = resolve("display-model.resolve", &unknown_payload)
@@ -339,7 +339,7 @@ fn rejected_resolve_without_id_leaves_catalog_unchanged() {
     handlers
         .get("settings.set")
         .expect("settings.set registered")("settings.set", &seed)
-        .expect("real gated settings.set must ack");
+    .expect("real gated settings.set must ack");
 
     // Rejected input: no `id` field at all (distinct from unknown-id miss).
     let err = resolve("display-model.resolve", &json!({}))

@@ -381,7 +381,10 @@ fn rewind_restores_interpolated_pose() {
 
     // Sampling the midpoint again reproduces the identical interpolated pose.
     let rewound = vertex0_at(&mut renderer, handle, 0.5);
-    assert_eq!(rewound, midpoint, "rewound midpoint must match first sample");
+    assert_eq!(
+        rewound, midpoint,
+        "rewound midpoint must match first sample"
+    );
 }
 
 #[test]

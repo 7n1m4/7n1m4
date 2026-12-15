@@ -113,7 +113,10 @@ mod tests {
             let tail = parse_jsonl_tail(&path, 2, bytes).unwrap();
             assert_eq!(
                 tail,
-                [serde_json::json!({"ts_ms":1}), serde_json::json!({"ts_ms":2})]
+                [
+                    serde_json::json!({"ts_ms":1}),
+                    serde_json::json!({"ts_ms":2})
+                ]
             );
         }
         assert!(parse_jsonl_tail(&path, 2, 0).unwrap().is_empty());
@@ -142,7 +145,10 @@ mod tests {
         let rows = parse_jsonl_tail(&path, 2, 4096).unwrap();
         assert_eq!(
             rows,
-            [serde_json::json!({"ts_ms":2}), serde_json::json!({"ts_ms":3})]
+            [
+                serde_json::json!({"ts_ms":2}),
+                serde_json::json!({"ts_ms":3})
+            ]
         );
     }
 

@@ -195,7 +195,8 @@ mod tests {
         })
         .unwrap();
         drop(svc);
-        let svc = EchoService::new(Database::open(&dir.path().join("echo.sqlite")).expect("reopen db"));
+        let svc =
+            EchoService::new(Database::open(&dir.path().join("echo.sqlite")).expect("reopen db"));
         let mut list = svc.list("char1").unwrap();
         list.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(list.len(), 2);

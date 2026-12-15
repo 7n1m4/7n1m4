@@ -3251,13 +3251,7 @@ mod tests {
         service.register_client("mock", Arc::new(MockChatClient::scripted(&["new"])));
 
         let outcome = service
-            .send_message(
-                None,
-                "mock",
-                ProviderConfig::default(),
-                "mock-model",
-                "hi",
-            )
+            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
             .await
             .unwrap();
 
@@ -3304,19 +3298,10 @@ mod tests {
         let verify_db = db.clone();
         let service = ChatService::new(db);
         let mut rx = service.subscribe();
-        service.register_client(
-            "mock",
-            Arc::new(MockChatClient::scripted(&["hel", "lo"])),
-        );
+        service.register_client("mock", Arc::new(MockChatClient::scripted(&["hel", "lo"])));
 
         let outcome = service
-            .send_message(
-                None,
-                "mock",
-                ProviderConfig::default(),
-                "mock-model",
-                "hi",
-            )
+            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
             .await
             .unwrap();
 
@@ -3324,10 +3309,7 @@ mod tests {
         let messages = anima_store::MessageRepo::new(verify_db)
             .list(&outcome.session_id)
             .unwrap();
-        let assistant: Vec<_> = messages
-            .iter()
-            .filter(|m| m.role == "assistant")
-            .collect();
+        let assistant: Vec<_> = messages.iter().filter(|m| m.role == "assistant").collect();
         assert_eq!(assistant.len(), 1);
         assert_eq!(assistant[0].content, "hello");
         let deltas: Vec<String> = drain_events(&mut rx)
@@ -5736,7 +5718,9 @@ mod tests {
         let card = cards.get("card-1").unwrap().unwrap();
         let mut document: serde_json::Value = serde_json::from_str(&card.document).unwrap();
         document["extensions"]["airi"]["generation"]["enabled"] = false.into();
-        assert!(cards.update("card-1", &document.to_string(), "Test card").unwrap());
+        assert!(cards
+            .update("card-1", &document.to_string(), "Test card")
+            .unwrap());
         send().await.unwrap();
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 1);

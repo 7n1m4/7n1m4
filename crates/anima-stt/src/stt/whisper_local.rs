@@ -333,10 +333,9 @@ impl WhisperLocalClient {
             .lock()
             .map_err(|_| SttError::Config("whisper context mutex poisoned".into()))?;
         context_for_path(&mut guard, path, |path| {
-            WhisperContext::new_with_params(path, WhisperContextParameters::default())
-                .map_err(|err| {
-                    SttError::Config(format!("failed to load whisper model {path:?}: {err}"))
-                })
+            WhisperContext::new_with_params(path, WhisperContextParameters::default()).map_err(
+                |err| SttError::Config(format!("failed to load whisper model {path:?}: {err}")),
+            )
         })
     }
 }
@@ -429,7 +428,8 @@ mod tests {
         assert_eq!((*a, *b), (1, 2));
         assert!(context_for_path(&mut cache, Path::new("c"), |_| {
             Err(SttError::Config("invalid model".into()))
-        }).is_err());
+        })
+        .is_err());
         let reused = context_for_path(&mut cache, Path::new("b"), |_| panic!("reloaded")).unwrap();
         assert!(Arc::ptr_eq(&reused, &b));
     }

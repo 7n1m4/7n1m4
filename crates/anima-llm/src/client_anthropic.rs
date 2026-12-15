@@ -206,12 +206,18 @@ impl ChatProvider for AnthropicClient {
                                 .and_then(|n| n.as_str())
                                 .unwrap_or_default()
                                 .to_owned();
-                            let input = block.and_then(|b| b.get("input"))
+                            let input = block
+                                .and_then(|b| b.get("input"))
                                 .filter(|v| v.as_object().is_some_and(|obj| !obj.is_empty()))
-                                .map(ToString::to_string).unwrap_or_default();
+                                .map(ToString::to_string)
+                                .unwrap_or_default();
                             tool_blocks.insert(index, (id.clone(), name.clone()));
                             return Ok(Some(ChatChunk {
-                                tool_calls: vec![ToolCall { id: Some(id), name, arguments: input }],
+                                tool_calls: vec![ToolCall {
+                                    id: Some(id),
+                                    name,
+                                    arguments: input,
+                                }],
                                 ..Default::default()
                             }));
                         }

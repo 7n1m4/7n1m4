@@ -188,7 +188,10 @@ fn registry_invalid_json_body_surfaces_protocol_error() {
 
     match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
         Err(McpError::Protocol(message)) => {
-            assert!(message.contains("not valid JSON"), "unexpected message: {message}");
+            assert!(
+                message.contains("not valid JSON"),
+                "unexpected message: {message}"
+            );
         }
         other => panic!("expected McpError::Protocol, got {other:?}"),
     }

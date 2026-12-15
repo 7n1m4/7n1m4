@@ -245,13 +245,20 @@ mod tests {
 
     #[test]
     fn split_crlf_event_boundaries() {
-        let frames =
-            parse_all(&[b"data: A\r", b"\n\r", b"\n", b"data: B\r", b"\n\r", b"\n"]);
+        let frames = parse_all(&[b"data: A\r", b"\n\r", b"\n", b"data: B\r", b"\n\r", b"\n"]);
         assert_eq!(
             frames,
             vec![
-                SseFrame { event: None, id: None, data: "A".into() },
-                SseFrame { event: None, id: None, data: "B".into() },
+                SseFrame {
+                    event: None,
+                    id: None,
+                    data: "A".into()
+                },
+                SseFrame {
+                    event: None,
+                    id: None,
+                    data: "B".into()
+                },
             ]
         );
     }
@@ -352,7 +359,9 @@ mod tests {
     #[test]
     fn split_malformed_utf8_replaces_once_and_clean_eof_frame_has_no_prior_metadata() {
         let mut parser = SseParser::new();
-        assert!(parser.feed(b"event: bad\nid: old\ndata: pre\xC3").is_empty());
+        assert!(parser
+            .feed(b"event: bad\nid: old\ndata: pre\xC3")
+            .is_empty());
         assert_eq!(
             parser.feed(b"\x28post\n\n"),
             vec![SseFrame {

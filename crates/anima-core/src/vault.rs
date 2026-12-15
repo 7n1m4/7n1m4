@@ -1457,8 +1457,14 @@ mod tests {
             )
         );
         let scrub_dir = bg.join("scrubbed");
-        assert_eq!(std::fs::read(scrub_dir.join(files[0])).expect("first file"), first);
-        assert_eq!(std::fs::read(scrub_dir.join(files[1])).expect("second file"), second);
+        assert_eq!(
+            std::fs::read(scrub_dir.join(files[0])).expect("first file"),
+            first
+        );
+        assert_eq!(
+            std::fs::read(scrub_dir.join(files[1])).expect("second file"),
+            second
+        );
     }
 
     #[test]

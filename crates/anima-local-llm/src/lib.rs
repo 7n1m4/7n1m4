@@ -381,7 +381,9 @@ fn run_generation(
             if !message.content.is_empty() {
                 message.content.push('\n');
             }
-            message.content.push_str(&serde_json::json!({"tool_calls": message.tool_calls}).to_string());
+            message
+                .content
+                .push_str(&serde_json::json!({"tool_calls": message.tool_calls}).to_string());
         }
         let role = match message.role {
             Role::System => "system",
@@ -708,7 +710,10 @@ mod tests {
                 images: Vec::new(),
             }],
         );
-        let mut stream = provider.stream(request.clone()).await.expect("stream opens");
+        let mut stream = provider
+            .stream(request.clone())
+            .await
+            .expect("stream opens");
         use futures_util::StreamExt;
         let mut text = String::new();
         let mut finish_reason = None;

@@ -486,7 +486,10 @@ mod tests {
         let windows = build_winnow_compaction_windows(&kept, DEFAULT_CHARACTER_NAME, 2);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].id, "w0");
-        assert_eq!(windows[0].text, "Assistant: 你好世界hello\nUser: こんにちはabcd");
+        assert_eq!(
+            windows[0].text,
+            "Assistant: 你好世界hello\nUser: こんにちはabcd"
+        );
         assert_eq!(windows[0].messages, kept[0..2]);
         assert_eq!(windows[1].id, "w1");
         assert_eq!(windows[1].text, "Assistant: abcd");

@@ -396,7 +396,10 @@ mod tests {
         let meta: CardMetadataReply = serde_json::from_value(meta).unwrap();
         assert_eq!(meta.id, id);
         assert!(meta.liked, "liked must reflect the metadata update");
-        assert!(!meta.bookmarked, "bookmarked must reflect the metadata update");
+        assert!(
+            !meta.bookmarked,
+            "bookmarked must reflect the metadata update"
+        );
 
         let got = call(&fixture, "cards.get", serde_json::json!({ "id": &id }));
         let card = got["card"]
@@ -640,7 +643,10 @@ mod tests {
         );
         let rows = list["sessions"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "rejected create must not add a session row");
-        assert_eq!(rows[0]["id"], created["sessionId"], "kept session must remain");
+        assert_eq!(
+            rows[0]["id"], created["sessionId"],
+            "kept session must remain"
+        );
     }
 
     #[test]

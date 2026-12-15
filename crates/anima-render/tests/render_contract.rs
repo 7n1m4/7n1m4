@@ -148,7 +148,11 @@ fn two_frames_release_resources_once() {
     backend.dispose(handle).expect("dispose is idempotent");
     let raw = state as *mut RegistryState;
     let s = unsafe { &*raw };
-    assert_eq!(s.released.load(Ordering::SeqCst), 1, "texture released once");
+    assert_eq!(
+        s.released.load(Ordering::SeqCst),
+        1,
+        "texture released once"
+    );
 
     drop(backend);
     unsafe { drop(Box::from_raw(raw)) };

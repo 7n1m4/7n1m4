@@ -247,8 +247,8 @@ mod tests {
 
     #[test]
     fn evaluate_compares_prerelease_against_equal_base_version() {
-        let prerelease = parse_release_body(&release_body("v0.2.0-alpha", "https://example/rel"))
-            .unwrap();
+        let prerelease =
+            parse_release_body(&release_body("v0.2.0-alpha", "https://example/rel")).unwrap();
         assert_eq!(
             evaluate_update("0.2.0", &prerelease).unwrap(),
             UpdateStatus::UpToDate

@@ -2834,7 +2834,9 @@ mod tests {
             &mut patched,
             &serde_json::json!({ "sendMode": "ctrl-enter" }),
         );
-        store.save_section(&serde_json::from_value::<ChatSettings>(patched).unwrap()).unwrap();
+        store
+            .save_section(&serde_json::from_value::<ChatSettings>(patched).unwrap())
+            .unwrap();
 
         assert_eq!(
             store.load_section::<ChatSettings>().unwrap().send_mode,

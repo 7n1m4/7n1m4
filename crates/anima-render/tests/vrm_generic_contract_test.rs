@@ -279,7 +279,9 @@ fn updated_frame_metadata_matches_page_pixels() {
     let mut state = RegistryState::new();
     let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
     let mut backend = RenderBackend::create(kind::VRM, registry);
-    let handle = backend.load(file.path().to_str().unwrap()).expect("load VRM");
+    let handle = backend
+        .load(file.path().to_str().unwrap())
+        .expect("load VRM");
 
     // Two updates: after each, the rendered frame's geometry sizes and the
     // re-read page's metadata (width/height, implied stride =
@@ -303,12 +305,18 @@ fn updated_frame_metadata_matches_page_pixels() {
         let stride = output.width as usize * output.bytes_per_pixel();
         assert_eq!(stride, OUTPUT_SIZE as usize * 4);
         assert_eq!(output.pixels.len(), stride * output.height as usize);
-        assert!(output.pixels.iter().any(|b| *b != 0), "output page is blank");
+        assert!(
+            output.pixels.iter().any(|b| *b != 0),
+            "output page is blank"
+        );
 
         let coverage = output.pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
         assert!(coverage > 0);
         if let Some(before) = previous {
-            assert!(coverage < before, "mouth morph should shrink the shaded triangle");
+            assert!(
+                coverage < before,
+                "mouth morph should shrink the shaded triangle"
+            );
         }
         previous = Some(coverage);
     }
@@ -347,7 +355,9 @@ fn trait_load_returns_handle_and_first_frame_and_failure_preserves_live_model() 
     assert!(!error.to_string().is_empty());
 
     // The failed load must not clobber the live model.
-    let frame_after = backend.render(handle, 1.0 / 60.0).expect("live handle still renders");
+    let frame_after = backend
+        .render(handle, 1.0 / 60.0)
+        .expect("live handle still renders");
     assert_eq!(frame_after.geometry.vertices.len(), 3);
     backend.dispose(handle).expect("dispose");
     drop(backend);

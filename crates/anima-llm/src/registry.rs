@@ -421,7 +421,9 @@ struct StoredConfig {
 impl From<StoredConfig> for ProviderConfig {
     fn from(mut stored: StoredConfig) -> Self {
         if let Some(account) = stored.account_id {
-            stored.extra_json.insert("account_id".into(), account.into());
+            stored
+                .extra_json
+                .insert("account_id".into(), account.into());
         }
         Self {
             api_key: stored.api_key,

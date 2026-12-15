@@ -1696,7 +1696,9 @@ mod tests {
             })),
         );
         assert_eq!(plan, PermissionPlan::Enqueued);
-        let request = rx.try_recv().expect("prompt policy must enqueue for human even with no allow option");
+        let request = rx
+            .try_recv()
+            .expect("prompt policy must enqueue for human even with no allow option");
         assert_eq!(request.options.len(), 1);
         assert_eq!(request.options[0].option_id, "reject-1");
         assert!(pending.lock().unwrap().contains_key(&request.request_id));
@@ -1757,7 +1759,10 @@ mod tests {
                 ],
             })
         };
-        for (wire_id, allow, reject) in [(2001u64, "allow-a", "reject-a"), (2002, "allow-b", "reject-b")] {
+        for (wire_id, allow, reject) in [
+            (2001u64, "allow-a", "reject-a"),
+            (2002, "allow-b", "reject-b"),
+        ] {
             assert_eq!(
                 plan_permission(
                     crate::types::PermissionPolicy::Prompt,

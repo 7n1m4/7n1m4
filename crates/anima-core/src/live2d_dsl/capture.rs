@@ -290,10 +290,7 @@ mod tests {
         let expr_cues = Arc::clone(&cues);
         let ports = Live2dPorts {
             play_sound: Some(Arc::new(move |file, _| {
-                sound_cues
-                    .lock()
-                    .unwrap()
-                    .push(format!("sound:{file}"));
+                sound_cues.lock().unwrap().push(format!("sound:{file}"));
             })),
             apply_expression: Some(Arc::new(move |file| {
                 expr_cues.lock().unwrap().push(format!("expr:{file}"));

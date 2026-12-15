@@ -242,7 +242,8 @@ impl Engine {
         // Compose rest worlds (topological order).
         let mut world_rest = vec![Mat4::IDENTITY; node_count];
         for &i in &topo_order {
-            let local = rest_matrix[i].unwrap_or_else(|| Mat4::compose(rest_t[i], rest_r[i], rest_s[i]));
+            let local =
+                rest_matrix[i].unwrap_or_else(|| Mat4::compose(rest_t[i], rest_r[i], rest_s[i]));
             world_rest[i] = match parents[i] {
                 Some(p) => world_rest[p].mul(local),
                 None => local,
@@ -1062,15 +1063,26 @@ mod engine_tests {
             return;
         };
         let mut engine = Engine::load(&path).expect("load bundled model");
-        let happy_preset = engine.emotion_map["happy"].keys().next().cloned().expect("happy preset");
-        let sad_preset = engine.emotion_map["sad"].keys().next().cloned().expect("sad preset");
+        let happy_preset = engine.emotion_map["happy"]
+            .keys()
+            .next()
+            .cloned()
+            .expect("happy preset");
+        let sad_preset = engine.emotion_map["sad"]
+            .keys()
+            .next()
+            .cloned()
+            .expect("sad preset");
 
         engine.set_expression_weight("happy", 1.0);
         for _ in 0..40 {
             engine.tick(16.0);
         }
         let happy_before = engine.expression_weight(&happy_preset);
-        assert!((happy_before - 1.0).abs() < 1e-3, "happy settled at {happy_before}");
+        assert!(
+            (happy_before - 1.0).abs() < 1e-3,
+            "happy settled at {happy_before}"
+        );
 
         engine.set_expression_weight("sad", 1.0);
         for _ in 0..6 {
@@ -1078,14 +1090,23 @@ mod engine_tests {
         }
         let happy_mid = engine.expression_weight(&happy_preset);
         let sad_mid = engine.expression_weight(&sad_preset);
-        assert!(happy_mid < happy_before && happy_mid > 0.0, "happy mid-tradeoff {happy_mid} vs {happy_before}");
+        assert!(
+            happy_mid < happy_before && happy_mid > 0.0,
+            "happy mid-tradeoff {happy_mid} vs {happy_before}"
+        );
         assert!(sad_mid > 0.0 && sad_mid < 1.0, "sad mid-tradeoff {sad_mid}");
 
         for _ in 0..40 {
             engine.tick(16.0);
         }
-        assert!(engine.expression_weight(&happy_preset) < happy_mid, "happy keeps falling");
-        assert!(engine.expression_weight(&sad_preset) > sad_mid, "sad keeps rising");
+        assert!(
+            engine.expression_weight(&happy_preset) < happy_mid,
+            "happy keeps falling"
+        );
+        assert!(
+            engine.expression_weight(&sad_preset) > sad_mid,
+            "sad keeps rising"
+        );
         assert!((engine.expression_weight(&sad_preset) - 1.0).abs() < 1e-3);
     }
 }

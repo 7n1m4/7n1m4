@@ -12,18 +12,38 @@ pub(crate) fn effective_base_url(
     def: &ProviderDef,
     config: &ProviderConfig,
 ) -> Result<String, LlmError> {
-    if let Some(url) = config.base_url.as_deref().map(str::trim)
-        .filter(|url| !url.is_empty()).or(def.base_url)
+    if let Some(url) = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .or(def.base_url)
     {
         return Ok(url.trim_end_matches('/').to_owned());
     }
     if def.id == "cloudflare-workers-ai" {
-        let account = config.extra_str("account_id").map(str::trim)
-            .filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-            .ok_or_else(|| LlmError::InvalidConfig("cloudflare-workers-ai: invalid or missing account_id".into()))?;
-        return Ok(format!("https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"));
+        let account = config
+            .extra_str("account_id")
+            .map(str::trim)
+            .filter(|id| {
+                !id.is_empty()
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
+            .ok_or_else(|| {
+                LlmError::InvalidConfig(
+                    "cloudflare-workers-ai: invalid or missing account_id".into(),
+                )
+            })?;
+        return Ok(format!(
+            "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1"
+        ));
     }
-    Err(LlmError::InvalidConfig(format!("{}: base_url is required", def.id)))
+    Err(LlmError::InvalidConfig(format!(
+        "{}: base_url is required",
+        def.id
+    )))
 }
 
 /// API key for providers whose credential schema requires one.
@@ -97,9 +117,14 @@ pub(crate) fn non_system_messages(req: &ChatRequest) -> Vec<&ChatMessage> {
 /// Text-only messages keep the legacy plain-string `content` shape
 /// byte-identically; a message carrying image parts switches to the
 /// content-parts array (`text` + `image_url` data URLs).
-pub(crate) fn openai_messages(system: Option<String>, messages: Vec<ChatMessage>) -> Vec<serde_json::Value> {
+pub(crate) fn openai_messages(
+    system: Option<String>,
+    messages: Vec<ChatMessage>,
+) -> Vec<serde_json::Value> {
     let mut out = Vec::with_capacity(messages.len() + usize::from(system.is_some()));
-    if let Some(system) = system.filter(|s| !s.trim().is_empty() && !messages.iter().any(|m| m.role == Role::System)) {
+    if let Some(system) =
+        system.filter(|s| !s.trim().is_empty() && !messages.iter().any(|m| m.role == Role::System))
+    {
         let mut message = serde_json::json!({"role": "system"});
         message["content"] = system.into();
         out.push(message);
@@ -128,15 +153,19 @@ pub(crate) fn openai_messages(system: Option<String>, messages: Vec<ChatMessage>
             obj.insert("tool_call_id".into(), id.into());
         }
         if !m.tool_calls.is_empty() {
-            let calls = m.tool_calls.into_iter().map(|call| {
-                let mut wire = serde_json::json!({"type":"function", "function":{}});
-                if let Some(id) = call.id {
-                    wire["id"] = id.into();
-                }
-                wire["function"]["name"] = call.name.into();
-                wire["function"]["arguments"] = call.arguments.into();
-                wire
-            }).collect();
+            let calls = m
+                .tool_calls
+                .into_iter()
+                .map(|call| {
+                    let mut wire = serde_json::json!({"type":"function", "function":{}});
+                    if let Some(id) = call.id {
+                        wire["id"] = id.into();
+                    }
+                    wire["function"]["name"] = call.name.into();
+                    wire["function"]["arguments"] = call.arguments.into();
+                    wire
+                })
+                .collect();
             obj.insert("tool_calls".into(), serde_json::Value::Array(calls));
         }
         out.push(serde_json::Value::Object(obj));
@@ -150,7 +179,8 @@ pub(crate) fn tool_input(arguments: &str) -> serde_json::Value {
     if arguments.trim().is_empty() {
         return serde_json::json!({});
     }
-    serde_json::from_str::<serde_json::Value>(arguments).ok()
+    serde_json::from_str::<serde_json::Value>(arguments)
+        .ok()
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({"raw_arguments":arguments}))
 }
@@ -260,12 +290,22 @@ mod tests {
     fn cloudflare_required_fields_resolve_account_endpoint() {
         let config: ProviderConfig = serde_json::from_value(serde_json::json!({
             "account_id":"acct-01", "api_key":"test", "model":"model"
-        })).unwrap();
-        let mut config: ProviderConfig = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
-        let def = crate::ProviderRegistry::new().get("cloudflare-workers-ai").unwrap();
-        assert_eq!(effective_base_url(def, &config).unwrap(), "https://api.cloudflare.com/client/v4/accounts/acct-01/ai/v1");
+        }))
+        .unwrap();
+        let mut config: ProviderConfig =
+            serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        let def = crate::ProviderRegistry::new()
+            .get("cloudflare-workers-ai")
+            .unwrap();
+        assert_eq!(
+            effective_base_url(def, &config).unwrap(),
+            "https://api.cloudflare.com/client/v4/accounts/acct-01/ai/v1"
+        );
         config.base_url = Some("https://example.org/v1/".into());
-        assert_eq!(effective_base_url(def, &config).unwrap(), "https://example.org/v1");
+        assert_eq!(
+            effective_base_url(def, &config).unwrap(),
+            "https://example.org/v1"
+        );
     }
 
     #[test]
@@ -273,7 +313,10 @@ mod tests {
         let message = ChatMessage::text(Role::User, "hello");
         let original = message.content.as_ptr();
         let wire = openai_messages(None, vec![message]);
-        assert_eq!(wire[0], serde_json::json!({"role":"user","content":"hello"}));
+        assert_eq!(
+            wire[0],
+            serde_json::json!({"role":"user","content":"hello"})
+        );
         assert_eq!(wire[0]["content"].as_str().unwrap().as_ptr(), original);
     }
 
@@ -302,7 +345,10 @@ mod tests {
                 {"type":"image_url","image_url":{"url":"data:image/png;base64,aGVsbG8="}},
             ])
         );
-        assert_eq!(wire[1]["content"][0]["image_url"]["url"], "data:image/png;base64,aGVsbG8=");
+        assert_eq!(
+            wire[1]["content"][0]["image_url"]["url"],
+            "data:image/png;base64,aGVsbG8="
+        );
         assert_eq!(wire[2]["content"], "B");
     }
 

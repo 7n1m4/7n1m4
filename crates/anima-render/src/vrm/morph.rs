@@ -171,9 +171,11 @@ mod tests {
             4.0, 4.0, 4.0, // prim1 smile delta (target 1)
         ];
         let blob: Vec<u8> = blob.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let acc = |off: u32| serde_json::json!({
-            "bufferView": off / 12, "componentType": 5126, "count": 1, "type": "VEC3"
-        });
+        let acc = |off: u32| {
+            serde_json::json!({
+                "bufferView": off / 12, "componentType": 5126, "count": 1, "type": "VEC3"
+            })
+        };
         let root: gltf::json::Root = serde_json::from_value(serde_json::json!({
             "asset": {"version": "2.0"},
             "buffers": [{"byteLength": blob.len()}],
@@ -189,7 +191,11 @@ mod tests {
         let ext = |name: &str, index: i32| super::super::doc::BlendShapeGroup {
             name: name.into(),
             is_preset: true,
-            binds: vec![super::super::doc::BlendShapeBind { mesh: 0, index, index0: 0 }],
+            binds: vec![super::super::doc::BlendShapeBind {
+                mesh: 0,
+                index,
+                index0: 0,
+            }],
         };
         let doc = VrmDocument {
             gltf: gltf::Document::from_json_without_validation(root),

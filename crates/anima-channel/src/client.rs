@@ -1139,7 +1139,13 @@ mod tests {
                 .find_map(|l| {
                     let name = "sec-websocket-key:";
                     (l.len() > name.len() && l[..name.len()].eq_ignore_ascii_case(name)).then(
-                        || l[name.len()..].trim().trim_end_matches('\r').trim().to_string(),
+                        || {
+                            l[name.len()..]
+                                .trim()
+                                .trim_end_matches('\r')
+                                .trim()
+                                .to_string()
+                        },
                     )
                 })
                 .expect("client key in upgrade");
@@ -1221,11 +1227,19 @@ mod tests {
 
         let reply1 = client.rpc("acp.run", Some(json!({}))).expect("reply 1");
         assert_eq!(reply1, json!({ "replies": 1 }));
-        assert_eq!(client.pending_events.len(), 1, "event A buffered behind reply 1");
+        assert_eq!(
+            client.pending_events.len(),
+            1,
+            "event A buffered behind reply 1"
+        );
 
         let reply2 = client.rpc("acp.run", Some(json!({}))).expect("reply 2");
         assert_eq!(reply2, json!({ "replies": 2 }));
-        assert_eq!(client.pending_events.len(), 2, "event B buffered behind reply 2");
+        assert_eq!(
+            client.pending_events.len(),
+            2,
+            "event B buffered behind reply 2"
+        );
 
         let mut seqs = Vec::new();
         for _ in 0..2 {
@@ -1327,8 +1341,16 @@ mod tests {
             .map(|_| seq_of(client.next_event().expect("buffered event")))
             .collect();
         assert_eq!(seqs[0], 130, "oldest burst-1 survivors evicted by burst 2");
-        assert_eq!(seqs[(cap - 121) as usize], cap + 9, "last burst-1 survivor precedes burst 2");
-        assert_eq!(seqs[(cap - 120) as usize], cap + 10, "first burst-2 event follows burst 1");
+        assert_eq!(
+            seqs[(cap - 121) as usize],
+            cap + 9,
+            "last burst-1 survivor precedes burst 2"
+        );
+        assert_eq!(
+            seqs[(cap - 120) as usize],
+            cap + 10,
+            "first burst-2 event follows burst 1"
+        );
         assert_eq!(*seqs.last().unwrap(), cap + 129);
         assert!(
             seqs.windows(2).all(|w| w[1] == w[0] + 1),

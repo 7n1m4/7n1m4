@@ -781,7 +781,10 @@ mod tests {
     #[test]
     fn preserves_assignments_inside_json_strings_and_nested_values() {
         let args = json!({"sql": "SELECT * WHERE id=1", "params": [{"id": 1}]});
-        assert_eq!(Value::Object(parse_bridge_arguments(&args.to_string())), args);
+        assert_eq!(
+            Value::Object(parse_bridge_arguments(&args.to_string())),
+            args
+        );
     }
 
     #[test]
@@ -820,10 +823,7 @@ mod tests {
     #[test]
     fn fragmented_escaped_braces_in_arguments() {
         let args = parse_bridge_arguments(r#"{"payload": "before \" } after"}"#);
-        assert_eq!(
-            Value::Object(args),
-            json!({"payload": "before \" } after"})
-        );
+        assert_eq!(Value::Object(args), json!({"payload": "before \" } after"}));
     }
 
     #[test]

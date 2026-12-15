@@ -280,8 +280,8 @@ fn unsubscribe_keeps_second_client_live() {
         tls_config: None,
         allow_actions: None,
     };
-    let server = ChannelServer::bind("127.0.0.1", test_port(), &config)
-        .expect("bind channel server");
+    let server =
+        ChannelServer::bind("127.0.0.1", test_port(), &config).expect("bind channel server");
     let bus = server.event_bus();
     let handle = server.spawn().expect("spawn channel server");
     let port = handle.port();
@@ -345,7 +345,10 @@ fn unsubscribe_keeps_second_client_live() {
     assert_eq!(event["data"]["actor_id"], "both");
 
     // A's next frame must be the reply to a fresh rpc, not the event.
-    send_masked_text(&mut a, r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"a-ping-after"}"#);
+    send_masked_text(
+        &mut a,
+        r#"{"type":"rpc","action":"runtime.ping","payload":{},"id":"a-ping-after"}"#,
+    );
     let reply = read_text_frame(&mut a, &mut a_dec);
     assert_eq!(reply["type"], "rpc");
     assert_eq!(reply["action"], "runtime.ping");

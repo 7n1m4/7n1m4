@@ -348,10 +348,7 @@ mod tests {
         );
         // Alias normalization does not override the explicit starter on
         // another engine either.
-        assert_eq!(
-            companion_voice(aria, "KOKORO Q8"),
-            aria.kokoro_voice
-        );
+        assert_eq!(companion_voice(aria, "KOKORO Q8"), aria.kokoro_voice);
     }
 
     #[test]

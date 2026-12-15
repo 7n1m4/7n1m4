@@ -151,7 +151,10 @@ fn disposing_one_session_preserves_other() {
         .iter()
         .zip(after_dispose.vertices.iter())
         .any(|(a, b)| (a.x - b.x).abs() > 1e-4 || (a.y - b.y).abs() > 1e-4);
-    assert!(moved, "second session should keep animating after first is disposed");
+    assert!(
+        moved,
+        "second session should keep animating after first is disposed"
+    );
 
     drop(second);
 }
@@ -169,7 +172,10 @@ fn ffi_session_load_reports_animation_durations() {
             .unwrap_or_else(|| panic!("missing animation {name}"))
     };
     assert!((duration("idle") - 2.0).abs() < 1e-6, "idle duration");
-    assert!((duration("hit_body") - 0.5).abs() < 1e-6, "hit_body duration");
+    assert!(
+        (duration("hit_body") - 0.5).abs() < 1e-6,
+        "hit_body duration"
+    );
 }
 
 #[test]

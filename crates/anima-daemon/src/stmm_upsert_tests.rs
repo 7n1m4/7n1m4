@@ -280,7 +280,10 @@ mod tests {
             }),
         )
         .expect_err("late invalid block must reject the update batch");
-        assert!(err.contains("block 1"), "error must name the bad block: {err}");
+        assert!(
+            err.contains("block 1"),
+            "error must name the bad block: {err}"
+        );
 
         let listed =
             handlers.get("stmm.list").unwrap()("stmm.list", &serde_json::json!({ "limit": 10 }))
@@ -290,7 +293,10 @@ mod tests {
         assert_eq!(summaries[0]["id"], "sum-1");
         assert_eq!(summaries[0]["day"], "2026-11-10");
         assert_eq!(summaries[0]["content"], "original");
-        assert_eq!(summaries[0]["source_session_ids"], serde_json::json!(["s1"]));
+        assert_eq!(
+            summaries[0]["source_session_ids"],
+            serde_json::json!(["s1"])
+        );
         assert_eq!(summaries[0]["token_estimate"], 4);
         assert_eq!(summaries[0]["created_at"], 10);
     }
@@ -818,22 +824,35 @@ mod tests {
             &serde_json::json!({ "id": id, "liked": true, "bookmarked": true }),
         )
         .unwrap();
-        assert_eq!(set, serde_json::json!({ "id": id, "liked": true, "bookmarked": true }));
+        assert_eq!(
+            set,
+            serde_json::json!({ "id": id, "liked": true, "bookmarked": true })
+        );
         let metadata = handlers.get("cards.metadata").unwrap()(
             "cards.metadata",
             &serde_json::json!({ "id": id }),
         )
         .unwrap();
-        assert_eq!(metadata, serde_json::json!({ "id": id, "liked": true, "bookmarked": true }));
-        let exported = handlers.get("cards.export").unwrap()(
-            "cards.export",
-            &serde_json::json!({ "id": id }),
-        )
-        .unwrap();
-        assert_eq!(exported["card"], document, "export must equal the created document");
+        assert_eq!(
+            metadata,
+            serde_json::json!({ "id": id, "liked": true, "bookmarked": true })
+        );
+        let exported =
+            handlers.get("cards.export").unwrap()("cards.export", &serde_json::json!({ "id": id }))
+                .unwrap();
+        assert_eq!(
+            exported["card"], document,
+            "export must equal the created document"
+        );
         let decoded: serde_json::Value =
             serde_json::from_str(exported["json"].as_str().expect("export json")).unwrap();
-        assert_eq!(decoded, document, "decoded export json must equal the original");
-        assert_eq!(decoded.pointer("/data/extensions/vendor/liked"), Some(&serde_json::json!("vendor-value")));
+        assert_eq!(
+            decoded, document,
+            "decoded export json must equal the original"
+        );
+        assert_eq!(
+            decoded.pointer("/data/extensions/vendor/liked"),
+            Some(&serde_json::json!("vendor-value"))
+        );
     }
 }

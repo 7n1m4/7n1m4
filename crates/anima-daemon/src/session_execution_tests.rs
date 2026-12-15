@@ -348,15 +348,14 @@ fn activated_fork_isolates_source_history() {
         .collect();
     assert_eq!(source_before.len(), 2);
 
-    let forked = handlers.get("sessions.fork").expect("sessions.fork registered")(
+    let forked = handlers
+        .get("sessions.fork")
+        .expect("sessions.fork registered")(
         "sessions.fork",
         &json!({ "session_id": session_id, "at_index": 2 }),
     )
     .expect("fork fixture session");
-    let fork_id = forked["session_id"]
-        .as_str()
-        .expect("fork id")
-        .to_string();
+    let fork_id = forked["session_id"].as_str().expect("fork id").to_string();
     assert_ne!(fork_id, session_id);
 
     let activated = handlers
@@ -450,15 +449,18 @@ fn rejected_import_leaves_no_partial_session_in_list() {
     assert!(
         fresh_handlers
             .get("sessions.import")
-            .expect("sessions.import registered")("sessions.import", &json!({ "jsonl": corrupt }))
-            .is_err(),
+            .expect("sessions.import registered")(
+            "sessions.import", &json!({ "jsonl": corrupt })
+        )
+        .is_err(),
         "corrupt message line must be rejected"
     );
 
     // Observable state via real dispatch: no partial session may appear.
-    let listed = fresh_handlers
-        .get("sessions.list")
-        .expect("sessions.list registered")("sessions.list", &json!({ "limit": 50 }))
+    let listed =
+        fresh_handlers
+            .get("sessions.list")
+            .expect("sessions.list registered")("sessions.list", &json!({ "limit": 50 }))
         .expect("sessions.list must ack");
     let listed_ids: Vec<&str> = listed["sessions"]
         .as_array()

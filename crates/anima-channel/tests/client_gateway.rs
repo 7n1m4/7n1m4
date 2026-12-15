@@ -235,7 +235,12 @@ fn event_before_reply_remains_available() {
         for chunk in msg.chunks_exact(64) {
             let mut w = [0u32; 80];
             for i in 0..16 {
-                w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+                w[i] = u32::from_be_bytes([
+                    chunk[i * 4],
+                    chunk[i * 4 + 1],
+                    chunk[i * 4 + 2],
+                    chunk[i * 4 + 3],
+                ]);
             }
             for i in 16..80 {
                 w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -282,8 +287,16 @@ fn event_before_reply_remains_available() {
                 | (*c.get(2).unwrap_or(&0) as u32);
             s.push(T[(v >> 18) as usize & 63] as char);
             s.push(T[(v >> 12) as usize & 63] as char);
-            s.push(if n > 1 { T[(v >> 6) as usize & 63] as char } else { '=' });
-            s.push(if n > 2 { T[v as usize & 63] as char } else { '=' });
+            s.push(if n > 1 {
+                T[(v >> 6) as usize & 63] as char
+            } else {
+                '='
+            });
+            s.push(if n > 2 {
+                T[v as usize & 63] as char
+            } else {
+                '='
+            });
         }
         s
     }
@@ -350,8 +363,13 @@ fn event_before_reply_remains_available() {
             .lines()
             .find_map(|l| {
                 let name = "sec-websocket-key:";
-                (l.len() > name.len() && l[..name.len()].eq_ignore_ascii_case(name))
-                    .then(|| l[name.len()..].trim().trim_end_matches('\r').trim().to_string())
+                (l.len() > name.len() && l[..name.len()].eq_ignore_ascii_case(name)).then(|| {
+                    l[name.len()..]
+                        .trim()
+                        .trim_end_matches('\r')
+                        .trim()
+                        .to_string()
+                })
             })
             .expect("client websocket key");
         let digest = sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
@@ -376,7 +394,9 @@ fn event_before_reply_remains_available() {
                     id: None,
                 };
                 let s = serde_json::to_string(&frame).expect("encode subscribe reply");
-                stream.write_all(&server_text(s.as_bytes())).expect("write subscribe reply");
+                stream
+                    .write_all(&server_text(s.as_bytes()))
+                    .expect("write subscribe reply");
             } else if text.contains("runtime.ping") {
                 let ev = GatewayServerFrame::Event {
                     topic: EventTopic::LipSyncRms,
@@ -389,7 +409,9 @@ fn event_before_reply_remains_available() {
                     id: None,
                 };
                 let s = serde_json::to_string(&ev).expect("encode event A");
-                stream.write_all(&server_text(s.as_bytes())).expect("write event A");
+                stream
+                    .write_all(&server_text(s.as_bytes()))
+                    .expect("write event A");
                 let reply = GatewayServerFrame::Rpc {
                     action: "runtime.ping".to_string(),
                     ok: true,
@@ -398,7 +420,9 @@ fn event_before_reply_remains_available() {
                     id: None,
                 };
                 let s = serde_json::to_string(&reply).expect("encode reply 1");
-                stream.write_all(&server_text(s.as_bytes())).expect("write reply 1");
+                stream
+                    .write_all(&server_text(s.as_bytes()))
+                    .expect("write reply 1");
                 stream.flush().expect("flush peer");
                 break;
             } else if text.contains("auth") {
@@ -418,10 +442,14 @@ fn event_before_reply_remains_available() {
     )
     .expect("connect to loopback peer");
     client.authenticate(TOKEN).expect("authenticate");
-    client.subscribe(&[EventTopic::LipSyncRms]).expect("subscribe");
+    client
+        .subscribe(&[EventTopic::LipSyncRms])
+        .expect("subscribe");
 
     // Request resolves from reply 1 despite event A arriving first.
-    let ping = client.runtime_ping().expect("runtime.ping resolves after event A");
+    let ping = client
+        .runtime_ping()
+        .expect("runtime.ping resolves after event A");
     assert!(ping.pong);
     assert_eq!((ping.time, ping.uptime_seconds), (10, 2));
 

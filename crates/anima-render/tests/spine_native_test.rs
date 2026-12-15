@@ -100,8 +100,13 @@ fn spine_zip_renders_on_cache_miss_and_hit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("model.zip");
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, text) in [("nested/model.json", SKELETON_JSON), ("nested/model.atlas", ATLAS)] {
-        writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    for (name, text) in [
+        ("nested/model.json", SKELETON_JSON),
+        ("nested/model.atlas", ATLAS),
+    ] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         writer.write_all(text.as_bytes()).unwrap();
     }
     let archive = writer.finish().unwrap().into_inner();
@@ -116,7 +121,11 @@ fn spine_zip_renders_on_cache_miss_and_hit() {
         let frame = renderer.render(handle, 1.0 / 60.0).unwrap();
         assert!(!frame.geometry.vertices.is_empty());
         assert!(!frame.geometry.indices.is_empty());
-        assert!(ModelBundle::open_bytes_with_root(&archive, "model", &root).unwrap().cache_hit);
+        assert!(
+            ModelBundle::open_bytes_with_root(&archive, "model", &root)
+                .unwrap()
+                .cache_hit
+        );
         renderer.dispose(handle).unwrap();
     }
     assert_eq!(state.released.load(Ordering::SeqCst), 2);
@@ -142,14 +151,24 @@ fn cached_render_matches_initial_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("model.zip");
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, text) in [("nested/model.json", SKELETON_JSON), ("nested/model.atlas", ATLAS)] {
-        writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    for (name, text) in [
+        ("nested/model.json", SKELETON_JSON),
+        ("nested/model.atlas", ATLAS),
+    ] {
+        writer
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
         writer.write_all(text.as_bytes()).unwrap();
     }
     let atlas = image::RgbaImage::from_fn(32, 32, |x, y| image::Rgba([x as u8, y as u8, 128, 255]));
     let mut png = Cursor::new(Vec::new());
     atlas.write_to(&mut png, image::ImageFormat::Png).unwrap();
-    writer.start_file("nested/synthetic.png", zip::write::SimpleFileOptions::default()).unwrap();
+    writer
+        .start_file(
+            "nested/synthetic.png",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
     writer.write_all(png.get_ref()).unwrap();
     let archive = writer.finish().unwrap().into_inner();
     std::fs::write(&path, &archive).unwrap();
@@ -157,7 +176,10 @@ fn cached_render_matches_initial_pixels() {
     let mut state = RecordingRegistry::new();
     let registry = TextureRegistry::new(register, release, std::ptr::from_mut(&mut state).cast());
     let mut renderer = SpineNativeRenderer::create(registry);
-    assert!(!root.exists(), "the first load must start with a cold cache");
+    assert!(
+        !root.exists(),
+        "the first load must start with a cold cache"
+    );
     let mut first = None;
     for _ in 0..2 {
         let (handle, initial) = renderer.load(path.to_str().unwrap()).unwrap();
@@ -172,8 +194,14 @@ fn cached_render_matches_initial_pixels() {
         assert!(bundle.cache_hit, "renderer must populate the cache on load");
         assert_eq!(page.name, "synthetic.png");
         let texture = format!("nested/{}", page.name);
-        let entry = bundle.entries.iter().find(|entry| entry.zip_path == texture).unwrap();
-        let pixels = image::load_from_memory(&bundle.read_entry(entry).unwrap()).unwrap().to_rgba8();
+        let entry = bundle
+            .entries
+            .iter()
+            .find(|entry| entry.zip_path == texture)
+            .unwrap();
+        let pixels = image::load_from_memory(&bundle.read_entry(entry).unwrap())
+            .unwrap()
+            .to_rgba8();
         assert_eq!(pixels.dimensions(), (page.width, page.height));
         assert_eq!(pixels, atlas);
         let rendered = (initial.geometry, frame.geometry, pages, pixels);
@@ -305,7 +333,9 @@ fn spine_native_malformed_bundle_fails_without_registering_and_recovers() {
     );
 
     // The renderer stays usable: a valid bundle loads after the failure.
-    let (handle, frame) = renderer.load(good.to_str().unwrap()).expect("valid bundle after malformed one");
+    let (handle, frame) = renderer
+        .load(good.to_str().unwrap())
+        .expect("valid bundle after malformed one");
     assert!(!frame.geometry.vertices.is_empty());
     assert_eq!(s.registered.load(Ordering::SeqCst), 1);
     renderer.dispose(handle).expect("dispose");

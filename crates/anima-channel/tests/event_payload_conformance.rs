@@ -125,15 +125,16 @@ fn live_and_stt_session_frames_round_trip_through_event_envelope() {
         assert_eq!(payload.topic(), EventTopic::SttSessionFrame);
         let wire = serde_json::to_value(&payload).unwrap();
         if stt.kind == SttSessionFrameKind::Interim {
-            assert!(wire.get("error").is_none(), "interim frame leaks error field");
+            assert!(
+                wire.get("error").is_none(),
+                "interim frame leaks error field"
+            );
         } else {
             assert_eq!(wire["error"], "provider unavailable");
             assert_eq!(wire["text"], "");
         }
-        let frame = GatewayServerFrame::event(GatewayEvent::new(
-            EventTopic::SttSessionFrame,
-            payload,
-        ));
+        let frame =
+            GatewayServerFrame::event(GatewayEvent::new(EventTopic::SttSessionFrame, payload));
         let decoded: GatewayServerFrame =
             serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
         let GatewayServerFrame::Event { topic, data, .. } = decoded else {

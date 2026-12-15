@@ -541,7 +541,10 @@ impl CategoryClassifier {
             score(term);
         }
         if include_trailing && self.partial != 0 {
-            let chars = self.buffer.range(self.buffer.len() - self.partial..).copied();
+            let chars = self
+                .buffer
+                .range(self.buffer.len() - self.partial..)
+                .copied();
             scan_words(chars, &mut String::new(), score);
         }
 
@@ -1215,7 +1218,11 @@ mod tests {
     fn sliding_reasoning_matches_fresh_suffix_and_stops_after_cancel() {
         let mut streaming = CategoryClassifier::with_limits(1.0, 31);
         let mut suffix = VecDeque::new();
-        for ch in "you don’t recall 你好 xhappy maybe never compute ".chars().cycle().take(8192) {
+        for ch in "you don’t recall 你好 xhappy maybe never compute "
+            .chars()
+            .cycle()
+            .take(8192)
+        {
             suffix.push_back(ch);
             if suffix.len() > 31 {
                 suffix.pop_front();
@@ -1227,7 +1234,10 @@ mod tests {
             }
         }
         let all: String = "you don’t recall 你好 xhappy maybe never compute "
-            .chars().cycle().take(8192).collect();
+            .chars()
+            .cycle()
+            .take(8192)
+            .collect();
         let mut whole = CategoryClassifier::with_limits(1.0, 31);
         assert_eq!(whole.consume(&all), streaming.consume(""));
         assert_eq!(whole.flush(), streaming.flush());

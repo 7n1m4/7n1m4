@@ -835,7 +835,10 @@ mod tests {
     fn sanitize_summary_exact_budget_boundary_is_not_truncated() {
         // `estimate_tokens` for 4 words is 6; at the exact per-day budget
         // the summary is kept verbatim (no ellipsis), just below it truncates.
-        assert_eq!(sanitize_summary("one two three four", 6), "one two three four");
+        assert_eq!(
+            sanitize_summary("one two three four", 6),
+            "one two three four"
+        );
         assert_eq!(sanitize_summary("one two three four", 5), "one two three…");
     }
 

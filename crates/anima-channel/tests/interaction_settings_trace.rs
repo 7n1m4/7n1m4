@@ -225,7 +225,11 @@ fn section_update_preserves_siblings() {
         serde_json::from_value(data.clone().expect("reply data")).expect("final reply decodes");
     let merged = settings_map(&final_reply);
 
-    assert_eq!(merged.get(changed_field), Some(new_value), "read back the new value");
+    assert_eq!(
+        merged.get(changed_field),
+        Some(new_value),
+        "read back the new value"
+    );
     for (key, value) in &initial {
         if key != changed_field {
             assert_eq!(merged.get(key), Some(value), "sibling {key} preserved");

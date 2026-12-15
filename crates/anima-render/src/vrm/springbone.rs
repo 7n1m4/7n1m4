@@ -233,19 +233,32 @@ mod tests {
             );
         }
         let tip = chain.points[2].pos;
-        assert!(tip[1] < -0.05, "tip should hang below root after release: {tip:?}");
+        assert!(
+            tip[1] < -0.05,
+            "tip should hang below root after release: {tip:?}"
+        );
     }
 
     fn sim_with(rest: &[[f32; 3]]) -> SpringBoneSim {
         let mut sim = SpringBoneSim::new();
         let names = (0..rest.len()).map(|i| format!("j{i}")).collect();
-        sim.chains.push(SpringChain::new(names, rest, 0.0, 0.0, [0.0, 1.0, 0.0], 0.0));
+        sim.chains.push(SpringChain::new(
+            names,
+            rest,
+            0.0,
+            0.0,
+            [0.0, 1.0, 0.0],
+            0.0,
+        ));
         sim
     }
 
     fn assert_on_surface(pos: [f32; 3], center: [f32; 3], radius: f32) {
         assert!(pos.iter().all(|v| v.is_finite()), "{pos:?} not finite");
-        assert!((dist(pos, center) - radius).abs() < 1e-6, "{pos:?} off surface");
+        assert!(
+            (dist(pos, center) - radius).abs() < 1e-6,
+            "{pos:?} off surface"
+        );
     }
 
     #[test]
@@ -260,19 +273,34 @@ mod tests {
         assert_eq!(sim.chains[0].points[0].pos, rest[0]);
         let mid = sim.chains[0].points[1].pos;
         assert_on_surface(mid, center, 0.02);
-        assert!(mid[0].abs() < 1e-6 && mid[2].abs() < 1e-6 && mid[1] < center[1], "{mid:?}");
-        assert_eq!(mid, twin.chains[0].points[1].pos, "fallback must be deterministic");
+        assert!(
+            mid[0].abs() < 1e-6 && mid[2].abs() < 1e-6 && mid[1] < center[1],
+            "{mid:?}"
+        );
+        assert_eq!(
+            mid, twin.chains[0].points[1].pos,
+            "fallback must be deterministic"
+        );
         sim.chains[0].gravity_power = 1.0;
         sim.chains[0].drag = 0.1;
         for _ in 0..60 {
             sim.tick(1.0 / 60.0, None);
         }
         let chain = &sim.chains[0];
-        assert!(chain.points.iter().all(|p| p.pos.iter().all(|v| v.is_finite())));
-        assert!(dist(chain.points[1].pos, rest[1]) < 1e-4, "mid should recover to rest");
+        assert!(chain
+            .points
+            .iter()
+            .all(|p| p.pos.iter().all(|v| v.is_finite())));
+        assert!(
+            dist(chain.points[1].pos, rest[1]) < 1e-4,
+            "mid should recover to rest"
+        );
         for (i, w) in chain.points.windows(2).enumerate() {
             let seg = dist(w[0].pos, w[1].pos);
-            assert!((seg - chain.rest_lengths[i]).abs() < 1e-4, "segment {i} {seg}");
+            assert!(
+                (seg - chain.rest_lengths[i]).abs() < 1e-4,
+                "segment {i} {seg}"
+            );
         }
     }
 
@@ -299,8 +327,14 @@ mod tests {
         assert_eq!(sim.chains[0].points[0].pos, rest[0]);
         let mid = sim.chains[0].points[1].pos;
         assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
-        assert!(mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6, "{mid:?}");
-        assert_eq!(mid, twin.chains[0].points[1].pos, "fallback must be deterministic");
+        assert!(
+            mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6,
+            "{mid:?}"
+        );
+        assert_eq!(
+            mid, twin.chains[0].points[1].pos,
+            "fallback must be deterministic"
+        );
     }
 
     #[test]
@@ -309,7 +343,10 @@ mod tests {
         let mut sim = sim_with(&rest);
         for tick in 0..3 {
             sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
-            assert_eq!(sim.chains[0].points[0].pos, rest[0], "tick {tick}: root pinned");
+            assert_eq!(
+                sim.chains[0].points[0].pos, rest[0],
+                "tick {tick}: root pinned"
+            );
             let mid = sim.chains[0].points[1].pos;
             assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
             assert!(

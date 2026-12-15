@@ -180,9 +180,14 @@ unsafe extern "C" fn anima_spine_load_zip(
         .unwrap_or("model");
     let archive = std::slice::from_raw_parts(bytes, len);
     let result = crate::bundle::ModelBundle::open_bytes(archive, name).and_then(|bundle| {
-        let layout = bundle.spine_layout().ok_or_else(|| anyhow::anyhow!("missing Spine skeleton or atlas"))?;
+        let layout = bundle
+            .spine_layout()
+            .ok_or_else(|| anyhow::anyhow!("missing Spine skeleton or atlas"))?;
         let read = |path: &str| {
-            let entry = bundle.entries.iter().find(|e| e.zip_path == path)
+            let entry = bundle
+                .entries
+                .iter()
+                .find(|e| e.zip_path == path)
                 .ok_or_else(|| anyhow::anyhow!("missing Spine entry {path}"))?;
             bundle.read_entry(entry)
         };
@@ -198,7 +203,8 @@ unsafe extern "C" fn anima_spine_load_zip(
             c_int::from(layout.skeleton_binary),
             atlas.as_ptr().cast(),
             atlas.len(),
-        ) == 0 {
+        ) == 0
+        {
             anyhow::bail!("{}", cstr_to_string(airi_spine_last_error(session)));
         }
         Ok(())

@@ -812,8 +812,14 @@ mod tests {
         record_validation(&core, "instance-a", &config_a, false, false, false).unwrap();
         assert!(!state(&core, "instance-a").unwrap().unwrap().is_configured);
         assert!(state(&core, "instance-b").unwrap().unwrap().is_configured);
-        assert_eq!(state(&core, "instance-a").unwrap().unwrap().hash, config_hash(&config_a));
-        assert_eq!(state(&core, "instance-b").unwrap().unwrap().hash, config_hash(&config_b));
+        assert_eq!(
+            state(&core, "instance-a").unwrap().unwrap().hash,
+            config_hash(&config_a)
+        );
+        assert_eq!(
+            state(&core, "instance-b").unwrap().unwrap().hash,
+            config_hash(&config_b)
+        );
     }
 
     #[test]

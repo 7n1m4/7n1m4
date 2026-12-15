@@ -234,7 +234,6 @@ async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
     );
 }
 
-
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn cues_stay_with_tagged_turn() {
@@ -326,9 +325,7 @@ async fn cues_stay_with_tagged_turn() {
     };
     let run_turn = |content: &str| {
         let payload = json!({ "sessionId": session_id, "content": content });
-        let reply = handlers
-            .get("chat.send")
-            .expect("chat.send registered")("chat.send", &payload)
+        let reply = handlers.get("chat.send").expect("chat.send registered")("chat.send", &payload)
             .expect("real chat.send must ack");
         let ack: ChatSendReply = serde_json::from_value(reply).expect("typed ack");
         assert!(ack.accepted, "real handler must accept the turn");
@@ -557,9 +554,7 @@ fn rejected_daemon_owned_chat_send_leaves_no_partial_state() {
             "content": "must not persist",
             (forbidden): "client injected prompt"
         });
-        let err = handlers
-            .get("chat.send")
-            .expect("chat.send registered")("chat.send", &payload)
+        let err = handlers.get("chat.send").expect("chat.send registered")("chat.send", &payload)
             .expect_err("daemon-owned prompt keys must be rejected before dispatch");
         assert!(
             err.contains("daemon-owned"),

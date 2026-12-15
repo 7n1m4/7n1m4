@@ -333,13 +333,18 @@ mod tests {
     fn scrub_key_redacts_other_markers_and_repeated_secrets_at_end_of_string() {
         // Upstream errors embed the credential in varied query params, often
         // last (no `&`/quote terminator), and may repeat the same secret.
-        let scrubbed = scrub_key(
-            "failed token=TOKENSECRET1 next api_key=KEYSECRET2 retry key=KEYSECRET2",
-        );
+        let scrubbed =
+            scrub_key("failed token=TOKENSECRET1 next api_key=KEYSECRET2 retry key=KEYSECRET2");
         for secret in ["TOKENSECRET1", "KEYSECRET2"] {
             assert!(!scrubbed.contains(secret), "credential leaked: {scrubbed}");
         }
-        assert!(scrubbed.contains("token=***"), "unexpected scrub: {scrubbed}");
-        assert!(scrubbed.ends_with("key=***"), "unexpected scrub: {scrubbed}");
+        assert!(
+            scrubbed.contains("token=***"),
+            "unexpected scrub: {scrubbed}"
+        );
+        assert!(
+            scrubbed.ends_with("key=***"),
+            "unexpected scrub: {scrubbed}"
+        );
     }
 }

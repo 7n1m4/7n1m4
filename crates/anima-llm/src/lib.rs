@@ -356,10 +356,7 @@ mod tests {
         let reg = ProviderRegistry::new();
         let def = reg.get("amazon-bedrock").unwrap();
         let client = build_client(def, ProviderConfig::default()).unwrap();
-        let req = ChatRequest::new(
-            "test-model",
-            vec![ChatMessage::text(Role::User, "hello")],
-        );
+        let req = ChatRequest::new("test-model", vec![ChatMessage::text(Role::User, "hello")]);
         let err = match client.stream(req).await {
             Ok(_) => panic!("stub stream must not complete"),
             Err(e) => e,

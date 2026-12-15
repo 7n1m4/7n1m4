@@ -305,9 +305,6 @@ mod tests {
 
     #[test]
     fn path_encoding_encodes_space_beside_non_ascii() {
-        assert_eq!(
-            uri_encode_path("/v1/café speech"),
-            "/v1/caf%C3%A9%20speech"
-        );
+        assert_eq!(uri_encode_path("/v1/café speech"), "/v1/caf%C3%A9%20speech");
     }
 }

@@ -171,10 +171,9 @@ fn released_handler_preserves_reply_ids() {
         Ok(serde_json::json!({"method": method, "nonce": payload["nonce"]}))
     };
     handlers.insert("acp.prompt".to_string(), Box::new(echo2));
-    let server =
-        ChannelServer::bind_with_renderer("127.0.0.1", 0, &config, handlers)
-            .unwrap()
-            .with_handler_deadline(Duration::from_secs(30));
+    let server = ChannelServer::bind_with_renderer("127.0.0.1", 0, &config, handlers)
+        .unwrap()
+        .with_handler_deadline(Duration::from_secs(30));
     let handle = server.spawn().unwrap();
     let port = handle.port();
     let mut stream = tcp_connect(port);

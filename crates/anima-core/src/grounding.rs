@@ -664,10 +664,22 @@ mod tests {
                 ..SemanticMemoryItem::default()
             },
         ]);
-        assert!(out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• Ada ➔ likes ➔ tea"), "{out}");
-        assert!(out.contains("[EPISODIC & JOURNAL MEMORIES]\n[JOURNAL] Rain\nRain fell over the garden"), "{out}");
+        assert!(
+            out.contains("[CONFIRMED KNOWLEDGE GRAPH FACTS]\n• Ada ➔ likes ➔ tea"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "[EPISODIC & JOURNAL MEMORIES]\n[JOURNAL] Rain\nRain fell over the garden"
+            ),
+            "{out}"
+        );
         assert!(!out.contains("[VERBATIM DIALOGUE MEMORIES]"), "{out}");
-        assert_eq!(out.matches("[GROUNDED LONG-TERM MEMORIES]").count(), 1, "{out}");
+        assert_eq!(
+            out.matches("[GROUNDED LONG-TERM MEMORIES]").count(),
+            1,
+            "{out}"
+        );
     }
 
     #[test]
@@ -812,7 +824,10 @@ mod tests {
         assert_eq!(out.chars().count(), 300);
         assert!(out.contains("\n[...truncated to fit total budget]"));
         let kept = out.chars().take_while(|c| *c == 'é').count();
-        assert_eq!(kept + "\n[...truncated to fit total budget]".chars().count(), 300);
+        assert_eq!(
+            kept + "\n[...truncated to fit total budget]".chars().count(),
+            300
+        );
     }
 
     #[test]

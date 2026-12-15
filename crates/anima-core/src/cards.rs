@@ -2402,14 +2402,20 @@ mod png_write_tests {
         card_b.data.name = "Replacement B".into();
         let after_a = write_card_png(&with_author, &card_a).expect("embed A");
         let after_b = write_card_png(&after_a, &card_b).expect("embed B");
-        assert_eq!(extract_card_from_png(&after_b).expect("extract B").name(), "Replacement B");
+        assert_eq!(
+            extract_card_from_png(&after_b).expect("extract B").name(),
+            "Replacement B"
+        );
         let texts: Vec<Vec<u8>> = walk_png_chunks(&after_b)
             .expect("chunks")
             .iter()
             .filter(|c| &after_b[c.start + 4..c.start + 8] == b"tEXt")
             .map(|c| after_b[c.start + 8..c.start + 8 + (c.raw_len - 12)].to_vec())
             .collect();
-        assert!(texts.iter().any(|d| d == b"Author\x00Someone"), "unrelated tEXt chunk preserved");
+        assert!(
+            texts.iter().any(|d| d == b"Author\x00Someone"),
+            "unrelated tEXt chunk preserved"
+        );
         assert_eq!(texts.iter().filter(|_| true).count(), 2);
     }
 
@@ -2417,14 +2423,21 @@ mod png_write_tests {
     fn write_card_png_preserves_itxt_and_private_chunks_and_drops_stale_mixed_case() {
         let png = tiny_png();
         let chunks = walk_png_chunks(&png).expect("fixture chunks");
-        let idat = chunks.iter().find(|c| &png[c.start + 4..c.start + 8] == b"IDAT").expect("IDAT");
+        let idat = chunks
+            .iter()
+            .find(|c| &png[c.start + 4..c.start + 8] == b"IDAT")
+            .expect("IDAT");
         let (idat_start, idat_end) = (idat.start, idat.start + idat.raw_len);
         // Non-card UTF-8 iTXt before IDAT, private binary ancillary after IDAT,
         // and a stale mixed-case ChArA tEXt before IEND.
         let itxt = encode_png_chunk(*b"iTXt", b"Comment\x00\x00\x00\x00\x00caf\xc3\xa9");
         let private = encode_png_chunk(*b"abCD", &[0x00, 0xFF, 0x10, b'Z', 0x00]);
         let stale = encode_png_chunk(*b"tEXt", b"ChArA\x00c3RhbGE=");
-        let iend = chunks.iter().find(|c| &png[c.start + 4..c.start + 8] == b"IEND").expect("IEND").start;
+        let iend = chunks
+            .iter()
+            .find(|c| &png[c.start + 4..c.start + 8] == b"IEND")
+            .expect("IEND")
+            .start;
         let mut built = Vec::new();
         built.extend_from_slice(&png[..idat_start]);
         built.extend_from_slice(&itxt);
@@ -2435,15 +2448,37 @@ mod png_write_tests {
         built.extend_from_slice(&png[iend..]);
         let card = sample_card();
         let out = write_card_png(&built, &card).expect("rewrite preserves unrelated chunks");
-        assert_eq!(extract_card_from_png(&out).expect("extract").name(), card.name());
+        assert_eq!(
+            extract_card_from_png(&out).expect("extract").name(),
+            card.name()
+        );
         // One walk: raw iTXt/IDAT/abCD slices (incl. CRC) in relative order, and no stale/card chunk besides new ccv3.
         let out_chunks = walk_png_chunks(&out).expect("chunks");
-        let unrelated: Vec<&[u8]> = out_chunks.iter()
+        let unrelated: Vec<&[u8]> = out_chunks
+            .iter()
             .filter(|c| matches!(&out[c.start + 4..c.start + 8], b"iTXt" | b"IDAT" | b"abCD"))
-            .map(|c| &out[c.start..c.start + c.raw_len]).collect();
-        assert_eq!(unrelated, vec![itxt.as_slice(), &png[idat_start..idat_end], private.as_slice()]);
-        assert_eq!(out_chunks.iter().filter_map(|c| c.keyword_stride.map(|s| &out[c.start + 8..c.start + 8 + s])).filter(|kw| kw.eq_ignore_ascii_case(b"chara") || kw.eq_ignore_ascii_case(b"ccv3")).collect::<Vec<_>>(), vec![b"ccv3".as_slice()]);
-        assert!(!out.windows(stale.len()).any(|w| w == stale.as_slice()), "stale chunk bytes absent");
+            .map(|c| &out[c.start..c.start + c.raw_len])
+            .collect();
+        assert_eq!(
+            unrelated,
+            vec![
+                itxt.as_slice(),
+                &png[idat_start..idat_end],
+                private.as_slice()
+            ]
+        );
+        assert_eq!(
+            out_chunks
+                .iter()
+                .filter_map(|c| c.keyword_stride.map(|s| &out[c.start + 8..c.start + 8 + s]))
+                .filter(|kw| kw.eq_ignore_ascii_case(b"chara") || kw.eq_ignore_ascii_case(b"ccv3"))
+                .collect::<Vec<_>>(),
+            vec![b"ccv3".as_slice()]
+        );
+        assert!(
+            !out.windows(stale.len()).any(|w| w == stale.as_slice()),
+            "stale chunk bytes absent"
+        );
     }
 
     #[test]

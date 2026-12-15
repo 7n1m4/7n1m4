@@ -469,8 +469,14 @@ mod tests {
         assert!(decoder.next_frame().unwrap().is_none());
         decoder.push(&first[2..]);
         decoder.push(&second);
-        assert_eq!(decoder.next_frame().unwrap().unwrap().payload, first_payload);
-        assert_eq!(decoder.next_frame().unwrap().unwrap().payload, b"after-extended");
+        assert_eq!(
+            decoder.next_frame().unwrap().unwrap().payload,
+            first_payload
+        );
+        assert_eq!(
+            decoder.next_frame().unwrap().unwrap().payload,
+            b"after-extended"
+        );
         assert!(decoder.next_frame().unwrap().is_none());
     }
 

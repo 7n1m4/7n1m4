@@ -376,8 +376,14 @@ mod tests {
     fn two_overflowed_subscribers_keep_control() {
         let capacity = 4;
         let bus = EventBus::new(capacity);
-        let first = lane(capacity, &[EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
-        let second = lane(capacity, &[EventTopic::LipSyncRms, EventTopic::PresenceChanged]);
+        let first = lane(
+            capacity,
+            &[EventTopic::LipSyncRms, EventTopic::PresenceChanged],
+        );
+        let second = lane(
+            capacity,
+            &[EventTopic::LipSyncRms, EventTopic::PresenceChanged],
+        );
         bus.register_lane(&first);
         bus.register_lane(&second);
         for i in 0..capacity + 2 {
@@ -387,8 +393,13 @@ mod tests {
         for lane in [&first, &second] {
             let drained = lane.drain();
             assert_eq!(drained.len(), capacity);
-            assert_eq!(drained.last().map(|e| e.topic), Some(EventTopic::PresenceChanged));
-            assert!(drained.iter().any(|e| e.topic == EventTopic::PresenceChanged));
+            assert_eq!(
+                drained.last().map(|e| e.topic),
+                Some(EventTopic::PresenceChanged)
+            );
+            assert!(drained
+                .iter()
+                .any(|e| e.topic == EventTopic::PresenceChanged));
         }
     }
 
@@ -545,7 +556,15 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect();
-        assert_eq!(cleared_levels, vec![0.3], "cleared lane still receives next publication without resubscribing");
-        assert_eq!(peer_levels, vec![0.1, 0.3], "peer keeps queued event and receives next publication");
+        assert_eq!(
+            cleared_levels,
+            vec![0.3],
+            "cleared lane still receives next publication without resubscribing"
+        );
+        assert_eq!(
+            peer_levels,
+            vec![0.1, 0.3],
+            "peer keeps queued event and receives next publication"
+        );
     }
 }

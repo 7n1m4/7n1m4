@@ -148,10 +148,14 @@ async fn vault_status_golden_execution_replays_through_real_handler() {
     // Rejected gated input must not partially mutate observable vault state.
     // Check before chat.send: its background task persists asynchronously and
     // would race any vault.status snapshot taken afterwards.
-    let vault_status = handlers.get("vault.status").expect("vault.status registered");
+    let vault_status = handlers
+        .get("vault.status")
+        .expect("vault.status registered");
     let before = vault_status("vault.status", &json!({})).expect("vault.status before rejection");
     assert_eq!(before["stats"]["memory"]["journalEntries"], 1);
-    let rejected = handlers.get("journal.append").expect("journal.append registered")(
+    let rejected = handlers
+        .get("journal.append")
+        .expect("journal.append registered")(
         "journal.append",
         &json!({ "content": "   ", "kind": "note" }),
     );
