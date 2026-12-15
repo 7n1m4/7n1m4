@@ -2992,20 +2992,6 @@ impl CoreService {
         Ok(row)
     }
 
-    /// Replay the persisted messages of a session from the daemon-owned store.
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn chat_stream(&self, session_id: &str) -> Result<Vec<anima_store::StoredMessage>, String> {
-        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-        let core = guard
-            .core
-            .as_ref()
-            .ok_or_else(|| "store unavailable".to_string())?;
-        let messages = anima_store::MessageRepo::new(core.db.clone());
-        messages
-            .list(session_id)
-            .map_err(|_| "message list failed".to_string())
-    }
-
     /// Clone the daemon-owned chat service (single writer), if available.
     pub fn chat_service(&self) -> Option<anima_core::ChatService> {
         let guard = self.inner.lock().ok()?;
@@ -3679,6 +3665,18 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    /// Replay persisted messages via the live paged read (the `chat.history`
+    /// handler surface), uncapped so assertions see the whole session.
+    fn history_rows(svc: &CoreService, session_id: &str) -> Vec<anima_store::StoredMessage> {
+        let db = svc.db().expect("daemon db handle");
+        anima_store::MessageRepo::new(db)
+            .list_page(session_id, usize::MAX, None)
+            .expect("message list")
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect()
+    }
+
     #[test]
     fn settings_registry_rejects_stale_section_names() {
         let expected_keys = [
@@ -4197,7 +4195,7 @@ mod tests {
         assert_eq!(snap.session_count, 1);
         assert_eq!(snap.message_count, 2);
 
-        let turns = svc.chat_stream("atomic").unwrap();
+        let turns = history_rows(&svc, "atomic");
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].content, "first");
         assert_eq!(turns[1].content, "second");

@@ -17,9 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anima_channel::{
-    ChannelServer, EventBus, EventPayload, EventTopic, GatewayEvent, CANONICAL_EMOTION_KEYS,
-};
+use anima_channel::{EventBus, EventPayload, EventTopic, GatewayEvent, CANONICAL_EMOTION_KEYS};
 use serde_json::Value;
 
 /// Neutral actor used when a cue arrives without an explicit `actor=` field.
@@ -234,14 +232,6 @@ impl EventPublisher {
             last_status: Arc::new(Mutex::new(None)),
             cue_parsers: Arc::new(Mutex::new(HashMap::new())),
         }
-    }
-
-    /// Build a publisher over the bus a `ChannelServer` is configured with.
-    /// Prefer this when a server already owns the bus; the gateway owns the
-    /// canonical bus and injects it into every bind, so both handles agree.
-    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
-    pub fn from_server(server: &ChannelServer) -> Self {
-        Self::new(server.event_bus())
     }
 
     /// Borrow the underlying bus (for diagnostics and server injection).
@@ -975,7 +965,7 @@ mod tests {
     fn from_server_publishes_onto_the_servers_bus() {
         let config = anima_channel::ChannelConfig::healed();
         let server = anima_channel::ChannelServer::bind("127.0.0.1", 0, &config).unwrap();
-        let publisher = EventPublisher::from_server(&server);
+        let publisher = EventPublisher::new(server.event_bus());
         let lane = EventLane::new(server.event_bus().lane_capacity());
         lane.subscribe(EventTopic::ALL);
         server.event_bus().register_lane(&lane);

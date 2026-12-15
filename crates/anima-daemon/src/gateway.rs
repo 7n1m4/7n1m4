@@ -6602,6 +6602,18 @@ fn find_adoptable() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// Replay persisted messages via the live paged read (the `chat.history`
+    /// handler surface), uncapped so assertions see the whole session.
+    fn history_rows(core: &CoreService, session_id: &str) -> Vec<anima_store::StoredMessage> {
+        let db = core.db().expect("core db handle");
+        anima_store::MessageRepo::new(db)
+            .list_page(session_id, usize::MAX, None)
+            .expect("message list")
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect()
+    }
+
     fn test_gateway(dir: PathBuf, cert_dir: PathBuf) -> Gateway {
         Gateway {
             config_path: dir.join(CONFIG_FILE),
@@ -7818,7 +7830,7 @@ mod tests {
                 "bypass {sid} must not reach the provider"
             );
             assert!(
-                gateway.core.chat_stream(sid).unwrap().is_empty(),
+                history_rows(&gateway.core, sid).is_empty(),
                 "bypass {sid} must not persist a user turn"
             );
         }
@@ -7840,7 +7852,7 @@ mod tests {
 
         let mut persisted = false;
         for _ in 0..100 {
-            let history = gateway.core.chat_stream("no-provider").unwrap();
+            let history = history_rows(&gateway.core, "no-provider");
             if history
                 .iter()
                 .any(|m| m.role == "user" && m.content == "remember me")
@@ -7885,10 +7897,7 @@ mod tests {
 
         let mut persisted = None;
         for _ in 0..100 {
-            let msg = gateway
-                .core
-                .chat_stream("no-provider-attachments")
-                .unwrap()
+            let msg = history_rows(&gateway.core, "no-provider-attachments")
                 .into_iter()
                 .find(|m| m.role == "user" && m.content == "look");
             if msg.is_some() {
@@ -7926,10 +7935,7 @@ mod tests {
             appended_id.expect("no-provider append must reach the shared core event bus");
         // The shared-bus event's message id names the persisted turn whose
         // metadata carries the validated attachment descriptors.
-        let persisted_by_event = gateway
-            .core
-            .chat_stream("no-provider-attachments")
-            .unwrap()
+        let persisted_by_event = history_rows(&gateway.core, "no-provider-attachments")
             .into_iter()
             .find(|m| m.id == appended_id)
             .expect("shared-bus MessageAppended id must name the persisted turn");
@@ -7989,7 +7995,7 @@ mod tests {
         assert_eq!(reply["accepted"], true);
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(
-            gateway.core.chat_stream("trigger-session").unwrap().len(),
+            history_rows(&gateway.core, "trigger-session").len(),
             0,
             "trigger-only turn must not persist a user row"
         );
@@ -10500,7 +10506,7 @@ mod tests {
                 .unwrap();
         }
         // The projection is reply-only: stored messages keep their payload.
-        let stored = gateway.core.chat_stream("history-b64").unwrap();
+        let stored = history_rows(&gateway.core, "history-b64");
         assert_eq!(stored.len(), 2);
         assert_eq!(stored[0].metadata["attachments"][0]["data"], big_data);
 
@@ -11138,7 +11144,7 @@ mod tests {
         );
 
         // F1: exactly one user turn, in the session id returned by the ack.
-        let history = gateway.core.chat_stream("idx-session").unwrap();
+        let history = history_rows(&gateway.core, "idx-session");
         let user_turns: Vec<_> = history.iter().filter(|m| m.role == "user").collect();
         assert_eq!(
             user_turns.len(),

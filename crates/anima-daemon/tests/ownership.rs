@@ -9,6 +9,18 @@ use anima_store::MessageRepo;
 use anima_store::SessionRepo;
 use tempfile::tempdir;
 
+/// Replay persisted messages via the live paged read (the `chat.history`
+/// handler surface), uncapped so assertions see the whole session.
+fn history_rows(svc: &CoreService, session_id: &str) -> Vec<anima_store::StoredMessage> {
+    let db = svc.db().expect("daemon db handle");
+    MessageRepo::new(db)
+        .list_page(session_id, usize::MAX, None)
+        .expect("message list")
+        .into_iter()
+        .map(|(m, _)| m)
+        .collect()
+}
+
 fn store_path(profile: &std::path::Path) -> PathBuf {
     profile.join("airi.sqlite")
 }
@@ -177,12 +189,12 @@ fn chat_stream_replays_sessions() {
     svc.chat_send("session-a", "second").unwrap();
     svc.chat_send("session-b", "other").unwrap();
 
-    let replay = svc.chat_stream("session-a").unwrap();
+    let replay = history_rows(&svc, "session-a");
     assert_eq!(replay.len(), 2);
     assert_eq!(replay[0].content, "first");
     assert_eq!(replay[1].content, "second");
 
-    let replay_b = svc.chat_stream("session-b").unwrap();
+    let replay_b = history_rows(&svc, "session-b");
     assert_eq!(replay_b.len(), 1);
 
     let client_profile = tempdir().unwrap();
@@ -259,9 +271,7 @@ fn session_import_round_trip_is_daemon_owned() {
         reply.status,
         anima_channel::wire::SessionImportStatus::Applied
     );
-    assert!(dest
-        .chat_stream("import-1")
-        .unwrap()
+    assert!(history_rows(&dest, "import-1")
         .iter()
         .any(|m| m.content == "hello"));
 
@@ -303,13 +313,13 @@ fn session_delete_is_daemon_owned_and_idempotent() {
     assert_eq!(svc.snapshot().unwrap().session_count, 0);
 
     svc.chat_send("del-own-1", "hello").unwrap();
-    assert_eq!(svc.chat_stream("del-own-1").unwrap().len(), 1);
+    assert_eq!(history_rows(&svc, "del-own-1").len(), 1);
     // The cached counts refresh on every write path, so the live snapshot already reflects the insert.
     assert_eq!(svc.snapshot().unwrap().session_count, 1);
     assert_eq!(svc.snapshot().unwrap().message_count, 1);
 
     assert!(svc.session_delete("del-own-1").unwrap());
-    assert!(svc.chat_stream("del-own-1").unwrap().is_empty());
+    assert!(history_rows(&svc, "del-own-1").is_empty());
     assert_eq!(svc.snapshot().unwrap().session_count, 0);
     assert_eq!(svc.snapshot().unwrap().message_count, 0);
 

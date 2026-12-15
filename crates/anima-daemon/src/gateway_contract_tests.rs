@@ -2583,7 +2583,12 @@ mod tests {
 
         // The real store write keeps the exact descriptors in USER metadata;
         // the plain-text content is untouched.
-        let stored = fixture.core.chat_stream("sess-abc").expect("chat_stream");
+        let stored = anima_store::MessageRepo::new(fixture.core.db().expect("store available"))
+            .list_page("sess-abc", usize::MAX, None)
+            .expect("message list")
+            .into_iter()
+            .map(|(m, _)| m)
+            .collect::<Vec<_>>();
         let user = stored
             .iter()
             .find(|m| m.role == "user")
