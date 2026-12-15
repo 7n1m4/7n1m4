@@ -90,7 +90,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 | `Gateway` (holds core) | `crates/anima-daemon/src/gateway.rs` | `renderer_handlers(&self.core, &self.publisher, …)` (line 861) registers **103** `renderer.*` RPC handler insertions (100 literal names plus the `mcp.tools_call` loop at `gateway.rs:3806`): `core.status`, `providers.*`, `settings.get`/`.set`, `display-model.resolve`, `vault.*`, `sessions.media.scrub`, `chat.send`/`.cancel`/`.history`, `stmm.*`, `journal.*`, `retrieval.status`, `cards.*`, `sessions.*`, `mcp.*`, `discord.status`/`.start`/`.stop`, `acp.run`/`.prompt`/`.list_agents`/`.list_sessions`/`.cancel`/`.create_session`, `dating_sim.get`/`.set`/`.evaluate`/`.generate_narrative`, `echo.upsert`/`.list`/`.delete`. Mutating/exec verbs are gated by `allowActions: true` + `allowRemoteActions: true` beyond loopback (`gated(...)` at `gateway.rs:885`); `acp.list_agents`, `sessions.auto_title` and `providers.models` are implemented, not stubs. `crates/anima-channel/src/dispatch.rs` separately registers **6** built-ins (`runtime.ping`, `runtime.status`, `gateway.config`, `gateway.auth`, `event.subscribe`, `event.unsubscribe`). |
 | `CoreStatusReply` (wire DTO) | `crates/anima-channel/src/wire.rs` | additive, read-only, no secrets. |
 | `core.status` (RPC action) | `crates/anima-channel/src/dispatch.rs` | resolves via renderer-handler registry by exact action name. |
-| `GatewayClient::core_status` | `crates/anima-channel/src/client.rs` | mirrors `runtime_status`. |
+| `core.status` client call | Flutter `DaemonClient` RPC (`apps/flutter/lib/daemon_client/daemon_client.dart`); the former Rust channel `client.rs` (`GatewayClient`) retired in w7380 Ra — `GatewayClientFrame` wire type in `wire.rs` survives | resolves via the renderer-handler registry; mirrors `runtime_status` reply shape. |
 | Daemon-vs-in-app gateway selection | RETIRED — `apps/stage-tamagotchi/src/main/services/airi/daemon-gateway.ts`. Live: Flutter `apps/flutter/lib/connection/connection_settings.dart` (daemon WS/wss gateway, port 6121). |
 ## 2. Core UI & Surfaces
 
@@ -141,7 +141,7 @@ Architecture-only Markdown policy: this index and `docs/` keep architecture, dec
 
 | Concept | Path |
 | :--- | :--- |
-| **Chat History (Host)** | `apps/flutter/lib/features/chat/chat_screen.dart` + `feed/chat_feed_controller.dart` (daemon `chat.history`); legacy `history.vue` RETIRED (web-death C3) |
+| **Chat History (Host)** | `apps/flutter/lib/features/chat/chat_screen.dart` (daemon `chat.history`; the former `feed/chat_feed_controller.dart` retired in w7378 D1); legacy `history.vue` RETIRED (web-death C3) |
 | **Assistant Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart` (message rendering); legacy `assistant-item.vue` RETIRED (web-death C3) |
 | **User Bubble** | `apps/flutter/lib/features/chat/chat_screen.dart`; legacy `user-item.vue` RETIRED (web-death C3) |
 | **Bubble Actions Menu** | `apps/flutter/lib/features/chat/chat_screen.dart` (action menu); legacy `action-menu/index.vue` RETIRED (web-death C3) |
@@ -203,7 +203,7 @@ For a complete, categorized index of every registered provider, see **[`docs/pro
 | **Provider Registry & API** | RETIRED — `packages/stage-ui/src/libs/providers/providers/registry.ts` (web-death C2/C3). Live: daemon `providers.list`/`.save`/`.delete` + Flutter `providers_screen.dart` |
 | **Provider Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/providers/<provider-id>/index.ts` (web-death C2/C3). Live: `crates/anima-core/src/providers.rs` + `crates/anima-speech/src/lib.rs` (TTS registry) |
 | **Provider Store & Catalog** | RETIRED — `packages/stage-ui/src/stores/provider-catalog.ts` (web-death C2/C3). Live: daemon `providers.catalog` RPC |
-| **Provider Type Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/types.ts` (web-death C2/C3). Live: `crates/anima-channel/src/wire.rs` provider DTOs + Flutter `speech_provider_registry.dart` |
+| **Provider Type Definitions** | RETIRED — `packages/stage-ui/src/libs/providers/types.ts` (web-death C2/C3). Live: `crates/anima-channel/src/wire.rs` provider DTOs + Flutter `features/providers/providers_engine.dart` (the former `speech_provider_registry.dart` retired in w7378 D2) |
 | **Database Persistence Repo** | RETIRED — `packages/stage-ui/src/database/repos/providers.repo.ts` (web-death C3). Live: daemon `crates/anima-store` provider tables |
 
 ### Credential Contract (`requiresCredentials`) — RETIRED (web-death C2 `864e17d21` + C3 `f40c2d277`; historical contract below, live credential shapes in daemon `providers.*` + `crates/anima-channel/src/wire.rs`)
@@ -364,7 +364,7 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 ### Key Files — RETIRED entries marked inline; live homes noted per row
 | Concept | Path |
 | :--- | :--- |
-| **Speech provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3); live: Flutter `lib/speech/speech_provider_registry.dart` + daemon `providers.*` |
+| **Speech provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3); live: daemon `providers.*` + Flutter `features/providers/providers_engine.dart` (the former `lib/speech/speech_provider_registry.dart` retired in w7378 D2) |
 | **Hearing provider selection** | RETIRED — `packages/stage-ui/src/stores/modules/hearing.ts` (web-death C3); live: `crates/anima-stt` + Flutter `features/speech/stt_session_controller.dart` |
 | **Speech runtime** | RETIRED — `packages/stage-ui/src/stores/speech-runtime.ts` (web-death C3); live: Flutter `speech_intent_queue.dart` + daemon `crates/anima-speech` |
 | **Audio context / character speaking** | RETIRED — `packages/stage-ui/src/stores/audio.ts` (web-death C3); live: Flutter `lib/speech/` (amplitude/lip-sync) |
@@ -435,8 +435,8 @@ Microphone → VadDetector → AudioBuffer → STTProvider inference → text �
 ### Proactivity / Heartbeats — RETIRED as TS store (web-death C3 `f40c2d277`); live: daemon heartbeat handling + `crates/anima-core/src/cards.rs` heartbeat config
 - **Store**: RETIRED — `packages/stage-ui/src/stores/proactivity.ts` (web-death C3) — idle heartbeat loop, sensor compilation, registered tool resolution (historical)
 
-### Peers & Nap-chat — RETIRED (deleted web-death C3 `f40c2d277`); live predicates: Flutter `features/peers/peer_predicates.dart`
-- **Peer types & predicates**: RETIRED — `packages/stage-shared/src/peers.ts` (web-death C3); live: Flutter `apps/flutter/lib/features/peers/peer_predicates.dart` (`Peer`, `SameAccountDevice` | `ExternalFriend`, `isNapChatEligible`, `isCompanionAllowedForFriend`, `resolveAmbassadorTagline` equivalents)
+### Peers & Nap-chat — RETIRED (deleted web-death C3 `f40c2d277`); no live home (Flutter `features/peers/peer_predicates.dart` also retired in w7378 D1)
+- **Peer types & predicates**: RETIRED — `packages/stage-shared/src/peers.ts` (web-death C3); Flutter `peer_predicates.dart` retired in w7378 D1 with no replacement — do not look for live `Peer`/`isNapChatEligible` equivalents
 - **Roster store**: RETIRED — `packages/stage-ui/src/stores/peers.ts` + repo `packages/stage-ui/src/database/repos/peers.repo.ts` — `local:peers/roster` (web-death C3); no live home
 - **Nap-chat state**: RETIRED — `packages/stage-ui/src/stores/nap-chat.ts` + coordinator `packages/stage-ui/src/stores/nap-chat-coordinator.ts` (web-death C3); no live home
 - **Dialog sessions**: RETIRED — per-pair nap-chat sessions in the `napchat` universe (`packages/stage-ui/src/stores/chat/session-store.ts` `createSession`) (web-death C3); live sessions: daemon `sessions.*`

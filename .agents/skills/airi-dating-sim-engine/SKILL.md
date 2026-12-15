@@ -22,7 +22,7 @@ Daemon owns state, evaluation, and narrative generation. Flutter only renders da
 | Wire types | `crates/anima-channel/src/wire.rs`: `dating_sim_premise`, `dating_sim_appearances`, `dating_sim_scene`; `DatingSimGenerateNarrativeRequest` / reply |
 | Flutter UI | `apps/flutter/lib/features/dating_sim/dating_screen.dart`: `DatingScreen`, `boundedDatingContext` |
 | Flutter client | `apps/flutter/lib/daemon_client/daemon_client.dart`: `datingSimGet`, `datingSimSet`, `datingSimEvaluate`, narrative call |
-| Settings values | `crates/anima-core/src/settings.rs`: `DatingSimSettings` (`settings/dating-sim`); `apps/flutter/lib/features/settings/dating_sim_values.dart`: `validateDatingSim`, `normalizeDatingSim` |
+| Settings values | `crates/anima-core/src/settings.rs`: `DatingSimSettings` (`settings/dating-sim`, the validation/normalization authority). The former Flutter `dating_sim_values.dart` (`validateDatingSim`/`normalizeDatingSim`) retired in w7378 D1 — do not look for a Dart twin. |
 
 ## Invariants
 
@@ -40,7 +40,7 @@ Daemon owns state, evaluation, and narrative generation. Flutter only renders da
 2. Choices missing/empty -> `parse_narrative`/`parse_choices`: `topics.slice(0,4)` semantics, string topics get zero weights, ids `t{index}`; empty subtitle or no choices is an error shown as unavailable, never invented content.
 3. State lost on restart -> confirm `datingSimSet` succeeded and `character_id` matches `dating_sim.get`; screen persistence is fail-soft, so a failed write silently keeps only local transcript.
 4. Narrative 401/empty -> provider resolution in gateway, not client headers; credentials on the wire are rejected by design.
-5. Settings rejected -> `validateDatingSim` fails closed on present invalid fields; `normalizeDatingSim` only fills absent keys and preserves unknown keys.
+5. Settings rejected -> daemon `DatingSimSettings` validation fails closed on present invalid fields, fills absent keys with defaults, and preserves unknown keys; there is no Flutter validator to fix.
 
 ## Verification
 

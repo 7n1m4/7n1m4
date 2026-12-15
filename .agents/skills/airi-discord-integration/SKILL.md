@@ -1,10 +1,10 @@
 ---
 name: airi-discord-integration
 description: >-
-  Wire/debug Rust Discord bot: anima-discord REST/gateway client, daemon
-  discord.status/start/stop local flag, secret-free discord settings,
-  Flutter modules editor. Slash commands and voice are absent; daemon WS
-  transport uses airi-gateway-websocket-protocol.
+  Wire/debug the Discord stub surface: daemon discord.status/start/stop
+  local flag, secret-free discord settings, Flutter modules editor. The
+  former anima-discord REST/gateway crate is retired; slash commands and
+  voice are absent; daemon WS transport uses airi-gateway-websocket-protocol.
 ---
 
 # AIRI Discord Integration (Rust daemon + Flutter)
@@ -14,14 +14,13 @@ slash-command registration, voice channel, or cloud relay.
 
 ## Surface coverage (check first)
 
-| Operation | `crates/anima-discord` | Daemon | Flutter |
-|---|---|---|---|
-| REST | `DiscordRestClient::{get_gateway_url,get_current_bot_user,send_message,get_channel}` (`crates/anima-discord/src/client.rs`) | not wired | no caller |
-| Gateway receive | `DiscordGatewayClient::{connect,next_event,resume,reconnect}`; `DiscordGatewayEvent::{Ready,Resumed,MessageCreate}` (`crates/anima-discord/src/gateway.rs`) | not wired | no caller |
-| Settings | — | `DiscordSettings` (`crates/anima-core/src/settings.rs`) via `CoreService::discord_settings_get()` (`crates/anima-daemon/src/core.rs`) | `settingsGet/settingsSet('discord')` in `apps/flutter/lib/features/modules/modules_screen.dart` |
-| Lifecycle | — | `discord.status/start/stop` handlers (`crates/anima-daemon/src/gateway.rs`) -> `CoreService::{discord_status,discord_set_running}` | `discordStatus/discordStart/discordStop()` (`apps/flutter/lib/daemon_client/daemon_client.dart`) |
+| Operation | Daemon | Flutter |
+|---|---|---|
+| REST / gateway receive | **no engine**: the former `crates/anima-discord` crate (`DiscordRestClient`, `DiscordGatewayClient`) was retired in w7380 Rb; nothing constructs a Discord client | no caller |
+| Settings | `DiscordSettings` (`crates/anima-core/src/settings.rs`) via `CoreService::discord_settings_get()` (`crates/anima-daemon/src/core.rs`) | `settingsGet/settingsSet('discord')` in `apps/flutter/lib/features/modules/modules_screen.dart` |
+| Lifecycle | `discord.status/start/stop` handlers (`crates/anima-daemon/src/gateway.rs`) -> `CoreService::{discord_status,discord_set_running}` (flag only, replies are stub-shaped) | `discordStatus/discordStart/discordStop()` (`apps/flutter/lib/daemon_client/daemon_client.dart`) |
 
-Adding an operation means wiring every column, or stating the gap.
+Adding an operation means building the engine and wiring every column, or stating the gap. If Discord wiring is ever scheduled, the retired crate is restorable from git history; the settings/editor surface below was deliberately kept.
 
 ## Invariants
 
@@ -50,15 +49,9 @@ Adding an operation means wiring every column, or stating the gap.
    non-blank `typedToken`, and enums are admitted only from
    `discordChoiceValues` (`executionMode`, `chatMode`, `voiceMode`,
    `voiceCall`). Never log/echo tokens.
-4. **Never auto-connect.** `crates/anima-discord/src/lib.rs`: blocking
-   `reqwest::blocking`/`tungstenite` pipe, no threads, no auto-reconnect,
-   no retry/queue on `429` (`DiscordError::RateLimited`, `RateLimit`
-   capture in `crates/anima-discord/src/client.rs`). Sends stay human-initiated.
-5. **Trust gates when wiring receive:** check `MessageAuthor.bot`,
-   `ownerUserId`, `dmsEnabled` before routing `MessageCreate` to chat.
-6. **Transports:** Discord Gateway WS (opcode 0/6, HELLO/IDENTIFY/
-   heartbeat in `crates/anima-discord/src/gateway.rs`) is not the
-   daemon<->Flutter WS and not D-Bus.
+4. **Never auto-connect.** There is no Discord client in the tree: nothing auto-connects, retries, or queues. Any future engine must stay caller-driven with no auto-reconnect, and sends stay human-initiated.
+5. **Trust gates when wiring receive:** before routing any future `MessageCreate` to chat, check `MessageAuthor.bot`, `ownerUserId`, `dmsEnabled`.
+6. **Transports:** there is no Discord Gateway WS in the tree today (the retired crate's opcode 0/6 HELLO/IDENTIFY/heartbeat is gone with it). The daemon<->Flutter WS is a different transport and is not D-Bus.
 
 ## Wire changes
 
@@ -68,18 +61,14 @@ Dart twin together; run the shared conformance commands from
 
 ## Verify
 
-1. `cargo test -p anima-discord --locked --test rest --test gateway`
-   (repo root) — expected: `crates/anima-discord/tests/rest.rs` and
-   `crates/anima-discord/tests/gateway.rs` pass on local mocks, no network/token.
-2. `cargo test -p anima-daemon --bin anima-daemon discord_lifecycle_verbs_are_gated_and_status_is_token_free`
-   (repo root) — expected: `crates/anima-daemon/src/gateway_contract_tests.rs:1380`
-   passes: start/stop gated, status token-free.
-3. `cargo test -p anima-channel --locked --test golden_fixtures` and refresh check
+1. `cargo test -p anima-daemon --bin anima-daemon discord_lifecycle_verbs_are_gated_and_status_is_token_free`
+   (repo root) — expected: `crates/anima-daemon/src/gateway_contract_tests.rs` passes: start/stop gated, status token-free. (The former `cargo test -p anima-discord` crate tests retired with the crate.)
+2. `cargo test -p anima-channel --locked --test golden_fixtures` and refresh check
    `cargo run -p anima-channel --locked --example export-golden-fixtures -- --check`
    — expected: `crates/anima-channel/tests/golden_fixtures.rs` passes,
    fixtures under `crates/anima-channel/fixtures/golden/` current.
-4. `flutter test test/golden_fixtures_test.dart` (cwd `apps/flutter`) —
+3. `flutter test test/golden_fixtures_test.dart` (cwd `apps/flutter`) —
    expected: same fixtures parse in Dart.
-5. `flutter test test/modules_discord_editor_test.dart` (cwd
+4. `flutter test test/modules_discord_editor_test.dart` (cwd
    `apps/flutter`) — expected: masked PATCH never wipes the token;
    `modules-discord-status/-start/-stop` controls render.

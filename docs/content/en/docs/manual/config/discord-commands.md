@@ -5,6 +5,8 @@ description: Complete reference for Anima's Discord slash commands, setup, and h
 
 # Discord Slash Commands
 
+> **Not live today (w7383):** Anima has no Discord engine in the current tree. The former Rust `crates/anima-discord/` crate retired in w7380; the daemon `discord.*` verbs only flip a local flag ("not connected") and slash commands are **not** registered with Discord. This page records the intended command surface only. Do not follow the setup steps below expecting a working bot.
+
 Anima's Discord integration lets you interact with your AI directly from Discord using native slash commands. This page covers everything from getting started to the full command reference.
 
 ---
@@ -36,13 +38,13 @@ To use Anima on Discord, you need a Discord Bot Token from the [Discord Develope
 
 ### Configure in Anima
 
-Once you have the token, open Anima's Flutter **Connections > Discord** settings (`apps/flutter/lib/features/connections/`), paste the token, and enable the integration. Anima will automatically register all slash commands with Discord.
+Once you have the token, open Anima's Flutter **Connections > Discord** settings (`apps/flutter/lib/features/connections/`), paste the token, and enable the integration. (Intended behavior: Anima registers all slash commands with Discord. Today the editor only saves the token and flips the daemon flag; nothing connects or registers.)
 
 ---
 
 ## How Slash Commands Work
 
-Anima's slash commands are registered with Discord's API on service startup, so your server sees the native `/` autocomplete UI. The live command wiring is in the Rust `crates/anima-discord/` crate; the `discord.js`/`SlashCommandBuilder` stack that originally served this page was deleted with the Vue/TS tree (2026-12-13), and the command reference below records the intended surface validated against the Rust crate and `docs/feat-discord-revamp.md`.
+Intended behavior: Anima's slash commands are registered with Discord's API on service startup, so your server sees the native `/` autocomplete UI. The former Rust `crates/anima-discord/` crate that held this wiring retired in w7380, and the `discord.js`/`SlashCommandBuilder` stack that originally served this page was deleted with the Vue/TS tree (2026-12-13); the command reference below records the intended surface (see `docs/feat-discord-revamp.md`). No registration happens today.
 
 When you type a command:
 

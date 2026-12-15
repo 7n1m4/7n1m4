@@ -24,8 +24,9 @@ cancelling a turn only stops speech via the terminal handling below.
 - Empty-`message_id` cancel echo is dropped while composing in `chat_screen.dart`;
   terminals beating the `chat.send` ack are buffered (`bufferEarlyFrame`) and
   replayed once the ack binds the message id. See `apps/flutter/test/chat_early_terminal_test.dart`.
-- `apps/flutter/lib/features/chat/state/chat_transport.dart` (`ChatTransportAdapter`)
-  is an unratified local seam only; Stop does not route through it.
+- The former `apps/flutter/lib/features/chat/state/chat_transport.dart`
+  (`ChatTransportAdapter`) unratified local seam retired in w7380 Da; Stop
+  never routed through it — the RPC path above is the only route.
 
 ## Speech stop (client-local)
 

@@ -22,7 +22,7 @@ description: >-
 - `apps/flutter/lib/features/providers/providers_engine.dart` — `ProvidersEngineClient` extension on `DaemonClient`: `providersGetInstance`, `providersValidate`, `providersVoices`, `providersCapabilities`, `providersVoiceDesignsList/Save/Delete`, `providersLoadModel`, `providersDisposeInstance`, `providersCatalog`, `providersRegistry`; typed replies `ProviderInstance`, `ProviderValidation`, `ProviderVoice`, `ProviderCapabilities`, `VoiceDesign`, `ProviderLifecycle`, `ProviderCatalog`, `ProviderRegistry`, `ProviderRegistryEntry`, `ProviderCredentialField`.
 - `apps/flutter/lib/features/settings/audio_llm_settings_screen.dart` — `AudioLlmSettingsScreen`: audio-device, local-LLM, and consciousness provider/model fields via `settingsGet`/`settingsSet`.
 - `apps/flutter/lib/features/settings/settings_screen.dart` — settings entry that routes to the screens above.
-- `apps/flutter/lib/speech/provider_instance.dart` — speech-side provider instance projection consumed by speech UI; keep in step with instance handling above.
+- Speech-side instance projection: the former `apps/flutter/lib/speech/provider_instance.dart` retired in w7378 D2; speech UI consumes the daemon `providers.*` replies via `providers_engine.dart` above. Keep in step with instance handling in [store instances](../airi-provider-store-instances/SKILL.md).
 
 ## Invariants / pitfalls
 

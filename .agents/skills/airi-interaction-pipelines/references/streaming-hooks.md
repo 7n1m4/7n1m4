@@ -1,13 +1,10 @@
 # Streaming, cursor and reconnect
 
-Rust daemon owns reply/state; Flutter renders it.
+Rust daemon owns reply/state; Flutter renders it. The daemon-authoritative wire `StreamCursor {epoch, seq}` survives in `crates/anima-channel/src/wire.rs` (optional paging field); the former Flutter feed/cursor local-prep cluster is retired.
 
 ## Sources
 
 - `apps/flutter/lib/features/chat/chat_screen.dart`: `_acceptTokenFrame`, `_applyTokenFrame`, `_applyBufferedFrame`, `_reconcileReconnectedTurn`, `_loadHistory`, `_activeMessageId`, `_finalizedMessageIds`, `_lastTokenSeq`, `_lastTokenIndex`.
-- `apps/flutter/lib/features/chat/feed/chat_feed_controller.dart`: `ChatFeedController` (`maxForwardJump`, `orderedTokens`, `renderedText`, `gap`, `isTerminal`).
-- `apps/flutter/lib/features/chat/feed/chat_feed_event.dart`: `ChatFeedFrame`, `ChatFeedToken`, `ChatFeedGap`.
-- `apps/flutter/lib/features/chat/state/stream_cursor.dart`: `StreamCursor`, `StreamGapTracker` (`UNRATIFIED_WIRE_SEAM`, local prep only).
 - Peers: [speech runtime](../../airi-speech-runtime/SKILL.md), [ACT tokens](../../airi-acting-cue-act-tokens/SKILL.md), `airi-conversational-pacing`.
 
 ## Live dedup gate
@@ -38,13 +35,9 @@ Call `_reconcileReconnectedTurn()` (fire-and-forget):
 
 `_loadHistory` (session open/`reload` when not streaming): replaces `_messages` wholesale from `chatHistoryPage(sid)`, sets `_historyCursor`; failure sets `_historyUnavailable`. Never replay history mid-stream — `reload()` skips it while `_assistantStreaming`.
 
-## Cursor / feed controller (local prep, unwired)
+## Retired local-prep feed/cursor cluster
 
-`ChatFeedController` and `StreamCursor`/`StreamGapTracker` have no production caller in `apps/flutter/lib`; do not add them as a second dedup layer.
-
-`ChatFeedController` if adopted: render only contiguous run from seq 1 (first `seq != 1` buffered behind gap, never silent mid-turn start); non-positive seq malformed; duplicate/already-buffered dropped; forward jump `> maxForwardJump` (1000) rejected before `_highWater` updates; `isFinal` effective only when drained in order; `_finish` (error/close) keeps rendered text, clears gap/buffer, sets `isTerminal`, never extends with buffered frames.
-
-`stream_cursor.dart`: `StreamCursor.initial()` epoch 0/no position, `next(hw)` pure/same epoch, values private except `toString()`; nothing persisted. `StreamGapTracker.observe` records individual missing seqs, ignores late/duplicates, never fills a recorded gap and never buffers/reorders/replays. One tracker per stream — caller scopes by `mid`.
+The Flutter `features/chat/feed/` cluster (`ChatFeedController`, `ChatFeedFrame`) and `features/chat/state/stream_cursor.dart` (`StreamCursor`, `StreamGapTracker`) were deleted in w7378 D1: they had no production caller and must not be re-added as a second dedup layer — `chat_screen._acceptTokenFrame` above is the only dedup gate. The wire `StreamCursor` in `wire.rs` is separate and survives for the paging path.
 
 ## Symptoms
 
@@ -55,14 +48,14 @@ Call `_reconcileReconnectedTurn()` (fire-and-forget):
 | Stale final closes newer/active turn | Live terminal exempted from seq gate; only buffered terminal is exempt. |
 | Stop latched, partial bubble after offline completion | Terminal lost while disconnected; `_reconcileReconnectedTurn` should confirm via `chat.history` and finalize. |
 | Real final dropped after reconnect replay | Buffered terminal not passed `replayed: true`, or pre-finalized unattributed id. |
-| Feed frozen behind gap | Missing seq not resent in order from expected; late arrival at/below high-water does not fill recorded gaps. |
+| Duplicated/missing text after reconnect | Same gate miss as above; no feed layer exists to consult. |
 
 ## Verification
 
 From `apps/flutter`:
 
 ```sh
-flutter test test/chat_reconnect_stream_test.dart test/chat_stream_cursor_test.dart
+flutter test test/chat_reconnect_stream_test.dart
 ```
 
-Expected: one bubble per `message_id` across reconnect (replayed delta/final deduped, buffered final releases Stop); `StreamGapTracker` records `{3}` after 1,2,4 and ignores late 2/3; unconfirmed history leaves the turn open.
+Expected: one bubble per `message_id` across reconnect (replayed delta/final deduped, buffered final releases Stop); unconfirmed history leaves the turn open.

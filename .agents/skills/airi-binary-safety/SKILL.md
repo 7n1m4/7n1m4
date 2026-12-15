@@ -15,15 +15,16 @@ base64 only for the JSON wire field, `utf8` only for proven-text payloads.
 
 ## Boundaries
 
-- Asset DTOs only: `crates/anima-channel/src/asset.rs` — `AssetCatalogEntry`,
-  `AssetCatalogManifest`, `AssetDownloadMetadata` carry metadata
-  (`asset_id`, `size_bytes`, `content_hash`, `max_data_bytes`), never payloads.
-  Budget for these DTOs: `ASSET_METADATA_MAX_DATA_BYTES` =
-  `MAX_WS_PAYLOAD_BYTES - ASSET_METADATA_ENVELOPE_BYTES` (8 KiB reserve).
-  Symptom: metadata reply exceeds one frame.
+- Asset DTOs: retired. `crates/anima-channel/src/asset.rs` (`AssetCatalogEntry`,
+  `AssetCatalogManifest`, `AssetDownloadMetadata`, `ASSET_METADATA_*`) was
+  deleted in w7380 Ra with its two golden fixtures; no daemon verb or Dart
+  codec consumed it, so there is no asset-metadata budget to apply. If an
+  `asset.*` verb is ever ratified, reintroduce DTO + fixtures as one unit.
+  Symptom: a metadata reply exceeding one frame is a
+  `MAX_WS_PAYLOAD_BYTES` (`crates/anima-channel/src/ws.rs`) breach.
 - Encoding: `crates/anima-channel/src/base64.rs` — `base64_encode(&[u8])`
   only (RFC 4648, padded); no decoder there. Decode at the receiver; verify
-  against `content_hash`/`size_bytes` where the DTO provides them.
+  decoded length/hash at the boundary that produced the bytes.
 - Daemon vault (daemon-owned storage, not Flutter cache):
   `crates/anima-core/src/vault.rs` — `zip_stored`, `zip_read`,
   `collect_archive`, `inspect_archive`, `commit_archive`. Stored ZIP of

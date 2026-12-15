@@ -72,18 +72,18 @@ Flutter library paths below are relative to `apps/flutter/lib/`. Other paths sta
 | [airi-app-entry-wiring](../.agents/skills/airi-app-entry-wiring/SKILL.md) | Trace startup from `crates/anima-daemon/src/main.rs` and `apps/flutter/lib/main.dart` to `navigation/navigation_shell.dart`. Start here when the app never reaches the expected screen. |
 | [airi-gateway-websocket-protocol](../.agents/skills/airi-gateway-websocket-protocol/SKILL.md) | Diagnose connection setup and session failures in `crates/anima-channel/src/server.rs`, `session.rs` and `ws.rs`. Once connected, follow the action or subscription below. |
 | [airi-daemon-rpc](../.agents/skills/airi-daemon-rpc/SKILL.md) | Change a request, reply or error across `crates/anima-channel/src/wire.rs`, `crates/anima-daemon/src/gateway.rs` and `daemon_client/rpc.dart` (`RpcRequest.toJson`). Check both sides against the shared wire fixtures. |
-| [airi-daemon-events](../.agents/skills/airi-daemon-events/SKILL.md) | Trace `event.subscribe`, `EventBus` and bounded per-connection `EventLane` queues in `crates/anima-channel/src/event_bus.rs` through `crates/anima-daemon/src/events.rs` to `features/chat/feed/chat_feed_event.dart`. |
+| [airi-daemon-events](../.agents/skills/airi-daemon-events/SKILL.md) | Trace `event.subscribe`, `EventBus` and bounded per-connection `EventLane` queues in `crates/anima-channel/src/event_bus.rs` through `crates/anima-daemon/src/events.rs` to `features/chat/chat_screen.dart` token handling. |
 | [airi-acp-integration](../.agents/skills/airi-acp-integration/SKILL.md) | Handle agent sessions and pending permission decisions in `crates/anima-acp/src/client.rs`, `permission.rs` and `features/modules/acp_status_screen.dart`. |
 | [airi-mcp-integration](../.agents/skills/airi-mcp-integration/SKILL.md) | Configure external tool servers and trace discovery or calls in `crates/anima-mcp/src/registry.rs` and `features/modules/mcp_config_screen.dart`. Check chat exposure separately. |
 | [airi-tool-registry-builtin-tools](../.agents/skills/airi-tool-registry-builtin-tools/SKILL.md) | Trace tool registration and execution in `crates/anima-core/src/tool_bridge.rs`. Check the calling surface before assuming a listed tool is available there. |
-| [airi-discord-integration](../.agents/skills/airi-discord-integration/SKILL.md) | Compare `features/modules/discord_settings_patch.dart` with `crates/anima-discord/src/` and the daemon handler for the specific bot operation. A saved setting alone cannot establish delivery. |
+| [airi-discord-integration](../.agents/skills/airi-discord-integration/SKILL.md) | Debug the Discord stub surface: daemon `discord.*` flag verbs, `settings/discord`, and `features/modules/discord_settings_patch.dart` / modules editor. The former `anima-discord` crate engine is retired; a saved setting alone cannot establish delivery. |
 
 ### Chat, prompts and providers
 
 | Guide | When to use it and where to start |
 | --- | --- |
 | [airi-desktop-chatbox](../.agents/skills/airi-desktop-chatbox/SKILL.md) | Edit Flutter chat navigation, drafts, message rendering or scrolling in `features/chat/chat_composer_controller.dart` and `features/chat/chat_screen.dart`. Use the guide’s focused references for each surface. |
-| [airi-interaction-pipelines](../.agents/skills/airi-interaction-pipelines/SKILL.md) | Follow a turn from typed or transcribed input through `crates/anima-core/src/chat.rs`, `features/chat/feed/chat_feed_controller.dart` and `features/chat/state/chat_transport.dart`. Start here for reconnects or Stop across layers. |
+| [airi-interaction-pipelines](../.agents/skills/airi-interaction-pipelines/SKILL.md) | Follow a turn from typed or transcribed input through `crates/anima-core/src/chat.rs` to `features/chat/chat_screen.dart` (`_acceptTokenFrame` dedup; the former feed/`chat_transport.dart` seam retired). Start here for reconnects or Stop across layers. |
 | [airi-prompt-builder-engine](../.agents/skills/airi-prompt-builder-engine/SKILL.md) | Inspect system context, ordering and truncation in `crates/anima-core/src/chat.rs` and `grounding.rs` (`assemble`, `GroundingBudget`). Use retrieval for missing search candidates. |
 | [airi-llm-dispatch-gateway](../.agents/skills/airi-llm-dispatch-gateway/SKILL.md) | Trace provider request serialization, streaming responses and tool calls in `crates/anima-llm/src/` and `crates/anima-core/src/chat.rs` after prompt assembly. |
 | [airi-local-inference-engines](../.agents/skills/airi-local-inference-engines/SKILL.md) | Check native model loading and execution in `crates/anima-local-llm/`, `crates/anima-stt/`, `crates/anima-speech/` and Flutter `speech/`. Verify the selected engine on the target platform. |
@@ -96,7 +96,7 @@ Flutter library paths below are relative to `apps/flutter/lib/`. Other paths sta
 | Guide | When to use it and where to start |
 | --- | --- |
 | [airi-data-persistence](../.agents/skills/airi-data-persistence/SKILL.md) | Locate durable records and read/write boundaries in `crates/anima-store/src/lib.rs` and `crates/anima-daemon/src/core.rs`. Use the vault guide for moving a backup. |
-| [airi-binary-safety](../.agents/skills/airi-binary-safety/SKILL.md) | Trace asset bytes across `crates/anima-channel/src/asset.rs`, `crates/anima-core/src/vault.rs` and `features/stage/model_asset_resolver.dart` when an import or load loses data. |
+| [airi-binary-safety](../.agents/skills/airi-binary-safety/SKILL.md) | Trace asset bytes across `crates/anima-core/src/vault.rs` and `features/stage/model_asset_resolver.dart` when an import or load loses data. (The former channel `asset.rs` DTOs retired in w7380 Ra.) |
 | [airi-vault-backup](../.agents/skills/airi-vault-backup/SKILL.md) | Follow local export selection and restore through `features/data/data_screen.dart`, `features/data/daemon_vault_ports.dart` and `crates/anima-core/src/vault.rs`. Remote sync is outside this flow. |
 | [airi-memory-systems](../.agents/skills/airi-memory-systems/SKILL.md) | Start with `crates/anima-core/src/sessions.rs`, `grounding.rs` and `crates/anima-core/src/memory/` when the record type, scope or route into the prompt is unclear. |
 | [airi-memory-chat-sessions](../.agents/skills/airi-memory-chat-sessions/SKILL.md) | Trace conversation identity, history and session changes between `crates/anima-core/src/sessions.rs` and `features/sessions/sessions_screen.dart`. |
@@ -165,7 +165,7 @@ These identifiers remain searchable for readers of older documents. The guides n
 | `airi-cloud-relay-infrastructure` | `airi-gateway-websocket-protocol` covers direct connections. Cloudflare provider names do not imply a deployed Worker relay. |
 | `airi-comfyui-provider-bridge` | No ComfyUI execution backend was found. See `airi-card-schema` for imported fields and `airi-onboarding-v3` for setup text. |
 | `airi-director-orchestration` | `airi-prompt-builder-engine` covers scratchpad context and `airi-settings` covers preferences. No autonomous Director or Production Studio was found. |
-| `airi-generative-motion-vrma` | `airi-character-rendering` covers playback such as MMD VMD. VRMA naming in `crates/anima-channel/src/asset.rs` provides no motion generator. |
+| `airi-generative-motion-vrma` | `airi-character-rendering` covers playback such as MMD VMD. No VRMA naming in the tree provides a motion generator (the former channel `asset.rs` retired in w7380 Ra). |
 | `airi-ipc-eventa` | Use `airi-daemon-rpc` for gateway actions and `airi-character-rendering` for the native renderer channel. Eventa IPC is retired. |
 | `airi-jev-decision-engine` | `airi-provider-core-registry` covers the TypeSafe AI listing. No dedicated Jev classifier was found. |
 | `airi-memory-consolidation-dreaming` | Use `airi-memory-text-journal` for records and `airi-prompt-builder-engine` for compaction. No autonomous dreaming worker was found. |

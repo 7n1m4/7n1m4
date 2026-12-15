@@ -1,6 +1,6 @@
 # Discord Integration
 
-> **wave58 rewrite pointer:** Live homes: daemon Discord (`crates/anima-discord/`); Flutter Discord settings (`apps/flutter/lib/features/modules/modules_screen.dart`, `settings/discord` section). Electron-host prose below is deleted history (web-death C1-C3, 2026-12-13).
+> **wave58 rewrite pointer (updated w7383):** Live homes: daemon Discord flag stub (`discord.*` verbs in `crates/anima-daemon/src/gateway.rs`; the former `crates/anima-discord/` engine crate retired in w7380); Flutter Discord settings (`apps/flutter/lib/features/modules/modules_screen.dart`, `settings/discord` section). Electron-host prose below is deleted history (web-death C1-C3, 2026-12-13).
 
 AIRI supports Discord integration through a dedicated bot service. This allows AIRI to communicate with users on Discord servers and via Direct Messages.
 

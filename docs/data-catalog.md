@@ -1154,14 +1154,13 @@ in `apps/flutter/lib/speech/ust_transform.dart:25-45,163` (`airi-f2xw`). It stay
 inside the opaque `settings/speech.voiceProfiles` JSON — no daemon field was
 added.
 
-Flutter's speech audio cache is **client-local and not persisted**: the pure
-Dart mirror in `apps/flutter/lib/speech/audio_cache.dart` ports only the key
-builder `createSpeechAudioCacheKey` (`:15`) and in-process LRU
-`SpeechAudioCache` (`:104`, `get` at `:122`, `set` at `:136`, `clear` at `:164`,
-bounds 200 entries / 50 MB). BroadcastChannel sync, the global singleton,
-message associations and engine wiring were deliberately not ported, and no
-Replay caller exists yet, so there is no `local:*` mirror and no daemon key for
-it (`airi-rr2l`, commit `2b249cd3`).
+Flutter's speech audio cache is **retired** (w7383): the former pure Dart
+mirror `apps/flutter/lib/speech/audio_cache.dart` (key builder
+`createSpeechAudioCacheKey`, in-process LRU `SpeechAudioCache`, bounds
+200 entries / 50 MB) was deleted in w7378 D2 with its exclusive tests. It
+was client-local only — no `local:*` mirror and no daemon key ever existed
+(`airi-rr2l`, commit `2b249cd3`). The surviving Rust `SpeechAudioCache` in
+`crates/anima-speech/src/cache.rs` is a separate library type.
 
 ### 4.5 Hearing (STT)
 
@@ -1449,16 +1448,14 @@ Persisted Three.js scene state — camera rig, model transform, lighting, and sk
 | `settings/providers/added` | `Record<string, boolean>` | `stores/providers.ts` |
 | `settings/providers/runtime` | `Record<string, ProviderRuntimeState>` | `stores/providers.ts` |
 
-Flutter has **no persisted mirror** of these TS provider rows: the pure Dart
-helper library `apps/flutter/lib/speech/provider_instance.dart` ports only the
-shape logic — `providerInstancesStorageKey` (`:18`, kept for parity with the
-TS constant but never read or written), `primaryInstanceInfix` (`:21`),
-`cleanInfix` (`:26`), `toStorageKey` (`:40`), `normalizeInstance` (`:46`),
-`healInstanceRows` (`:73`) and `listInstances` (`:117`). Callers own the row
-map; `options` holds raw credentials and stays opaque. There are no storage
-writes, no credentials proxy, no HMAC mint, no network and no UI, so this is
-the shared pure core only — not a Flutter `local:*` key (`airi-bzu3`, commit
-`2b249cd3`).
+Flutter has **no persisted mirror** of these TS provider rows. The former pure
+Dart helper library `apps/flutter/lib/speech/provider_instance.dart`
+(`providerInstancesStorageKey`, `primaryInstanceInfix`, `cleanInfix`,
+`toStorageKey`, `normalizeInstance`, `healInstanceRows`, `listInstances`)
+retired in w7378 D2 with its tests; instance shape now comes from the daemon
+`providers.*` replies (`features/providers/providers_engine.dart`). It never
+held storage writes, credentials proxy, HMAC mint, network or UI — not a
+Flutter `local:*` key (`airi-bzu3`, commit `2b249cd3`).
 
 ### 4.19 Onboarding
 

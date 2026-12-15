@@ -15,7 +15,7 @@ transport, handshake, TLS trust, bind, and pairing. RPC verb semantics:
 - `crates/anima-channel/src/lib.rs` — contract, security posture, `DEFAULT_PORT=6121`.
 - `crates/anima-channel/src/wire.rs` — canonical frames (`authToken`, `uptimeSeconds`, `sessionStartedMs`); serde is source of truth, golden fixtures shared with Dart.
 - `crates/anima-channel/src/session.rs` — `Session`, `SessionState::{AwaitingAuth,Authenticated}`, `handle_auth`, close 1008.
-- `crates/anima-channel/src/server.rs`, `crates/anima-channel/src/ws.rs`, `crates/anima-channel/src/client.rs` — raw TCP/HTTP `Upgrade`, RFC6455 frames, `daemon_connect` / `daemon_connect_with_ca`.
+- `crates/anima-channel/src/server.rs`, `crates/anima-channel/src/ws.rs` — raw TCP/HTTP `Upgrade`, RFC6455 frames. The former channel `client.rs` (`GatewayClient`, `daemon_connect*`) is retired; Rust-side socket tests use raw `TcpStream` + the surviving `ws`/`base64`/`wire` primitives (see the test-only `RawWs` rewrite in `crates/anima-daemon/src/gateway.rs`). The wire type `GatewayClientFrame` in `wire.rs` survives — do not confuse it with the retired client.
 - `crates/anima-channel/src/config.rs` — `load_or_heal`, `ChannelConfig`, `DEFAULT_HOSTNAME="127.0.0.1"`.
 - `crates/anima-channel/src/certs.rs` — locally minted CA + SAN server cert (`get_or_create_certs`, `san_domains`).
 - `crates/anima-channel/src/control.rs` — `GatewayControlStatus` (incl. `caCertPath`, `tlsEnabled`, `bound`, `lastError`), `GatewayControlApply`.

@@ -3,7 +3,7 @@
 > **wave58 rewrite pointer:** Vue/Electrobun were deleted 2026-12-13 (web-death C1-C3); git history is the sole behaviour reference. TS business-logic retirement (airi-3cp) is a separate, still-blocked scope and does not gate the Flutter renderer.
 
 **Status:** accepted direction; transport (Slice A), the daemon core-service split (Slices B/C), and the slint-side ownership deletion (Slice D) are implemented; the gateway has since grown far past the original single handler.
-**Scope:** `crates/anima-channel` Rust client; no daemon business logic in the client layer.
+**Scope:** `crates/anima-channel` wire/server primitives; no daemon business logic in the client layer. (Updated w7383: the Rust channel `client.rs` (`GatewayClient`) recorded below retired in w7380 Ra — the live client is Flutter `DaemonClient`; Rust socket tests use raw `TcpStream` + `ws`/`base64`/`wire`. Slice records below are historical.)
 **Architecture (user-directed 2026-11-25):** the Rust daemon/backend is the single source of truth; Flutter is the sole active renderer on desktop/mobile with full Vue parity and native rendering; Vue/Electrobun are behavior references; Godot is retired. "Thin client" below means no competing state writer, not a reduced UI surface. TS business-logic retirement (the maintainer-approved, in-progress `airi-3cp`/`airi-h8du` remote-sync cutover) never retires the Vue renderer; gateway trust gates stay in force.
 
 ## Decisions
@@ -30,11 +30,11 @@
 ## Slice A (implemented here)
 
 - RFC6455 client handshake over plain `ws://` or `wss://`.
-- `GatewayClient::connect`, `authenticate`, `rpc`, typed `runtime_ping` /
-  `runtime_status`, `close`.
-- Integration tests against the real `ChannelServer`, including TLS.
+- (Historical) `GatewayClient::connect`, `authenticate`, `rpc`, typed `runtime_ping` /
+  `runtime_status`, `close` — retired with `client.rs` in w7380 Ra.
+- Integration tests against the real `ChannelServer`, including TLS (now via the test-only `RawWs` rewrite in daemon `gateway.rs`).
 - No reconnect policy, daemon wiring, UI, or token storage.
 
-- **B (Slice B, implemented).** Daemon owns core state via `CoreService` (crates/anima-daemon/src/core.rs); `Gateway` holds it (gateway.rs) and `renderer_handlers` registers the wire-facing verbs; `CoreStatusReply` (crates/anima-channel/src/wire.rs) is additive/read-only/no secrets; `GatewayClient::core_status()` (client.rs). Slice B originally registered exactly one handler (`core.status`); the registry has since grown to **36** `renderer.*` verbs (see `docs/rosetta-stone.md` §1b for the enumerated list) plus the **6** built-ins in `crates/anima-channel/src/dispatch.rs:299-304`. Slint-side ownership deletion done (Slice D: anima-slint removed).
+- **B (Slice B, implemented).** Daemon owns core state via `CoreService` (crates/anima-daemon/src/core.rs); `Gateway` holds it (gateway.rs) and `renderer_handlers` registers the wire-facing verbs; `CoreStatusReply` (crates/anima-channel/src/wire.rs) is additive/read-only/no secrets; the former `GatewayClient::core_status()` (client.rs) retired in w7380 Ra — Flutter `DaemonClient` is the live caller. Slice B originally registered exactly one handler (`core.status`); the registry has since grown to **36** `renderer.*` verbs (see `docs/rosetta-stone.md` §1b for the enumerated list) plus the **6** built-ins in `crates/anima-channel/src/dispatch.rs:299-304`. Slint-side ownership deletion done (Slice D: anima-slint removed).
 - **C (implemented).** Chat over WS: `chat.send` streams `token.delta` events; `chat.cancel` stops a turn; `chat.history` replays persisted turns. Registrations: `chat.send` at `crates/anima-daemon/src/gateway.rs:848`, `chat.cancel` at `:1038`, `chat.history` at `:1068`.
 - **D (implemented).** Slint-side ownership deleted (`anima-slint` removed); memory/settings/cards remain daemon-owned via `CoreService` (card CRUD: `cards.list`/`.get`/`.import`/`.create`/`.update`/`.delete` at `gateway.rs:1301-1391`).

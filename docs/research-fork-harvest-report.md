@@ -1,6 +1,6 @@
 # AIRI Ecosystem R&D Harvest Report
 
-> **wave58 rewrite pointer:** This is a dated (2026-08-10) fork-harvest snapshot, preserved as evidence. Telegram-integration profiles below describe other forks' code, not this repo's live tree (`crates/anima-discord/` is the live Discord home; no live Telegram service exists).
+> **wave58 rewrite pointer:** This is a dated (2026-08-10) fork-harvest snapshot, preserved as evidence. Telegram-integration profiles below describe other forks' code, not this repo's live tree (repo Discord today is the daemon `discord.*` flag stub; the former `crates/anima-discord/` engine crate retired in w7380; no live Telegram service exists). [w7383 banner fix]
 
 * **Generated At**: 8/10/2026, 12:21:19 AM
 * **Scanned Range**: Top 30 forks updated in last 30 days

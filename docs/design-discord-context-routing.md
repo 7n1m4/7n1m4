@@ -1,6 +1,6 @@
 # Design Document: Discord Context Routing & Access Control
 
-> **wave58 rewrite pointer:** Live homes: daemon Discord (`crates/anima-discord/`); Flutter modules screen (`apps/flutter/lib/features/modules/modules_screen.dart`). The Electrobun-hosted gateway described below was deleted (web-death C1-C3, 2026-12-13); routing now runs daemon-side with `settings/discord` masked reads.
+> **wave58 rewrite pointer (updated w7383):** Live homes: daemon Discord flag stub (`discord.*` verbs; the former `crates/anima-discord/` engine crate retired in w7380, so no gateway routing runs today); Flutter modules screen (`apps/flutter/lib/features/modules/modules_screen.dart`). The Electrobun-hosted gateway described below was deleted (web-death C1-C3, 2026-12-13).
 
 **Status:** Proposed / Phased Roadmap Established — **Local Execution Mode Only**
 

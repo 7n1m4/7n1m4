@@ -1,6 +1,6 @@
 # Project Design: Telegram Integration (Local Service & Pure HTTP Cloud Relay)
 
-> **wave58 rewrite pointer:** Status: proposed, not implemented (zero live `telegram` service in `crates/`/`apps/flutter/lib` today; the only hit is a catalog-baseline JSON entry). Live messaging home: daemon Discord (`crates/anima-discord/`). Deleted `stage-tamagotchi`/`stage-edge` workspaces below are historical (web-death C1-C3, 2026-12-13); the `design-cloud-relay.md` sibling above is RETIRED (wave58).
+> **wave58 rewrite pointer:** Status: proposed, not implemented (zero live `telegram` service in `crates/`/`apps/flutter/lib` today; the only hit is a catalog-baseline JSON entry). Live messaging home: daemon Discord flag stub (`discord.*` verbs; the former `crates/anima-discord/` engine crate retired in w7380). Deleted `stage-tamagotchi`/`stage-edge` workspaces below are historical (web-death C1-C3, 2026-12-13); the `design-cloud-relay.md` sibling above is RETIRED (wave58).
 
 **Status:** Proposed Architecture & Design Specification
 **Target Workspaces:** `apps/stage-tamagotchi` (Local Service) & `apps/stage-edge` (Cloud Relay Worker)

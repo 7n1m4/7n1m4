@@ -12,7 +12,7 @@ description: >-
 
 **Overflow (`EventLaneInner::enqueue_locked`).** At capacity: incoming control event evicts the first queued realtime event if any, else pops the front; incoming realtime always pops the front. So a drop is a publish-time eviction — never infer overflow from UI state, and never equate it with feed gaps.
 
-**Sequences are separate.** Bus `seq` is process-global. `ChatFeedFrame.seq` (`apps/flutter/lib/features/chat/feed/chat_feed_event.dart`) and the per-turn `index`/`seq` dedup in `chat_screen._acceptTokenFrame` are independent; never compare across them. `ChatFeedController` (`apps/flutter/lib/features/chat/feed/chat_feed_controller.dart`) is test-only (`apps/flutter/test/chat_feed_vertical_slice_test.dart`); production token handling is `ChatScreenState._onEvent`/`_applyTokenFrame` consuming raw `event.data`, gated by session/`message_id` binding, pre-ack buffering, empty-id terminal drop, and `isTerminalTokenFrame` (`apps/flutter/lib/features/chat/chat_terminal_frame.dart`).
+**Sequences are separate.** Bus `seq` is process-global. The per-turn `index`/`seq` dedup in `chat_screen._acceptTokenFrame` is independent; never compare across them. The former Flutter `ChatFeedController`/`ChatFeedFrame` feed cluster retired in w7378 D1; production token handling is `ChatScreenState._onEvent`/`_applyTokenFrame` consuming raw `event.data`, gated by session/`message_id` binding, pre-ack buffering, empty-id terminal drop, and `isTerminalTokenFrame` (`apps/flutter/lib/features/chat/chat_terminal_frame.dart`).
 
 **Publisher rules.** `status_changed` dedupes unchanged `(core_available, store_available, store_health)` and carries secret-free health only. `settings.changed` carries section name only — re-read via `settings.get`. `token_delta` publishes the raw token verbatim, then derives bounded `emotion.tag` ACT cues across deltas (`CueParser`, `MAX_PENDING_CUE_LEN` 256); terminal `final_`/`cancelled`/`error` drops unterminated markers. Cue procedure: `airi-acting-cue-act-tokens`.
 
@@ -34,6 +34,6 @@ From the repository root, run these checks.
 - `cargo test -p anima-channel --locked --test golden_fixtures` checks structural equality of `serde_json::Value` before and after typed serde round trips. Whitespace differences disappear during parsing.
 - `cargo test -p anima-channel --locked --test event_payload_conformance` checks topic-specific decoding and rejection of invalid payloads.
 
-From `apps/flutter`, run `flutter test test/golden_fixtures_test.dart` against the same shared JSON. Run `flutter test test/presence_event_state_test.dart test/chat_feed_vertical_slice_test.dart` for stale presence frames and feed sequencing.
+From `apps/flutter`, run `flutter test test/golden_fixtures_test.dart` against the same shared JSON. Run `flutter test test/presence_event_state_test.dart test/chat_reconnect_stream_test.dart` for stale presence frames and token sequencing.
 
 **Peers.** `airi-daemon-rpc`, `airi-gateway-websocket-protocol`, `airi-desktop-chatbox`, `airi-interaction-pipelines`, `airi-desktop-lifecycle-power-throttling`, `airi-caption-subsystem`.

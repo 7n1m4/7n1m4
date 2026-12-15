@@ -23,7 +23,7 @@ Rust daemon owns native model loading and inference; Flutter owns its two on-dev
 - `crates/anima-stt/src/stt/whisper_local.rs`: `WhisperLocalClient` (`id() = "whisper-local"`), whole-blob `SttClient`, `whisper-rs` over s16 PCM converted to f32 at 16 kHz mono.
 - Model: `ggml-base.en.bin` (~148 MB, English-only) cached under `<data_dir>/airi-slint/models/`. Path precedence in `resolve_model_path` is explicit argument, then non-empty `AIRI_QT_WHISPER_MODEL`, then the default cache path; `AIRI_QT_WHISPER_SKIP_DOWNLOAD=1` disables download. Never commit the model file; downloads below 100 MB are refused as error pages.
 - Symptoms: non-16 kHz input is rejected; empty PCM is rejected; short clips may hallucinate tokens from whisper.cpp padding; no streaming. Live test gated on `WHISPER_TEST_MODEL`.
-- Wiring: `crates/anima-stt/src/mic.rs` (`SttConfig::WhisperLocal`), selection and transcribe path in `crates/anima-daemon/src/core.rs`.
+- Wiring: selection and transcribe path in `crates/anima-daemon/src/core.rs` (`whisper-local` -> `WhisperLocalClient`); the former `mic.rs` capture front-end is retired — live capture is Flutter-side (see [audio pipeline](../airi-audio-pipeline/SKILL.md)).
 
 ### TTS: Kokoro (Rust)
 

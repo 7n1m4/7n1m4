@@ -26,14 +26,15 @@ the narrowest real boundary and assert observable output, not internal wiring.
 ## Flutter fixtures and fakes
 
 - Widget/unit tests live in `apps/flutter/test/<area>_test.dart`, e.g.
-  `chat_feed_vertical_slice_test.dart` drives `ChatFeedController` through
-  `ScriptedChatFeedAdapter` (`apps/flutter/test/support/scripted_chat_feed_adapter.dart`,
-  `emitNext()` yielding seq 1, 2, 4, then replayed 3).
+  `chat_reconnect_stream_test.dart` drives `ChatScreenState` token handling
+  (the former test-only `chat_feed_vertical_slice_test.dart` /
+  `ScriptedChatFeedAdapter` retired with the chat-feed cluster in w7378 D1;
+  production dedup lives in `chat_screen._acceptTokenFrame`).
 - Socket-level tests use `ScriptedTransport` in `apps/flutter/test/support/fakes.dart`
   (`receive(frame)`/`fail(error)`, records `sent`) under the real `DaemonClient`;
   e.g. `daemon_client_test.dart`. No live socket or daemon is started.
-- Close stream controllers in `tearDown` (`ScriptedTransport.dispose()`,
-  `ScriptedChatFeedAdapter.close()`) or widget tests hang on open streams.
+- Close stream controllers in `tearDown` (`ScriptedTransport.dispose()`) or
+  widget tests hang on open streams.
 
 ## Semantic isolation
 
@@ -41,9 +42,11 @@ the narrowest real boundary and assert observable output, not internal wiring.
   order-dependent failures point at the leaking fixture.
 - Inject deterministic ids/time (e.g. `emotionTag(tag: 'joy', seq: 42, tsMs: 1700000000200)`
   in `fakes.dart`) instead of wall-clock or random values.
-- Fake only the transport/port seam (`DaemonTransport`, `ChatFeedPort`); keep the
-  real codec/controller under test. Example mock boundary:
-  `crates/anima-speech/tests/mock_tts_e2e.rs` for the speech client surface.
+- Fake only the transport/port seam (`DaemonTransport`); keep the real
+  codec/controller under test. Example mock boundary:
+  `crates/anima-stt/tests/mock_stt.rs` for the STT client surface. (The former
+  `anima-speech/tests/mock_tts_e2e.rs` and Dart `ChatFeedPort` retired with
+  their subjects.)
 - If a test cannot use the real module, fix the production boundary (circular
   dependency, missing export, import-time side effect) rather than the test.
 - Bugs: write the smallest failing test naming the symptom, confirm it fails for
@@ -64,5 +67,5 @@ on `serde_json::Value`).
    -> Dart codecs parse the enumerated fixtures and preserve typed `EventTopic`.
 
 Confirm scoped changes with the exact file's suite, e.g. `flutter test
-test/chat_feed_vertical_slice_test.dart` in `apps/flutter`. Full gates and CI
+test/chat_reconnect_stream_test.dart` in `apps/flutter`. Full gates and CI
 routing: [airi-codebase-verification](../airi-codebase-verification/SKILL.md).
