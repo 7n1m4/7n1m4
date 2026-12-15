@@ -19,17 +19,13 @@
 //! # Chat context assembly
 //!
 //! `chat.rs` maps [`MemoryRetrieval::search`] hits straight into grounding
-//! items, so the assembled prompt carries a single grounding header. This
-//! module also exposes [`MemoryRetrieval::build_prompt_block`], a convenience
-//! formatter for callers that want a self-contained text block; it filters at
-//! `min_score` and returns an empty string when nothing qualifies, so callers
-//! can `push_str` unconditionally.
+//! items, so the assembled prompt carries a single grounding header.
 //!
 //! # Notes
 //!
-//! - `search`/`build_prompt_block` are `async` and return
-//!   `Result<_>` (embedding goes over HTTP); the spec sketch
-//!   (`fn search(...) -> Vec<RetrievedMemory>`) is a simplification.
+//! - `search` is `async` and returns `Result<_>` (embedding goes over HTTP);
+//!   the spec sketch (`fn search(...) -> Vec<RetrievedMemory>`) is a
+//!   simplification.
 //! - `kind` filter values: `'journal'` | `'summary'`. `None` searches both.
 //! - At most [`MAX_EMBEDDINGS_SCANNED`] (2000) most-recent rows are scored
 //!   per query.
@@ -197,33 +193,6 @@ impl MemoryRetrieval {
         });
         scored.truncate(top_k);
         Ok(scored)
-    }
-
-    /// Build a self-contained prompt block for callers outside `chat.rs`.
-    ///
-    /// `chat.rs` maps [`Self::search`] hits into grounding items instead, so
-    /// the formatter adds only one header. Returns an empty string when no
-    /// memory scores at or above `min_score`, so callers can append it
-    /// unconditionally.
-    pub async fn build_prompt_block(
-        &self,
-        query: &str,
-        top_k: usize,
-        min_score: f32,
-    ) -> Result<String> {
-        let memories = self.search(query, None, top_k).await?;
-        let lines: Vec<String> = memories
-            .into_iter()
-            .filter(|m| m.score >= min_score)
-            .map(|m| format!("- [{}] {}", m.kind, m.content))
-            .collect();
-        if lines.is_empty() {
-            return Ok(String::new());
-        }
-        Ok(format!(
-            "Relevant memories (retrieved automatically, may be outdated):\n{}\n",
-            lines.join("\n")
-        ))
     }
 }
 

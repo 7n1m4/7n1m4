@@ -12230,11 +12230,19 @@ mod tests {
         .unwrap();
         let embedder = Arc::new(QueryOnly(AtomicUsize::new(0)));
         let retrieval = gateway.core.retrieval_service(embedder.clone()).unwrap();
+        let scope = anima_store::SummaryScope::default();
+        // Live chat path (chat.rs): search_scoped hits filtered at the
+        // 0.25 floor; no hit carries the old wrapper's header.
         let lexical = retrieval
-            .build_prompt_block("garden", 6, 0.25)
+            .search_scoped("garden", None, 6, &scope)
             .await
             .unwrap();
-        assert!(lexical.contains("garden herbs"));
+        let lexical: Vec<_> = lexical
+            .into_iter()
+            .filter(|hit| hit.score >= 0.25)
+            .collect();
+        assert_eq!(lexical.len(), 1);
+        assert_eq!(lexical[0].content, "garden herbs");
         assert_eq!(embedder.0.load(Ordering::Relaxed), 0);
         append(
             "journal.append",
@@ -12242,11 +12250,14 @@ mod tests {
         )
         .unwrap();
         let prompt = retrieval
-            .build_prompt_block("garden", 6, 0.25)
+            .search_scoped("garden", None, 6, &scope)
             .await
             .unwrap();
-        assert!(prompt.contains("sunflower pact"));
-        assert!(prompt.contains("garden herbs"));
+        let prompt: Vec<_> = prompt.into_iter().filter(|hit| hit.score >= 0.25).collect();
+        let contents: Vec<&str> = prompt.iter().map(|hit| hit.content.as_str()).collect();
+        assert!(contents.contains(&"sunflower pact"), "{contents:?}");
+        assert!(contents.contains(&"garden herbs"), "{contents:?}");
+        assert_eq!(prompt.len(), 2);
         assert_eq!(embedder.0.load(Ordering::Relaxed), 1);
     }
 
