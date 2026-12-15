@@ -261,10 +261,6 @@ fn publish(publisher: &EventPublisher, session_id: &str, event: SttEvent) {
 }
 
 /// Truncate `text` to [`MAX_TEXT_BYTES`] on a char boundary.
-fn cap_text(text: &str) -> String {
-    cap_text_owned(text.to_string())
-}
-
 fn cap_text_owned(mut text: String) -> String {
     if text.len() <= MAX_TEXT_BYTES {
         return text;
@@ -352,10 +348,10 @@ mod tests {
     #[test]
     fn cap_text_respects_byte_cap_on_char_boundary() {
         let long = "é".repeat(MAX_TEXT_BYTES);
-        let capped = cap_text(&long);
+        let capped = cap_text_owned(long);
         assert!(capped.len() <= MAX_TEXT_BYTES, "len {}", capped.len());
         assert!(capped.is_char_boundary(capped.len()));
-        assert_eq!(cap_text("short"), "short");
+        assert_eq!(cap_text_owned("short".to_owned()), "short");
     }
 
     #[test]
@@ -364,7 +360,7 @@ mod tests {
         // must drop the whole character, never emit a partial one.
         let filler = MAX_TEXT_BYTES - 2;
         let text = format!("{}猫🐱tail", "a".repeat(filler));
-        let capped = cap_text(&text);
+        let capped = cap_text_owned(text);
         assert_eq!(capped.len(), filler);
         assert!(capped.len() <= MAX_TEXT_BYTES);
         assert!(capped.is_char_boundary(capped.len()));
@@ -373,7 +369,7 @@ mod tests {
 
         let filler = MAX_TEXT_BYTES - 3;
         let text = format!("{}🐱tail", "b".repeat(filler));
-        let capped = cap_text(&text);
+        let capped = cap_text_owned(text);
         assert_eq!(capped.len(), filler);
         assert!(capped.is_char_boundary(capped.len()));
         assert_eq!(capped, "b".repeat(filler));
@@ -381,11 +377,11 @@ mod tests {
 
         // Exact fits are kept whole.
         let exact_cat = format!("{}猫", "a".repeat(MAX_TEXT_BYTES - 3));
-        let capped = cap_text(&exact_cat);
+        let capped = cap_text_owned(exact_cat.clone());
         assert_eq!(capped, exact_cat);
         assert_eq!(capped.chars().last(), Some('猫'));
         let exact_emoji = format!("{}🐱", "a".repeat(MAX_TEXT_BYTES - 4));
-        let capped = cap_text(&exact_emoji);
+        let capped = cap_text_owned(exact_emoji.clone());
         assert_eq!(capped, exact_emoji);
         assert_eq!(capped.chars().last(), Some('🐱'));
         assert!(!capped.contains('\u{fffd}'));

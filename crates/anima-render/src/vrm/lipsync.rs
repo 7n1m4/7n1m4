@@ -77,7 +77,7 @@ mod tests {
             assert!((l.tick(0.016) - 0.8).abs() < 0.05);
             l.set_rms(0.0);
             let decayed = l.tick(0.016);
-            assert!(decayed < 0.8 && decayed >= 0.0);
+            assert!((0.0..0.8).contains(&decayed));
         }
         let mut prev = l.weight();
         for _ in 0..60 {
@@ -99,7 +99,7 @@ mod tests {
         for _ in 0..30 {
             let w = l.tick(0.016);
             assert!(
-                w >= 0.4 && w <= 1.0,
+                (0.4..=1.0).contains(&w),
                 "weight {w} must not fall below gap rms 0.4"
             );
         }

@@ -183,7 +183,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "tracing",
  "tracing-subscriber",
  "zeroize",
 ]
@@ -311,10 +310,8 @@ dependencies = [
  "cpal",
  "dirs",
  "futures-util",
- "mockito",
  "ort",
  "reqwest",
- "serde",
  "serde_json",
  "sha2",
  "tempfile",

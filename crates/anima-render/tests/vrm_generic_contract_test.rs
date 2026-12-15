@@ -310,7 +310,13 @@ fn updated_frame_metadata_matches_page_pixels() {
             "output page is blank"
         );
 
-        let coverage = output.pixels.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let coverage = output
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count();
         assert!(coverage > 0);
         if let Some(before) = previous {
             assert!(
