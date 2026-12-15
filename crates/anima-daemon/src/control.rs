@@ -329,7 +329,7 @@ mod tests {
     /// which presence transitions the D-Bus control mutations actually emit.
     fn subscribed_publisher() -> (EventPublisher, anima_channel::EventLane) {
         let bus = anima_channel::EventBus::with_defaults();
-        let lane = bus.new_lane();
+        let lane = anima_channel::EventLane::new(bus.lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         bus.register_lane(&lane);
         (EventPublisher::new(bus), lane)

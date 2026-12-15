@@ -446,14 +446,14 @@ mod tests {
 
     #[tokio::test]
     async fn close_publishes_trailing_final_exactly_once() {
-        use anima_channel::{EventBus, EventPayload, EventTopic};
+        use anima_channel::{EventBus, EventLane, EventPayload, EventTopic};
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::{accept_async, tungstenite::Message};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let bus = EventBus::with_defaults();
-        let lane = bus.new_lane();
+        let lane = EventLane::new(bus.lane_capacity());
         lane.subscribe(&[EventTopic::SttSessionFrame]);
         bus.register_lane(&lane);
         let publisher = EventPublisher::new(bus);

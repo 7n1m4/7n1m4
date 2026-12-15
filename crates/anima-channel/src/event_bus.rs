@@ -201,11 +201,6 @@ impl EventBus {
         self.inner.lane_capacity
     }
 
-    /// Create a fresh lane with this bus's capacity.
-    pub fn new_lane(&self) -> EventLane {
-        EventLane::new(self.inner.lane_capacity)
-    }
-
     /// Register a connection lane for fan-out. Holding only a `Weak` means a
     /// connection that goes away needs no explicit deregistration.
     pub fn register_lane(&self, lane: &EventLane) {
@@ -397,9 +392,9 @@ mod tests {
     #[test]
     fn bus_fans_out_only_to_subscribed_lanes() {
         let bus = EventBus::with_defaults();
-        let lip = bus.new_lane();
+        let lip = EventLane::new(bus.lane_capacity());
         lip.subscribe(&[EventTopic::LipSyncRms]);
-        let presence_lane = bus.new_lane();
+        let presence_lane = EventLane::new(bus.lane_capacity());
         presence_lane.subscribe(&[EventTopic::PresenceChanged]);
         bus.register_lane(&lip);
         bus.register_lane(&presence_lane);
@@ -416,7 +411,7 @@ mod tests {
     #[test]
     fn bus_stamps_monotonic_seq_and_timestamp() {
         let bus = EventBus::with_defaults();
-        let lane = bus.new_lane();
+        let lane = EventLane::new(bus.lane_capacity());
         lane.subscribe(EventTopic::ALL);
         bus.register_lane(&lane);
         bus.publish(rms("a", 0.1));
@@ -488,7 +483,7 @@ mod tests {
     fn dropped_lanes_are_pruned_from_bus() {
         let bus = EventBus::with_defaults();
         {
-            let lane = bus.new_lane();
+            let lane = EventLane::new(bus.lane_capacity());
             bus.register_lane(&lane);
             assert_eq!(bus.subscriber_count(), 1);
         }
@@ -498,7 +493,7 @@ mod tests {
     #[test]
     fn unsubscribe_then_resubscribe_preserves_queued_events() {
         let bus = EventBus::with_defaults();
-        let lane = bus.new_lane();
+        let lane = EventLane::new(bus.lane_capacity());
         lane.subscribe(&[EventTopic::LipSyncRms]);
         bus.register_lane(&lane);
         bus.publish(rms("a", 0.1));
@@ -520,8 +515,8 @@ mod tests {
     #[test]
     fn clear_drops_only_cleared_lane_queue_and_keeps_subscription() {
         let bus = EventBus::with_defaults();
-        let cleared = bus.new_lane();
-        let peer = bus.new_lane();
+        let cleared = EventLane::new(bus.lane_capacity());
+        let peer = EventLane::new(bus.lane_capacity());
         cleared.subscribe(&[EventTopic::LipSyncRms]);
         peer.subscribe(&[EventTopic::LipSyncRms]);
         bus.register_lane(&cleared);

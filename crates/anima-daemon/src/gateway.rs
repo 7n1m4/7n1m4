@@ -7013,7 +7013,7 @@ mod tests {
             })
             .unwrap();
 
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -7132,7 +7132,7 @@ mod tests {
             })
             .unwrap();
 
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -7309,7 +7309,7 @@ mod tests {
             .unwrap();
 
         // Subscribe before sending: no delta may race past the lane.
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -8552,7 +8552,7 @@ mod tests {
         let gateway = test_gateway(dir.clone(), dir.join(CERTS_DIR));
 
         // Observe the same bus the injected publisher writes to.
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -9167,7 +9167,7 @@ mod tests {
 
         let (gateway, _tmp) = isolated_gateway();
         let bus = gateway.event_bus();
-        let lane = bus.new_lane();
+        let lane = anima_channel::EventLane::new(bus.lane_capacity());
         lane.subscribe(&[anima_channel::EventTopic::TokenDelta]);
         bus.register_lane(&lane);
 
@@ -11071,7 +11071,7 @@ mod tests {
         }
 
         let (gateway, _tmp) = isolated_gateway();
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -11200,7 +11200,7 @@ mod tests {
     fn chat_send_without_provider_finalizes_with_the_ack_message_id() {
         let _turn_guard = lock_chat_turns();
         let (gateway, _tmp) = isolated_gateway();
-        let lane = gateway.publisher().bus().new_lane();
+        let lane = anima_channel::EventLane::new(gateway.publisher().bus().lane_capacity());
         lane.subscribe(anima_channel::EventTopic::ALL);
         gateway.publisher().bus().register_lane(&lane);
 
@@ -12290,7 +12290,15 @@ mod tests {
             .list_for_prompt(2, None, &Default::default())
             .unwrap()
             .is_empty());
-        assert_eq!(index.list_missing_sources().unwrap()[0].content, "garden");
+        assert_eq!(
+            index
+                .list_latest(2, Some("journal"))
+                .unwrap()
+                .iter()
+                .find(|row| row.vector.is_empty())
+                .map(|row| row.content.as_str()),
+            Some("garden")
+        );
     }
 
     #[test]

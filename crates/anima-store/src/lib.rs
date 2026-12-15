@@ -2149,18 +2149,6 @@ pub struct MemoryEmbeddingRecord {
     pub created_at: i64,
 }
 
-/// A lane ① source row lacking an embedding, surfaced by
-/// [`MemoryEmbeddingRepo::list_missing_sources`] for backfill.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MissingMemorySource {
-    /// Source row id (`'summary:' || summaries.id` for summaries).
-    pub id: String,
-    /// `'journal'` | `'summary'`.
-    pub kind: String,
-    /// Text to embed.
-    pub content: String,
-}
-
 /// Repository for the `memory_embeddings` retrieval index (migration v3).
 #[derive(Clone)]
 pub struct MemoryEmbeddingRepo {
@@ -2275,64 +2263,6 @@ impl MemoryEmbeddingRepo {
         })?;
         Ok(u64::try_from(n).unwrap_or(0))
     }
-
-    /// Backfill helper: lane ① `journal_entries` / `summaries` rows that are
-    /// not yet embedded in `memory_embeddings`.
-    ///
-    /// Both tables (migration v2) are probed via `sqlite_master`; an absent
-    /// table is skipped and contributes zero rows. A table that exists but
-    /// lacks the expected columns is a hard error — silently skipping it
-    /// would hide schema drift between lanes.
-    pub fn list_missing_sources(&self) -> Result<Vec<MissingMemorySource>> {
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let tables: Vec<String> = {
-            let mut stmt = conn.prepare(
-                "select name from sqlite_master where type = 'table' and name in ('journal_entries', 'summaries')",
-            )?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
-        let mut out = Vec::new();
-        if tables.iter().any(|t| t == "journal_entries") {
-            ensure_columns(&conn, "journal_entries", &["id", "content"])?;
-            let mut stmt = conn.prepare(
-                "select id, 'journal', content from journal_entries
-                 where not exists (select 1 from memory_embeddings e
-                    where e.kind = 'journal' and e.id = journal_entries.id
-                      and e.content = journal_entries.content and e.vector <> '[]')",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(MissingMemorySource {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    content: row.get(2)?,
-                })
-            })?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
-        if tables.iter().any(|t| t == "summaries") {
-            ensure_columns(&conn, "summaries", &["id", "content"])?;
-            let mut stmt = conn.prepare(
-                "select 'summary:' || id, 'summary', content from summaries
-                 where not exists (select 1 from memory_embeddings e
-                    where e.kind = 'summary' and e.id = 'summary:' || summaries.id
-                      and e.content = summaries.content and e.vector <> '[]')",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(MissingMemorySource {
-                    id: row.get(0)?,
-                    kind: row.get(1)?,
-                    content: row.get(2)?,
-                })
-            })?;
-            for row in rows {
-                out.push(row?);
-            }
-        }
-        Ok(out)
-    }
 }
 
 fn read_embedding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<MemoryEmbeddingRecord>> {
@@ -2350,20 +2280,6 @@ fn read_embedding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Memory
         vector,
         created_at,
     }))
-}
-
-fn ensure_columns(conn: &Connection, table: &str, required: &[&str]) -> Result<()> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let columns: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<_, _>>()?;
-    for column in required {
-        anyhow::ensure!(
-            columns.iter().any(|c| c == column),
-            "table `{table}` exists but lacks expected column `{column}`"
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -3280,46 +3196,6 @@ mod tests {
         assert_eq!(index.count().unwrap(), 2);
     }
 
-    #[test]
-    fn list_missing_sources_finds_unindexed_journal_and_summary_rows() {
-        let db = test_db();
-        let journal_id = JournalRepo::new(db.clone())
-            .append("note", "the user's cat is named Miso", None)
-            .expect("append journal");
-        SummaryRepo::new(db.clone())
-            .insert(&StoredSummary {
-                id: "sum1".to_string(),
-                day: "2026-11-10".to_string(),
-                content: "discussed Miso".to_string(),
-                source_session_ids: vec!["s1".to_string()],
-                token_estimate: 4,
-                created_at: 10,
-                character_id: None,
-                universe_id: None,
-            })
-            .expect("insert summary");
-        let repo = MemoryEmbeddingRepo::new(db);
-        let missing = repo.list_missing_sources().expect("missing");
-        let ids: Vec<&str> = missing.iter().map(|m| m.id.as_str()).collect();
-        assert!(ids.contains(&journal_id.as_str()), "missing: {ids:?}");
-        assert!(ids.contains(&"summary:sum1"), "missing: {ids:?}");
-        // Backfill both, then nothing is missing.
-        for m in &missing {
-            repo.upsert(&MemoryEmbeddingRecord {
-                id: m.id.clone(),
-                kind: m.kind.clone(),
-                content: m.content.clone(),
-                vector: vec![1.0],
-                created_at: 100,
-            })
-            .expect("upsert");
-        }
-        assert!(repo
-            .list_missing_sources()
-            .expect("missing again")
-            .is_empty());
-    }
-
     // Contract: `SummaryRepo::upsert` replaces a same-id block in place, so a
     // re-sent block never fails on the primary key and never duplicates.
     #[test]
@@ -3705,45 +3581,6 @@ mod tests {
         assert_eq!(chips.len(), 1);
         assert_eq!(chips[0].id, "legacy-chip");
         assert_eq!(chips[0].universe_id, None);
-    }
-
-    #[test]
-    fn list_missing_sources_keys_summaries_by_id_not_day() {
-        let db = test_db();
-        let summaries = SummaryRepo::new(db.clone());
-        for (id, content) in [
-            ("sum-a", "first summary for the day"),
-            ("sum-b", "second summary for the day"),
-        ] {
-            summaries
-                .insert(&StoredSummary {
-                    id: id.to_string(),
-                    day: "2026-11-10".to_string(),
-                    content: content.to_string(),
-                    source_session_ids: vec![],
-                    token_estimate: 4,
-                    created_at: 10,
-                    character_id: None,
-                    universe_id: None,
-                })
-                .expect("insert summary");
-        }
-        let repo = MemoryEmbeddingRepo::new(db);
-        let missing = repo.list_missing_sources().expect("missing");
-        let mut summaries: Vec<(&str, &str)> = missing
-            .iter()
-            .filter(|m| m.kind == "summary")
-            .map(|m| (m.id.as_str(), m.content.as_str()))
-            .collect();
-        summaries.sort_unstable();
-        assert_eq!(
-            summaries,
-            vec![
-                ("summary:sum-a", "first summary for the day"),
-                ("summary:sum-b", "second summary for the day"),
-            ],
-            "two summaries on one day must get distinct embedding ids"
-        );
     }
 
     #[test]

@@ -122,7 +122,7 @@ async fn act_marker_stream_drives_real_chat_send_to_golden_emotion_tag() {
         .expect("provider row");
 
     // Subscribe BEFORE sending: no real event may race past the lane.
-    let lane = publisher.bus().new_lane();
+    let lane = anima_channel::EventLane::new(publisher.bus().lane_capacity());
     lane.subscribe(EventTopic::ALL);
     publisher.bus().register_lane(&lane);
 
@@ -307,7 +307,7 @@ async fn cues_stay_with_tagged_turn() {
         })
         .expect("provider row");
 
-    let lane = publisher.bus().new_lane();
+    let lane = anima_channel::EventLane::new(publisher.bus().lane_capacity());
     lane.subscribe(EventTopic::ALL);
     publisher.bus().register_lane(&lane);
 
@@ -427,7 +427,7 @@ fn presence_status_golden_events_replay_through_real_publisher() {
         Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
 
     // Subscribe BEFORE publishing so no real event races past the lane.
-    let lane = publisher.bus().new_lane();
+    let lane = anima_channel::EventLane::new(publisher.bus().lane_capacity());
     lane.subscribe(EventTopic::ALL);
     publisher.bus().register_lane(&lane);
 
@@ -543,7 +543,7 @@ fn rejected_daemon_owned_chat_send_leaves_no_partial_state() {
     let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
     let handlers =
         Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
-    let lane = publisher.bus().new_lane();
+    let lane = anima_channel::EventLane::new(publisher.bus().lane_capacity());
     lane.subscribe(EventTopic::ALL);
     publisher.bus().register_lane(&lane);
 

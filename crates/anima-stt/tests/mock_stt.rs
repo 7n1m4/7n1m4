@@ -23,7 +23,13 @@ async fn transcribe_pcm_roundtrip_against_mock_server() {
                 as i16
         })
         .collect();
-    let mut request = SttRequest::from_pcm(pcm.clone());
+    let mut request = SttRequest {
+        pcm_s16le: pcm.clone(),
+        sample_rate: anima_stt::SAMPLE_RATE_HZ,
+        language: None,
+        model: None,
+        prompt: None,
+    };
     request.language = Some("en".to_string());
     let text = client
         .transcribe_pcm(request)
@@ -67,7 +73,13 @@ async fn transcribe_pcm_roundtrip_against_mock_server() {
 async fn multipart_preserves_request_rate_and_signed_pcm() {
     let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None);
-    let mut request = SttRequest::from_pcm(vec![-32768, -1, 0, 32767]);
+    let mut request = SttRequest {
+        pcm_s16le: vec![-32768, -1, 0, 32767],
+        sample_rate: anima_stt::SAMPLE_RATE_HZ,
+        language: None,
+        model: None,
+        prompt: None,
+    };
     request.sample_rate = 8000;
     let text = client
         .transcribe_pcm(request)
@@ -101,7 +113,13 @@ async fn multipart_preserves_request_rate_and_signed_pcm() {
 async fn model_override_is_forwarded() {
     let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None).with_model("whisper-large-v3-turbo");
-    let request = SttRequest::from_pcm(vec![0; 1600]);
+    let request = SttRequest {
+        pcm_s16le: vec![0; 1600],
+        sample_rate: anima_stt::SAMPLE_RATE_HZ,
+        language: None,
+        model: None,
+        prompt: None,
+    };
     let _ = client
         .transcribe_pcm(request)
         .await
@@ -118,11 +136,23 @@ async fn transcription_model_overrides_are_isolated() {
     let client_b = OpenAiTranscribeClient::new(&base_url_b, None).with_model("model-b");
 
     let text_a = client_a
-        .transcribe_pcm(SttRequest::from_pcm(vec![0; 1600]))
+        .transcribe_pcm(SttRequest {
+            pcm_s16le: vec![0; 1600],
+            sample_rate: anima_stt::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        })
         .await
         .expect("model-a transcription must succeed");
     let text_b = client_b
-        .transcribe_pcm(SttRequest::from_pcm(vec![0; 1600]))
+        .transcribe_pcm(SttRequest {
+            pcm_s16le: vec![0; 1600],
+            sample_rate: anima_stt::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        })
         .await
         .expect("model-b transcription must succeed");
 
@@ -144,7 +174,13 @@ async fn http_error_maps_to_provider_error() {
     let (base_url, _captured) =
         common::serve_once_with(401, "Unauthorized", r#"{"error":"bad api key"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, Some("wrong-key".to_string()));
-    let request = SttRequest::from_pcm(vec![0; 1600]);
+    let request = SttRequest {
+        pcm_s16le: vec![0; 1600],
+        sample_rate: anima_stt::SAMPLE_RATE_HZ,
+        language: None,
+        model: None,
+        prompt: None,
+    };
     let err = client
         .transcribe_pcm(request)
         .await
@@ -163,7 +199,13 @@ async fn empty_pcm_is_rejected_before_network() {
     let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None);
     let err = client
-        .transcribe_pcm(SttRequest::from_pcm(vec![]))
+        .transcribe_pcm(SttRequest {
+            pcm_s16le: vec![],
+            sample_rate: anima_stt::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        })
         .await
         .expect_err("empty PCM must be rejected");
     assert!(matches!(err, SttError::Config(_)));
@@ -175,7 +217,13 @@ async fn empty_pcm_is_rejected_before_network() {
 async fn request_model_and_prompt_override_client_defaults() {
     let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None).with_model("client-model");
-    let mut request = SttRequest::from_pcm(vec![0; 1600]);
+    let mut request = SttRequest {
+        pcm_s16le: vec![0; 1600],
+        sample_rate: anima_stt::SAMPLE_RATE_HZ,
+        language: None,
+        model: None,
+        prompt: None,
+    };
     request.model = Some("request-model".to_string());
     request.prompt = Some("bias toward proper nouns".to_string());
     let _ = client
@@ -197,7 +245,13 @@ async fn missing_text_field_is_protocol_error() {
     let (base_url, _captured) = serve_once(r#"{"unexpected": true}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None);
     let err = client
-        .transcribe_pcm(SttRequest::from_pcm(vec![0; 1600]))
+        .transcribe_pcm(SttRequest {
+            pcm_s16le: vec![0; 1600],
+            sample_rate: anima_stt::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        })
         .await
         .expect_err("missing text field must fail");
     assert!(matches!(err, SttError::Protocol(_)));

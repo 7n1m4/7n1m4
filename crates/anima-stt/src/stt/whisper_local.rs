@@ -441,7 +441,13 @@ mod tests {
 
     #[test]
     fn empty_pcm_is_rejected() {
-        let req = SttRequest::from_pcm(Vec::new());
+        let req = SttRequest {
+            pcm_s16le: Vec::new(),
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        };
         assert!(matches!(check_request(&req), Err(SttError::Config(_))));
     }
 
@@ -462,7 +468,13 @@ mod tests {
 
     #[test]
     fn valid_request_passes_precondition() {
-        let req = SttRequest::from_pcm(vec![0; crate::SAMPLE_RATE_HZ as usize]);
+        let req = SttRequest {
+            pcm_s16le: vec![0; crate::SAMPLE_RATE_HZ as usize],
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        };
         assert!(check_request(&req).is_ok());
     }
 
@@ -547,7 +559,13 @@ mod tests {
     #[tokio::test]
     async fn transcribe_empty_blob_errors_before_model_load() {
         let client = WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/model.bin")));
-        let req = SttRequest::from_pcm(Vec::new());
+        let req = SttRequest {
+            pcm_s16le: Vec::new(),
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        };
         let err = client.transcribe_pcm(req).await.unwrap_err();
         assert!(matches!(err, SttError::Config(_)));
     }
@@ -555,7 +573,13 @@ mod tests {
     #[tokio::test]
     async fn transcribe_errors_on_missing_explicit_model() {
         let client = WhisperLocalClient::new(Some(PathBuf::from("/definitely/missing/model.bin")));
-        let req = SttRequest::from_pcm(vec![0; 1600]);
+        let req = SttRequest {
+            pcm_s16le: vec![0; 1600],
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        };
         let err = client.transcribe_pcm(req).await.unwrap_err();
         assert!(matches!(err, SttError::Config(msg) if msg.contains("not found")));
     }

@@ -573,7 +573,7 @@ mod tests {
 
     fn subscribed_publisher() -> (EventPublisher, EventLane) {
         let bus = EventBus::with_defaults();
-        let lane = bus.new_lane();
+        let lane = EventLane::new(bus.lane_capacity());
         lane.subscribe(EventTopic::ALL);
         bus.register_lane(&lane);
         (EventPublisher::new(bus), lane)
@@ -976,7 +976,7 @@ mod tests {
         let config = anima_channel::ChannelConfig::healed();
         let server = anima_channel::ChannelServer::bind("127.0.0.1", 0, &config).unwrap();
         let publisher = EventPublisher::from_server(&server);
-        let lane = server.event_bus().new_lane();
+        let lane = EventLane::new(server.event_bus().lane_capacity());
         lane.subscribe(EventTopic::ALL);
         server.event_bus().register_lane(&lane);
 

@@ -50,18 +50,6 @@ pub struct SttRequest {
 }
 
 impl SttRequest {
-    /// Convenience constructor for 16 kHz mono PCM with no extra hints.
-    #[must_use]
-    pub fn from_pcm(pcm_s16le: Vec<i16>) -> Self {
-        Self {
-            pcm_s16le,
-            sample_rate: crate::SAMPLE_RATE_HZ,
-            language: None,
-            model: None,
-            prompt: None,
-        }
-    }
-
     /// Duration of the audio in milliseconds.
     #[must_use]
     pub fn duration_ms(&self) -> u64 {
@@ -528,7 +516,13 @@ mod tests {
 
     #[test]
     fn request_duration_ms() {
-        let req = SttRequest::from_pcm(vec![0; crate::SAMPLE_RATE_HZ as usize]);
+        let req = SttRequest {
+            pcm_s16le: vec![0; crate::SAMPLE_RATE_HZ as usize],
+            sample_rate: crate::SAMPLE_RATE_HZ,
+            language: None,
+            model: None,
+            prompt: None,
+        };
         assert_eq!(req.duration_ms(), 1000);
     }
 }
