@@ -15,7 +15,7 @@ A comprehensive inventory of every persisted store, namespace, and key in the AI
 | Layer | Backend | Use Case |
 | :--- | :--- | :--- |
 | **Daemon-owned structured data** | SQLite `airi.sqlite` under `<data_dir>/airi-slint/` (`crates/anima-store/src/lib.rs`, `crates/anima-daemon/src/core.rs`) | Cards, sessions/messages, memory, echo chips, dating-sim state, settings sections, provider instances |
-| **Daemon settings** | SQLite `settings` table, one row per `settings/<section>` blob via `settings.get`/`settings.set` | The 24 typed daemon settings sections |
+| **Daemon settings** | SQLite `settings` table, one row per `settings/<section>` blob via `settings.get`/`settings.set` | The 29 typed daemon settings sections registered in `settings_sections!` (`crates/anima-daemon/src/core.rs`; the typed `local-llm` section is deliberately unregistered there — see §4.22) |
 | **Flutter client-local state** | Small JSON files in the Flutter client's storage (e.g. `composer_drafts.json` via `path_provider`, `apps/flutter/lib/features/chat/composer_draft_store.dart`; `scenes.json` via `StageSceneStore` in `apps/flutter/lib/features/stage/stage_scene_manager.dart`) | Unsent drafts, view/client-local libraries (incl. stage scenes/backgrounds) — never daemon state, never uploaded, never in a vault archive |
 
 **Daemon vault archive domains (2026-12-16, R01):** `vault.archive.collect` accepts only `characters`, `chats`, and `memory` (`VAULT_ARCHIVE_DOMAINS` + `vault_archive_selection` in `crates/anima-daemon/src/gateway.rs`). `backgrounds` is **not** a vault domain: backgrounds/scenes are Flutter client-local `scenes.json` with no daemon store, so the daemon rejects that domain explicitly (`unsupported vault archive domain: backgrounds`, covered by `vault_archive_selection_rejects_backgrounds_explicitly`) instead of emitting a silently empty archive marker. `providers` is likewise rejected at the gateway (credential-bearing rows must not cross the wire; `vault.status` reports only byte counts) even though `VaultSelection` in `crates/anima-core/src/vault.rs` can still parse it internally. Any older text implying backgrounds (or providers) export via the daemon vault is stale. Backgrounds export, if needed, is a client-local file copy — the daemon vault never carries them.
@@ -49,7 +49,7 @@ Flutter consumes daemon RPCs and keeps no `local:airi-cards` cache.
 | `memory_embeddings` (schema v3, `summary` rows re-keyed at v5) | `id text primary key, kind text not null, content text not null, vector text not null, created_at int` + indexes `idx_mem_emb_kind`, `idx_mem_emb_created` (v14). Journal appends reuse supplied vectors or write `[]` for local keyword matching. | `anima_store::MemoryEmbeddingRepo` (`crates/anima-store/src/lib.rs`, `MemoryEmbeddingRecord`) | none — daemon-owned local state. Opted-in prompts require matching live journal or summary text and scope before ranking. Only NULL source dimensions are global. Unmatched legacy entries are excluded. |
 | `scrub_runs` (schema v4) | `id text primary key, started_at int, sessions_scanned int default 0, images_extracted int default 0, bytes_extracted int default 0, backup_path text` + index `idx_scrub_runs_started` — one row per completed media scrub | `anima_store::ScrubRunRepo` (`crates/anima-store/src/lib.rs`, `StoredScrubRun`) | none — daemon-owned local state; recorded by `sessions.media.scrub` |
 | `settings` (schema v1) | `key text primary key, value text not null, updated_at int` — one row per `settings/<section>` blob; `value` is the typed section JSON | `anima_store::SettingsRepo` (`crates/anima-store/src/lib.rs`) | none — daemon-owned local state; read/written only through `settings.get` / `settings.set` (`crates/anima-daemon/src/gateway.rs`), which resolve the section against `settings_sections!` (`crates/anima-daemon/src/core.rs`) |
-| `providers` (schema v1) | `id text primary key, kind text not null, config text not null, enabled int not null default 1, updated_at int` — one row per configured provider instance; `config` is secret-stripped JSON. In-flight: provider instance model lane adds additive instance columns to this table (instance model); wipe-safety: `local:providers` mirror stays until daemon + Flutter land green. | `anima_store::ProviderRepo` (`crates/anima-store/src/lib.rs`, `StoredProvider`) | none — daemon-owned local state; `providers.list` / `.save` / `.delete` (`crates/anima-daemon/src/gateway.rs`) |
+| `providers` (created at schema v1; instance columns added at v9) | `id text primary key, kind text not null, config text not null, enabled int not null default 1, updated_at int` plus additive `instance_id text not null default ''`, `label text not null default ''`, `is_primary int not null default 0` (schema v9) — one row per provider id carrying its instance fields (`StoredProvider.instance_id` / `label` / `is_primary`; `''` instance = default); `config` is the JSON config blob and may hold credentials at rest — secret-stripping happens on the wire projection (`provider_info` / `redacted_config` in `crates/anima-daemon/src/core.rs` strip secret-shaped keys before `providers.list` replies, and `providers.save` never echoes the apiKey back). The instance model has landed (`ProviderRepo::upsert_instance` / `get_instance` / `set_primary` in `crates/anima-store/src/lib.rs`); there is no `local:providers` mirror — Flutter reads/writes providers only through daemon `providers.list` / `.save` / `.delete` (`providers_screen.dart` via `DaemonClient.providersList` / `providersSave` / `providersDelete`). | `anima_store::ProviderRepo` (`crates/anima-store/src/lib.rs`, `StoredProvider`) | none — daemon-owned local state; `providers.list` / `.save` / `.delete` (`crates/anima-daemon/src/gateway.rs`) |
 | `dating_sim_state` | `key text primary key, value text not null` — one row per persisted dating-sim state key; `value` is the JSON state blob | `anima_store::DatingSimStateRepo` (`crates/anima-store/src/lib.rs:915`) | none — daemon-owned local state; read/written through `dating_sim.get` / `dating_sim.set` (plus `.evaluate` / `.generate_narrative`) (`crates/anima-daemon/src/gateway.rs:2779,2796,2826,2858`); Flutter consumer in `features/dating_sim/` |
 | `echo_chips` | `id text primary key, character_id text not null default '', chip_json text not null, created_at integer not null default 0, universe_id text` + index `idx_echo_chips_character` — one row per echo chip; `universe_id` nullable scoping column (schema v13) | `anima_store::EchoChipRepo` (`crates/anima-store/src/lib.rs:979`) | none — daemon-owned local state; CRUD through `echo.upsert` / `echo.list` / `echo.delete` (`crates/anima-daemon/src/gateway.rs:2949,2993,3012`); Flutter consumer in `features/memory/memory_screen.dart` |
 
@@ -98,8 +98,10 @@ verbatim; only older daemons without a cursor fall back to a numeric offset
 (`airi-bmt5`), while the TS `local:memory/short-term/*` lane (§1.7) remains a
 migration reference, not a daemon mirror.
 
-The daemon's `settings` table (§4.22) is the only store for the 24 typed
-sections; the `local:*` keys in §4 are the TS reference lane, not mirrors.
+The daemon's `settings` table (§4.22) is the only store for the 29 typed
+sections registered in `settings_sections!` (plus the deliberately
+unregistered `local-llm` type, §4.22); the `local:*` keys in §4 are the TS
+reference lane, not mirrors.
 
 ### Mobile release notice packaging (airi-kji9)
 
@@ -1462,12 +1464,12 @@ Flutter `local:*` key (`airi-bzu3`, commit `2b249cd3`).
 | `onboarding/v2-state` | `{ stepId, path }` | `'welcome'` / `'new'` | `dialogs/onboarding/v2/onboarding-v2.vue` |
 | `onboarding/v2-skipped` | `boolean` | `false` | `dialogs/onboarding/v2/onboarding-v2.vue` |
 | `onboarding/v2-completed` | `boolean` | `false` | `dialogs/onboarding/v2/onboarding-v2.vue` |
-| `onboarding/v3-draft` | `OnboardingV3DraftState` | store defaults | `components/scenarios/dialogs/onboarding/v3/stores/useOnboardingV3Draft.ts:227` (TS reference); daemon-backed via `settings.get/set('onboarding')`, storage key `settings/onboarding`, `OnboardingSettings::draft` (`crates/anima-core/src/settings.rs:2304`) — opaque JSON so wizard-owned fields round-trip; known credential fields are scrubbed in both directions (`airi-vcxy.2`) |
-| `onboarding/v3-completed` | `boolean` | `false` | `stores/onboarding.ts:22` (TS reference); daemon-backed via `settings.get/set('onboarding')`, `OnboardingSettings::completed` (`crates/anima-core/src/settings.rs:2307`) |
-| `onboarding/v3-skipped` | `boolean` | `false` | `stores/onboarding.ts:23` (TS reference); daemon-backed via `settings.get/set('onboarding')`, `OnboardingSettings::skipped` (`crates/anima-core/src/settings.rs:2310`) |
+| `onboarding/v3-draft` | `OnboardingV3DraftState` | store defaults | `components/scenarios/dialogs/onboarding/v3/stores/useOnboardingV3Draft.ts:227` (TS reference); daemon-backed via `settings.get/set('onboarding')`, storage key `settings/onboarding`, `OnboardingSettings::draft` (`crates/anima-core/src/settings.rs:2363`) — opaque JSON so wizard-owned fields round-trip; known credential fields are scrubbed in both directions (`airi-vcxy.2`) |
+| `onboarding/v3-completed` | `boolean` | `false` | `stores/onboarding.ts:22` (TS reference); daemon-backed via the typed `settings/onboarding` section (`OnboardingSettings::completed`, `crates/anima-core/src/settings.rs:2366`), written atomically with the starter card by the gated daemon verb `onboarding.commit_starter` (`v3-completed=true`, `v3-skipped=false`, single SQLite transaction) |
+| `onboarding/v3-skipped` | `boolean` | `false` | `stores/onboarding.ts:23` (TS reference); daemon-backed via `settings.get/set('onboarding')`, `OnboardingSettings::skipped` (`crates/anima-core/src/settings.rs:2369`) |
 | `airi:onboarding:magic-wand-seen` | `boolean` | `false` | `apps/stage-tamagotchi/.../InteractiveArea.vue` |
 
-Disposition note: the V3 draft and completion/skip flags are now daemon-backed through the typed `settings/onboarding` section (`settings.get/set('onboarding')`, recursive PATCH so sibling fields survive); the TS store still writes its `localStorage` keys and is the behaviour reference until migrated. `stores/onboarding.ts:17-20` states legacy `onboarding/completed` / `onboarding/skipped` (rows above) are intentionally never read. The Flutter first-run flow remains an outstanding parity gap (`airi-vcxy.4`).
+Disposition note: the V3 draft and completion/skip flags are now daemon-backed through the typed `settings/onboarding` section (`settings.get/set('onboarding')`, recursive PATCH so sibling fields survive); the TS store still writes its `localStorage` keys and is the behaviour reference until migrated. `stores/onboarding.ts:17-20` states legacy `onboarding/completed` / `onboarding/skipped` (rows above) are intentionally never read. The Flutter first-run flow is landed: `app.dart` gates on `FirstRunGate` (`first_run_gate.dart`, reading `settings/onboarding`) and routes to `OnboardingFlow` (`onboarding_flow.dart`), whose finale runs `StarterCardCommit.commit()` (`use_starter_card_commit.dart`) — that calls only the gated daemon verb `onboarding.commit_starter`, which creates the starter card and writes `onboarding/v3-completed=true` / `onboarding/v3-skipped=false` in a single SQLite transaction (any failure rolls back both); `OnboardingDraftStore.markCompleted` is removed, while `markSkipped` (`draft_store.dart`) remains the dismissal path.
 
 ### 4.20 Dating Sim / Producer
 
@@ -1546,9 +1548,16 @@ localStorage behaviour reference, not the daemon section.
 
 ### 4.22 Daemon settings sections (`settings/*`, typed)
 
-All 24 sections below are registered in `settings_sections!`
+29 of the sections below are registered in `settings_sections!`
 (`crates/anima-daemon/src/core.rs`) and defined in
-`crates/anima-core/src/settings.rs`. They live in the daemon `settings` table
+`crates/anima-core/src/settings.rs` (except `voices` and `model-favorites`,
+daemon-local types in `crates/anima-daemon/src/core.rs`). The remaining row,
+`settings/local-llm`, is typed in `crates/anima-core/src/settings.rs` but
+deliberately **not** registered there: the daemon builds without anima-core's
+`local-llm` feature, and `settings.get` / `settings.set("local-llm")` then
+fails closed as an unknown section (comment above the `settings_sections!`
+list in `crates/anima-daemon/src/core.rs`). The table therefore lists 30 rows:
+the 29 registered sections plus that unregistered type. They live in the daemon `settings` table
 (“Daemon-owned SQLite” above) under `settings/<name>`; there is **no** `local:*` mirror. Reads go
 through `settings.get`, writes through the gated `settings.set`, which is a
 recursive PATCH: a client that sends one field cannot wipe its siblings, and
@@ -1562,47 +1571,53 @@ round-trip. Wire field names are camelCase (`#[serde(rename_all = "camelCase")]`
 | `settings/theme` | `ThemeSettings` | `hue`, `hueDynamic`, `chromaMultiplier`, `dark` | `220.44`, `false`, `1.0`, `true` | `settings_screen.dart:53` (enum `theme`), read/write at `:243`, `:456`; startup read `app.dart:94` |
 | `settings/control-strip` | `ControlStripSettings` | `orientation`, `stageMode`, `advancedPositioningOpen`, `stageEnabled`, `chatOpen`, `captionOpen`, `backgroundTint`, `collapsed`, `selfieIncludeBg`, `dockedEdge`, `position`, `buttons`, `buttonsVersion`, `enabledButtons`, `avatarFavoritesByChar`, `voiceFavorites`, `characterFavoritesGlobal` | see `Default for ControlStripSettings` | `settings_screen.dart:57` (enum `controlStrip`), read/write at `:243`, `:456` |
 | `settings/cards` | `CardsSettings` | `activeCardId` (`''` = none) | `''` | `navigation_shell.dart:34` (read at `:38`, write at `:495`); `memory_signals_screen.dart:26,82` |
-| `settings/stage-model` | `StageModelSettings` | `modelId`, `catalog` (`CatalogDescriptor[]`) | `''`, `[]` | no editor — ids resolve through `display-model.resolve` (`model_stage.dart:217`) |
+| `settings/stage-model` | `StageModelSettings` | `modelId`, `catalog` (`CatalogDescriptor[]`) | `''`, `[]` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor` in `apps/flutter/lib/features/settings/`, `_kSectionKeys` includes `stage-model`; mounted from `settings_screen.dart`'s `area-models` node); ids also resolve through `display-model.resolve` |
 | `settings/captions` | `CaptionsSettings` | `enabled`, `fontSize`, `opacity`, `docking` (`top` \| `bottom` \| `head` \| `none`), `followStageVisibility`, `followStagePosition`, `layoutMode`, `resetTrigger`, `headTetheredCaptionEnabled`, `headTetheredCaptionOffset`, `headTetheredCaptionFollowStrength` | see `Default for CaptionsSettings` | `settings_screen.dart:54` (enum `captions`), read/write at `:243`, `:456`; `captions_values.dart:3`; stage write `stage_screen.dart:335` |
-| `settings/stage-window` | `StageWindowSettings` | `x` (nullable), `y` (nullable), `width`, `height`, `visible` | `null`, `null`, `450`, `300`, `true` | no editor — daemon field deliberately untouched (`stage_screen.dart:280`) |
-| `settings/positioning` | `PositioningSettings` | `models: Record<modelId, { x, y, scale }>` | `{}` | no editor — daemon-only (`settings.rs:969`) |
-| `settings/spine` | `SpineSettings` | `maxFps`, `renderScale`, `mixDuration`, `animationSpeed`, `idleAnimationEnabled`, `scalePos` | `0`, `1.0`, `0.2`, `1.0`, `true`, `{0,0,1}` | no editor — daemon-only (`settings.rs:1024`) |
-| `settings/mmd` | `MmdSettings` | `mmdIdleAnimationEnabled`, `mmdRenderScale` | `true`, `1.0` | no editor — daemon-only (`settings.rs:1055`) |
-| `settings/live2d` | `Live2dSettings` | `live2dDisableFocus`, `live2dFollowSpeed`, `live2dIdleAnimationEnabled`, `live2dAutoBlinkEnabled`, `live2dForceAutoBlinkEnabled`, `live2dShadowEnabled`, `live2dMaxFps` | `false`, `0.5`, `true`, `true`, `false`, `true`, `0` | no editor — daemon-only (`settings.rs:1113`) |
+| `settings/stage-window` | `StageWindowSettings` | `x` (nullable), `y` (nullable), `width`, `height`, `visible` | `null`, `null`, `450`, `300`, `true` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `stage-window`; mounted from `settings_screen.dart`'s `area-models` node) |
+| `settings/positioning` | `PositioningSettings` | `models: Record<modelId, { x, y, scale }>` | `{}` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `positioning`) |
+| `settings/spine` | `SpineSettings` | `maxFps`, `renderScale`, `mixDuration`, `animationSpeed`, `idleAnimationEnabled`, `scalePos` | `0`, `1.0`, `0.2`, `1.0`, `true`, `{0,0,1}` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `spine`) |
+| `settings/mmd` | `MmdSettings` | `mmdIdleAnimationEnabled`, `mmdRenderScale` | `true`, `1.0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `mmd`) |
+| `settings/live2d` | `Live2dSettings` | `live2dDisableFocus`, `live2dFollowSpeed`, `live2dIdleAnimationEnabled`, `live2dAutoBlinkEnabled`, `live2dForceAutoBlinkEnabled`, `live2dShadowEnabled`, `live2dMaxFps` | `false`, `0.5`, `true`, `true`, `false`, `true`, `0` | `avatar_model_settings_editor.dart` (`AvatarModelSettingsEditor`, `_kSectionKeys` includes `live2d`) |
 | `settings/audio-device` | `AudioDeviceSettings` | `selectedInputDevice`, `selectedOutputDevice`, `inputEnabled` | `''`, `''`, `false` | `modules_screen.dart:62` (section `audio-device`); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
 | `settings/user-profile` | `UserProfileSettings` | `name`, `description`, `prompt`, `voiceProfileId` | `"Richy"`, seeded description, `''`, `''` | `settings_screen.dart:55` (enum `userProfile`), read/write at `:243`, `:456`; `user_profile_values.dart:3` |
-| `settings/local-llm` | `LocalLlmSettings` | `modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers` | `''`, `2048`, `0.8`, `512`, `0` | `modules_screen.dart:84` (section `local-llm`); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
+| `settings/local-llm` | `LocalLlmSettings` | `modelPath`, `contextSize`, `temperature`, `maxTokens`, `gpuLayers` | `''`, `2048`, `0.8`, `512`, `0` | `modules_screen.dart` (section `local-llm`) and `audio_llm_settings_screen.dart` (section `local-llm`) exist as Flutter surfaces, but the section is **not registered** in `settings_sections!` (see intro above), so daemon `settings.get` / `settings.set("local-llm")` fails closed as unknown in builds without anima-core's `local-llm` feature |
 | `settings/consciousness` | `ConsciousnessSettings` | `activeProvider`, `activeModel`, `activeCustomModel` | `''` ×3 | `modules_screen.dart:108` (section `consciousness`, §4.3); `audio_llm_settings_screen.dart:72,73`, write at `:133` |
 | `settings/chat-provider` | `ChatProviderSettings` | `activeProvider`, `activeModel` | `''` ×2 | `providers_screen.dart:91` (section `chat-provider`), write at `:314`; read `chat_composer_controller.dart:338` (§4.2c) |
 | `settings/speech` | `SpeechSettings` | primary TTS keys + opaque `voiceProfiles` | see `Default for SpeechSettings` | `modules_screen.dart:126` (section `speech`, §4.4); startup read `main.dart:160` |
 | `settings/hearing` | `HearingSettings` | STT keys + `speechProviderSettings` / `transcriptionProviderSettings` | see `Default for HearingSettings` | `modules_screen.dart:152` (section `hearing`, §4.5) |
 | `settings/vision` | `VisionSettings` | `strategy`, provider/model keys, witness/schedule flags | see `Default for VisionSettings` | `modules_screen.dart:195` (section `vision`, §4.6) |
-| `settings/faculties` | `FacultiesSettings` | `consciousness`, `speech`, `hearing`, `vision` (`FacultyConfig` each) | see `Default for FacultiesSettings` | no editor — daemon-only (`settings.rs:1791`, §4.2b) |
-| `settings/mcp` | `McpSettings` = `Record<name, McpServerSettings>` | `transport`, `command`, `cwd`, `url`, `args`, `env`, `headers`, `token`, `enabled` | `{}` | read-only console `mcp_config_screen.dart:95` over `mcp.config.get` / `mcp.status`; the `mcp.config.set` wrapper exists (`daemon_client.dart:1568`) but has no caller (§4.21) |
+| `settings/faculties` | `FacultiesSettings` | `consciousness`, `speech`, `hearing`, `vision` (`FacultyConfig` each) | see `Default for FacultiesSettings` | no editor — daemon-only (`FacultiesSettings` in `crates/anima-core/src/settings.rs`, §4.2b; no Flutter consumer) |
+| `settings/mcp` | `McpSettings` = `Record<name, McpServerSettings>` | `transport`, `command`, `cwd`, `url`, `args`, `env`, `headers`, `token`, `enabled` | `{}` | read/write console `mcp_config_screen.dart` (`McpConfigScreen` over `mcp.config.get` / `mcp.status` / `mcp.list_servers` / `mcp.tools_list`; its `_McpEditDialog` writes through the gated `mcp.config.set` via `DaemonClient.mcpConfigSet`) (§4.21) |
 | `settings/discord` | `DiscordSettings` | token + `hasToken` (read-only bit) | see `Default for DiscordSettings` | `modules_screen.dart:1029` (read), write at `:1075`; `discord_settings_patch.dart:3` (§4.7) |
-| `settings/onboarding` | `OnboardingSettings` | `draft` (opaque JSON), `completed`, `skipped` | `{}`, `false`, `false` | `draft_store.dart:17` (section `onboarding`), read at `:313` / write at `:340`; `first_run_gate.dart:36`; the first-run flow itself is a gap (§4.19) |
+| `settings/onboarding` | `OnboardingSettings` | `draft` (opaque JSON), `completed`, `skipped` | `{}`, `false`, `false` | `draft_store.dart` (`onboardingSettingsSection = 'onboarding'` at `:17`; `OnboardingDraftStore.load` reads at `:313`, `save` PATCHes the draft at `:327`, `markSkipped` at `:331`); `first_run_gate.dart:36` (`FirstRunGate.decide()` reads the flags) gates `app.dart:115` (`OnboardingFlow`); the first-run flow is landed — its finale runs `StarterCardCommit.commit()` (`use_starter_card_commit.dart`), which calls only the gated daemon verb `onboarding.commit_starter`: one SQLite transaction creates the starter card and writes `onboarding/v3-completed=true` / `onboarding/v3-skipped=false` (§4.19) |
+| `settings/dating-sim` | `DatingSimSettings` | `intimacyGating`, `autoTicks`, `branchingChoices`, `lightningRounds`, `inlineCaption`, `contextDepth`, `gameMode`, `showChoiceWeights`, `maxScore`, `maxTurns`, `sceneryRoute` | `true`, `true`, `true`, `false`, `true`, `6`, `goal_driven`, `false`, `15`, `18`, `inherit` | no editor — daemon-only (`DatingSimSettings` in `crates/anima-core/src/settings.rs`; the Flutter dating screen uses the `dating_sim.*` state verbs, not this section) |
+| `settings/voices` | `VoiceDesignsSettings` (daemon-local, `crates/anima-daemon/src/core.rs`) | `designs: Record<providerId, opaque JSON[]>` | `{}` | no generic settings editor — reached through the `providers.voices` / voice-design verbs (`providers_engine.dart`) |
+| `settings/model-favorites` | `ModelFavoritesSettings` (daemon-local, `crates/anima-daemon/src/core.rs`) | `favorites` (opaque JSON records), `deletedKeys` | `[]`, `[]` | `providers_screen.dart` (`_favoritesSection = 'model-favorites'`, via `settings.get` / `settings.set`) |
+| `settings/factorio` | `FactorioSettings` | `enabled`, `serverAddress`, `serverPort`, `username` | `false`, `''`, `34197`, `''` | `modules_screen.dart` (section `factorio`) |
+| `settings/twitter` | `TwitterSettings` | `enabled` + write-only `apiKey`, `apiSecret`, `accessToken`, `accessTokenSecret` | `false`, `''` ×4 | `modules_screen.dart` (token-safe `twitter` editor: `settings.get` returns the secret-free `has*` view, writes go through `settings.set`) |
+| `settings/backup` | `BackupSettings` | `enabled`, `path`, `lastTime` | `false`, `''`, `0` | no editor — daemon-only (`BackupSettings` in `crates/anima-core/src/settings.rs`) |
 
-Every section key above is the literal `KEY` of its type in `crates/anima-core/src/settings.rs`
-(`settings/general` at `:198`, `settings/chat` at `:276`, `settings/theme` at `:325`,
-`settings/control-strip` at `:676`, `settings/cards` at `:697`, `settings/stage-model` at `:721`,
-`settings/captions` at `:862`, `settings/stage-window` at `:916`, `settings/positioning` at `:969`,
-`settings/spine` at `:1024`, `settings/mmd` at `:1055`, `settings/live2d` at `:1113`,
-`settings/audio-device` at `:1139`, `settings/user-profile` at `:1188`,
-`settings/local-llm` at `:1248`, `settings/chat-provider` at `:1324`,
-`settings/consciousness` at `:1370`, `settings/speech` at `:1434`, `settings/hearing` at `:1525`,
-`settings/vision` at `:1600`, `settings/faculties` at `:1791`, `settings/mcp` at `:1842`,
-`settings/discord` at `:1931`, `settings/onboarding` at `:2324`), and the same 24 names appear in
-the `settings_sections!` registration list (`crates/anima-daemon/src/core.rs:354-379`). No key in
-this table is invented: each is copied from the `KEY` constant of the type in the Type column.
+Every section key above is the literal `KEY` of its type (`crates/anima-core/src/settings.rs`,
+except `voices` and `model-favorites`, whose daemon-local types live in
+`crates/anima-daemon/src/core.rs`), and the 29 registered names are exactly the
+`settings_sections!` list in `crates/anima-daemon/src/core.rs`; `local-llm` is the
+sole row in this table not in that list. No key in this table is invented: each is
+copied from the `KEY` constant of the type in the Type column.
 
 The Flutter editor column above is the whole-row verdict, and every cell carries either a
-`path:line` caller or an explicit `no editor` reason: 16 rows name a read/write caller,
-`settings/mcp` is a read-only console over `mcp.config.get` / `mcp.status`, and the other 7
-(`settings/stage-model`, `settings/stage-window`, `settings/positioning`, `settings/spine`,
-`settings/mmd`, `settings/live2d`, `settings/faculties`) are daemon-only or resolve ids through
-`display-model.resolve`. Per-section detail is in the §4.x subsections cross-referenced above.
-`settings.cards` and `settings.stage-model` are additionally read by the shell for the active
-card and model restore.
+caller or an explicit `no editor` reason. The six companion-avatar sections
+(`settings/stage-model`, `settings/live2d`, `settings/spine`, `settings/mmd`,
+`settings/positioning`, `settings/stage-window`) are edited by
+`AvatarModelSettingsEditor` (`avatar_model_settings_editor.dart`, mounted from
+`settings_screen.dart`'s `area-models` node), and `settings/mcp` is a read/write
+console over `mcp.config.get` / `mcp.status` with writes through `mcp.config.set`.
+The sections with no Flutter settings editor are `settings/faculties`,
+`settings/dating-sim` and `settings/backup` (daemon-only); `settings/voices` has
+no generic settings editor but is reached through the `providers.voices` /
+voice-design verbs, and `local-llm` has Flutter surfaces but its daemon section is
+unregistered (see intro). Per-section detail is in the §4.x subsections
+cross-referenced above. `settings.cards` and `settings.stage-model` are
+additionally read by the shell for the active card and model restore.
 
 ### 4.23 Daemon storage schemas — `sessions` / `stmm`
 
