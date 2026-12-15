@@ -186,7 +186,6 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -200,7 +199,6 @@ dependencies = [
  "llama-cpp-2",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tokio",
  "tracing",
 ]
@@ -212,7 +210,6 @@ dependencies = [
  "anima-jsonrpc",
  "mockito",
  "reqwest",
- "serde",
  "serde_json",
  "thiserror 1.0.69",
  "tracing",

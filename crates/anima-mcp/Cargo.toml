@@ -8,7 +8,6 @@ license = "MIT"
 description = "MCP (Model Context Protocol) client for Anima — stdio and streamable-HTTP JSON-RPC transports"
 
 [dependencies]
-serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
