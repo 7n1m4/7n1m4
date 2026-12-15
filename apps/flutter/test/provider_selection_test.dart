@@ -234,6 +234,35 @@ void main() {
     expect(find.text('picked-model'), findsWidgets);
   });
 
+  testWidgets('saved active model unavailable from providers.models stays selectable', (
+    tester,
+  ) async {
+    await _pump(
+      tester,
+      active: <String, dynamic>{
+        'activeProvider': 'p-anthropic',
+        'activeModel': 'claude-3',
+      },
+    );
+
+    final modelField = tester
+        .widgetList<DropdownButtonFormField<String>>(
+          find.byType(DropdownButtonFormField<String>),
+        )
+        .firstWhere((d) => d.decoration.labelText == 'Model for chat');
+    final dropdown = tester.widget<DropdownButton<String>>(
+      find.descendant(
+        of: find.byWidget(modelField),
+        matching: find.byType(DropdownButton<String>),
+      ),
+    );
+    expect(dropdown.value, 'claude-3');
+    expect(
+      dropdown.items!.map((item) => item.value),
+      [null, 'claude-3', 'picked-model'],
+    );
+  });
+
   testWidgets('provider switch refreshes selected model from new provider', (
     tester,
   ) async {

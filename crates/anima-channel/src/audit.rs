@@ -131,6 +131,22 @@ mod tests {
     }
 
     #[test]
+    fn tail_malformed_final_record_does_not_consume_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        fs::write(
+            &path,
+            "{\"ts_ms\":1}\n{\"ts_ms\":2}\n{\"ts_ms\":3}\ngarbage",
+        )
+        .unwrap();
+        let rows = parse_jsonl_tail(&path, 2, 4096).unwrap();
+        assert_eq!(
+            rows,
+            [serde_json::json!({"ts_ms":2}), serde_json::json!({"ts_ms":3})]
+        );
+    }
+
+    #[test]
     fn archive_never_overwrites_and_keeps_history() {
         let dir = std::env::temp_dir().join(format!("airi-audit-archive-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

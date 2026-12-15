@@ -104,4 +104,10 @@ mod tests {
         let msg = vec![b'a'; 1000];
         assert_eq!(hex(&sha1(&msg)), "291e9a6c66994949b57ba5e650361e98fc36b1ba");
     }
+
+    #[test]
+    fn sha1_padding_boundary_55_and_56_bytes() {
+        assert_eq!(hex(&sha1(&[b'a'; 55])), "c1c8bbdc22796e28c0e15163d20899b65621d65a");
+        assert_eq!(hex(&sha1(&[b'a'; 56])), "c2db330f6083854c99d4b5bfb6e8f29f201be699");
+    }
 }

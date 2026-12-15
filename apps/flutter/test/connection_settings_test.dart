@@ -38,6 +38,15 @@ void main() {
       expect(settings.websocketUrl, 'ws://127.0.0.1:6121/ws');
     });
 
+    test('normalises a path with trailing whitespace without trimming it', () {
+      const settings = ConnectionSettings(path: '/ws ');
+      expect(settings.websocketUrl, 'ws://127.0.0.1:6121/ws ');
+      expect(settings.uri.toString(), 'ws://127.0.0.1:6121/ws%20');
+      expect(settings.validatePath(), isNull);
+      const bare = ConnectionSettings(path: 'ws ');
+      expect(bare.websocketUrl, 'ws://127.0.0.1:6121/ws ');
+    });
+
     test('deriveExampleUrl mirrors the Vue derived placeholder', () {
       expect(ConnectionSettings.deriveExampleUrl(), 'ws://127.0.0.1:6121/ws');
       expect(ConnectionSettings.deriveExampleUrl(tls: true), 'wss://127.0.0.1:6121/ws');

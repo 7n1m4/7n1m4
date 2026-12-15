@@ -241,6 +241,22 @@ mod tests {
     }
 
     #[test]
+    fn parse_out_of_order_row_without_index_uses_position() {
+        let body = serde_json::json!({
+            "data": [
+                { "index": 2, "embedding": [3.0, 3.0] },
+                { "embedding": [2.0, 2.0] },
+                { "index": 0, "embedding": [1.0, 1.0] },
+            ]
+        });
+        let vectors = parse_embeddings_response(&body, 3).unwrap();
+        assert_eq!(
+            vectors,
+            vec![vec![1.0, 1.0], vec![2.0, 2.0], vec![3.0, 3.0]]
+        );
+    }
+
+    #[test]
     fn parse_rejects_missing_data() {
         let body = serde_json::json!({ "unexpected": true });
         assert!(matches!(

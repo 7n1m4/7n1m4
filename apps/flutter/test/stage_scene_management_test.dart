@@ -219,6 +219,26 @@ void main() {
     );
   });
 
+  test('an imported scene may share a builtin label', () async {
+    final first = StageSceneStore(storageDirectory: temp);
+    await first.load();
+    final custom = await first.add(tint: '#654321');
+    final builtinLabel = stageBuiltinScenes.first.label;
+    final library = File('${temp.path}${Platform.pathSeparator}scenes.json');
+    final saved = await library.readAsString();
+    await library.writeAsString(
+      saved.replaceFirst('"label":"${custom.label}"', '"label":"$builtinLabel"'),
+    );
+
+    final second = StageSceneStore(storageDirectory: temp);
+    await second.load();
+
+    expect(
+      second.entries.where((entry) => entry.label == builtinLabel).map((e) => e.id).toSet(),
+      <String>{stageBuiltinScenes.first.id, custom.id},
+    );
+  });
+
   testWidgets('the scenes screen adds, activates and removes backdrops', (
     tester,
   ) async {

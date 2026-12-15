@@ -152,4 +152,28 @@ void main() {
 
     expect(find.byKey(const Key('lip-sync-pet')), findsOneWidget);
   });
+
+  testWidgets('seq resets when the renderer rebinds to a new frames stream',
+      (tester) async {
+    final first = StreamController<LipSyncRmsData>();
+    final second = StreamController<LipSyncRmsData>();
+    addTearDown(first.close);
+    addTearDown(second.close);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: LipSyncRenderer(frames: first.stream)),
+    ));
+    first.add(const LipSyncRmsData(
+        actorId: 'pet', level: 0.9, seq: 5, tsMs: 5000));
+    await tester.pump();
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: LipSyncRenderer(frames: second.stream)),
+    ));
+    await tester.pump();
+    second.add(const LipSyncRmsData(
+        actorId: 'pet', level: 0.1, seq: 0, tsMs: 100));
+    await tester.pump();
+    expect(find.textContaining('seq 0'), findsOneWidget);
+  });
 }

@@ -175,6 +175,52 @@ void main() {
     expect(await pending, 'e1');
   });
 
+  test('journal append and search share the same non-ASCII scope', () async {
+    final (client, fake) = await _connectedClient();
+    addTearDown(client.dispose);
+    const characterId = 'キャラ-é';
+    const universeId = '宇宙-ü';
+
+    final appendPending = client.journalAppend(
+      'メモ',
+      characterId: characterId,
+      universeId: universeId,
+    );
+    final appendRequest = _lastRequest(fake);
+    expect(appendRequest['action'], 'journal.append');
+    final appendPayload = appendRequest['payload'] as Map<String, dynamic>;
+    expect(appendPayload['character_id'], characterId);
+    expect(appendPayload['universe_id'], universeId);
+    expect(appendPayload['content'], 'メモ');
+    _reply(fake, appendRequest, <String, dynamic>{'id': 'e-非ASCII'});
+    expect(await appendPending, 'e-非ASCII');
+
+    final searchPending = client.journalSearch(
+      characterId: characterId,
+      universeId: universeId,
+    );
+    final searchRequest = _lastRequest(fake);
+    expect(searchRequest['action'], 'journal.search');
+    final searchPayload = searchRequest['payload'] as Map<String, dynamic>;
+    expect(searchPayload['character_id'], appendPayload['character_id']);
+    expect(searchPayload['universe_id'], appendPayload['universe_id']);
+    _reply(fake, searchRequest, <String, dynamic>{
+      'entries': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'id': 'e-非ASCII',
+          'kind': 'note',
+          'content': 'メモ',
+          'character_id': characterId,
+          'universe_id': universeId,
+        },
+      ],
+    });
+    final rows = await searchPending;
+    expect(rows.single['content'], 'メモ');
+    expect(rows.single['character_id'], characterId);
+    expect(rows.single['universe_id'], universeId);
+  });
+
   testWidgets('memory screen exposes journal scope controls', (tester) async {
     final client = FakeChatClient();
     client.onCall = (String action, Map<String, dynamic>? payload) {

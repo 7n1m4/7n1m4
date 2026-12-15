@@ -479,4 +479,18 @@ mod tests {
         assert_eq!(out.event, Some(SttEvent::Final { text: "hi there".into() }));
         assert!(!out.started && !out.completed);
     }
+
+    #[test]
+    fn malformed_json_after_interim_is_error() {
+        let interim = r#"{"header":{"namespace":"SpeechTranscriber","name":"TranscriptionResultChanged","status":20000000},"payload":{"result":"hi"}}"#;
+        assert_eq!(
+            parse_aliyun_message(interim).event,
+            Some(SttEvent::Interim { text: "hi".into() })
+        );
+        let out = parse_aliyun_message("{not-json");
+        assert!(
+            matches!(out.event, Some(SttEvent::Error { ref message }) if message.contains("unparseable aliyun NLS message: {not-json"))
+        );
+        assert!(!out.started && !out.completed);
+    }
 }

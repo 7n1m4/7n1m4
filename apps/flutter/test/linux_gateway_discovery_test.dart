@@ -54,6 +54,15 @@ void main() {
       expect(decoded!['hostname'], '127.0.0.1');
       expect(decoded['authToken'], 'SECRET-FROM-DAEMON');
     });
+    test('preserves escaped quotes but rejects trailing garbage', () {
+      final reply = jsonEncode(<String, dynamic>{
+        'type': 's',
+        'data': jsonEncode(_config(hostname: 'ho"st')),
+      });
+
+      expect(parseBusctlStringReply(reply)?['hostname'], 'ho"st');
+      expect(parseBusctlStringReply('$reply trailing-garbage'), isNull);
+    });
 
     final badReplies = <String, String>{
       'wrong type': jsonEncode(<String, dynamic>{

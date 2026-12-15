@@ -159,6 +159,16 @@ void main() {
       final out = gate.filter(_frame(8000, tag: 6));
       expect(out.map((c) => c.pcm16Bytes[0]), <int>[5, 6]);
     });
+
+    test('reset with nonempty pre-roll drops it before fresh speech', () {
+      final gate = _gate();
+      gate.filter(_frame(0, tag: 1));
+      gate.filter(_frame(0, tag: 2));
+      gate.reset();
+      gate.filter(_frame(0, tag: 5));
+      final out = gate.filter(_frame(8000, tag: 6));
+      expect(out.map((c) => c.pcm16Bytes[0]), <int>[5, 6]);
+    });
   });
 
   group('controller integration', () {

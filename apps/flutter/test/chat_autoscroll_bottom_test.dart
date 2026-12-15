@@ -194,4 +194,34 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('two deltas in one frame while pinned land at the bottom', (
+    tester,
+  ) async {
+    final client = _TallHistoryChatClient();
+    addTearDown(client.dispose);
+    final controller = await _pumpScreen(tester, client);
+
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent, 1.0),
+    );
+
+    final first = List<String>.generate(30, (i) => 'alpha-$i').join(' ');
+    final second = List<String>.generate(30, (i) => 'beta-$i').join(' ');
+    client.emitEvent(tokenDelta(delta: '$first '));
+    client.emitEvent(tokenDelta(delta: second));
+    await tester.pumpAndSettle();
+
+    expect(find.text('$first $second'), findsOneWidget);
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent, 1.0),
+      reason: 'two deltas in one frame must not leave a pinned viewport '
+          'short of the grown bottom',
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

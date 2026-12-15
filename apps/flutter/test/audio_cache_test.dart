@@ -196,6 +196,19 @@ void main() {
       expect(cache.has('d'), isTrue);
     });
 
+    test('replacing a key at capacity evicts nothing and serves the new bytes', () {
+      final cache = SpeechAudioCache(maxEntries: 2, maxBytes: 100);
+      cache.set('a', Uint8List.fromList(<int>[1]));
+      cache.set('b', Uint8List.fromList(<int>[2]));
+
+      cache.set('a', Uint8List.fromList(<int>[9]));
+
+      expect(cache.size, 2);
+      expect(cache.totalBytes, 2);
+      expect(cache.get('a'), <int>[9]);
+      expect(cache.get('b'), <int>[2]);
+    });
+
     test('Distinct synthesis settings isolate cached audio', () {
       final cache = SpeechAudioCache();
       final voiceA = createSpeechAudioCacheKey(

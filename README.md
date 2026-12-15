@@ -1,417 +1,167 @@
-<picture>
-  <source
-    width="100%"
-    srcset="./docs/content/public/banner-dark-1280x640.avif"
-    media="(prefers-color-scheme: dark)"
-  />
-  <source
-    width="100%"
-    srcset="./docs/content/public/banner-light-1280x640.avif"
-    media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-  />
-  <img width="250" src="./docs/content/public/banner-light-1280x640.avif" alt="Project Anima" />
-</picture>
-
-<h1 align="center">Project Anima</h1>
-
-<div align="center">
-<h2>🚧 UNDER CONSTRUCTION 🚧</h2>
-<p><strong>This fork is not a daily driver.</strong></p>
-<p>Treat it as a conceptual inspiration source — blueprints, not installers.</p>
-</div>
-
-> [!WARNING]
-> **Status — mid-pivot, not a daily driver.**
->
-> Project Anima is pivoting from a desktop-pet app to the agent-runtime core of a personal agentic OS. A long-lived Rust daemon (`anima-daemon`) is the single source of truth for state and business logic and hosts the WS/wss gateway (`anima-channel`). It drives **Flutter (`apps/flutter`), the primary and sole active renderer on desktop and mobile**, including native character/model rendering. The Vue web UI (`apps/stage-web`) and the Electrobun desktop app (`apps/stage-tamagotchi`) were deleted 2026-12-13 (web-death C1–C3); git history is the sole behaviour reference. The Godot renderer was purged on 2026-11-25 and is no longer part of the architecture. "Thin client" describes who owns state — not a reduced UI surface. WS/wss is the data plane; D-Bus is the control plane on Linux. Flutter holds view state and client-local audio/render state.
->
-> Full feature parity remains the goal for the Flutter renderer. Docs and code drift. For the current topology, invariants, and gateway trust gates read [`docs/design-daemon-gateway.md`](./docs/design-daemon-gateway.md). For the client/daemon contract read [`docs/design-flutter-godot-pivot.md`](./docs/design-flutter-godot-pivot.md) and [`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md). For where concepts live in the tree read [`docs/rosetta-stone.md`](./docs/rosetta-stone.md). File issues against the fork you actually intend to run.
-
-### What works / what is partial / what is missing
-
-Honest snapshot of the **Flutter renderer against the Rust daemon** (port audit 2026-12-06, refreshed for web-death C1–C3)
-(`docs/reports/port-audit-2026-12-06.md` holds the ranked evidence; the
-per-capability ledger is
-[`docs/feature-parity-checklist.md`](./docs/feature-parity-checklist.md)).
-
-| | |
-| :--- | :--- |
-| **Works** | Daemon gateway and wire protocol with [Rust and Dart conformance tests on shared JSON fixtures](./.github/CONTRIBUTING.md#before-commit) · chat send/stream/cancel, GenUI surfaces, cursor de-duplication, history timestamps · card CRUD · sessions list/export · memory (STMM/LTMM/lifetime) reads and writes · providers list/save/delete · settings get/set with 12 typed editors · presence/status events · keyset list cursors · Linux VRM native rendering end to end |
-| **Partial** | Native rendering is **Linux + VRM only** (Spine/MMD C++ backends exist with no registered platform channel, Live2D is behind the licensing gate, and there is no macOS/Windows/mobile host); control-strip presses reach the daemon for `caption` only; data export works but there is no cloud/BYOS sync client; settings editors cover 12 of the 24 daemon sections; audio is RMS analysis only |
-| **Missing** | No audio playback and no mic/STT path; the daemon chat turn is tool-less (`tools: Vec::new()`) and the gateway pump relays only `Delta`/`MessageDone`; no macOS/Windows release workflow |
-
-The capability table below describes **design scope across the repository**, not
-what the Flutter renderer can do today — read it together with the table above.
-
-<p align="center"><strong>Presence without custody.</strong></p>
-
-<p align="center">
-  A private, persistent character who can remember, perceive, speak, appear, and act—
-  without surrendering ownership of their life to a platform.
-</p>
-
-<p align="center">
-  Built for AI companions, virtual characters, and anyone who wants more than a chatbot wearing an avatar.
-</p>
-
-<p align="center">
-  <a href="https://github.com/7n1m4/airi/actions/workflows/ci.yml">
-    <img src="https://github.com/7n1m4/airi/actions/workflows/ci.yml/badge.svg" alt="Monorepo CI" />
-  </a>
-</p>
-
----
-
-## A character, not a collection of features
-
-Anima is a character runtime.
-
-The character has an identity that can be carried, senses that can be changed, a voice that can be replaced, bodies that can be exchanged, memories that can deepen, and tools that can extend what they are able to do. Those faculties may evolve independently. The character connecting them should remain continuous.
-
-That is the promise of this fork: **one enduring presence across conversations, models, bodies, applications, and machines—owned by the person who shares a life with it.**
+# Project Anima
 
-## The character stack
+Project Anima is a local-first runtime for AI characters. A character's conversations,
+memories and settings live in a background service that can keep running when you
+close the UI.
 
-| Faculty | What Anima provides |
-|---|---|
-| **Identity** | Portable AIRI Cards, character profiles, generation behavior, acting direction, and per-character configuration |
-| **Continuity** | Short-term memory, long-term journals, lifetime archives, echo chips, timelines, and isolated story universes |
-| **Perception** | Hearing, screen vision, image understanding, desktop awareness, attention gating, and environmental context |
-| **Mind** | Interchangeable cloud or local models, provider instances, prompt composition, ACT interpretation, and cognitive pipelines |
-| **Voice** | Swappable speech and transcription engines, voice profiles, Audio Studio processing, captions, and live audio |
-| **Body** | VRM, Live2D, MMD, and Spine renderers with expressions, motion, tactile interaction, wardrobe, and texture editing |
-| **Agency** | Proactivity, MCP tools, production direction, games, and actions that can continue beyond the chat composer (artistry image generation is deprecated and disabled; previously generated images remain read-only history) |
-| **World** | Desktop stages, Discord, scenes, and other places the same character can inhabit |
-| **Sovereignty** | Local-first storage, portable character data, optional user-owned cloud sync, and no developer-operated analytics |
+> **Under construction.** Anima is experimental and is not a daily driver.
+> The instructions below cover development from source on Linux.
 
-The complete implementation catalog lives in the [feature report](./docs/content/en/docs/chronicles/feature-report.md). The [showcase](./docs/content/en/docs/showcase/) presents the major experiences visually. For an evidence-backed architectural landscape comparing 11 desktop AI companions (VPet, Project N.E.K.O., Open-LLM-VTuber, Komorebi, Amica, NekoGPT, etc.), see [**COMPARISONS.md**](COMPARISONS.md).
+## Architecture
 
----
-
-## Capability comparison
+The Rust daemon, `anima-daemon`, owns application state and business logic. Flutter
+is the sole desktop and mobile renderer. As a thin client, it manages view state,
+local audio and native character rendering without becoming a competing writer to
+the daemon's store. Requests, replies and events travel over an authenticated
+WebSocket gateway. The Rust types in `anima-channel` define the serde JSON wire
+format, and Rust and Dart check it against the same golden fixtures. The former
+Vue web and Electrobun desktop clients are retired.
 
-> **Legend**: ✅ Implemented capability · ◐ Partial capability · ❌ No equivalent integrated implementation found in the inspected source. These describe feature scope, not bug-free certification.
+```text
+Flutter UI and native plugins
+          ↕
+Flutter daemon client
+          ↕  authenticated WebSocket · serde JSON
+anima-daemon gateway  ↔  anima-core  ↔  anima-store (SQLite)
+```
 
-| Capability | This Fork | Upstream |
-| :--- | :---: | :---: |
-| **Registered AI provider integrations**¹ | **77** | 69 |
-| **Built-in on-device inference engines**² | **9** | 2 |
-| **Account-backed portable provider vault**³ | ✅ (Cloudflare R2/KV) | ❌ |
-| **Direct provider & model selection**⁴ | ✅ (Full User Custody) | ◐ (Chat/Vision locked to `Auto`) |
-| **Prepaid proprietary inference proxy**⁵ | ❌ (Direct Vendor APIs) | ✅ (Stripe / Flux Credits) |
-| **Guided free-tier catalog & preset templates**⁶ | ✅ (Live: Quick-Add & Inline Testing) | ❌ |
-| [**Interactive Live2D scripts, choices, and discoverable gimmicks**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/live2d-runtime/src/dsl/interpreter.ts) | ✅ | ❌ |
-| [**Live2D motion recording and keyframe timeline editing**](https://github.com/moeru-ai/airi/blob/42e3e9e8573d3159d40e637fa11a21e13398ebda/packages/stage-ui/src/features/devtools/motion/live2d/devtools.vue) | ❌ | ✅ |
-| [**Generate reusable VRM animations from text**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/stores/modules/text-to-motion.ts) | ✅ | ❌ |
-| [**Emotion- and dialogue-triggered VRM auras/VFX**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui-three/src/components/ThreeScene.vue) | ✅ | ❌ |
-| [**Head-following captions with animated mood effects**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui-live2d/src/composables/live2d/head-tethered-caption.ts) | ✅ | ❌ |
-| [**Head-anchored radial controls for the desktop companion**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/components/scenes/HeadTetheredRadialMenu.vue) | ✅ | ❌ |
-| [**Tachie avatars with emotion-based illustration switching**](https://github.com/moeru-ai/airi/tree/42e3e9e8573d3159d40e637fa11a21e13398ebda/packages/stage-ui-tachie) | ❌ | ✅ |
-| [**Edit avatar textures in-app, including AI edits and model export**](https://github.com/dasilva333/airi/tree/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/components/scenarios/settings/model-settings) | ✅ | ❌ |
-| [**Reusable actor, outfit, and scene presets with model/voice/prompt bindings**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/docs/content/en/docs/manual/config/studio.md) | ✅ | ❌ |
-| [**Switch actors and voices within dialogue at playback time**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/components/scenes/ControlStripHost.vue) | ✅ | ❌ |
-| [**Autonomous scene direction with persistent visual continuity**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/stores/modules/artistry-autonomous.ts) | ⚠️ Deprecated | ⚠️ Deprecated |
-| [**Production Studio with cast inspection and Director decision history**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-pages/src/pages/settings/airi-card/components/tabs/ProductionStudioTab.vue) | ✅ | ❌ |
-| [**Rehearse acted dialogue and generate model-specific acting instructions**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/apps/stage-tamagotchi/src/renderer/components/chat/chat_rehearsal.vue) | ✅ | ❌ |
-| [**Reusable voice profiles with an audio-effects studio**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/components/scenarios/settings/model-settings/audio-studio.vue) | ✅ | ❌ |
-| [**Contextual spoken fillers while waiting for an answer**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/libs/pacing/turn-pacing-coordinator.ts) | ✅ | ❌ |
-| [**Consolidate conversations and journals into lifetime memory**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/stores/memory-lifetime.ts) | ✅ | ❌ |
-| [**Back up and selectively sync to your own S3/R2 storage**](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-pages/src/pages/settings/modules/cloud-sync.vue) | ✅ | ❌ |
-
-<small>
-
-¹ **77 versus 69** counts distinct registered integrations across chat, vision, TTS, and STT in the primary provider registry, excluding "None" and virtual wrappers. It does not count companies, models, or separate Artistry backends.<br>
-² **9 versus 2** counts native embedded on-device runtimes (Web-RWKV, WebLLM, Moondream, Whisper ONNX, Kokoro ONNX, FlowMDM, etc.). Upstream embeds Kokoro and Apple Speech. Separately installed local servers are excluded. FlowMDM is represented by the motion row. Audited snapshots: fork <code>fc46a6e</code>, upstream <code>42e3e9e</code>.<br>
-³ **Portable Provider Vault**: This fork enables users to sign in once via their private Cloudflare account to synchronize and restore API credentials and multi-instance configurations across desktop, web, and mobile without third-party escrow. Upstream syncs settings to its proprietary cloud account.<br>
-⁴ **Inference Custody**: Upstream's hosted service hardcodes chat and vision models to an opaque <code>Auto</code> gateway route where the operator chooses the underlying LLM. This fork preserves direct user choice over every endpoint, model, and parameter.<br>
-⁵ **Prepaid Inference**: Upstream operates a turnkey paid gateway where users purchase "Flux" credits via Stripe without obtaining third-party API keys. This fork deliberately does not operate an inference business, favoring direct-to-provider keys, local engines, and free-tier aggregation.<br>
-⁶ **Free-Tier Catalog**: In design under <code>docs/design-free-ai-catalog-and-resilient-fallback.md</code> to provide in-app discovery, quick presets, and client-side failover for dozens of free provider tiers.
-
-</small>
-
-<details>
-<summary><b>Meaningful distinctions behind the capabilities</b></summary>
-
-- **Studio is a scene-authoring system:** A concept can bind an avatar, voice, expression state, background, image-prompt fragment, and generation overrides. Base and Layer concepts let users compose locations, actors, outfits, and atmosphere. The implementation supports both Director-driven changes and actor-driven presets—including pinned backgrounds with autonomous generation disabled. [Studio manual](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/docs/content/en/docs/manual/config/studio.md).
-- **Actor handoff measures performance behavior:** Playback distinguishes the actor whose tokens are being parsed from the actor currently speaking. It resolves voices for synthesis ahead of time and activates the actor when their marker reaches playback. A single reply can perform multiple speaking roles with their corresponding avatars and voices.
-- **Artistry is deprecated and generation is disabled (2026-11-25):** AI image generation is stubbed out — no new images are produced by any backend. Images already generated remain available as read-only history in the image journal and Scene Vault. Image control is moving to an external SAI integration, and the Director/ComfyUI pipeline is retained only as the technical seam that integration will drive.
-- **Artistry's historical "Partial" status (superseded by the deprecation above):** Upstream already evaluates recent conversation, scores whether an image is warranted, generates it, and routes it to the background, chat, a floating widget, or both. This fork adds a persistent visual scratchpad, concept selection and composition, configurable history depth, a separate Director model option, and durable decision records. The Director also distinguishes scene management from the currently speaking actor's model ownership. [Upstream implementation](https://github.com/moeru-ai/airi/blob/42e3e9e8573d3159d40e637fa11a21e13398ebda/packages/stage-ui/src/stores/modules/artistry-autonomous.ts), [Director controls](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabArtistry.vue).
-- **Studio interfaces expose depth to users:** The character configuration contains the concept registry, active stack, concept editor, and recent Director decisions. The chatbox provides dedicated Artistry surfaces (Director's Monitor, Cast Review, Scene Vault, Stage Directives) alongside a Rehearsal Room for testing dialogue, expressions, motions, and VFX through the speech/stage pipeline. [Chatbox navigation](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/apps/stage-tamagotchi/src/renderer/pages/chat.vue). The Artistry generation surfaces are ⚠️ deprecated/disabled; the Scene Vault and image journal remain as read-only history.
-- **Live2D interactivity vs. motion editing:** This fork executes state variables, eligibility conditions, choices, chained actions, costume commands, expressions, and sound. The introspector exposes discovered switches, wardrobes, parts, and reactions through the Gimmick Deck and Model Customizer for compatible authored packages. Upstream provides a dedicated motion workbench with direct controls, recording, playback, and keyframe editing. [Gimmick introspection](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui-live2d/src/interpreter/introspector.ts), [Model Customizer](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/packages/stage-ui/src/components/scenarios/settings/model-settings/ModelCustomizer.vue).
-- **Animation and presentation deliberate limits:** Text-to-motion has generation, library storage, export, and playback paths, but the chat tool limits support to VRM. The verified production VFX path attaches auras to VRM bones. Head-following captions add mood effects and paced presentation, while the radial menu supplies companion positioning/display controls. [Motion tool format checks](https://github.com/dasilva333/airi/blob/fc46a6e5643db37445e1541bd735ccd9ce6bb34e/apps/stage-tamagotchi/src/renderer/stores/tools/builtin/generate-motion.ts).
-- **Memory and sync precision:** Upstream has saved conversations and image journaling; long-term companion-memory settings remain WIP in this snapshot. Image journaling in this fork is read-only history while generation is disabled. This fork consolidates conversations into persistent lifetime relationship artifacts, and supplies user-owned S3/R2 backup and selective sync. [Upstream memory page](https://github.com/moeru-ai/airi/blob/42e3e9e8573d3159d40e637fa11a21e13398ebda/packages/stage-pages/src/pages/settings/modules/memory-long-term.vue).
-
-</details>
-
----
-
-## Design principles
-
-### Character before interface
-
-Anima should present as somebody, not as a dashboard of AI capabilities. Every surface should strengthen identity, continuity, perception, expression, or agency.
-
-### Continuity before novelty
-
-A clever interaction matters less than whether the character remembers what happened, understands where they are, and remains recognizable when their model, provider, body, or device changes.
-
-### Replaceable faculties, persistent identity
-
-The LLM is not the character. Neither is the voice, renderer, memory engine, or host application. Each is a faculty that can be exchanged without discarding the character at the center.
-
-### Local by default, cloud by choice
-
-Characters, conversations, memories, settings, and assets live on the user's machine by default. Cloud synchronization is optional and uses storage chosen or controlled by the user.
-
-### Daily-driver quality
-
-This fork favors finished, testable paths over indiscriminate accumulation. Upstream changes are reviewed selectively, and work is shaped around an Anima that can remain present every day.
-
----
-
-## Privacy & Data Sovereignty
-
-> **Your companion belongs to you.**
-
-An AI companion interacts with your most personal thoughts, daily habits, emotional states, and desktop activities. In Project Anima, **local-first runtime and user custody are non-negotiable architectural requirements**, not marketing afterthoughts.
-
-### Privacy & Trust Matrix
-
-| Dimension | Architectural Policy & Reality |
-| :--- | :--- |
-| **Telemetry & Analytics** | **0 telemetry.** No analytics scripts, no tracking pixels (no PostHog, Plausible, or Google Analytics), and no error/crash reporting pings. |
-| **Backend & Operators** | **No server operator exists.** There is no Project Anima database or central relay. State lives in the local Rust daemon (`crates/anima-daemon`, SQLite via `crates/anima-store`). |
-| **Local Storage** | **Local-first.** All cards, chat sessions, journals, memories, assets, and settings live in the daemon's on-device SQLite store on your machine. |
-| **Cloud Synchronization** | **Optional & User-Authorized.** User-owned BYOS sync is a daemon/Flutter design in progress; no operator-run sync service consumes your data. |
-| **Data Custody** | **Cloudflare and you.** The developer holds no keys, tokens, or infrastructure access. Your R2 bucket acts as your private raw backup. |
-| **What Leaves the Device?** | In local mode, nothing leaves your device. When Cloud Sync is active, application state syncs to your private R2/KV; machine-local hardware settings (audio devices, per-device Discord toggles) stay strictly local. |
-| **Discord Cloud Presence** | Discord runs client-locally in Flutter against the daemon's token-safe `settings/discord` projection; no cloud worker operates a remote presence. |
-| **Retention & Purging** | Daemon audit archives are append-only and retained forever (see `docs/decision-audit-archive-retention.md`); there is no cloud data to purge. |
-
-*For the complete architectural trust model, data boundary breakdown, and security specifications, see [**PRIVACY.md**](./PRIVACY.md).*
-
----
-
-## Download
-
-<p float="left" align="center">
-  <a href="https://github.com/dasilva333/airi/releases/download/v0.9.37-stable.20261008/airi-dasilva333-0.9.37-stable.20261008-windows-x64-setup.exe">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.windows.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.windows.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.windows.light.en-US.avif" alt="Download Anima for Windows" />
-    </picture>
-  </a>
-  <a href="https://github.com/dasilva333/airi/releases/download/v0.9.37-stable.20261008/airi-dasilva333-0.9.37-stable.20261008-darwin-arm64.dmg">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.macos.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.macos.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.macos.light.en-US.avif" alt="Download Anima for macOS" />
-    </picture>
-  </a>
-  <a href="https://github.com/dasilva333/airi/releases/latest">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.linux.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.linux.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.linux.light.en-US.avif" alt="Download Anima for Linux" />
-    </picture>
-  </a>
-</p>
-
-<p float="left" align="center">
-  <a href="https://github.com/dasilva333/airi/releases/download/v0.9.37-stable.20261008/AIRI-0.9.37-stable.20261008-android.apk">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.mobile.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.mobile.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.mobile.light.en-US.avif" alt="Download Anima for Android" />
-    </picture>
-  </a>
-  <a href="https://github.com/dasilva333/airi/releases/download/v0.9.37-stable.20261008/AIRI-0.9.37-stable.20261008-ios.ipa">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.mobile.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.mobile.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.mobile.light.en-US.avif" alt="Download Anima for iOS" />
-    </picture>
-  </a>
-  <a href="https://github.com/dasilva333/airi/releases/latest">
-    <picture>
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.browser.dark.en-US.avif"
-        media="(prefers-color-scheme: dark)"
-      />
-      <source
-        width="33%"
-        srcset="./docs/content/public/assets/download-buttons/download-buttons.browser.light.en-US.avif"
-        media="(prefers-color-scheme: light), (prefers-color-scheme: no-preference)"
-      />
-      <img width="33%" src="./docs/content/public/assets/download-buttons/download-buttons.browser.light.en-US.avif" alt="Open the web release" />
-    </picture>
-  </a>
-</p>
-
-See [all releases](https://github.com/dasilva333/airi/releases/latest) for checksums, alternate packages, and the newest available build.
-
----
-
-## What it feels like to use
-
-Create or import a character, then choose the faculties that fit them:
-
-- give them a cloud model or a fully local mind
-- assign speech, hearing, vision, and a display model independently
-- let memory accumulate without mixing unrelated characters or story universes
-- allow carefully scoped proactive behavior and tools
-- meet the same character through the desktop stage, chat workspace, Discord, or another connected surface
-- export the character and their portable assets instead of leaving them trapped inside one installation
-
-Anima can be a quiet desktop companion, a voiced character on stage, a creative collaborator, a roleplay partner, or an autonomous presence. The architecture does not force every character into the same shape.
-
-## Privacy and ownership
-
-This fork is built around a zero-trust relationship with its developer:
-
-- no PostHog
-- no developer-operated telemetry or behavioral analytics
-- local-first character, conversation, memory, configuration, and asset storage
-- cloud synchronization disabled by default
-- optional BYOS synchronization through user-selected S3, Cloudflare R2, or Google AppData infrastructure
-- portable AIRI Card import and export
-
-Using a hosted model, speech service, or other external provider still sends the information required for that request to the provider you configure. Anima makes that dependency selectable; it cannot replace the provider's own privacy terms. Local inference paths are available for users who want to keep more of the stack on-device.
-
-For the storage and synchronization boundaries, see the [Rosetta Stone](./docs/rosetta-stone.md) and [BYOS cloud-sync design](./docs/project-byos-cloud-sync.md).
-
-## One character, many implementations
-
-The repository is organized so that the character is not fused to any single service or renderer:
-
-- **AIRI Cards** carry portable identity and character-specific modules.
-- **Provider registries** separate metadata and capabilities from configured provider instances.
-- **Runtime services** isolate provider lifecycle, validation, model loading, and instance management.
-- **Stage renderers** provide interchangeable VRM, Live2D, MMD, and Spine bodies.
-- **Shared daemon services** let desktop and mobile surfaces consume the same character systems.
-- **Namespaced persistence** keeps characters, sessions, memories, media, and settings independently addressable.
-- **Tool bridges and standalone modules** add abilities without redefining the character core.
-
-The [architecture Rosetta Stone](./docs/rosetta-stone.md) maps those systems to their source locations.
-
----
-
-## Run from source
-
-For complete contribution and environment guidance, read [CONTRIBUTING.md](./.github/CONTRIBUTING.md).
-
-### Requirements
-
-- Rust toolchain (`cargo`) for the daemon workspace
-- Flutter SDK for `apps/flutter`
-
-### Desktop and mobile — Flutter
-
-The Flutter app (`apps/flutter`) is the sole active renderer, on desktop and mobile. Build and run it from source with the Flutter SDK:
-
-~~~shell
+On Linux the session D-Bus interface `org.moeru.airi.Daemon1` provides gateway
+configuration and discovery. Application requests still go over WebSocket.
+See the [gateway design](./docs/design-daemon-gateway.md) and the
+[Flutter client contract](./docs/design-flutter-godot-pivot.md).
+
+## Current scope
+
+- **Chat and continuity.** The client can stream replies, cancel a turn and browse
+  sessions. The daemon manages character cards, conversation history and memory.
+- **Configuration.** Flutter provides controls for connections, providers and
+  settings. Generating replies requires a configured model provider.
+- **Character presentation.** Flutter hosts the stage and native rendering plugin.
+  Rendering support varies by platform and model format. Local speech playback
+  and lip sync for completed replies require a Piper setup with `PIPER_MODEL` set.
+
+Use the **Flutter column** in the [feature parity checklist](./docs/feature-parity-checklist.md)
+to check a specific capability. Some rows describe partial implementations or
+stubs. A daemon operation alone does not establish that a user can reach it in Flutter.
+
+## Quick start on Linux
+
+Use two terminals in the same desktop session. Start each at the repository root.
+
+### Prerequisites
+
+- **Backend** — stable Rust with Cargo, a C/C++ toolchain, `pkg-config`, D-Bus and
+  ALSA development files, and a running user D-Bus session.
+- **Client** — Flutter 3.47.0 or newer with Dart 3.13.0 or newer and below 4.0.0,
+  as specified in the [app manifest](./apps/flutter/pubspec.yaml). Set up Flutter's
+  Linux desktop toolchain, including Clang, CMake, Ninja, GTK 3 and GLib development
+  files. Linux gateway discovery uses `busctl`.
+
+### 1. Start the daemon
+
+In the first terminal, run the daemon in the foreground and leave it running.
+If the daemon already owns the session bus name, use that instance.
+
+```sh
+cargo run -p anima-daemon --locked -- --foreground
+```
+
+The default local endpoint is `ws://127.0.0.1:6121/ws`. Existing configuration can
+change the address or enable TLS.
+
+### 2. Build the native renderer and launch Flutter
+
+In the second terminal, build the Rust library before starting Flutter. The
+[Linux plugin](./packages/flutter_anima_render/linux/CMakeLists.txt) looks for
+`libanima_render.a` and the C++ backend archives under the workspace's `target/`.
+
+```sh
+cargo build --locked -p anima-render --lib
 cd apps/flutter
+flutter pub get
 flutter run -d linux
-~~~
+```
 
-The daemon runs separately:
+### 3. Connect to the local gateway
 
-~~~shell
-cargo run -q -p anima-daemon -- --foreground
-~~~
+1. Open **Connections** and choose **Detect from daemon** to fill in the endpoint.
+   Discovery deliberately leaves the **Auth token** field alone.
+2. Enter the daemon's `authToken` in that field. The default Linux configuration is
+   `$XDG_DATA_HOME/airi-slint/server-channel/config.json`, with `~/.local/share` as
+   the default data directory. `AIRI_SERVER_CHANNEL_CONFIG` overrides the file path.
+   Keep this file private.
+3. Choose **Connect**. Authentication and permission to perform actions are separate.
+   A connected client can still receive an actions-disabled error.
 
-Mobile builds use the Flutter release workflow (`.github/workflows/release-flutter-mobile.yml`); there is no Nix package.
+## Repository map
 
-### Documentation
+| Path | Responsibility |
+| --- | --- |
+| [Cargo.toml](./Cargo.toml) | Rust workspace members and shared dependencies |
+| [crates/anima-daemon](./crates/anima-daemon/) | [Process entry point](./crates/anima-daemon/src/main.rs), session integration and [gateway dispatch](./crates/anima-daemon/src/gateway.rs) |
+| [crates/anima-channel](./crates/anima-channel/) | Authentication, WebSocket transport and [wire types](./crates/anima-channel/src/wire.rs) |
+| [crates/anima-core](./crates/anima-core/) | Character, chat, memory and settings logic |
+| [crates/anima-store](./crates/anima-store/) | SQLite persistence |
+| [apps/flutter](./apps/flutter/) | [App entry point](./apps/flutter/lib/main.dart), [daemon client](./apps/flutter/lib/daemon_client/) and [feature screens](./apps/flutter/lib/features/) |
+| [crates/anima-render](./crates/anima-render/) and [flutter_anima_render](./packages/flutter_anima_render/) | Native rendering library and Flutter plugin |
+| [docs](./docs/README.md) | Architecture, engineering guides and decision history |
 
-There is no dedicated docs-site command. Documentation is authored as Markdown sources under `docs/content/` and in `docs/`; read it in the repository (the deleted in-app manual viewer has no live equivalent).
+## Development and testing
 
----
+Run checks for the affected component. For broader changes, see
+[AGENTS.md §8](./AGENTS.md#8-proportional-validation) and the
+[verification guide](./.agents/skills/airi-codebase-verification/SKILL.md).
 
-## Models, voices, and providers
+### Backend checks
 
-Anima supports interchangeable hosted and local services across chat, vision, speech, transcription, image generation, and real-time audio.
+From the repository root, select the affected crate or test filter. For example,
+these commands cover storage and daemon gateway tests respectively.
 
-That includes OpenAI-compatible endpoints, OpenRouter, Anthropic, Gemini, DeepSeek, Qwen, xAI, Ollama, vLLM, SGLang, Cloudflare Workers AI, Bedrock, Deepgram, Chatterbox, AWS Polly, Gemini Live, local Whisper and Kokoro, MOSS-TTS-Nano, and WebGPU RWKV-7.
+```sh
+cargo test -p anima-store --locked
+cargo test -p anima-daemon --locked gateway
+```
 
-The provider system supports multiple configured instances rather than treating a provider name as a single global account. See the [provider catalog](./docs/provider-catalog.md) for the current capability matrix and implementation paths.
+### Flutter checks
 
-## Documentation map
+From `apps/flutter` after `flutter pub get`, run analysis and the relevant test file.
+Use `flutter test` for the full app suite.
 
-| Document | Use it for |
-|---|---|
-| [Showcase](./docs/content/en/docs/showcase/) | Visual introduction to the major experiences |
-| [Feature report](./docs/content/en/docs/chronicles/feature-report.md) | Detailed inventory of fork-specific capabilities |
-| [Rosetta Stone](./docs/rosetta-stone.md) | Canonical architecture and source-location map |
-| [Flutter-first client contract](./docs/design-flutter-godot-pivot.md) | Rust daemon as single source of truth; Flutter as the full-parity renderer on desktop and mobile (historical filename) |
-| [Feature-parity checklist](./docs/feature-parity-checklist.md) | Per-capability status of the Flutter renderer against the Vue stage-UI reference |
-| [Major features](./docs/project-major-features-added.md) | Higher-level implementation catalog |
-| [Roadmap](./docs/content/en/docs/chronicles/roadmap.md) | Pending ideas and planning history; implementation may move ahead of the document |
-| [Agent guide](./AGENTS.md) | Repository-specific working rules for contributors and coding agents |
-| [Contributing guide](./.github/CONTRIBUTING.md) | Setup, development, and contribution workflow |
+```sh
+flutter analyze
+flutter test test/protocol_test.dart
+```
 
-## Lineage
+### Wire changes
 
-This repository is a downstream fork of [dasilva333/airi](https://github.com/dasilva333/airi), which is itself a downstream fork of [moeru-ai/airi](https://github.com/moeru-ai/airi).
+Run all three checks against the [shared JSON fixtures](./crates/anima-channel/fixtures/golden/).
+The first checks for stale fixtures, the second checks Rust round trips and the
+third checks the Dart codec.
 
-It preserves the original projects' credit, foundation, and broad architectural lineage while pursuing a distinct direction: persistent character continuity, selective upstream integration, modular faculties, desktop embodiment, and user-owned data. (See the [Capability comparison](#capability-comparison) above for a concrete breakdown of how the runtimes and creator workflows differ.)
+| Working directory | Command |
+| --- | --- |
+| Repository root | `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` |
+| Repository root | `cargo test -p anima-channel --locked --test golden_fixtures` |
+| `apps/flutter` | `flutter test test/golden_fixtures_test.dart` |
 
-The aim is not to erase where AIRI came from. It is to carry the character somewhere more personal, durable, and free.
+## Contributing and security
 
-> Heavily inspired by [Neuro-sama](https://www.youtube.com/@Neurosama).
+- Read [AGENTS.md](./AGENTS.md) and the relevant guides in the
+  [skill catalog](./docs/project-specialized-skills.md). Trace changes through the
+  daemon handler, Dart client and a production screen. Update the parity checklist
+  when coverage changes.
+- Preserve local-first ownership. Route shared state changes through the daemon.
+  A hosted provider can receive request data, so review its terms before use.
+- Keep the [gateway trust gates](./.agents/skills/airi-gateway-websocket-protocol/SKILL.md).
+  Authenticate even on loopback. Beyond loopback, use `wss://` and verify the daemon's
+  CA certificate. Keep the gateway off the public internet.
+- Gated operations require explicit `allowActions` permission. A non-loopback bind
+  also requires `allowRemoteActions` for those operations. Keep remote sync opt-in.
+- Keep gateway tokens, provider keys, private keys and personal data out of source
+  control, logs, screenshots and issue reports.
 
-## Acknowledgements
+## Licensing
 
-- [moeru-ai/airi](https://github.com/moeru-ai/airi) — original foundation, vision, and broad architecture
-- [Reka UI](https://github.com/unovue/reka-ui) — documentation design and a large collection of UI components
-- [pixiv/ChatVRM](https://github.com/pixiv/ChatVRM)
-- [josephrocca/ChatVRM-js](https://github.com/josephrocca/ChatVRM-js) — JavaScript adaptations of parts of ChatVRM
-- [mallorbc/whisper_mic](https://github.com/mallorbc/whisper_mic)
-- [xsai](https://github.com/moeru-ai/xsai) — lightweight model and LLM interaction packages
-- UI and visual inspiration from [Cookard](https://store.steampowered.com/app/2919650/Cookard/), [UNBEATABLE](https://store.steampowered.com/app/2240620/UNBEATABLE/), and [Sensei! I like you so much!](https://store.steampowered.com/app/2957700/_/)
-
-## Star history
-
-[![Star History Chart](https://api.star-history.com/svg?repos=anlmalabs/airi&type=Date)](https://www.star-history.com/#anlmalabs/airi&Date)
+The [root license](./LICENSE) contains the MIT License. The
+[daemon manifest](./crates/anima-daemon/Cargo.toml) declares `GPL-3.0-or-later`.
+Check the license notices for the components you use or redistribute.

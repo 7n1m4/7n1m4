@@ -378,6 +378,84 @@ void main() {
     expect(row, findsOneWidget);
   });
 
+  testWidgets('failed save followed by corrected resubmission succeeds', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    var saveAttempts = 0;
+    client.handler = (action, payload) {
+      if (action == 'providers.save') {
+        saveAttempts++;
+        if (saveAttempts == 1) return _err(action, 'transient save failure');
+        return _ok(action, <String, dynamic>{'ok': true, 'id': 'p-fixed'});
+      }
+      if (action == 'providers.list') {
+        return _ok(action, <String, dynamic>{
+          'providers': saveAttempts >= 2
+              ? <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'id': 'p-fixed',
+                    'kind': 'open-ai-compatible',
+                    'model': 'qwen',
+                    'baseUrl': 'https://api.openai.com/v1',
+                    'enabled': true,
+                  },
+                ]
+              : <Map<String, dynamic>>[],
+        });
+      }
+      if (action == 'providers.registry') {
+        return _ok(action, <String, dynamic>{
+          'version': 1,
+          'providers': _registryProviders(),
+        });
+      }
+      if (action == 'providers.models') {
+        return _ok(action, <String, dynamic>{
+          'providerId': 'p-fixed',
+          'models': <Map<String, dynamic>>[],
+        });
+      }
+      return _ok(action, <String, dynamic>{'ok': true});
+    };
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Provider ID'),
+      'p-fixed',
+    );
+    await selectKind(tester, 'OpenAI');
+    final modelField = find.widgetWithText(TextField, 'Model');
+    await tester.enterText(modelField, 'wrong-model');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    expect(saveAttempts, 1);
+    final error = find.text('The daemon could not complete the request.');
+    await revealStatus(tester, error);
+    expect(error, findsOneWidget);
+    expect(find.textContaining('Saved provider'), findsNothing);
+
+    await tester.ensureVisible(modelField);
+    await tester.enterText(modelField, 'qwen');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(saveAttempts, 2);
+    final saves = client.calls
+        .where((c) => c.action == 'providers.save')
+        .toList();
+    expect(saves, hasLength(2));
+    expect(saves[0].payload?['model'], 'wrong-model');
+    expect(saves[1].payload?['model'], 'qwen');
+    expect(find.text('The daemon could not complete the request.'), findsNothing);
+    final status = find.text('Saved provider p-fixed');
+    await revealStatus(tester, status);
+    expect(status, findsOneWidget);
+  });
+
   testWidgets('delete writes through providers.delete and refreshes the list', (
     tester,
   ) async {

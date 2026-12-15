@@ -6,6 +6,7 @@
 // frames whose seq is not greater than the last seen. The controller must
 // therefore keep the wire `seq` monotonic across utterances.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +41,24 @@ class _MemoryEngine extends TtsEngine {
 
   @override
   void dispose() {}
+}
+
+class _GatedPcmSource implements PcmSource {
+  final Completer<void> gate = Completer<void>();
+  @override
+  int get sampleRate => 100;
+  @override
+  int get channels => 1;
+  @override
+  Stream<double> open() async* {
+    for (var i = 0; i < 5; i++) {
+      yield 0.5;
+    }
+    await gate.future;
+    for (var i = 0; i < 5; i++) {
+      yield 0.5;
+    }
+  }
 }
 
 void main() {
@@ -136,5 +155,36 @@ void main() {
     expect(accepted.map((f) => f.level).toList(), <double>[0.8, 0, 0.8]);
     expect(lastSeq, 2);
     expect(mouthLevel, 0.8);
+  });
+
+  test('stop with pending frames then restart keeps seq monotonic', () async {
+    final controller = LipSyncController(
+      actorId: 'pet',
+      engine: _MemoryEngine(<double>[]),
+    );
+    addTearDown(controller.dispose);
+    final frames = <LipSyncRmsData>[];
+    final firstFrame = Completer<void>();
+    final sub = controller.frames.listen((f) {
+      frames.add(f);
+      if (!firstFrame.isCompleted) firstFrame.complete();
+    });
+    addTearDown(sub.cancel);
+    final gated = _GatedPcmSource();
+    final feeding = controller.feed(gated);
+    await firstFrame.future;
+    controller.stop();
+    gated.gate.complete();
+    await feeding;
+    expect(frames.map((f) => f.seq).toList(), <int>[0]);
+    await controller.feed(
+      MemoryPcmSource(
+        sampleRate: 100,
+        channels: 1,
+        samples: List<double>.filled(5, 0.8),
+      ),
+    );
+    expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
+    expect(frames.last.level, 0.8);
   });
 }

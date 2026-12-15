@@ -311,6 +311,26 @@ mod tests {
         assert!(digest.lines.is_empty());
     }
 
+    #[test]
+    fn protected_parent_suppresses_visible_children_but_keeps_sibling() {
+        let mut root = node("application", "test-app");
+        let mut protected = node("text", "harmless label");
+        protected.protected_state = true;
+        protected.children = vec![node("label", "visible child label")];
+        root.children = vec![protected, node("push button", "Log in")];
+        let digest = digest_from_tree("myapp", "t", Some(&root), &WalkOptions::default());
+        assert_eq!(digest.skipped_password_nodes, 1);
+        let joined = digest.lines.join("\n");
+        assert!(
+            !joined.contains("visible child label"),
+            "child of excluded node leaked: {joined}"
+        );
+        assert!(
+            joined.contains("Log in"),
+            "sibling of excluded node was dropped: {joined}"
+        );
+    }
+
     // ---- the password test fixture ----
 
     fn password_fixture() -> TreeNode {

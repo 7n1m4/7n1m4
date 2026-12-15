@@ -252,4 +252,20 @@ mod tests {
         assert!(sad_mid > 0.0 && sad_mid < 0.6);
         assert!((sad_mid - 0.3).abs() < 1e-6);
     }
+
+    #[test]
+    fn retarget_halfway_through_transition_uses_mid_weights() {
+        let mut e = engine();
+        e.emotions.insert(
+            "sad".into(),
+            [("sad".to_string(), 0.6)].into_iter().collect(),
+        );
+        e.set_emotion("happy", 1.0, Some(500));
+        e.tick(0.25);
+        assert!((e.weight("happy") - 0.4).abs() < 1e-6);
+        e.set_emotion("sad", 1.0, Some(500));
+        e.tick(0.25);
+        assert!((e.weight("happy") - 0.2).abs() < 1e-6);
+        assert!((e.weight("sad") - 0.3).abs() < 1e-6);
+    }
 }

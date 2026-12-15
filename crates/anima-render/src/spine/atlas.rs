@@ -441,6 +441,32 @@ mod tests {
     }
 
     #[test]
+    fn multiple_regions_across_two_pages_keep_page_assignment() {
+        let atlas = parse_atlas(
+            "a.png\nsize: 128,128\n\nhair\nbounds: 0,0,10,10\n\nbody\nbounds: 10,0,20,30\n\nb.png\nsize: 64,64\n\narm\nbounds: 1,1,5,5\n\nleg\nbounds: 6,6,7,8\n",
+        )
+        .expect("parse atlas");
+        assert_eq!(atlas.pages.len(), 2);
+        assert_eq!(atlas.regions.len(), 4);
+        let got: Vec<_> = atlas
+            .regions
+            .iter()
+            .map(|r| (r.name.as_str(), r.page, r.bounds))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("hair", 0, (0, 0, 10, 10)),
+                ("body", 0, (10, 0, 20, 30)),
+                ("arm", 1, (1, 1, 5, 5)),
+                ("leg", 1, (6, 6, 7, 8)),
+            ]
+        );
+        assert_eq!(atlas.pages[atlas.regions[1].page].image, "a.png");
+        assert_eq!(atlas.pages[atlas.regions[3].page].image, "b.png");
+    }
+
+    #[test]
     fn offsets_and_orig_parsed() {
         let atlas =
             parse_atlas("p.png\nsize: 32,32\n\ntrimmed\nbounds: 1,2,10,11\noffsets: 3,4,12,15\n")

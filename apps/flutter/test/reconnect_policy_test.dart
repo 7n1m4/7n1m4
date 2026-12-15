@@ -22,6 +22,18 @@ void main() {
     expect(policy.delayForAttempt(5), const Duration(seconds: 4));
   });
 
+  test('backoff saturates at maxDelay for a very large attempt', () {
+    const policy = ReconnectPolicy(
+      initialDelay: Duration(seconds: 1),
+      multiplier: 2,
+      maxDelay: Duration(seconds: 4),
+      maxAttempts: 6,
+      jitterRatio: 0,
+    );
+    expect(policy.delayForAttempt(1000), const Duration(seconds: 4));
+    expect(policy.delayForAttempt(10000), const Duration(seconds: 4));
+  });
+
   test('jittered delay stays within the ±20% band of the base schedule', () {
     final policy = ReconnectPolicy(
       initialDelay: Duration(seconds: 1),

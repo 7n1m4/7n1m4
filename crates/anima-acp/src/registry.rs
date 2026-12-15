@@ -613,4 +613,54 @@ mod tests {
         assert_eq!(rb.final_text, "reject-b", "B got its own forwarded reply");
         registry.clear();
     }
+
+    /// A malformed forwarded id answered before the real one on the
+    /// same registry is rejected verbatim and does not poison routing:
+    /// the subsequent valid forwarded response still reaches its agent.
+    /// Uses the existing fake-agent fixture
+    /// (`forwarded_responses_stay_with_agents` child) — not duplicated.
+    #[test]
+    fn malformed_forwarded_id_before_valid_response_on_same_registry() {
+        let registry = Arc::new(AcpClientRegistry::new());
+        let mut spec = AcpAgentSpec::new(
+            std::env::current_exe().unwrap().to_str().unwrap(),
+            vec![
+                "--exact".into(),
+                "registry::tests::forwarded_responses_stay_with_agents".into(),
+                "--quiet".into(),
+                "--nocapture".into(),
+            ],
+        );
+        spec.env = Some(vec![(
+            "ANIMA_ACP_REGISTRY_MOCK_SUFFIX".into(),
+            "a".into(),
+        )]);
+        spec.request_timeout = Duration::from_secs(5);
+        spec.prompt_timeout = Duration::from_secs(5);
+        let client = registry.spawn(&spec).expect("spawn agent");
+        let session = registry.create_session_on(&client, None).expect("session");
+        let events = registry.take_permission_events().expect("permission receiver");
+        let prompt_registry = Arc::clone(&registry);
+        let prompt_session = session.clone();
+        let prompt = std::thread::spawn(move || prompt_registry.prompt(&prompt_session, "please read"));
+        let forwarded = events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("timed out waiting for forwarded permission request");
+
+        for reported in ["9001", "acp-agentx:acp-perm-7", "acp-agent1:"] {
+            let err = registry
+                .answer_permission(reported, PromptDecision::Reject)
+                .expect_err("malformed forwarded id must be rejected before valid");
+            assert!(
+                matches!(&err, AcpError::UnknownPermissionRequest(id) if id == reported),
+                "reported={reported} err={err:?}"
+            );
+        }
+        registry
+            .answer_permission(&forwarded.request_id, PromptDecision::AllowOnce)
+            .expect("valid forwarded answer after malformed ids failed");
+        let result = prompt.join().expect("prompt panicked").expect("prompt failed");
+        assert_eq!(result.final_text, "allow-a");
+        registry.clear();
+    }
 }

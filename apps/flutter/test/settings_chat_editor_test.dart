@@ -460,6 +460,21 @@ void main() {
       expect(normalized['futureKey'], 'keep-me');
     });
 
+    test('partial settings with one invalid field fill defaults and fail validation', () {
+      final normalized = normalizeChat(<String, dynamic>{
+        'sendMode': 'shift-enter',
+        'futureKey': 'keep-me',
+      });
+      expect(normalized['sendMode'], 'shift-enter', reason: 'invalid present value is preserved');
+      expect(normalized['suggestMode'], 'double-enter');
+      expect(normalized['streamIdleTimeoutMs'], 600000);
+      expect(normalized['showDirectorNotes'], isTrue);
+      expect(normalized['combineSystemMessages'], isFalse);
+      expect(normalized['futureKey'], 'keep-me');
+      expect(validateChat(normalized).isValid, isFalse);
+      expect(validateChat(normalized).error, invalidMessage);
+    });
+
     test('a present unknown key is never deleted by normalization', () {
       final normalized = normalizeChat(<String, dynamic>{
         'futureKey': 'keep-me',

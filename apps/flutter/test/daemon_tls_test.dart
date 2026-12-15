@@ -109,6 +109,24 @@ void main() {
     expect(gatewaySecurityContext(ca.caFile.path), isNotNull);
   });
 
+  test('gatewaySecurityContext rejects invalid CA bytes in a temporary file', () {
+    final dir = Directory.systemTemp.createTempSync('anima-invalid-ca-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final invalidCa = File('${dir.path}/ca.pem')
+      ..writeAsBytesSync(<int>[0, 1, 2, 3, 255]);
+
+    expect(
+      () => gatewaySecurityContext(invalidCa.path),
+      throwsA(
+        isA<GatewayCaException>().having(
+          (e) => e.message,
+          'message',
+          contains('could not be read'),
+        ),
+      ),
+    );
+  });
+
   test('plain ws on loopback still connects with no CA', () async {
     final plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => plain.close(force: true));

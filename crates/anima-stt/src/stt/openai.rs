@@ -174,4 +174,10 @@ mod tests {
         let client = OpenAiTranscribeClient::new("https://example.test", Some("   ".to_string()));
         assert!(client.api_key.is_none());
     }
+
+    #[test]
+    fn truncate_respects_utf8_char_boundary_at_max() {
+        assert_eq!(truncate("é🎧é", 2), "é🎧…");
+        assert_eq!(truncate("é🎧", 2), "é🎧");
+    }
 }

@@ -260,6 +260,25 @@ void main() {
       expect(validateUserProfile(normalized).isValid, isTrue);
     });
 
+    test('whitespace around an otherwise valid profile name is preserved', () {
+      final padded = <String, dynamic>{
+        'name': '  Ada  ',
+        'description': 'Systems programmer',
+        'prompt': 'Be concise.',
+        'voiceProfileId': 'voice-42',
+      };
+      expect(
+        validateUserProfile(padded).isValid,
+        isTrue,
+        reason: 'surrounding whitespace does not make a valid name invalid',
+      );
+      expect(
+        normalizeUserProfile(padded)['name'],
+        '  Ada  ',
+        reason: 'present padded name is copied unchanged',
+      );
+    });
+
     test(
       'a malformed present value survives normalization and still fails',
       () {

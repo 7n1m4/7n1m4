@@ -350,6 +350,20 @@ mod tests {
     }
 
     #[test]
+    fn deny_picks_first_reject_once_when_two_offered() {
+        let options = vec![
+            opt("yes-always", "allow_always"),
+            opt("no-first", "reject_once"),
+            opt("no-always", "reject_always"),
+            opt("yes", "allow_once"),
+            opt("no-second", "reject_once"),
+        ];
+        assert_eq!(select_deny(&options), Some("no-first".into()));
+        let out = decide_prompt_decision(PromptDecision::Reject, &options);
+        assert_eq!(out, PermissionOutcome::Select("no-first".into()));
+    }
+
+    #[test]
     fn reject_with_only_reject_always_cancels() {
         let options = vec![opt("yes", "allow_once"), opt("no-always", "reject_always")];
         let out = decide_prompt_decision(PromptDecision::Reject, &options);

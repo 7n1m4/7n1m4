@@ -1063,6 +1063,17 @@ mod tests {
     }
 
     #[test]
+    fn percentile_reflects_only_retained_samples_after_eviction() {
+        let mut ring = TtftWindow::with_capacity(4);
+        for value in [100.0, 200.0, 300.0, 400.0, 500.0] {
+            assert!(ring.push(value));
+        }
+        assert_eq!(ring.percentile(0.0), Some(200.0));
+        assert_eq!(ring.percentile(0.5), Some(400.0));
+        assert_eq!(ring.percentile(1.0), Some(500.0));
+    }
+
+    #[test]
     fn ema_and_percentiles_stay_within_sample_bounds() {
         let ring = window(&[900.0, 1200.0, 1500.0, 1800.0, 2100.0]);
         let min = ring.percentile(0.0).unwrap();

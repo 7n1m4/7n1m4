@@ -277,4 +277,30 @@ mod tests {
         assert_eq!(cache.title.as_deref(), Some("fresh"));
         assert_eq!(cache.app, None, "app must be re-resolved on focus change");
     }
+
+    #[test]
+    fn titleless_repeat_focus_for_same_object_clears_app_preserves_title() {
+        let mut cache = FocusCache {
+            app: Some("stale-app".to_string()),
+            title: Some("Kept".to_string()),
+            path: Some("/a".to_string()),
+            sender: Some(":1.1".to_string()),
+        };
+        apply_focus_update(
+            &mut cache,
+            &FocusUpdate {
+                path: "/a".to_string(),
+                sender: ":1.1".to_string(),
+                title: None,
+            },
+        );
+        assert_eq!(cache.path.as_deref(), Some("/a"));
+        assert_eq!(cache.sender.as_deref(), Some(":1.1"));
+        assert_eq!(
+            cache.title.as_deref(),
+            Some("Kept"),
+            "same object+sender keeps title"
+        );
+        assert_eq!(cache.app, None, "app is re-resolved on every update");
+    }
 }

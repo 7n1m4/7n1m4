@@ -809,6 +809,54 @@ mod tests {
     }
 
     #[test]
+    fn vm_choices_suspend_queued_transition_until_selection() {
+        let rec = Rec::new(0.0);
+        let mut vm = vm_with(
+            vec![
+                grp(
+                    "Menu",
+                    vec![DslEntry {
+                        choices: vec![DslChoice {
+                            text: "Go".to_string(),
+                            next_mtn: Some("Next:cos".to_string()),
+                        }],
+                        // Queued transition behind the suspended menu: neither
+                        // the post-command nor this NextMtn may run pre-selection.
+                        post_command: Some("change_cos queued.json".to_string()),
+                        next_mtn: Some("Next:never".to_string()),
+                        ..Default::default()
+                    }],
+                ),
+                grp(
+                    "Next",
+                    vec![
+                        DslEntry {
+                            name: Some("cos".to_string()),
+                            command: Some("change_cos model1.json".to_string()),
+                            ..Default::default()
+                        },
+                        DslEntry {
+                            name: Some("never".to_string()),
+                            command: Some("change_cos never.json".to_string()),
+                            ..Default::default()
+                        },
+                    ],
+                ),
+            ],
+            &rec,
+        );
+        vm.dispatch("Menu");
+        assert!(vm.has_pending_choices());
+        assert!(rec.costume.lock().unwrap().is_empty());
+        vm.select_choice(0);
+        assert_eq!(
+            *rec.costume.lock().unwrap(),
+            vec![("model1.json".to_string(), None)]
+        );
+        assert!(!vm.has_pending_choices());
+    }
+
+    #[test]
     fn vm_double_click_guard() {
         let rec = Rec::new(0.0);
         let mut vm = vm_with(

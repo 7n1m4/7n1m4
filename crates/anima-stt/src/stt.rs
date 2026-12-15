@@ -481,6 +481,21 @@ mod tests {
     }
 
     #[test]
+    fn s16le_chunked_extrema_preserves_bytes() {
+        let first = vec![i16::MIN, -1];
+        let second = vec![1i16, 0, i16::MAX];
+        let mut joined = first.clone();
+        joined.extend_from_slice(&second);
+        let single = s16le_bytes(&joined);
+        let mut chunked = s16le_bytes(&first).to_vec();
+        chunked.extend_from_slice(&s16le_bytes(&second));
+        assert_eq!(&single[..], chunked.as_slice());
+        for (i, &sample) in joined.iter().enumerate() {
+            assert_eq!(i16::from_le_bytes([single[i * 2], single[i * 2 + 1]]), sample);
+        }
+    }
+
+    #[test]
     fn request_duration_ms() {
         let req = SttRequest::from_pcm(vec![0; crate::SAMPLE_RATE_HZ as usize]);
         assert_eq!(req.duration_ms(), 1000);

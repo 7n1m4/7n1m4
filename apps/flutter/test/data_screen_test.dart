@@ -104,6 +104,7 @@ class _RecordingDataClient extends FakeChatClient {
   bool includesSecrets = false;
   bool inspectFails = false;
   bool applyFails = false;
+  bool vaultAvailable = true;
   Map<String, dynamic>? lastPayload;
   final Map<String, Map<String, dynamic>?> payloads = <String, Map<String, dynamic>?>{};
   Map<String, dynamic> scrubReport = <String, dynamic>{
@@ -124,7 +125,7 @@ class _RecordingDataClient extends FakeChatClient {
         action: action,
         ok: true,
         data: <String, dynamic>{
-          'available': true,
+          'available': vaultAvailable,
           'stats': <String, dynamic>{
             'chats': <String, dynamic>{'sessions': 1, 'messages': 2},
             'memory': <String, dynamic>{'summaries': 3, 'journalEntries': 4},
@@ -311,6 +312,21 @@ void main() {
     expect(client.actions, contains('vault.status'));
     expect(client.actions, contains('sessions.list'));
     expect(_key('data-vault-available'), findsOneWidget);
+  });
+
+  testWidgets('vault unavailable while sessions load shows error and keeps sessions', (
+    tester,
+  ) async {
+    client.vaultAvailable = false;
+    await _pump(tester, client);
+
+    expect(_key('data-error'), findsOneWidget);
+    expect(
+      find.text('Vault is not available on this daemon.', skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(find.text('first', skipOffstage: false), findsOneWidget);
+    expect(client.actions, contains('sessions.list'));
   });
 
   testWidgets('export writes the daemon JSONL to a picked save location', (

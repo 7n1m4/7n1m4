@@ -196,4 +196,28 @@ mod tests {
         );
         assert_eq!(out, [64, 128, 191, 255]);
     }
+
+    #[test]
+    fn alpha_preserved_across_toon_threshold() {
+        let m = material();
+        let base = [1.0, 1.0, 1.0, 0.25];
+        let lit = shade_fragment(
+            Some(&m),
+            &Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, 1.0], depth: 0.0 },
+            base,
+        );
+        let shaded = shade_fragment(
+            Some(&m),
+            &Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, -1.0], depth: 0.0 },
+            base,
+        );
+        assert_eq!(lit, [255, 255, 255, 64]);
+        assert_eq!(shaded, [128, 128, 128, 64]);
+        let over = shade_fragment(
+            Some(&m),
+            &Sample { u: 0.0, v: 0.0, normal: [0.0, 0.0, -1.0], depth: 0.0 },
+            [1.0, 1.0, 1.0, 2.0],
+        );
+        assert_eq!(over, [128, 128, 128, 255]);
+    }
 }

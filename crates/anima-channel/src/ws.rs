@@ -458,6 +458,23 @@ mod tests {
     }
 
     #[test]
+    fn fragmented_extended_header_then_two_complete_frames() {
+        // 16-bit extended length needs 4 header bytes; push only the first
+        // two, then the rest plus a second complete frame.
+        let first_payload = vec![0x43u8; 300];
+        let first = encode_frame(OP_TEXT, &first_payload, None);
+        let second = encode_frame(OP_TEXT, b"after-extended", None);
+        let mut decoder = FrameDecoder::new(MAX_WS_PAYLOAD_BYTES);
+        decoder.push(&first[..2]);
+        assert!(decoder.next_frame().unwrap().is_none());
+        decoder.push(&first[2..]);
+        decoder.push(&second);
+        assert_eq!(decoder.next_frame().unwrap().unwrap().payload, first_payload);
+        assert_eq!(decoder.next_frame().unwrap().unwrap().payload, b"after-extended");
+        assert!(decoder.next_frame().unwrap().is_none());
+    }
+
+    #[test]
     fn fragmented_unicode_with_ping() {
         // Split "猫" (E7 8C AB) after its first byte: text(FIN=0) + ping +
         // continuation(FIN=1). encode_frame always sets FIN, so hand-craft

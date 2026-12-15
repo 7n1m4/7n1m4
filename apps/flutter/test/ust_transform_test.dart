@@ -127,6 +127,17 @@ void main() {
       );
     });
 
+    test('bracketed link inside a pass-through code fence is extracted', () {
+      const input = 'Before\n```md\n[label](https://x)\n```\nAfter';
+      expect(
+        applyUstTransform(
+          input,
+          const UstOptions(codeBlocks: UstCodeBlockAction.passThrough),
+        ),
+        'Before\n```md\nlabel\n```\nAfter',
+      );
+    });
+
     test('mixed price and math respect protected spans', () {
       const options = UstOptions(
         codeBlocks: UstCodeBlockAction.passThrough,

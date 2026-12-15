@@ -145,6 +145,34 @@ void main() {
       expect(replacement.canceled, isFalse);
     });
 
+    test('equal-priority replace jumps ahead of equal-priority pending FIFO',
+        () async {
+      final sink = _RecordingSink()..gate = Completer<void>();
+      final queue = SpeechIntentQueue(sink: sink.call, now: _FakeClock().next);
+
+      final active = queue.openIntent(text: 'active', priority: 100);
+      final b = queue.openIntent(text: 'B', priority: 100);
+      final c = queue.openIntent(text: 'C', priority: 100);
+      final replacement = queue.openIntent(
+        text: 'replacement',
+        priority: 100,
+        behavior: IntentBehavior.replace,
+      );
+
+      expect(active.canceled, isTrue);
+      expect(active.abort.isAborted, isTrue);
+      expect(b.canceled, isFalse);
+      expect(c.canceled, isFalse);
+      expect(replacement.canceled, isFalse);
+      expect(sink.texts, <String>['active']);
+
+      final done = _waitForCalls(sink, 4);
+      sink.gate!.complete();
+      await done;
+      await _settle();
+      expect(sink.texts, <String>['active', 'replacement', 'B', 'C']);
+    });
+
     test('interrupt cancels active when new priority is at least equal',
         () async {
       final sink = _RecordingSink()..gate = Completer<void>();

@@ -924,6 +924,54 @@ mod tests {
     }
 
     #[test]
+    fn partial_act_cue_split_inside_terminator_emits_on_completion() {
+        let (publisher, lane) = subscribed_publisher();
+        // The marker is split mid-body and between `|` and `>` of its
+        // terminator; existing split-marker coverage only breaks before the
+        // whole `|>`. No cue may surface until the terminator completes,
+        // and a complete cue sharing the completion chunk must still parse.
+        publisher.token_delta("s1", "m1", "hi <|ACT:emo", 0, false, None, None);
+        publisher.token_delta(
+            "s1",
+            "m1",
+            "tion=\"calm\",intensity=\"0.5\"|",
+            1,
+            false,
+            None,
+            None,
+        );
+        assert_eq!(lane.len(), 2, "only the two token deltas, no cue yet");
+        publisher.token_delta(
+            "s1",
+            "m1",
+            "> bye <|ACT:motion=\"wave\"|>",
+            2,
+            true,
+            None,
+            None,
+        );
+
+        let drained = lane.drain();
+        let cues: Vec<_> = drained
+            .iter()
+            .filter_map(|event| match &event.data {
+                EventPayload::EmotionTag(data) => Some(data),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cues.len(), 2, "split cue and trailing cue must both emit");
+        assert_eq!(cues[0].tag, "calm");
+        assert_eq!(cues[0].kind, anima_channel::CueKind::Emotion);
+        assert_eq!(cues[0].intensity, 0.5);
+        assert_eq!(cues[0].actor_id, "default");
+        assert_eq!(cues[0].session_id.as_deref(), Some("s1"));
+        assert_eq!(cues[1].tag, "wave");
+        assert_eq!(cues[1].kind, anima_channel::CueKind::Motion);
+        assert_eq!(cues[1].intensity, 0.7);
+        assert_eq!(cues[1].session_id.as_deref(), Some("s1"));
+    }
+
+    #[test]
     fn from_server_publishes_onto_the_servers_bus() {
         let config = anima_channel::ChannelConfig::healed();
         let server = anima_channel::ChannelServer::bind("127.0.0.1", 0, &config).unwrap();

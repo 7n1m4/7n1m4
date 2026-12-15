@@ -651,6 +651,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn invalid_capture_sample_rate_rejected_before_device_start() {
+        let mut service = MicService::new(MicConfig {
+            mode: MicMode::PushToTalk,
+            streaming: None,
+            capture: CaptureConfig {
+                sample_rate: 44_100,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut rx = service.subscribe();
+        let err = service.start().await.expect_err("44.1 kHz must be rejected");
+        assert!(
+            matches!(
+                err,
+                MicError::Capture(crate::capture::CaptureError::UnsupportedSampleRate(44_100))
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            collect_events(&mut rx).is_empty(),
+            "no CaptureStarted event may be emitted when capture config is rejected"
+        );
+    }
+
+    #[tokio::test]
     async fn auto_mode_rejects_non_vad_chunk_size_at_start() {
         let mut service = MicService::new(MicConfig {
             mode: MicMode::Auto,

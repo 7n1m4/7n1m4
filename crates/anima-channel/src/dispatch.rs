@@ -793,6 +793,16 @@ mod tests {
     }
 
     #[test]
+    fn unknown_method_alongside_valid_runtime_request() {
+        let context = ctx();
+        let err = dispatch_no_renderers(&context, "stage.move", &json!({})).unwrap_err();
+        assert_eq!(err.code(), "rpc_unknown_method");
+        assert!(err.message().contains("stage.move"));
+        let out = dispatch_no_renderers(&context, "runtime.ping", &Value::Null).unwrap();
+        assert_eq!(out["pong"], json!(true));
+    }
+
+    #[test]
     fn renderer_namespace_is_not_implemented() {
         for action in ["renderer.getModels", "renderer.dispatch", "renderer.x"] {
             let err = dispatch_no_renderers(&ctx(), action, &json!({})).unwrap_err();

@@ -373,4 +373,23 @@ mod tests {
         // The chat service must observe providers registered on the AppCore table.
         assert!(Arc::ptr_eq(&core.chat.providers, &core.providers));
     }
+
+    #[test]
+    fn failed_append_to_missing_session_leaves_unrelated_history_intact() {
+        let dir = tempdir().unwrap();
+        let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
+        let core = AppCore::new(db.clone());
+        let session = core.create_session("Keep").unwrap();
+        core.append_message(&session.id, "user", "keep-me").unwrap();
+
+        // Foreign keys reject a message for a nonexistent session.
+        assert!(core.append_message("missing", "user", "lost").is_err());
+
+        let messages = anima_store::MessageRepo::new(db.clone());
+        let kept = messages.list(&session.id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content, "keep-me");
+        assert!(messages.list("missing").unwrap().is_empty());
+        assert_eq!(anima_store::SessionRepo::new(db).list().unwrap().len(), 1);
+    }
 }

@@ -738,4 +738,52 @@ void main() {
       expect(find.byIcon(Icons.send), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'a replayed delta after id-less history reconciliation opens no bubble',
+    (tester) async {
+      final client = await streamingScreen(tester);
+
+      client.emitEvent(sequencedDelta(delta: 'Hel', seq: 10, index: 0));
+      await tester.pump();
+      client.emitEvent(sequencedDelta(delta: 'lo', seq: 11, index: 1));
+      await tester.pump();
+      expect(find.text('Hello'), findsOneWidget);
+
+      installHistoryReply(
+        client,
+        historyReply(
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'role': 'user',
+              'content': 'hi',
+              'createdAt': 1700000000000,
+            },
+            // No row id: reconciliation can only finalize the remembered
+            // active message id for this turn.
+            <String, dynamic>{
+              'role': 'assistant',
+              'content': 'Hello world',
+              'createdAt': 1700000001000,
+            },
+          ],
+        ),
+      );
+      client.emitStatus(DaemonConnectionState.reconnecting);
+      await tester.pump();
+      client.emitStatus(DaemonConnectionState.connected);
+      await tester.pumpAndSettle();
+      expect(find.text('Hello world'), findsOneWidget);
+      expect(_bubbles, findsNWidgets(2));
+
+      client.emitEvent(tokenDelta(messageId: 'm-1', delta: ' world'));
+      await tester.pump();
+
+      expect(find.text('Hello world'), findsOneWidget);
+      expect(find.text(' world'), findsNothing);
+      expect(find.text('Hello'), findsNothing);
+      expect(_bubbles, findsNWidgets(2));
+      expect(find.byIcon(Icons.send), findsOneWidget);
+    },
+  );
 }

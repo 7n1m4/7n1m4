@@ -45,4 +45,12 @@ mod tests {
         assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
     }
+
+    #[test]
+    fn base64_binary_bytes_crossing_final_padding() {
+        assert_eq!(base64_encode(&[0xff]), "/w==");
+        assert_eq!(base64_encode(&[0xff, 0xff]), "//8=");
+        assert_eq!(base64_encode(&[0, 0, 0, 0xff]), "AAAA/w==");
+        assert_eq!(base64_encode(&[0, 0, 0, 0xff, 0xff]), "AAAA//8=");
+    }
 }

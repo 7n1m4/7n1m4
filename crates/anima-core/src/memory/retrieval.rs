@@ -898,6 +898,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lexical_tie_with_unusable_vectors_orders_by_source_id() {
+        let (_dir, db) = seeded_db();
+        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
+        seed_journal(&db, "a-tie", "garden herbs");
+        seed_journal(&db, "b-tie", "garden herbs");
+        let repo = MemoryEmbeddingRepo::new(db.clone());
+        // Inverse recency vs lexicographic order: b-tie is newer, so
+        // list_for_prompt yields b-tie first. Length-1 vectors are unusable
+        // against the 16-dim query vector (cosine_opt -> None -> lexical),
+        // giving both rows the same lexical score for "garden herbs".
+        repo.upsert(&anima_store::MemoryEmbeddingRecord {
+            id: "a-tie".to_string(),
+            kind: "journal".to_string(),
+            content: "garden herbs".to_string(),
+            vector: vec![1.0],
+            created_at: 1,
+        })
+        .unwrap();
+        repo.upsert(&anima_store::MemoryEmbeddingRecord {
+            id: "b-tie".to_string(),
+            kind: "journal".to_string(),
+            content: "garden herbs".to_string(),
+            vector: vec![1.0],
+            created_at: 2,
+        })
+        .unwrap();
+        let retrieval = MemoryRetrieval::new(db, embedder);
+        let hits = retrieval.search("garden herbs", None, 10).await.unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits[0].score, hits[1].score, "{hits:?}");
+        let ids: Vec<&str> = hits.iter().map(|m| m.source_id.as_str()).collect();
+        assert_eq!(ids, vec!["a-tie", "b-tie"], "{ids:?}");
+    }
+
+    #[tokio::test]
     async fn index_if_enabled_respects_flag() {
         let (_dir, db) = seeded_db();
         let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);

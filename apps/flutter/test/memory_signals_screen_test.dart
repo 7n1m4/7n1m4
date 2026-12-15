@@ -386,4 +386,33 @@ void main() {
       reason: 'a failed save never overwrites what the user typed',
     );
   });
+
+  testWidgets('a failed save preserving both edited fields', (tester) async {
+    final client = _SyncOutcomesClient(failUpdate: true, failRefresh: false);
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: MemorySignalsScreen(client: client)),
+    ));
+    await tester.pumpAndSettle();
+
+    final maxSessions = find.byKey(const Key('dream-max-sessions'));
+    final timeout = find.byKey(const Key('dream-timeout'));
+    await tester.enterText(maxSessions, '9');
+    await _settleDebounce(tester);
+    await tester.enterText(timeout, '90');
+    await _settleDebounce(tester);
+
+    expect(find.byKey(const Key('dream-save-error')), findsOneWidget);
+    expect(
+      tester.widget<TextFormField>(maxSessions).controller!.text,
+      '9',
+      reason: 'the first failed edit is not reset by the second',
+    );
+    expect(
+      tester.widget<TextFormField>(timeout).controller!.text,
+      '90',
+      reason: 'the second failed edit is not reset by any refresh',
+    );
+  });
 }

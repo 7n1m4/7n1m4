@@ -76,6 +76,14 @@ void main() {
       expect(model.displayModelId, 'live2d-test');
     });
 
+    test('an unknown descriptor with partial asset data stays unknown-kind', () {
+      final model = DisplayModel.fromCard(_card(<String, dynamic>{
+        'gltf': <String, dynamic>{'file': 'https://example.com/m.gltf'},
+        'displayModelId': 'partial-gltf-model',
+      }));
+      expect(model.problemCode, DisplayModel.unknownModelKindCode);
+    });
+
     test('the Vue modules.displayModelId assignment resolves', () {
       final model = DisplayModel.fromCard(_card(<String, dynamic>{
         'modules': <String, dynamic>{'displayModelId': 'model-in-modules'},

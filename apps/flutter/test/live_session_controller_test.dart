@@ -223,6 +223,31 @@ void main() {
       expect(audio.outputText, isNull);
       expect(audio.turnComplete, isFalse);
     });
+
+    test('empty transcript fragment next to audio payload parses null', () {
+      final p = parseLiveFrame(
+        jsonEncode(<String, dynamic>{
+          'serverContent': <String, dynamic>{
+            'outputTranscription': <String, dynamic>{'text': ''},
+            'inputTranscription': <String, dynamic>{'text': ''},
+            'modelTurn': <String, dynamic>{
+              'parts': <dynamic>[
+                <String, dynamic>{
+                  'inlineData': <String, dynamic>{
+                    'mimeType': 'audio/pcm;rate=24000',
+                    'data': 'AQID',
+                  },
+                },
+              ],
+            },
+            'turnComplete': true,
+          },
+        }),
+      );
+      expect(p.outputText, isNull);
+      expect(p.inputText, isNull);
+      expect(p.turnComplete, isTrue);
+    });
   });
 
   test(

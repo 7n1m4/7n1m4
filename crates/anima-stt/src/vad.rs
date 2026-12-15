@@ -454,6 +454,30 @@ mod tests {
     }
 
     #[test]
+    fn reset_while_speaking_clears_state_and_segment() {
+        let mut h = VadHysteresis::new(VadConfig::default());
+        h.update(0.9, FRAME_MS);
+        h.update(0.9, FRAME_MS);
+        assert!(h.is_speaking());
+        h.reset();
+        assert!(!h.is_speaking());
+        // No dangling SpeechEnd for the abandoned segment.
+        assert_eq!(h.update(0.0, FRAME_MS), vec![VadEvent::Speaking(false)]);
+        // A new segment counts only post-reset frames.
+        assert!(h.update(0.9, FRAME_MS).contains(&VadEvent::SpeechStart));
+        h.update(0.9, FRAME_MS);
+        let mut end = None;
+        for _ in 0..10 {
+            for e in h.update(0.0, FRAME_MS) {
+                if let VadEvent::SpeechEnd { segment_ms } = e {
+                    end = Some(segment_ms);
+                }
+            }
+        }
+        assert_eq!(end, Some(2 * FRAME_MS));
+    }
+
+    #[test]
     fn hysteresis_deadband_ignores_mid_range_in_silence() {
         let mut h = VadHysteresis::new(VadConfig::default());
         // 0.25 is above speech_end (0.15) but below speech_start (0.35): no start.

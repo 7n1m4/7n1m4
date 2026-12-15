@@ -1069,4 +1069,19 @@ mod tests {
             &"invalid type: string, expected a JSON value"
         ));
     }
+
+    #[test]
+    fn merge_state_into_non_object_blob_errors_without_mutation() {
+        let decision = state_at("openai:*", Some(1000), true);
+        for mut blob in [
+            serde_json::json!([]),
+            serde_json::json!("not-an-object"),
+            serde_json::Value::Null,
+        ] {
+            let before = blob.clone();
+            let err = merge_state_into_blob(&mut blob, &decision).unwrap_err();
+            assert_eq!(err, "invalid provider validation settings");
+            assert_eq!(blob, before, "blob must be untouched on invalid shape");
+        }
+    }
 }

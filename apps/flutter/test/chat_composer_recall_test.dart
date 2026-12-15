@@ -91,6 +91,31 @@ void main() {
     expect(controller.input.text, 'third');
   });
 
+  test('recall boundaries preserve an unsent draft until recall replaces it',
+      () async {
+    final client = _client();
+    addTearDown(client.dispose);
+    final controller =
+        await _controllerWithHistory(client, ['first', 'second']);
+    addTearDown(controller.dispose);
+
+    controller.input.text = 'unsent draft';
+
+    // No active recall: ArrowDown is a no-op and keeps the draft.
+    expect(controller.recallNext(), isFalse);
+    expect(controller.input.text, 'unsent draft');
+
+    // ArrowUp replaces the draft with the newest sent text.
+    expect(controller.recallPrevious(), isTrue);
+    expect(controller.input.text, 'second');
+
+    // Walking past the newest clears to empty, not back to the draft.
+    expect(controller.recallNext(), isTrue);
+    expect(controller.input.text, isEmpty);
+    expect(controller.recallNext(), isFalse);
+    expect(controller.input.text, isEmpty);
+  });
+
   test('history is bounded to the newest 50 sends', () async {
     final client = _client();
     addTearDown(client.dispose);

@@ -362,4 +362,15 @@ mod tests {
         assert_eq!(bad["ok"], false);
         assert!(bad["error"].as_str().unwrap().contains("JSON"));
     }
+
+    #[test]
+    fn user_exclusions_replaced_while_builtin_remains() {
+        let mut ex = Exclusions::in_memory();
+        ex.set(vec!["alpha vault".to_string()]).unwrap();
+        assert!(ex.is_excluded("Alpha Vault"));
+        ex.set(vec!["beta notes".to_string()]).unwrap();
+        assert!(!ex.is_excluded("Alpha Vault"));
+        assert!(ex.is_excluded("Beta Notes"));
+        assert!(ex.is_excluded("KeePassXC"));
+    }
 }

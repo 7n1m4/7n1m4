@@ -211,4 +211,31 @@ void main() {
     expect(find.text('first'), findsOneWidget);
     expect(find.textContaining('Deleted session'), findsNothing);
   });
+
+  testWidgets('a failed delete of the second row keeps both rows', (
+    tester,
+  ) async {
+    final client = await _pump(tester, sessionList: <String>['s1', 's2']);
+    client.deleteFails = true;
+    final listCallsBefore = client.actions
+        .where((a) => a == 'sessions.list')
+        .length;
+
+    await tester.tap(find.byTooltip('Delete session').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    expect(client.deleted, <String>['s2']);
+    expect(find.text('actions off'), findsOneWidget);
+    expect(find.text('first'), findsOneWidget);
+    expect(find.text('second'), findsOneWidget);
+    expect(find.textContaining('Deleted session'), findsNothing);
+    expect(
+      client.actions.where((a) => a == 'sessions.list').length,
+      listCallsBefore,
+    );
+  });
 }

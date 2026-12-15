@@ -261,6 +261,23 @@ void main() {
 
     expect(find.text('No sessions match the filter'), findsOneWidget);
   });
+  testWidgets('clearing filter after zero matches restores sessions', (
+    tester,
+  ) async {
+    await _pump(tester);
+    await tester.enterText(find.byKey(const Key('sessions-filter')), 'missing');
+    await tester.pump();
+
+    expect(find.text('No sessions match the filter'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsNothing);
+
+    await tester.enterText(find.byKey(const Key('sessions-filter')), '');
+    await tester.pump();
+
+    expect(find.text('No sessions match the filter'), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Alpha session'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Beta session'), findsOneWidget);
+  });
 
   testWidgets('new chat opens a blank ChatScreen without a delete RPC', (
     tester,

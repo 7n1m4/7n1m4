@@ -320,6 +320,40 @@ mod tests {
     }
 
     #[test]
+    fn empty_timelines_do_not_hide_array_time_values() {
+        let json = r#"{
+            "skeleton": {},
+            "animations": {
+                "mixed": {
+                    "bones": {
+                        "head": {
+                            "rotate": [],
+                            "translate": [{ "time": [0.25, 3.75] }]
+                        },
+                        "hips": { "rotate": [] }
+                    },
+                    "slots": {}
+                },
+                "only_empty": {
+                    "bones": { "head": { "rotate": [] } }
+                }
+            }
+        }"#;
+        let summary = parse_skeleton_json(json).expect("parse skeleton");
+        let durations = animation_name_durations(&summary);
+        assert_eq!(durations.get("mixed"), Some(&3.75));
+        assert_eq!(durations.get("only_empty"), Some(&0.0));
+        assert_eq!(
+            summary
+                .animations
+                .iter()
+                .find(|a| a.name == "only_empty")
+                .map(|a| a.duration),
+            Some(None)
+        );
+    }
+
+    #[test]
     fn legacy_object_skins_accepted() {
         let json =
             r#"{"skeleton": {}, "skins": {"default": {"attachments": {}}, "expressive": {}}}"#;

@@ -100,6 +100,25 @@ void main() {
           '</voice></speak>');
     });
 
+    test('escapes repeated and entity-like sensitive chars in all voice attrs', () {
+      final ssml = generateSSML(
+        '&amp; <& && <<',
+        const SsmlVoice(
+          id: 'a&&b<<c""d',
+          gender: 'g&<"',
+          languageCode: 'l&<"',
+        ),
+      );
+      expect(ssml,
+          '<speak version="1.0"'
+          ' xmlns="http://www.w3.org/2001/10/synthesis"'
+          ' xml:lang="l&#x26;&#x3C;&#x22;">'
+          '<voice name="a&#x26;&#x26;b&#x3C;&#x3C;c&#x22;&#x22;d"'
+          ' gender="g&#x26;&#x3C;&#x22;">'
+          '&#x26;amp; &#x3C;&#x26; &#x26;&#x26; &#x3C;&#x3C;'
+          '</voice></speak>');
+    });
+
     test('falls back to en-US and neutral for empty voice fields', () {
       expect(
         generateSSML('', const SsmlVoice(id: 'v1', gender: '', languageCode: '')),

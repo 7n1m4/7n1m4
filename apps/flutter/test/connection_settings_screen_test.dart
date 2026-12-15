@@ -261,4 +261,22 @@ void main() {
     expect(captured, isNotNull);
     expect(captured!.authToken, 'last-token');
   });
+
+  testWidgets('an invalid port with a filled CA path does not connect',
+      (tester) async {
+    ConnectionSettings? captured;
+    await tester.pumpWidget(screen(onConnect: (settings) async {
+      captured = settings;
+    }));
+
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'CA certificate path'),
+      '/etc/anima/ca.pem',
+    );
+    await tester.enterText(find.widgetWithText(TextFormField, 'Port'), '70000');
+    await connect(tester);
+
+    expect(find.text('Port must be between 1 and 65535.'), findsOneWidget);
+    expect(captured, isNull);
+  });
 }

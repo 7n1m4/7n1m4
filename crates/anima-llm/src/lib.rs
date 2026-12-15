@@ -286,6 +286,28 @@ mod tests {
     }
 
     #[test]
+    fn unknown_provider_with_explicit_configuration_builds() {
+        let base = *ProviderRegistry::new().get("openai-compatible").unwrap();
+        let def = ProviderDef {
+            id: "unknown-custom-provider",
+            base_url: None,
+            ..base
+        };
+        assert!(ProviderRegistry::new().get(def.id).is_none());
+        let client = build_client(
+            &def,
+            ProviderConfig {
+                api_key: Some("sk-explicit".into()),
+                base_url: Some("https://example.invalid/v1".into()),
+                model: Some("explicit-model".into()),
+                extra_json: serde_json::Map::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(client.id(), "unknown-custom-provider");
+    }
+
+    #[test]
     fn build_openai_compatible_client() {
         let reg = ProviderRegistry::new();
         let def = reg.get("openai-compatible").unwrap();

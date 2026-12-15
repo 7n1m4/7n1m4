@@ -492,4 +492,26 @@ mod tests {
         }
         assert_eq!(bus.subscriber_count(), 0);
     }
+
+    #[test]
+    fn unsubscribe_then_resubscribe_preserves_queued_events() {
+        let bus = EventBus::with_defaults();
+        let lane = bus.new_lane();
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        bus.register_lane(&lane);
+        bus.publish(rms("a", 0.1));
+        lane.unsubscribe(&[EventTopic::LipSyncRms]);
+        bus.publish(rms("a", 0.2));
+        lane.subscribe(&[EventTopic::LipSyncRms]);
+        bus.publish(rms("a", 0.3));
+        let drained = lane.drain();
+        let levels: Vec<f32> = drained
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::LipSyncRms(d) => d.level,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(levels, vec![0.1, 0.3], "queued event survives unsubscribe; event published while unsubscribed is not delivered");
+    }
 }

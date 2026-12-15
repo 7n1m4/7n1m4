@@ -262,6 +262,19 @@ That's my answer."#;
     }
 
     #[test]
+    fn extract_json_object_handles_quoted_braces_inside_narrative_strings() {
+        let raw = r#"pre {"subtitle":"Use {curly} braces } here","topics":["{go}"]} post"#;
+        let extracted = extract_json_object(raw).unwrap();
+        assert_eq!(
+            extracted,
+            r#"{"subtitle":"Use {curly} braces } here","topics":["{go}"]}"#
+        );
+        let out = parse_narrative(raw).unwrap();
+        assert_eq!(out.subtitle, "Use {curly} braces } here");
+        assert_eq!(out.choices, ["{go}"]);
+    }
+
+    #[test]
     fn parse_choices_keeps_only_first_four_with_t_ids() {
         let raw = r#"{"subtitle":"Hello","topics":["one","two","three","four","five","six"]}"#;
         let parsed = parse_choices(raw).unwrap();

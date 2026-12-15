@@ -115,6 +115,51 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a late theme load updates the visible section after scrolling to it',
+    (tester) async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final pending = Completer<Map<String, dynamic>>();
+      client.deferredSettings = pending;
+
+      await tester.pumpWidget(screen(client));
+      await tester.pump();
+
+      // Switch to the theme section while its settings.get is still in
+      // flight: defaults are shown, but editing and saving stay disabled.
+      await reveal(tester, 'Save theme');
+      final darkTile = find.ancestor(
+        of: find.text('Dark mode'),
+        matching: find.byType(SwitchListTile),
+      );
+      final preLoadDark = tester.widget<SwitchListTile>(darkTile).value;
+      expect(saveButton(tester, 'Save theme').onPressed, isNull);
+
+      final lateDark = !preLoadDark;
+      pending.complete(<String, dynamic>{
+        'dark': lateDark,
+        'hue': 12.5,
+        'hueDynamic': false,
+        'chromaMultiplier': 1.0,
+      });
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        tester.widget<SwitchListTile>(darkTile).value,
+        lateDark,
+        reason: 'the late load replaces the defaults in the visible section',
+      );
+      expect(saveButton(tester, 'Save theme').onPressed, isNotNull);
+      saveButton(tester, 'Save theme').onPressed!();
+      await tester.pump();
+
+      expect(client.lastSettingsWritten, isNotNull);
+      expect(client.lastSettingsWritten!['dark'], lateDark);
+    },
+  );
+
   testWidgets('Save stays disabled when the load fails', (tester) async {
     final client = FakeChatClient();
     addTearDown(client.dispose);

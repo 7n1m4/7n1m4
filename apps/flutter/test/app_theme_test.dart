@@ -58,6 +58,23 @@ void main() {
       expect(parsed, AppThemeSettings.daemonDefaults);
     });
 
+    test('valid dark preference survives malformed hue and zero chroma', () {
+      final parsed = AppThemeSettings.fromSettings(const <String, dynamic>{
+        'hue': 'not-a-number',
+        'chromaMultiplier': 0.0,
+        'dark': false,
+      });
+      expect(parsed.hue, AppThemeSettings.daemonDefaults.hue);
+      expect(parsed.chromaMultiplier, 0.0);
+      expect(parsed.dark, isFalse);
+      expect(AppTheme.fromParsed(parsed).colorScheme.brightness, Brightness.light);
+      expect(
+        HSLColor.fromColor(AppTheme.seedColor(parsed.hue, parsed.chromaMultiplier))
+            .saturation,
+        0.0,
+      );
+    });
+
     test('hue drives the seed colour while chroma scales its saturation', () {
       final blue = AppThemeSettings.fromSettings(const <String, dynamic>{'hue': 220.44});
       final red = AppThemeSettings.fromSettings(const <String, dynamic>{'hue': 10.0});

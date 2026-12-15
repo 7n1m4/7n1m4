@@ -401,6 +401,31 @@ void main() {
     );
   });
 
+  testWidgets('invalid validation redacts nested config secret in reason', (
+    tester,
+  ) async {
+    final client = await _pumpEngine(tester);
+    client.handler = (action, _) => action == 'providers.validate'
+        ? _ok(action, <String, dynamic>{
+            'valid': false,
+            'reason':
+                'bad config {"nested":{"apiKey":"sk-NESTEDLEAK"}} rejected',
+            'hasCredentials': true,
+            'cached': false,
+          })
+        : _engineOk(action);
+    await tapKey(tester, const Key('validate-p-openai'));
+    expect(find.textContaining('sk-NESTEDLEAK'), findsNothing);
+    await reveal(
+      tester,
+      find.textContaining('Validation: invalid'),
+      dragOffset: const Offset(0, 400),
+    );
+    expect(find.textContaining('Validation: invalid'), findsOneWidget);
+    expect(find.textContaining('[redacted]'), findsOneWidget);
+    expect(find.textContaining('sk-NESTEDLEAK'), findsNothing);
+  });
+
   testWidgets('client-side engine shows runs-on-device, never loaded', (
     tester,
   ) async {

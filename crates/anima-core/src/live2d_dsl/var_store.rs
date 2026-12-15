@@ -499,4 +499,20 @@ mod tests {
         ]));
         assert_eq!(store.get("DateFlag"), 0.0);
     }
+
+    #[test]
+    fn snapshot_after_conditional_mutation_then_clear() {
+        let mut store = ReactiveVarStore::from(|| 0.0);
+        assert!(store.apply_all(&[
+            vf1("OpenChat", "equal 0"),
+            vf2("OpenChat", "assign 1"),
+        ]));
+        let snap = store.snapshot();
+        assert_eq!(snap.get("OpenChat"), Some(&1.0));
+        store.clear();
+        assert!(store.snapshot().is_empty());
+        assert_eq!(store.get("OpenChat"), 0.0);
+        // snapshot is a copy: clearing the live store leaves it intact.
+        assert_eq!(snap.get("OpenChat"), Some(&1.0));
+    }
 }

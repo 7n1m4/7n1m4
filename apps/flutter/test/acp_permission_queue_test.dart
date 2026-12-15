@@ -578,4 +578,45 @@ void main() {
     expect(find.text('Pending permissions (1)'), findsNothing);
     expect(find.text('Rejected edit_file.'), findsOneWidget);
   });
+
+  testWidgets('second queued prompt remains answerable after first is rejected', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    fake.receive(_permissionEvent('req-1'));
+    fake.receive(_permissionEvent('req-2'));
+    await tester.pump();
+    expect(find.text('Pending permissions (2)'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Reject').first);
+    await tester.pump();
+    final rejectFrame = _lastAnswerFrame(fake);
+    expect(rejectFrame, isNotNull);
+    expect(rejectFrame!['payload'], <String, dynamic>{
+      'requestId': 'req-1',
+      'decision': 'reject',
+    });
+    _replyAnswer(fake, rejectFrame, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsOneWidget);
+    expect(find.text('Rejected edit_file.'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Allow once'));
+    await tester.pump();
+    final allowFrame = _lastAnswerFrame(fake);
+    expect(allowFrame, isNotNull);
+    expect(allowFrame!['payload'], <String, dynamic>{
+      'requestId': 'req-2',
+      'decision': 'allow_once',
+    });
+    _replyAnswer(fake, allowFrame, ok: true);
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Pending permissions (1)'), findsNothing);
+    expect(find.text('Allowed edit_file once.'), findsOneWidget);
+  });
 }

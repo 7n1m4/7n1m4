@@ -173,5 +173,22 @@ void main() {
       expect(find.byIcon(Icons.star), findsNWidgets(2));
       expect(find.byIcon(Icons.theater_comedy_outlined), findsNothing);
     });
+
+    testWidgets('an unknown action among supported controls is not rendered', (
+      tester,
+    ) async {
+      await pumpStrip(
+        tester,
+        StageControlStripState(enabledButtons: <String>{'stage', 'bogus'}),
+        (_) {},
+      );
+      expect(
+        tester
+            .widgetList<IconButton>(find.byType(IconButton))
+            .map((button) => button.tooltip)
+            .toList(),
+        <String?>['stage'],
+      );
+    });
   });
 }

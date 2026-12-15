@@ -240,6 +240,19 @@ mod tests {
     }
 
     #[test]
+    fn one_ms_past_retention_boundary_is_dropped() {
+        let now = 1_800_000_000_000u64;
+        let past_boundary = now - RETENTION_MS - 1;
+        let contents =
+            format!(
+                "{{\"ts_ms\":{past_boundary},\"source\":\"network\",\"event\":\"network: online\",\"detail\":\"\"}}\n"
+            );
+        let (kept, dropped) = prune_contents(&contents, now);
+        assert_eq!(dropped, 1);
+        assert!(!kept.contains("network: online"));
+    }
+
+    #[test]
     fn append_redacts_before_write() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("awareness-audit.jsonl");

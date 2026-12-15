@@ -93,6 +93,17 @@ void main() {
       expect(caps.mannerisms, isEmpty);
     });
 
+    test('unknown provider with explicit overrides honors both', () {
+      final caps = resolveCapabilities(
+        providerId: 'unknown-provider-xyz',
+        supportsSSMLOverride: true,
+        supportsPitchOverride: true,
+      );
+      expect(caps.supportsSSML, isTrue);
+      expect(caps.supportsPitch, isTrue);
+      expect(caps.supportsPresets, isFalse);
+    });
+
     test('pitch has no legacy path and takes only its override', () {
       expect(
         resolveCapabilities(providerId: 'elevenlabs').supportsPitch,

@@ -302,4 +302,12 @@ mod tests {
         assert_eq!(uri_encode_path("/v1/speech"), "/v1/speech");
         assert_eq!(uri_encode_path("/v1/weird path"), "/v1/weird%20path");
     }
+
+    #[test]
+    fn path_encoding_encodes_space_beside_non_ascii() {
+        assert_eq!(
+            uri_encode_path("/v1/café speech"),
+            "/v1/caf%C3%A9%20speech"
+        );
+    }
 }

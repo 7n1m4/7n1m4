@@ -158,4 +158,26 @@ mod tests {
         );
         assert_eq!(f.units_failed_since_wake, 4);
     }
+
+    #[test]
+    fn multiple_failures_between_suspend_and_wake_accumulate_then_reset() {
+        let mut f = WakeFacts::new();
+        f.on_wake(1_000);
+        f.on_suspend(2_000);
+        f.on_unit_failure("alpha.service".to_string());
+        f.on_unit_failure("beta.service".to_string());
+        f.on_unit_failure("gamma.service".to_string());
+        assert_eq!(f.last_suspend_ms, 2_000);
+        assert_eq!(f.last_wake_ms, 1_000);
+        assert_eq!(f.units_failed_since_wake, 3);
+        assert_eq!(
+            f.recent_failed_units,
+            vec!["gamma.service", "beta.service", "alpha.service"]
+        );
+        f.on_wake(9_000);
+        assert_eq!(f.last_wake_ms, 9_000);
+        assert_eq!(f.last_suspend_ms, 2_000);
+        assert_eq!(f.units_failed_since_wake, 0);
+        assert!(f.recent_failed_units.is_empty());
+    }
 }

@@ -96,6 +96,28 @@ void main() {
       );
     });
 
+    test('label matches outrank earlier description-only matches',
+        () {
+      final topology = SettingsTopology(
+        rootId: 'hub',
+        nodesById: <String, SettingsTopologyNode>{
+          'hub': _node('hub', 'Settings Hub', kind: CatalogNodeKind.root),
+          'desc-first': _node('desc-first', 'Alpha',
+              description: 'quasar guide'),
+          'desc-second': _node('desc-second', 'Beta',
+              description: 'quasar tunes'),
+          'lab': _node('lab', 'Quasar Panel', description: 'other'),
+        },
+      );
+
+      final ids = SettingsSearchIndex.build(topology: topology)
+          .search('quasar')
+          .map((item) => item.id)
+          .toList();
+
+      expect(ids, <String>['lab', 'desc-first', 'desc-second']);
+    });
+
     test('visible tied matches keep deterministic source order', () {
       final topology = SettingsTopology(
         rootId: 'hub',

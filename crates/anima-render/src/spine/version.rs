@@ -164,6 +164,20 @@ mod tests {
     }
 
     #[test]
+    fn binary_truncated_version_length_prefix_returns_none() {
+        // 8-byte hash, then a version length prefix claiming 6 bytes
+        // ("4.2.18") but only "4.2" is present.
+        let mut data = b"HASH1234".to_vec();
+        data.push(7);
+        data.extend_from_slice(b"4.2");
+        assert_eq!(detect_version_binary(&data), None);
+        // Truncated varint itself: continuation byte with no successor.
+        let mut data = b"HASH1234".to_vec();
+        data.push(0xff);
+        assert_eq!(detect_version_binary(&data), None);
+    }
+
+    #[test]
     fn hash_bytes_do_not_trigger_fallback() {
         // 8-byte hash containing "3.8.0", followed by a non-version field.
         let mut data = b"xx3.8.0y".to_vec();

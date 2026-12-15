@@ -466,4 +466,30 @@ mod tests {
             cap_winnow_survivors_to_budget(&messages, 0, Some(20), WINNOW_TARGET_BUDGET_RATIO);
         assert_eq!(kept, vec![question, answer]);
     }
+
+    #[test]
+    fn cap_mixed_cjk_within_budget_then_splits_windows() {
+        // Budget is floor(20 * 0.75) = 15. Newest-first: "abcd" costs 1,
+        // "こんにちはabcd" costs 5 CJK + ceil(4/4) = 6, and
+        // "你好世界hello" costs 4 CJK + ceil(5/4) = 6; total 13 fits, while
+        // the oldest 20-token ASCII message is dropped.
+        let messages = vec![
+            CompactionMessage::text("user", "a".repeat(80)),
+            CompactionMessage::text("assistant", "你好世界hello"),
+            CompactionMessage::text("user", "こんにちはabcd"),
+            CompactionMessage::text("assistant", "abcd"),
+        ];
+        let kept =
+            cap_winnow_survivors_to_budget(&messages, 0, Some(20), WINNOW_TARGET_BUDGET_RATIO);
+        assert_eq!(kept, messages[1..]);
+
+        let windows = build_winnow_compaction_windows(&kept, DEFAULT_CHARACTER_NAME, 2);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].id, "w0");
+        assert_eq!(windows[0].text, "Assistant: 你好世界hello\nUser: こんにちはabcd");
+        assert_eq!(windows[0].messages, kept[0..2]);
+        assert_eq!(windows[1].id, "w1");
+        assert_eq!(windows[1].text, "Assistant: abcd");
+        assert_eq!(windows[1].messages, kept[2..]);
+    }
 }

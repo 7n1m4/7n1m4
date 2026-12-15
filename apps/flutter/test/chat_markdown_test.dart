@@ -580,6 +580,11 @@ void main() {
     expect(balanced.split('\n')[1], '> ```');
   });
 
+  test('helper does not close a quoted fence on a shorter nested delimiter', () {
+    const input = '> ````js\n> ```\n> code\n> ````\n> after';
+    expect(balanceChatCodeFences(input), input);
+  });
+
   test('helper accepts a one-space closer without injecting another', () {
     final balanced = balanceChatCodeFences(
       '```dart\n  let x = 1;\n ```\nafter',

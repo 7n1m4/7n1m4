@@ -247,4 +247,39 @@ void main() {
       semanticsHandle.dispose();
     }
   });
+
+  testWidgets('ConnectionBadge recovers to Connected after a failed handshake retry',
+      (tester) async {
+    final semanticsHandle = tester.ensureSemantics();
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: ConnectionBadge(client: client)),
+    ));
+
+    try {
+      client.emitStatus(DaemonConnectionState.failed);
+      await tester.pumpAndSettle();
+      expect(find.text('Failed'), findsOneWidget);
+      expect(
+        find.semantics.byLabel('Connection Failed').evaluate(),
+        hasLength(1),
+      );
+
+      client.emitStatus(DaemonConnectionState.connecting);
+      await tester.pumpAndSettle();
+      expect(find.text('Connecting'), findsOneWidget);
+      expect(find.semantics.byLabel('Connection Failed').evaluate(), isEmpty);
+
+      client.emitStatus(DaemonConnectionState.connected);
+      await tester.pumpAndSettle();
+      expect(find.text('Connected'), findsOneWidget);
+      final nodes = find.semantics.byLabel('Connection Connected').evaluate();
+      expect(nodes, hasLength(1));
+      expect(nodes.single.hasFlag(SemanticsFlag.isLiveRegion), isTrue);
+    } finally {
+      semanticsHandle.dispose();
+    }
+  });
 }

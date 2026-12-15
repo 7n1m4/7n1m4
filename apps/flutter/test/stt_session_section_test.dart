@@ -204,6 +204,33 @@ void main() {
     expect(stt.stopCalls, 1);
   });
 
+  testWidgets('final arriving after stop still renders, state closed', (
+    tester,
+  ) async {
+    final stt = _FakeStt();
+    addTearDown(stt.closeStreams);
+    await tester.pumpWidget(_hostStt(stt));
+    await tester.pump();
+    await _scrollToTranscribe(tester);
+    await tester.tap(find.text('Start live transcribe'));
+    await tester.pump();
+    await tester.pump();
+    stt.emitInterim('hel');
+    await tester.pump();
+    await tester.tap(find.text('Stop live transcribe'));
+    await tester.pump();
+    await tester.pump();
+    await _scrollToTranscribe(tester);
+    expect(find.text('Transcribe state: closed'), findsOneWidget);
+    expect(stt.stopCalls, 1);
+
+    stt.emitFinal('late hello');
+    await tester.pump();
+    expect(find.text('late hello'), findsOneWidget);
+    expect(find.byKey(const Key('live-transcribe-interim')), findsNothing);
+    expect(find.text('Transcribe state: closed'), findsOneWidget);
+  });
+
   testWidgets('unavailable reason is shown after failed start', (tester) async {
     final stt = _FakeStt()..failStart = true;
     addTearDown(stt.closeStreams);

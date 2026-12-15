@@ -651,6 +651,20 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_truncated_pipe_marker_at_end_of_stream_beside_prose() {
+        let input = "Checking the weather now: <|fetch_weather:location=\"London\"";
+        let m = recognize_tool_marker(input);
+        assert_eq!(
+            m,
+            MarkerRecognition::Candidate {
+                matched_text: "<|fetch_weather:location=\"London\"".to_string(),
+                tool_name: "fetch_weather".to_string(),
+                arguments_text: "location=\"London\"".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn recognizes_hybrid_pipe_marker() {
         let input = "<|calculator:expr=\"2 + 2\"</tool_call>";
         let m = recognize_tool_marker(input);

@@ -87,4 +87,22 @@ mod tests {
         }
         assert!(l.weight() < 0.05);
     }
+
+    #[test]
+    fn two_pulses_separated_by_partial_silence_floor_at_gap_rms() {
+        let mut l = LipSync::new();
+        l.set_rms(1.0);
+        l.tick(0.016);
+        assert!(l.weight() > 0.9);
+        // Partial (non-zero) silence: decay floors at the gap rms, not zero.
+        l.set_rms(0.4);
+        for _ in 0..30 {
+            let w = l.tick(0.016);
+            assert!(w >= 0.4 && w <= 1.0, "weight {w} must not fall below gap rms 0.4");
+        }
+        assert!((l.weight() - 0.4).abs() < 0.05);
+        // Second pulse after partial silence rebounds from the floored weight.
+        l.set_rms(0.9);
+        assert!((l.tick(0.016) - 0.9).abs() < 0.05);
+    }
 }

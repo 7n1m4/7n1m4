@@ -85,6 +85,18 @@ void main() {
       ring.clear();
       expect(ring.isEmpty, isTrue);
     });
+
+    test('recalculates estimates from retained samples after eviction', () {
+      final ring = TtftWindow.withCapacity(3);
+      for (final value in <double>[100, 200, 300, 400]) {
+        expect(ring.push(value), isTrue);
+      }
+      // 100 was evicted, so estimates are over [200, 300, 400] only.
+      expect(ring.percentile(0.0), 200);
+      final ema = ring.emaAndDeviation()!;
+      expect(ema.mu, closeTo(261.7283950617284, 1e-6));
+      expect(ema.deviation, closeTo(40.09876543209877, 1e-6));
+    });
   });
 
   group('ema and initial deadline', () {

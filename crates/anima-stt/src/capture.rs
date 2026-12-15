@@ -553,6 +553,36 @@ mod tests {
         assert_eq!(seq.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 
+    #[test]
+    fn ingest_crossing_carry_emits_multiple_chunks_and_retains_tail() {
+        let (tx, mut rx) = broadcast::channel(4);
+        let level = Arc::new(Mutex::new(AudioLevel::default()));
+        let seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let mut acc = Vec::new();
+        ingest_samples(&[0.25f32, -0.25], |s| s, 1, &mut acc, 4, &tx, &level, &seq);
+        assert!(rx.try_recv().is_err());
+        ingest_samples(
+            &[0.5f32, 0.5, 0.5, 0.5, -0.5, -0.5, 1.0, 1.0],
+            |s| s,
+            1,
+            &mut acc,
+            4,
+            &tx,
+            &level,
+            &seq,
+        );
+        let first = rx.try_recv().expect("carry completes first chunk");
+        assert_eq!(first.samples, vec![8192, -8192, 16384, 16384]);
+        assert_eq!(first.seq, 0);
+        let second = rx.try_recv().expect("same ingest completes second chunk");
+        assert_eq!(second.samples, vec![16384, 16384, -16384, -16384]);
+        assert_eq!(second.seq, 1);
+        assert_eq!(acc, vec![1.0, 1.0]);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(level.lock().unwrap().seq, 1);
+        assert_eq!(seq.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
     /// Hardware smoke: starts real capture for ~1 s if an input device exists.
     /// Skips (passes) on machines without a capture device (e.g. CI VMs).
     #[test]

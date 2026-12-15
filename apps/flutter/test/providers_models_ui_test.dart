@@ -240,6 +240,86 @@ void main() {
     },
   );
 
+  testWidgets(
+    'stale models finally for provider A keeps loading while B still pending',
+    (tester) async {
+      final pendingA = Completer<RpcReply>();
+      final pendingB = Completer<RpcReply>();
+      final providerA = <String, dynamic>{
+        ..._seededProvider(),
+        'id': 'p-a',
+        'kind': 'open-ai-compatible',
+      };
+      final providerB = <String, dynamic>{
+        ..._seededProvider(),
+        'id': 'p-b',
+        'kind': 'open-ai-compatible',
+      };
+      final client = await _pump(
+        tester,
+        providers: <Map<String, dynamic>>[providerA, providerB],
+      );
+      client.asyncHandler = (action, payload) async {
+        if (action == 'providers.models' && payload?['providerId'] == 'p-a') {
+          return pendingA.future;
+        }
+        if (action == 'providers.models' && payload?['providerId'] == 'p-b') {
+          return pendingB.future;
+        }
+        return client.handler(action, payload);
+      };
+
+      DropdownButtonFormField<String> field(String label) => tester
+          .widgetList<DropdownButtonFormField<String>>(
+            find.byType(DropdownButtonFormField<String>),
+          )
+          .singleWhere((d) => d.decoration.labelText == label);
+      DropdownButton<String> modelDropdown() =>
+          tester.widget<DropdownButton<String>>(
+            find.descendant(
+              of: find.byWidget(field('Model for chat')),
+              matching: find.byType(DropdownButton<String>),
+            ),
+          );
+      Iterable<String?> modelChoices() =>
+          modelDropdown().items!.map((item) => item.value);
+
+      field('Provider for chat').onChanged!('p-a');
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      field('Provider for chat').onChanged!('p-b');
+      await tester.pump();
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+
+      pendingA.complete(_err('providers.models', 'provider not found'));
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(
+        find.text('The daemon could not complete the request.'),
+        findsNothing,
+      );
+      expect(modelChoices(), [null]);
+
+      pendingB.complete(
+        _ok('providers.models', <String, dynamic>{
+          'providerId': 'p-b',
+          'models': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'model-b'},
+          ],
+        }),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(
+        find.text('The daemon could not complete the request.'),
+        findsNothing,
+      );
+      expect(modelChoices(), [null, 'model-b']);
+    },
+  );
+
   testWidgets('models reply never renders a secret', (tester) async {
     await _pump(
       tester,

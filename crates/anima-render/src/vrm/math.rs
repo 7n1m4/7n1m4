@@ -601,4 +601,13 @@ mod tests {
         let out = q.rotate_vec(from);
         assert!((out.x + 1.0).abs() < 1e-5 && out.y.abs() < 1e-5 && out.z.abs() < 1e-5);
     }
+
+    #[test]
+    fn quat_from_to_opposite_vectors_y_axis() {
+        let from = Vec3::from_array([0.0, 1.0, 0.0]);
+        let to = Vec3::from_array([0.0, -1.0, 0.0]);
+        let q = Quat::from_to(from, to);
+        let out = q.rotate_vec(from);
+        assert!(out.x.abs() < 1e-5 && (out.y + 1.0).abs() < 1e-5 && out.z.abs() < 1e-5);
+    }
 }

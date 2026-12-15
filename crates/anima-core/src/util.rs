@@ -45,4 +45,9 @@ mod tests {
         assert_eq!(truncate_chars(&cjk, 400).chars().count(), 401);
         assert_eq!(truncate_chars(&"a".repeat(400), 400), "a".repeat(400));
     }
+
+    #[test]
+    fn truncate_chars_multibyte_one_scalar_over_limit_elides() {
+        assert_eq!(truncate_chars(&"é".repeat(5), 4), "éééé…");
+    }
 }

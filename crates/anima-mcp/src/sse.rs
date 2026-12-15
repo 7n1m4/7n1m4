@@ -257,6 +257,13 @@ mod tests {
     }
 
     #[test]
+    fn split_crlf_across_final_two_data_lines_joins_before_dispatch() {
+        let frames = parse_all(&[b"data: first\r", b"\ndata: second\r", b"\n\r", b"\n"]);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].data, "first\nsecond");
+    }
+
+    #[test]
     fn initial_bom_and_mixed_endings_dispatch_before_eof_even_bytewise() {
         let input = "\u{feff}data: 雪\r\rid: 7\r\nevent: message\ndata:\r\ndata: café\rdata:\n\r";
         let expected = [

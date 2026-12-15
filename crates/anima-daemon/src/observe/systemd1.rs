@@ -193,6 +193,15 @@ mod tests {
     }
 
     #[test]
+    fn failed_with_empty_unit_drops_silently() {
+        // A failure naming no unit carries no honest event text: parse must
+        // drop it rather than emit a Failed with an empty unit, even though
+        // any non-done result is otherwise always a failure.
+        assert!(parse(&job_removed(9, "", "start", "failed")).is_none());
+        assert!(parse(&job_removed(9, "", "stop", "timeout")).is_none());
+    }
+
+    #[test]
     fn redactor_is_applied_uniformly() {
         let job =
             parse(&job_removed(1, "sk-ant-secret.service", "start", "failed")).expect("parse");

@@ -671,6 +671,33 @@ mod tests {
         assert_eq!(merged["maxTokens"], 200);
     }
     #[test]
+    fn redacted_partial_update_without_secret_keys_preserves_stored_secret() {
+        // A redacted client patch carries no credential keys at all: the
+        // stored secret must survive untouched, the mentioned non-secret
+        // fields update, and no differently-spelled twin key appears.
+        let existing = serde_json::json!({
+            "api_key": "STORED-SECRET",
+            "base_url": "https://old.test/v1",
+            "maxTokens": 100,
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let incoming = serde_json::json!({
+            "maxTokens": 200,
+            "tokenizer": "cl100k",
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let merged = merge_config_preserving_secrets(&existing, &incoming);
+        assert_eq!(merged["api_key"], "STORED-SECRET");
+        assert!(merged.get("apiKey").is_none());
+        assert_eq!(merged["maxTokens"], 200);
+        assert_eq!(merged["tokenizer"], "cl100k");
+    }
+
+    #[test]
     fn client_cannot_inject_secret_via_camelcase_key() {
         let existing = serde_json::json!({ "api_key": "STORED-SECRET" })
             .as_object()

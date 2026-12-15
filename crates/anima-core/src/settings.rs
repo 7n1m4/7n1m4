@@ -2721,6 +2721,43 @@ mod tests {
     }
 
     #[test]
+    fn save_pair_invalid_second_writes_neither() {
+        struct InvalidSecond;
+
+        impl serde::Serialize for InvalidSecond {
+            fn serialize<S>(&self, _: S) -> std::result::Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+            {
+                Err(serde::ser::Error::custom("invalid second value"))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let db = open_db(&dir);
+        let (store, mut rx) = store_and_rx(db);
+
+        let result = store.save_pair(
+            ("settings/chat", &ChatSettings::default()),
+            ("settings/theme", &InvalidSecond),
+        );
+
+        assert!(result.is_err());
+        assert!(store
+            .load_opt::<serde_json::Value>("settings/chat")
+            .unwrap()
+            .is_none());
+        assert!(store
+            .load_opt::<serde_json::Value>("settings/theme")
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[test]
     fn delete_broadcasts_settings_changed() {
         let dir = tempdir().unwrap();
         let db = open_db(&dir);

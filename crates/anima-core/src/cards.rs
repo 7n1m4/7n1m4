@@ -2562,6 +2562,16 @@ mod tests {
     }
 
     #[test]
+    fn alternate_greetings_with_blank_entries_are_preserved_verbatim() {
+        let mut json = sample_v3_json();
+        json["data"]["alternate_greetings"] = serde_json::json!(["", "   ", "Welcome!"]);
+        let card = parse_card_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(card.alternate_greetings(), &["", "   ", "Welcome!"]);
+        let reparsed = parse_card_json(&serde_json::to_vec(&card).unwrap()).unwrap();
+        assert_eq!(reparsed.alternate_greetings(), &["", "   ", "Welcome!"]);
+    }
+
+    #[test]
     fn parses_v2_card() {
         let card = parse_card_json(&serde_json::to_vec(&sample_v2_json()).unwrap()).unwrap();
         assert_eq!(card.spec, CardSpec::V2);

@@ -181,6 +181,31 @@ void main() {
     ]);
   });
 
+  testWidgets('nonfinite mood beside valid intimacy drops mood only', (
+    tester,
+  ) async {
+    final client = _DatingClient()
+      ..stateJson =
+          '{"characterId":"char-1","mood":1e999,"intimacy":42.5,'
+          '"transcript":["Opening line"],"subtitle":"Opening line",'
+          '"choices":["Approach"]}';
+
+    await tester.pumpWidget(_host(client));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Approach'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(client.narrativePayloads, hasLength(1));
+    final sent = client.narrativePayloads.single;
+    expect(sent['mood'], isNull);
+    expect(sent['intimacy'], 42.5);
+    final persisted =
+        jsonDecode(client.setPayloads.single) as Map<String, dynamic>;
+    expect(persisted.containsKey('mood'), isFalse);
+    expect(persisted['intimacy'], 42.5);
+  });
+
   testWidgets('context stays within 8 KiB by truncating the oldest turns', (
     tester,
   ) async {

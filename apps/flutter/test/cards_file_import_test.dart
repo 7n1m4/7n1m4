@@ -159,6 +159,25 @@ void main() {
     await _expectStatusText(tester, 'Imported "Imported File Card" as card-2');
   });
 
+  testWidgets('a mixed-case PNG file with empty bytes sends empty pngBase64', (
+    tester,
+  ) async {
+    final client = _RecordingCardsClient();
+    addTearDown(client.dispose);
+    await _pumpWithFile(
+      tester,
+      client,
+      pickFile: () async =>
+          CardFileSelection(name: 'card.PnG', bytes: Uint8List(0)),
+    );
+
+    await _tapImportFile(tester);
+
+    expect(client.importPayloads, <Map<String, dynamic>?>[
+      <String, dynamic>{'pngBase64': ''},
+    ]);
+  });
+
   testWidgets('a JSON card file is sent as a card document', (tester) async {
     final client = _RecordingCardsClient();
     addTearDown(client.dispose);

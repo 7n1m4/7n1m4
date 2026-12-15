@@ -259,4 +259,94 @@ void main() {
     expect(find.text('paper boats'), findsNothing);
     expect(find.text('lantern glow'), findsOneWidget);
   });
+
+  testWidgets('empty search after scoped search restores scoped entries', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final searches = <Map<String, dynamic>?>[];
+    client.onCall = (action, payload) {
+      if (action == 'vault.status') {
+        return _ok(action, <String, dynamic>{
+          'stats': <String, dynamic>{},
+        });
+      }
+      if (action == 'stmm.list') {
+        return _ok(action, <String, dynamic>{
+          'summaries': <Map<String, dynamic>>[],
+        });
+      }
+      if (action == 'journal.search') {
+        searches.add(payload);
+        final query = payload?['query'];
+        final character = payload?['character_id'];
+        final String content;
+        if (query == 'lantern' && character == 'A') {
+          content = 'scoped lantern';
+        } else if (character == 'A') {
+          content = 'scoped all';
+        } else {
+          content = 'unscoped entry';
+        }
+        return _ok(action, <String, dynamic>{
+          'entries': <Map<String, dynamic>>[
+            {'content': content},
+          ],
+        });
+      }
+      if (action == 'retrieval.status') {
+        return _ok(action, <String, dynamic>{'available': false});
+      }
+      if (action == 'settings.get') {
+        return _ok(action, <String, dynamic>{
+          'settings': <String, dynamic>{'remoteSyncEnabled': false},
+        });
+      }
+      if (action == 'event_log.recent') {
+        return _ok(action, <String, dynamic>{
+          'events': <Map<String, dynamic>>[],
+        });
+      }
+      if (action == 'echo.list') {
+        return _ok(action, <String, dynamic>{
+          'chips': <Map<String, dynamic>>[],
+        });
+      }
+      return _ok(action, <String, dynamic>{});
+    };
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: MemoryScreen(client: client))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('unscoped entry'), findsOneWidget);
+
+    final scope = find.byKey(const Key('memory-character-scope'));
+    await tester.ensureVisible(scope);
+    await tester.pumpAndSettle();
+    await tester.enterText(scope, 'A');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('scoped all'), findsOneWidget);
+
+    final search = find.byKey(const Key('memory-search'));
+    await tester.ensureVisible(search);
+    await tester.pumpAndSettle();
+    await tester.enterText(search, 'lantern');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('scoped lantern'), findsOneWidget);
+    expect(find.text('scoped all'), findsNothing);
+    expect(find.text('Search complete'), findsOneWidget);
+
+    await tester.enterText(search, '');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.text('scoped all'), findsOneWidget);
+    expect(find.text('scoped lantern'), findsNothing);
+    expect(find.text('Search complete'), findsOneWidget);
+    expect(searches.last?['query'], '');
+    expect(searches.last?['character_id'], 'A');
+    expect(searches.last?.containsKey('universe_id'), isFalse);
+  });
 }

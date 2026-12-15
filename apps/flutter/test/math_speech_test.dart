@@ -65,6 +65,12 @@ void main() {
       }
     });
 
+    test('spells a negative fraction with internal zeros digit by digit', () {
+      expect(spellNumber('-0.105', 'en'), 'zero point one zero five');
+      expect(spellNumber('-0.105', 'ja'), 'ゼロてんいちゼロご');
+      expect(spellNumber('-0.105', 'ko'), '영 점 일영오');
+    });
+
     // Safety probes: arbitrary strings must not throw. Every expectation here
     // is the live TS oracle's output, including its empty slots for bad digits.
     test('malformed digits stay total in all three languages', () {

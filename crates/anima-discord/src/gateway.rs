@@ -715,6 +715,14 @@ mod tests {
     }
 
     #[test]
+    fn keeps_query_with_trailing_separator_verbatim() {
+        assert_eq!(
+            gateway_ws_url("wss://gateway.discord.gg/?v=10&encoding=json&"),
+            "wss://gateway.discord.gg/?v=10&encoding=json&"
+        );
+    }
+
+    #[test]
     fn inserts_slash_for_pathless_query_url() {
         assert_eq!(
             gateway_ws_url("ws://127.0.0.1:8080?v=10&encoding=json"),

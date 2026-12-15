@@ -32,6 +32,20 @@ void main() {
     expect(directory.path, '${temp.path}${Platform.pathSeparator}model-cache');
   });
 
+  test('modelCacheDirectory handles a base with a trailing separator', () async {
+    final base = Directory('${temp.path}${Platform.pathSeparator}');
+
+    final directory = await modelCacheDirectory(base: () async => base);
+    await directory.create();
+
+    expect(
+      await Directory(
+        '${temp.path}${Platform.pathSeparator}model-cache',
+      ).exists(),
+      isTrue,
+    );
+  });
+
   test('a failed cache-directory lookup fails loudly', () async {
     await expectLater(
       modelCacheDirectory(

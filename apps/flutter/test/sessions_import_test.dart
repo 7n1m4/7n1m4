@@ -149,4 +149,38 @@ void main() {
     expect(find.text('actions off'), findsOneWidget);
     expect(find.textContaining('Imported snapshot'), findsNothing);
   });
+
+  testWidgets('rejected import leaves existing session list intact',
+      (tester) async {
+    final client = _RecordingSessionsClient();
+    addTearDown(client.dispose);
+    client.importStatus = 'duplicate';
+    client.listSessions = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'id': 'existing1',
+        'title': 'Existing session',
+        'created_at': 1,
+        'updated_at': 1,
+        'metadata': <String, dynamic>{},
+      },
+    ];
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: SessionsScreen(client: client))));
+    await tester.pumpAndSettle();
+    expect(find.text('Existing session'), findsOneWidget);
+
+    await tester.enterText(
+        find.widgetWithText(TextField, 'JSONL snapshot'), _validSnapshot);
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Import'))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    expect(
+        find.textContaining('Snapshot not applied (duplicate, revision 7)'),
+        findsOneWidget);
+    expect(find.textContaining('Imported snapshot'), findsNothing);
+    expect(find.text('Existing session'), findsOneWidget);
+    expect(client.actions.where((a) => a == 'sessions.list').length, 1);
+  });
 }

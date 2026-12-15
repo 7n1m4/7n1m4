@@ -292,6 +292,24 @@ void main() {
     expect(client.getIds, contains('card-2'));
   });
 
+  testWidgets('a selected card removed during refresh clears the selection', (
+    tester,
+  ) async {
+    final client = _CardClient(<Map<String, dynamic>>[_card('card-1')]);
+    addTearDown(client.dispose);
+
+    await _pumpShell(tester, client, sceneStorageDirectory: temp);
+    await _openStage(tester);
+    await _leaveStage(tester);
+    client.cards = <Map<String, dynamic>>[];
+    await _openStage(tester);
+
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).cardId,
+      isNull,
+    );
+  });
+
   testWidgets('a cards.list failure keeps the placeholder and reports it', (
     tester,
   ) async {

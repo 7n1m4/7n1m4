@@ -140,6 +140,39 @@ void main() {
       expect(stageCueChannel(smile), StageCueChannel.emotion);
     });
 
+    test('simultaneous channels survive one malformed payload', () {
+      Map<String, dynamic> payload(String kind, int seq) => {
+        'tag': '$kind-tag',
+        'kind': kind,
+        'intensity': 0.5,
+        'actor_id': 'pet-1',
+        'seq': seq,
+        'ts_ms': 1700000000000 + seq,
+      };
+      final state = StageRenderState(actorId: 'pet-1');
+      final valid = <String>[];
+      void applyValid(String kind, int seq) {
+        final cue = parseExpressionCue(payload(kind, seq));
+        if (cue != null && state.applyCue(cue)) {
+          valid.add(stageCueChannel(cue)!.name);
+        }
+      }
+
+      applyValid('emotion', 1);
+      applyValid('motion', 2);
+      final malformed = parseExpressionCue(
+        {...payload('motion', 99), 'intensity': 'loud'},
+      );
+      applyValid('vfx', 3);
+      expect(<Object?>[valid, malformed, state.cue?.tag, state.cueChannel],
+          <Object?>[
+            <String>['emotion', 'motion', 'vfx'],
+            null,
+            'vfx-tag',
+            StageCueChannel.vfx,
+          ]);
+    });
+
     test('frames are filtered by actor and sequence independently', () {
       final state = StageRenderState(actorId: 'pet-1');
       LipSyncRmsData frame(int seq, String actor) => LipSyncRmsData(

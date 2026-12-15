@@ -73,4 +73,24 @@ mod tests {
         let a = parse(&on_battery_changed(false)).expect("parse");
         assert_eq!(a.text, "power: on AC");
     }
+
+    #[test]
+    fn rejects_non_boolean_on_battery_property() {
+        let mut props: PropMap = HashMap::new();
+        props.insert(
+            "OnBattery".to_string(),
+            Variant(Box::new("true".to_string()) as Box<dyn dbus::arg::RefArg>),
+        );
+        let mut msg = Message::new_signal(
+            "/org/freedesktop/UPower",
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )
+        .expect("signal");
+        msg.append_all((UPOWER_INTERFACE.to_string(), props, Vec::<String>::new()));
+        assert!(
+            parse(&msg).is_none(),
+            "non-boolean OnBattery must not produce an observed power state"
+        );
+    }
 }

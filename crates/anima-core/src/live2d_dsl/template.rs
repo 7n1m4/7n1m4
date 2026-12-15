@@ -131,4 +131,19 @@ mod tests {
             "[5] 1700000000000 6500"
         );
     }
+
+    #[test]
+    fn repeated_placeholders_around_missing_variable() {
+        let mut vars = ReactiveVarStore::new(Arc::new(|| 0.0));
+        vars.set("IntimacyVI", 5.0);
+        assert_eq!(
+            interpolate(
+                "{$vi_IntimacyVI}|{$vi_MissingVar}|{$vf_IntimacyVI}",
+                &vars,
+                0.0,
+                None
+            ),
+            "5|0|5"
+        );
+    }
 }

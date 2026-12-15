@@ -209,6 +209,39 @@ void main() {
       'limit': 50,
     });
   });
+  testWidgets('blank query after populated results re-searches trimmed empty', (
+    tester,
+  ) async {
+    final client = await _pump(tester);
+    await _scrollTo(tester, const Key('memory-search'));
+    await tester.enterText(find.byKey(const Key('memory-search')), 'milestone');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump();
+    final searchesAfterFirst = client.calls
+        .where((c) => c.action == 'journal.search')
+        .toList();
+    expect(searchesAfterFirst.last.payload, <String, dynamic>{
+      'query': 'milestone',
+      'limit': 50,
+    });
+    await tester.enterText(find.byKey(const Key('memory-search')), '  ');
+    tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, 'Search'))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump();
+    final searches = client.calls
+        .where((c) => c.action == 'journal.search')
+        .toList();
+    expect(searches.length, searchesAfterFirst.length + 1);
+    expect(searches.last.payload, <String, dynamic>{
+      'query': '',
+      'limit': 50,
+    });
+  });
 
   testWidgets('kind filter hides entries without changing daemon results', (
     tester,

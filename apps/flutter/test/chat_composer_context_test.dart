@@ -743,6 +743,63 @@ void main() {
     expect(controller.attachments, isEmpty);
   });
 
+  test('chat.send carries only present sections of a partial card', () async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    Map<String, dynamic>? sentPayload;
+    client.onCall = (action, payload) {
+      if (action == 'settings.get' && payload?['section'] == 'cards') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': <String, dynamic>{'activeCardId': 'partial-card'},
+          },
+        );
+      }
+      if (action == 'cards.get' && payload?['id'] == 'partial-card') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'card': <String, dynamic>{
+              'description': 'desc only',
+              'personality': '',
+              'extensions': <String, dynamic>{
+                'airi': <String, dynamic>{
+                  'acting': <String, dynamic>{
+                    'modelExpressionPrompt': '',
+                    'speechExpressionPrompt': 'speech expr',
+                  },
+                },
+              },
+            },
+          },
+        );
+      }
+      if (action == 'chat.send') {
+        sentPayload = payload;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'sessionId': 's1', 'messageId': 'm-1'},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    client.emitStatus(DaemonConnectionState.connected);
+    final controller = ChatComposerController(client: client);
+    addTearDown(controller.dispose);
+    controller.input.text = 'hi';
+
+    expect(await controller.handleSend(), 'm-1');
+    expect(sentPayload, isNotNull);
+    expect(sentPayload!['persona'], <String, dynamic>{
+      'description': 'desc only',
+      'actingDirectives': <String>['speech expr'],
+    });
+  });
+
   // Wave52 L1: the frozen JSON (restored from pre-web-death
   // stage-ui at C3, frozen) drives personaFromCardDocument here, with
   // identical tag expansion on both sides.

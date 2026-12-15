@@ -296,4 +296,11 @@ mod tests {
         assert_eq!(p.feed(b"data: tail"), vec![]);
         assert_eq!(p.finish(), vec![data("tail")]);
     }
+
+    #[test]
+    fn finish_dispatches_multi_line_data_without_blank_delimiter() {
+        let mut p = SseParser::new();
+        assert_eq!(p.feed(b"data: first\ndata: second"), vec![]);
+        assert_eq!(p.finish(), vec![data("first\nsecond")]);
+    }
 }

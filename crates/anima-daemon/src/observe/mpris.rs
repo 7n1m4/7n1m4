@@ -122,4 +122,18 @@ mod tests {
         assert_eq!(o.text.chars().count(), "media: ".chars().count() + 33);
         let _ = Path::new("/org/mpris/MediaPlayer2/player").unwrap();
     }
+
+    #[test]
+    fn multibyte_status_truncates_by_chars_at_boundary() {
+        // 33 multibyte chars: keep 32 chars plus ellipsis, never split a char.
+        let status = "\u{00e9}".repeat(33);
+        let msg = properties_changed(PLAYER_INTERFACE, &status);
+        let o = parse(&msg).expect("should parse");
+        assert_eq!(o.text, format!("media: {}\u{2026}", "\u{00e9}".repeat(32)));
+        // Exactly 32 multibyte chars: no truncation marker.
+        let status32 = "\u{00e9}".repeat(32);
+        let msg32 = properties_changed(PLAYER_INTERFACE, &status32);
+        let o32 = parse(&msg32).expect("should parse");
+        assert_eq!(o32.text, format!("media: {status32}"));
+    }
 }

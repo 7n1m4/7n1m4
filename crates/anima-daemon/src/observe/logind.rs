@@ -63,4 +63,25 @@ mod tests {
         assert_eq!(w.text, "power: wake");
         assert_eq!(w.lockdown, Some(LockdownChange::Wake));
     }
+
+    #[test]
+    fn rejects_wrong_signal_body_types_for_valid_suspend_and_wake() {
+        let mut text_msg = Message::new_signal(
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+        )
+        .expect("signal");
+        text_msg.append_all(("true",));
+        assert!(parse(&text_msg).is_none());
+
+        let mut int_msg = Message::new_signal(
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+        )
+        .expect("signal");
+        int_msg.append_all((1u32,));
+        assert!(parse(&int_msg).is_none());
+    }
 }

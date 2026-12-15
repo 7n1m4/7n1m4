@@ -235,6 +235,13 @@ void main() {
         AppTheme.surface,
       );
     });
+
+    test('unknown archetype keeps opaque surface token for assistant', () {
+      expect(
+        surfaceColorFor(archetypeKey: 'not-an-archetype', isUser: false),
+        AppTheme.surface,
+      );
+    });
   });
 
   group('bubbleDecorationFor', () {

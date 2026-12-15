@@ -208,6 +208,26 @@ mod tests {
     }
 
     #[test]
+    fn parse_tools_list_mixing_malformed_and_valid_entries_skips_malformed() {
+        let result = json!({
+            "tools": [
+                null,
+                "not-an-object",
+                {"name": 42},
+                {"name": "first", "inputSchema": {"type": "object"}},
+                {"description": "missing name"},
+                {"name": null},
+                {"name": "second"}
+            ]
+        });
+        let tools = parse_tools_list(&result);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].name, "first");
+        assert_eq!(tools[0].input_schema["type"], "object");
+        assert_eq!(tools[1].name, "second");
+    }
+
+    #[test]
     fn parse_tools_list_defaults_to_empty() {
         assert_eq!(parse_tools_list(&json!({})), vec![]);
         assert_eq!(parse_tools_list(&json!({"tools": "nope"})), vec![]);

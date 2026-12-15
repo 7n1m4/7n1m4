@@ -208,6 +208,32 @@ void main() {
       expect(result.error, isNot(contains('-1')));
     });
 
+    test('values exactly at validation limits remain valid', () {
+      final atLimits = <String, dynamic>{
+        'enabled': true,
+        'fontSize': 200,
+        'opacity': 0,
+        'docking': 'bottom',
+        'followStageVisibility': true,
+        'followStagePosition': true,
+        'layoutMode': 'single',
+        'resetTrigger': 0,
+        'headTetheredCaptionEnabled': false,
+        'headTetheredCaptionOffset': <String, dynamic>{'x': 0.0, 'y': 0.0},
+        'headTetheredCaptionFollowStrength': 100,
+      };
+      expect(validateCaptions(atLimits).isValid, isTrue);
+      expect(
+        validateCaptions(<String, dynamic>{
+          ...atLimits,
+          'fontSize': 50,
+          'opacity': 100,
+          'headTetheredCaptionFollowStrength': 0,
+        }).isValid,
+        isTrue,
+      );
+    });
+
     test('normalization fills only absent keys and keeps unknown ones', () {
       final valid = <String, dynamic>{
         'enabled': true,

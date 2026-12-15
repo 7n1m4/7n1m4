@@ -98,6 +98,19 @@ void main() {
       }
     });
 
+    test('nested credential detail in an unknown failure stays generic', () {
+      final text = userSafeConnectionError(<String, Object>{
+        'cause': const DaemonClientException(
+          kind: DaemonFailureKind.protocol,
+          message: 'cause token=nested-secret-123 password=hunter2',
+        ),
+      });
+      expect(text, 'Connection failed. Check the daemon and retry.');
+      expect(text, isNot(contains('nested-secret-123')));
+      expect(text, isNot(contains('hunter2')));
+      expect(text, isNot(contains('token=')));
+    });
+
     test('empty and unknown kinds stay generic', () {
       expect(
         userSafeConnectionError(const DaemonClientException(

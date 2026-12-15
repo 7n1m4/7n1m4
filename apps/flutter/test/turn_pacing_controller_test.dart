@@ -209,4 +209,64 @@ void main() {
     expect(controller.answerBlockedByFiller, isFalse);
     expect(deadlines.where((timer) => timer.isActive), isEmpty);
   });
+
+  test('answer during filler preparation aborts before playback', () async {
+    var now = 0;
+    final deadlines = <_Deadline>[];
+    final synthesis = Completer<(List<int>, int)?>();
+    final synthesisStarted = Completer<void>();
+    final device = _Device();
+    final player = PcmPlayer(player: device);
+    final controller = TurnPacingController(
+      synthesize: (_) {
+        if (!synthesisStarted.isCompleted) synthesisStarted.complete();
+        return synthesis.future;
+      },
+      play: pcmFillerPlayer(player),
+      nowMs: () => now,
+      scheduleTimer: (delay, callback) {
+        final deadline = _Deadline(now + delay.inMilliseconds, callback);
+        deadlines.add(deadline);
+        return deadline;
+      },
+    );
+    addTearDown(player.dispose);
+    addTearDown(controller.dispose);
+    var releases = 0;
+    controller.startTurn(
+      policy: const PacingPolicy(
+        enabled: true,
+        maxFillersPerTurn: 2,
+        pacingIntervalMs: 1000,
+        fillers: [
+          ThinkingFiller(
+            category: ThinkingFillerCategory.generic,
+            text: 'Hmm',
+            enabled: true,
+          ),
+        ],
+      ),
+      ttft: TtftWindow(),
+      providerId: 'test',
+      voice: null,
+      onAnswerReady: () => releases++,
+    );
+    final initial = deadlines.singleWhere((timer) => timer.isActive);
+    now = initial.at;
+    initial.fire();
+    await synthesisStarted.future.timeout(const Duration(seconds: 2));
+    expect(device.starts, 0);
+    expect(controller.fillerPlaying, isFalse);
+
+    controller.onAnswer();
+    expect(releases, 1);
+
+    synthesis.complete((<int>[1, 0], 24000));
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(device.starts, 0);
+    expect(releases, 1);
+    expect(controller.fillerPlaying, isFalse);
+    expect(controller.answerBlockedByFiller, isFalse);
+  });
 }

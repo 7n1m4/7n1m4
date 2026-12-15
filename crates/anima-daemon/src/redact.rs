@@ -269,6 +269,13 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_adjacent_secrets_are_each_redacted() {
+        assert_eq!(redact("sk-aaa,token=bbb"), "***,***");
+        assert_eq!(redact("sk-aaa;ghp_bbb"), "***;***");
+        assert_eq!(redact("(sk-aaa)(token=bbb)"), "(***)(***)");
+    }
+
+    #[test]
     fn garbage_bytes_do_not_panic() {
         // Invalid-looking but valid UTF-8; must not panic.
         assert_eq!(redact("\u{0}\u{1f}\u{7f}sk-abc"), "\u{0}\u{1f}\u{7f}***");

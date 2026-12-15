@@ -507,6 +507,47 @@ mod tests {
     }
 
     #[test]
+    fn export_jsonl_completes_when_escaped_newline_lands_exactly_on_byte_limit() {
+        let dir = tempdir().unwrap();
+        let db = Database::open(&dir.path().join("exact.sqlite")).unwrap();
+        SessionRepo::new(db.clone()).create("s", "exact").unwrap();
+        let set_content = |content: &str| {
+            db.with_connection(|conn| {
+                conn.execute(
+                    "insert into messages (id, session_id, role, content, created_at)
+                     values ('m1', 's', 'user', ?1, 1)
+                     on conflict(id) do update set content = excluded.content",
+                    [content],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        set_content("\n\u{8336}");
+        let small = match export_bounded(&db, "s").unwrap() {
+            ExportOutcome::Complete(jsonl) => jsonl,
+            ExportOutcome::TooLarge { bytes } => panic!("unexpected TooLarge: {bytes}"),
+        };
+        // Pad with plain bytes so the complete JSONL (escaped `\n` plus
+        // U+8336, session header, and trailing line newline) reaches exactly
+        // EXPORT_MAX_BYTES.
+        let pad = EXPORT_MAX_BYTES - small.len();
+        set_content(&format!("{}\n\u{8336}", "a".repeat(pad)));
+        let exact = match export_bounded(&db, "s").unwrap() {
+            ExportOutcome::Complete(jsonl) => jsonl,
+            ExportOutcome::TooLarge { bytes } => panic!("exact-limit export too large: {bytes}"),
+        };
+        assert_eq!(exact.len(), EXPORT_MAX_BYTES);
+        assert!(exact.contains("\\n\u{8336}\""));
+        assert!(exact.ends_with('\n'));
+
+        // One additional byte pushes the same escaped-newline content over.
+        set_content(&format!("{}\n\u{8336}", "a".repeat(pad + 1)));
+        assert!(matches!(export_bounded(&db, "s").unwrap(),
+            ExportOutcome::TooLarge { bytes } if bytes > EXPORT_MAX_BYTES as u64));
+    }
+
+    #[test]
     fn export_jsonl_emits_session_header_then_messages() {
         let dir = tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("export.sqlite")).expect("open db");

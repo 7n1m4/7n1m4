@@ -467,4 +467,41 @@ void main() {
     expect(find.text('p-openai · gpt-4o'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('saving same favorite again after reload does not duplicate', (
+    tester,
+  ) async {
+    final active = <String, dynamic>{
+      'activeProvider': 'p-openai',
+      'activeModel': 'gpt-4o',
+    };
+    final firstClient = await _pump(
+      tester,
+      active: active,
+      favoritesBlob: <String, dynamic>{
+        'favorites': <Map<String, dynamic>>[],
+        'deletedKeys': <String>[],
+      },
+    );
+    tester
+        .widget<OutlinedButton>(find.byKey(const Key('save-current-favorite')))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    // Reload seeded with the blob the first save persisted, then save again.
+    await tester.pumpWidget(const SizedBox.shrink());
+    final secondClient = await _pump(
+      tester,
+      active: active,
+      favoritesBlob: _favWrite(firstClient),
+    );
+    tester
+        .widget<OutlinedButton>(find.byKey(const Key('save-current-favorite')))
+        .onPressed!();
+    await tester.pumpAndSettle();
+
+    final favorites =
+        _favWrite(secondClient)['favorites']! as List<dynamic>;
+    expect(favorites, hasLength(1));
+  });
 }

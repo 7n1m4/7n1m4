@@ -786,6 +786,36 @@ mod tests {
     }
 
     #[test]
+    fn budget_cutoff_inside_multibyte_text_keeps_whole_chars() {
+        // Per-block cutoff lands inside multibyte (2-byte) text.
+        let out = assemble(
+            &[GroundingBlock::ShortTermMemory {
+                context: "é".repeat(100),
+            }],
+            GroundingBudget {
+                max_total_chars: 7000,
+                max_per_block_chars: 10,
+            },
+        );
+        assert!(out.starts_with(&"é".repeat(10)));
+        assert!(out.contains("\n[...truncated to fit budget]"));
+        assert!(!out.starts_with(&"é".repeat(11)));
+
+        // Total-budget cutoff lands inside multibyte text: exact char
+        // count and whole leading chars, no split scalar.
+        let out = assemble(
+            &[GroundingBlock::ShortTermMemory {
+                context: "é".repeat(500),
+            }],
+            300usize,
+        );
+        assert_eq!(out.chars().count(), 300);
+        assert!(out.contains("\n[...truncated to fit total budget]"));
+        let kept = out.chars().take_while(|c| *c == 'é').count();
+        assert_eq!(kept + "\n[...truncated to fit total budget]".chars().count(), 300);
+    }
+
+    #[test]
     fn assemble_with_no_blocks_is_empty() {
         assert_eq!(assemble(&[], GroundingBudget::default()), "");
         assert_eq!(assemble(Vec::<GroundingBlock>::new(), 7000), "");

@@ -363,4 +363,82 @@ void main() {
       isNotNull,
     );
   });
+
+  testWidgets('switching while a metadata read is pending drops the stale read', (
+    tester,
+  ) async {
+    final client = _MetadataClient(
+      cards: const <Map<String, dynamic>>[
+        <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+        <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
+      ],
+    );
+    addTearDown(client.dispose);
+    client.byCard['card-1'] = (liked: true, bookmarked: false);
+    // LatestOperation queues the newer request while busy and replays it
+    // only after the running read ends, so each read needs its own gate.
+    final firstGate = Completer<void>();
+    final secondGate = Completer<void>();
+    client.metadataGate = firstGate;
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      client.calls
+          .where((c) => c.action == 'cards.metadata')
+          .map((c) => c.payload?['id'])
+          .toList(),
+      <Object?>['card-1'],
+    );
+
+    client.metadataGate = secondGate;
+    await tester.tap(find.byKey(const Key('chat-character-dropdown')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Card Two'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // The queued card-2 read has not run yet, and the stale card-1 result
+    // has not been published for the newly selected card.
+    expect(
+      client.calls
+          .where((c) => c.action == 'cards.metadata')
+          .map((c) => c.payload?['id'])
+          .toList(),
+      <Object?>['card-1'],
+    );
+    expect(find.text('Liked'), findsNothing);
+    expect(find.byKey(const Key('chat-character-metadata')), findsNothing);
+
+    firstGate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      client.calls
+          .where((c) => c.action == 'cards.metadata')
+          .map((c) => c.payload?['id'])
+          .toList(),
+      <Object?>['card-1', 'card-2'],
+    );
+    expect(find.text('Liked'), findsNothing);
+    expect(find.byKey(const Key('chat-character-metadata')), findsNothing);
+
+    secondGate.complete();
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Not liked'), findsOneWidget);
+    expect(find.text('Liked'), findsNothing);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+          .onPressed,
+      isNotNull,
+    );
+  });
 }

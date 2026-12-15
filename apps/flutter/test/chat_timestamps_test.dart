@@ -157,4 +157,39 @@ void main() {
     expect(stamped, findsOneWidget);
     expect(tester.widget<Text>(stamped).data, expected);
   });
+
+  testWidgets(
+    'mixed missing malformed and valid timestamps stamp only valid turn',
+    (tester) async {
+      final createdMs = DateTime(2024, 3, 15, 15, 5).millisecondsSinceEpoch;
+      final expected = DateFormat.jm('en_US').format(
+        DateTime.fromMillisecondsSinceEpoch(createdMs),
+      );
+      final client = _TimestampClient()
+        ..turns = <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'untimed turn'},
+          <String, dynamic>{
+            'role': 'user',
+            'content': 'malformed timestamp turn',
+            'createdAt': 'not-an-epoch',
+          },
+          <String, dynamic>{
+            'role': 'user',
+            'content': 'valid timestamp turn',
+            'createdAt': createdMs,
+          },
+        ];
+      addTearDown(client.dispose);
+      await _pumpChat(tester, client);
+
+      expect(find.text('untimed turn'), findsOneWidget);
+      expect(find.text('malformed timestamp turn'), findsOneWidget);
+      expect(find.text('valid timestamp turn'), findsOneWidget);
+      expect(find.byKey(const Key('chat-timestamp-0')), findsNothing);
+      expect(find.byKey(const Key('chat-timestamp-1')), findsNothing);
+      final stamped = find.byKey(const Key('chat-timestamp-2'));
+      expect(stamped, findsOneWidget);
+      expect(tester.widget<Text>(stamped).data, expected);
+    },
+  );
 }

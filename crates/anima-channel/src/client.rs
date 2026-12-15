@@ -1273,4 +1273,67 @@ mod tests {
             }
         ));
     }
+
+    /// Two distinct overflows separated by a partial drain through
+    /// `next_event` must keep publish order across the burst boundary:
+    /// burst-1 survivors precede burst-2 events, and burst 2 evicts
+    /// only the oldest burst-1 survivors left after the drain.
+    #[test]
+    fn retained_order_after_two_pending_event_overflows() {
+        let cap = DEFAULT_LANE_CAPACITY as u64;
+        let mut client = GatewayClient {
+            stream: Box::new(std::io::Cursor::new(Vec::<u8>::new())),
+            decoder: crate::ws::FrameDecoder::new(1 << 20),
+            counter: 0,
+            closed: false,
+            pending_events: VecDeque::new(),
+        };
+        let push = |client: &mut GatewayClient, seq: u64| {
+            client.push_pending_event(GatewayEvent {
+                topic: EventTopic::LipSyncRms,
+                data: EventPayload::LipSyncRms(LipSyncRmsData {
+                    actor_id: "two-overflows".to_string(),
+                    level: 0.5,
+                    seq,
+                    ts_ms: 0,
+                }),
+                id: None,
+            });
+        };
+        let seq_of = |event: GatewayEvent| -> u64 {
+            let EventPayload::LipSyncRms(data) = event.data else {
+                panic!("expected lip_sync payload, got {:?}", event.data);
+            };
+            data.seq
+        };
+        // Burst 1 overflows by 10: retained seqs 10..cap+9.
+        for seq in 0..(cap + 10) {
+            push(&mut client, seq);
+        }
+        assert_eq!(client.pending_events.len(), DEFAULT_LANE_CAPACITY);
+        // Partially drain 100 through the public buffered-receive API.
+        let drained: Vec<u64> = (0..100)
+            .map(|_| seq_of(client.next_event().expect("buffered event")))
+            .collect();
+        assert_eq!(drained, (10..110).collect::<Vec<_>>());
+        assert_eq!(client.pending_events.len(), DEFAULT_LANE_CAPACITY - 100);
+        // Burst 2 (seqs cap+10..cap+129) refills and overflows by 20,
+        // evicting seqs 110..129; burst-1 survivors 130..cap+9 remain.
+        for seq in (cap + 10)..(cap + 130) {
+            push(&mut client, seq);
+        }
+        assert_eq!(client.pending_events.len(), DEFAULT_LANE_CAPACITY);
+        let seqs: Vec<u64> = (0..DEFAULT_LANE_CAPACITY)
+            .map(|_| seq_of(client.next_event().expect("buffered event")))
+            .collect();
+        assert_eq!(seqs[0], 130, "oldest burst-1 survivors evicted by burst 2");
+        assert_eq!(seqs[(cap - 121) as usize], cap + 9, "last burst-1 survivor precedes burst 2");
+        assert_eq!(seqs[(cap - 120) as usize], cap + 10, "first burst-2 event follows burst 1");
+        assert_eq!(*seqs.last().unwrap(), cap + 129);
+        assert!(
+            seqs.windows(2).all(|w| w[1] == w[0] + 1),
+            "retained events must stay in publish order across two overflows"
+        );
+        assert_eq!(client.pending_events.len(), 0, "buffer fully drained");
+    }
 }

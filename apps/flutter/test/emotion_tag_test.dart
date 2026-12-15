@@ -108,4 +108,37 @@ void main() {
     await tester.pump();
     expect(client.listeners, isEmpty);
   });
+
+  testWidgets('invalid emotion event between valid cues does not block next cue',
+      (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+    );
+    await tester.pump();
+    client.emitEvent(emotionTag(tag: 'happy'));
+    await tester.pump();
+    client.emitEvent(const GatewayEventFrame(
+      topic: EventTopic.emotionTag,
+      rawTopic: 'emotion.tag',
+      data: <String, dynamic>{
+        'tag': 7,
+        'kind': 'emotion',
+        'intensity': 1,
+      },
+    ));
+    await tester.pump();
+    expect(find.text('Emotion cue: happy · character-7'), findsOneWidget);
+    client.emitEvent(emotionTag(
+      tag: 'sad',
+      intensity: 0.5,
+      seq: 44,
+      tsMs: 1700000000400,
+    ));
+    await tester.pump();
+    expect(find.text('Emotion cue: sad · character-7'), findsOneWidget);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SizedBox())));
+    await tester.pump();
+  });
 }

@@ -223,6 +223,34 @@ pub mod shading {
             assert_eq!(&above[..3], &opaque[..3]);
             assert!(opaque[0] > 0, "lit shading should be visible: {opaque:?}");
         }
+
+        #[test]
+        fn ramp_boundaries_preserve_partial_alpha() {
+            let p = params();
+            let base = [1.0, 1.0, 1.0, 0.5];
+            let lit = shade_fragment(
+                Some(&p),
+                &Sample {
+                    u: 0.0,
+                    v: 0.0,
+                    normal: [-0.4, 0.6, 0.7],
+                    depth: 0.0,
+                },
+                base,
+            );
+            let shaded = shade_fragment(
+                Some(&p),
+                &Sample {
+                    u: 0.0,
+                    v: 0.0,
+                    normal: [0.4, -0.6, -0.7],
+                    depth: 0.0,
+                },
+                base,
+            );
+            assert_eq!(lit, [255, 255, 255, 128]);
+            assert_eq!(shaded, [128, 128, 128, 128]);
+        }
     }
 }
 

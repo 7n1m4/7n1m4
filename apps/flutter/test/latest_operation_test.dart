@@ -324,4 +324,49 @@ void main() {
       expect(transitions, <bool>[true, false]);
     },
   );
+
+  test(
+    'queued failure suppressed when a newer pending operation replaces it',
+    () async {
+      final op = LatestOperation<String>();
+      final held = Completer<String>();
+      final replacement = Completer<String>();
+      final results = <String>[];
+      final errors = <Object>[];
+      var queuedStarted = false;
+
+      final running = op.request(
+        () => held.future,
+        onResult: (value, gen) => results.add(value),
+        onError: (error, stack, gen) => errors.add(error),
+      );
+      final queued = op.request(
+        () {
+          queuedStarted = true;
+          return Future<String>.error(StateError('queued-failure'));
+        },
+        onResult: (value, gen) => results.add(value),
+        onError: (error, stack, gen) => errors.add(error),
+      );
+      final latest = op.request(
+        () => replacement.future,
+        onResult: (value, gen) => results.add(value),
+        onError: (error, stack, gen) => errors.add(error),
+      );
+
+      await queued;
+      expect(queuedStarted, isFalse);
+      expect(results, isEmpty);
+      expect(errors, isEmpty);
+
+      held.complete('held');
+      replacement.complete('fresh');
+      await running;
+      await latest;
+      expect(queuedStarted, isFalse);
+      expect(results, <String>['fresh']);
+      expect(errors, isEmpty);
+      op.dispose();
+    },
+  );
 }

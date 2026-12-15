@@ -302,4 +302,20 @@ mod tests {
         assert!(mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6, "{mid:?}");
         assert_eq!(mid, twin.chains[0].points[1].pos, "fallback must be deterministic");
     }
+
+    #[test]
+    fn coincident_endpoints_stay_finite_and_on_surface_on_successive_ticks() {
+        let rest = [[0.0, 0.0, 0.0]; 2];
+        let mut sim = sim_with(&rest);
+        for tick in 0..3 {
+            sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
+            assert_eq!(sim.chains[0].points[0].pos, rest[0], "tick {tick}: root pinned");
+            let mid = sim.chains[0].points[1].pos;
+            assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
+            assert!(
+                mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6,
+                "tick {tick}: {mid:?}"
+            );
+        }
+    }
 }

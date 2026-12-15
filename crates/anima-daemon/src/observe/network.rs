@@ -102,4 +102,11 @@ mod tests {
         msg.append_all((NM_INTERFACE.to_string(), props, Vec::<String>::new()));
         assert!(parse(&msg).is_none());
     }
+
+    #[test]
+    fn state_just_below_online_threshold_is_reported_numerically() {
+        let o = parse(&nm_state_changed(69)).expect("parse");
+        assert_eq!(o.text, "network: state 69");
+        assert_eq!(o.source, Source::Network);
+    }
 }

@@ -39,6 +39,17 @@ void main() {
       expect(unavailableB.detail, isNot(contains(loadedA.note)));
     });
 
+    test('unknown engine id with missing status fields defaults safely', () {
+      final status = EngineLifecycleStatus.fromReply(<String, dynamic>{
+        'provider_id': 'unknown-engine-xyz',
+      });
+      expect(status.providerId, 'unknown-engine-xyz');
+      expect(status.loaded, isFalse);
+      expect(status.note, '');
+      expect(status.label, 'Runs on device');
+      expect(status.detail, status.label);
+    });
+
     test('loaded:true (kokoro-local) reads as daemon loaded', () {
       final status = EngineLifecycleStatus.fromReply(<String, dynamic>{
         'providerId': 'kokoro-local',

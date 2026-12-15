@@ -364,6 +364,47 @@ void main() {
     expect(events.single.data['delta'], 'fresh');
   });
 
+  test('pending request is interrupted by transport close', () async {
+    final fake = FakeTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+
+    final connecting = client.connect(
+      const ConnectionSettings(authToken: 'tok'),
+    );
+    await _pump();
+    fake.receive('{"type":"auth","ok":true}');
+    await _pump();
+    final probe = jsonDecode(fake.sent[1]) as Map<String, dynamic>;
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'core.status',
+        'ok': true,
+        'data': _healthyCore,
+        'id': probe['id'],
+      }),
+    );
+    await connecting;
+
+    final pending = client.call('runtime.ping');
+    final pendingExpectation = expectLater(
+      pending,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.transport)
+            .having((e) => e.message, 'message', 'Gateway connection closed.'),
+      ),
+    );
+    await _pump();
+    fake.fail(const TransportClosed());
+    await pendingExpectation;
+  });
+
   test('one rejected subscribe topic does not silence the other', () async {
     final fake = FakeTransport();
     final client = DaemonClient(

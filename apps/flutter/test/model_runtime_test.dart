@@ -47,6 +47,10 @@ void main() {
     );
   });
 
+  test('runtime lookup throws for the unknown model kind', () {
+    expect(() => runtimeFor(ModelKind.none), throwsStateError);
+  });
+
   test('the production registry hides kinds with no backend on this host', () {
     final registry = ModelBackendRegistry.fromRuntimes(
       supportedKinds: supportedModelKinds(defaultTargetPlatform).toSet(),

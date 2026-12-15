@@ -332,6 +332,19 @@ mod tests {
     }
 
     #[test]
+    fn decode_chunk_at_exact_byte_cap_is_accepted() {
+        let mut bytes = vec![0u8; MAX_CHUNK_BYTES];
+        bytes[0] = 1;
+        bytes[MAX_CHUNK_BYTES - 2] = 0xff;
+        bytes[MAX_CHUNK_BYTES - 1] = 0xff;
+        let samples = decode_chunk(&b64(&bytes)).unwrap();
+        assert_eq!(samples.len(), MAX_CHUNK_BYTES / 2);
+        assert_eq!(samples.first(), Some(&1));
+        assert_eq!(samples.last(), Some(&-1));
+        assert!(samples[1..samples.len() - 1].iter().all(|&s| s == 0));
+    }
+
+    #[test]
     fn cap_text_respects_byte_cap_on_char_boundary() {
         let long = "é".repeat(MAX_TEXT_BYTES);
         let capped = cap_text(&long);

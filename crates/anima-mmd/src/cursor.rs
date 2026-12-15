@@ -192,7 +192,8 @@ fn decode_string(raw: &[u8], encoding: crate::model::PmxEncoding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::decode_string;
+    use super::{Cursor, decode_string};
+    use crate::error::MmdError;
     use crate::model::PmxEncoding;
 
     #[test]
@@ -205,6 +206,17 @@ mod tests {
             ),
             "まばたき"
         );
+    }
+
+    #[test]
+    fn truncated_length_prefixed_cp932_string_is_truncated() {
+        // Declares 4 bytes (two CP932 kana) but only the first kana is present.
+        let mut cursor = Cursor::new(&[4, 0, 0, 0, 0x82, 0xa0]);
+        assert!(matches!(
+            cursor.string(PmxEncoding::Utf8),
+            Err(MmdError::Truncated { .. })
+        ));
+        assert_eq!(cursor.remaining(), 2);
     }
 
     #[test]

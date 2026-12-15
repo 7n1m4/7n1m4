@@ -63,6 +63,17 @@ void main() {
       );
     });
 
+    test('converts adjacent amounts separated by punctuation', () {
+      expect(
+        verbalizePrices('\$5, \$10!'),
+        'five dollars, ten dollars!',
+      );
+      expect(
+        verbalizePrices('\$1.01; \$0.50.'),
+        'one dollar and one cent; fifty cents.',
+      );
+    });
+
     test('covers singular, one-cent, zero-cents and single-digit cents', () {
       expect(verbalizePrices('\$1'), 'one dollar');
       expect(verbalizePrices('\$1.01'), 'one dollar and one cent');

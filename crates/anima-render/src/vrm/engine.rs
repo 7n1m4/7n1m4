@@ -996,6 +996,14 @@ mod tests {
         assert_eq!(normalize_preset("Blink_L"), "blinkl");
         assert_eq!(normalize_preset("aa"), "aa");
     }
+
+    #[test]
+    fn alias_and_canonical_spellings_converge_on_one_expression() {
+        for (alias, canonical) in [("joy", "happy"), ("sorrow", "sad"), ("fun", "relaxed")] {
+            assert_eq!(normalize_preset(alias), normalize_preset(canonical));
+            assert_eq!(normalize_preset(alias), canonical);
+        }
+    }
 }
 
 #[cfg(test)]

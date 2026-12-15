@@ -138,6 +138,15 @@ mod tests {
     }
 
     #[test]
+    fn ci_exact_animation_beats_earlier_substring() {
+        let available = vec!["idle_long".to_string(), "IDLE".to_string()];
+        assert_eq!(
+            resolve_animation(&available, "idle").as_deref(),
+            Some("IDLE")
+        );
+    }
+
+    #[test]
     fn idle_fallback_prefers_idle_then_stand_then_first() {
         let available = names();
         assert_eq!(

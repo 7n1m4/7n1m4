@@ -273,4 +273,29 @@ mod tests {
         contents.sort_unstable();
         assert_eq!(contents, vec!["a milestone", "a note"]);
     }
+
+    #[test]
+    fn scoped_note_append_is_found_only_in_its_scope() {
+        let (_dir, service) = journal();
+        let scope_a = JournalScope {
+            character_id: Some("char-a".to_string()),
+            universe_id: Some("uni-a".to_string()),
+        };
+        let scope_b = JournalScope {
+            character_id: Some("char-b".to_string()),
+            universe_id: Some("uni-b".to_string()),
+        };
+        let id = service
+            .append_note_scoped("scoped quasar note", &scope_a)
+            .unwrap();
+
+        let in_scope = service.repo.search_scoped(&scope_a, 10).unwrap();
+        assert_eq!(in_scope.len(), 1);
+        assert_eq!(in_scope[0].id, id);
+        assert_eq!(in_scope[0].kind, "note");
+        assert_eq!(in_scope[0].content, "scoped quasar note");
+
+        let cross_scope = service.repo.search_scoped(&scope_b, 10).unwrap();
+        assert!(cross_scope.is_empty());
+    }
 }

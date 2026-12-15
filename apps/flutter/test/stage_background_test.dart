@@ -46,6 +46,13 @@ void main() {
         );
       }
     });
+
+    test('an eight-character tint with an invalid hex digit selects no backdrop', () {
+      expect(
+        StageBackground.tintFromHex('#8010101G').kind,
+        StageBackgroundKind.none,
+      );
+    });
   });
 
   group('StageBackgroundResolver', () {

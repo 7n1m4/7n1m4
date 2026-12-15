@@ -500,6 +500,30 @@ mod tests {
     }
 
     #[test]
+    fn san_domains_dedup_repeated_custom_interleaved_with_loopback_dups() {
+        let domains = san_domains(&[
+            "127.0.0.1".to_string(),
+            "example.internal".to_string(),
+            "::1".to_string(),
+            "example.internal".to_string(),
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+            "::1".to_string(),
+        ]);
+        for expected in ["localhost", "127.0.0.1", "::1", "example.internal"] {
+            assert_eq!(
+                domains.iter().filter(|d| d.as_str() == expected).count(),
+                1,
+                "{expected} must appear exactly once in {domains:?}"
+            );
+        }
+        let mut sorted = domains.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(domains, sorted);
+    }
+
+    #[test]
     fn mint_load_roundtrip() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();

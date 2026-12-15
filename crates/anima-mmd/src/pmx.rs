@@ -896,4 +896,16 @@ mod tests {
         over_counted[vertex_count_at..vertex_at].copy_from_slice(&4u32.to_le_bytes());
         assert_truncated(&over_counted, "vertices");
     }
+
+    #[test]
+    fn parse_rejects_truncated_variable_width_index() {
+        // Widen the vertex index to 4 bytes (header offset 11), promise one
+        // face, then supply only 2 of the 4 bytes of its first index.
+        let (mut buf, vertex_count_at) = one_vertex_pmx();
+        buf[11] = 4;
+        let face_count_at = vertex_count_at + 4 + VERTEX_LEN;
+        buf[face_count_at..face_count_at + 4].copy_from_slice(&3u32.to_le_bytes());
+        buf.truncate(face_count_at + 4 + 2);
+        assert_truncated(&buf, "faces");
+    }
 }

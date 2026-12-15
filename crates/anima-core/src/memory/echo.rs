@@ -146,4 +146,32 @@ mod tests {
         assert_eq!(b[0].chip_json, "{\"v\":2}");
         assert_eq!(b[0].universe_id.as_deref(), Some("uni-2"));
     }
+
+    #[test]
+    fn delete_one_chip_leaves_other_scope_intact() {
+        let (_dir, svc) = setup();
+        svc.upsert(&EchoChip {
+            id: "c1".into(),
+            character_id: "char1".into(),
+            chip_json: "{\"v\":1}".into(),
+            universe_id: Some("uni-1".into()),
+            created_at: 1,
+        })
+        .unwrap();
+        svc.upsert(&EchoChip {
+            id: "c2".into(),
+            character_id: "char2".into(),
+            chip_json: "{\"v\":2}".into(),
+            universe_id: Some("uni-2".into()),
+            created_at: 2,
+        })
+        .unwrap();
+        assert!(svc.delete("c1").unwrap());
+        assert!(svc.list("char1").unwrap().is_empty());
+        let b = svc.list("char2").unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].id, "c2");
+        assert_eq!(b[0].chip_json, "{\"v\":2}");
+        assert_eq!(b[0].universe_id.as_deref(), Some("uni-2"));
+    }
 }

@@ -1679,6 +1679,30 @@ mod tests {
     }
 
     #[test]
+    fn plan_permission_prompt_no_allow_option_still_enqueues() {
+        let (tx, rx, pending) = permission_test_args();
+        let plan = plan_permission(
+            crate::types::PermissionPolicy::Prompt,
+            false,
+            &tx,
+            &pending,
+            &json!(9010),
+            Some(&json!({
+                "sessionId": "sess-1",
+                "toolCall": {},
+                "options": [
+                    {"optionId": "reject-1", "name": "Reject once", "kind": "reject_once"},
+                ],
+            })),
+        );
+        assert_eq!(plan, PermissionPlan::Enqueued);
+        let request = rx.try_recv().expect("prompt policy must enqueue for human even with no allow option");
+        assert_eq!(request.options.len(), 1);
+        assert_eq!(request.options[0].option_id, "reject-1");
+        assert!(pending.lock().unwrap().contains_key(&request.request_id));
+    }
+
+    #[test]
     fn plan_permission_mints_unique_opaque_ids_per_delivery() {
         let (tx, rx, pending) = permission_test_args();
         // Two deliveries carrying the same raw wire id (an agent re-ask

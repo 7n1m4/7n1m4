@@ -279,6 +279,22 @@ void main() {
     expect(sends, <String>['one\ntwo']);
   });
 
+  testWidgets('modified Enter with multiline draft does not send in enter mode',
+      (tester) async {
+    final sends = <String>[];
+    final client = _client('enter', sends);
+    addTearDown(client.dispose);
+    final input = await _pump(tester, client);
+    input.text = 'one\ntwo';
+
+    await _enter(tester,
+        modifiers: <LogicalKeyboardKey>{LogicalKeyboardKey.controlLeft});
+    expect(sends, isEmpty);
+    await _enter(tester,
+        modifiers: <LogicalKeyboardKey>{LogicalKeyboardKey.shiftLeft});
+    expect(sends, isEmpty);
+  });
+
   testWidgets('sendMode is read-only from Flutter', (tester) async {
     final writes = <String>[];
     final sends = <String>[];

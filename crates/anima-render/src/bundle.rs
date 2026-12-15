@@ -575,4 +575,31 @@ mod tests {
         assert_eq!(bundle.entries.len(), 1);
         assert_eq!(bundle.entries[0].zip_path, "ok.atlas");
     }
+
+    #[test]
+    fn entries_under_different_roots_keep_manifest_zip_paths() {
+        let cache_root = test_root("different-roots");
+        let zip = build_zip(&[
+            ("alpha/skeleton.json", br#"{"model":"alpha"}"#),
+            ("beta/texture.txt", b"beta-bytes"),
+        ]);
+        let bundle = ModelBundle::open_bytes_with_root(&zip, "multi-root", &cache_root)
+            .expect("open multi-root bundle");
+        assert!(!bundle.cache_hit);
+        let mut zip_paths: Vec<&str> = bundle.entries.iter().map(|e| e.zip_path.as_str()).collect();
+        zip_paths.sort_unstable();
+        assert_eq!(zip_paths, vec!["alpha/skeleton.json", "beta/texture.txt"]);
+        let read = |b: &ModelBundle, path: &str| {
+            let entry = b.entries.iter().find(|e| e.zip_path == path).expect("entry present");
+            b.read_entry(entry).expect("read entry")
+        };
+        assert_eq!(read(&bundle, "alpha/skeleton.json"), br#"{"model":"alpha"}"#);
+        assert_eq!(read(&bundle, "beta/texture.txt"), b"beta-bytes");
+        let reopened = ModelBundle::open_bytes_with_root(&zip, "multi-root", &cache_root)
+            .expect("reopen from cache");
+        assert!(reopened.cache_hit);
+        assert_eq!(reopened.root, bundle.root);
+        assert_eq!(read(&reopened, "alpha/skeleton.json"), br#"{"model":"alpha"}"#);
+        assert_eq!(read(&reopened, "beta/texture.txt"), b"beta-bytes");
+    }
 }

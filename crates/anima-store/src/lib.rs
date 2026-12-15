@@ -2398,6 +2398,26 @@ mod tests {
     }
 
     #[test]
+    fn settings_list_keys_matches_wildcard_characters_in_stored_keys_literally() {
+        let repo = SettingsRepo::new(test_db());
+        for key in ["a%b", "aXb", "a_b", "a\\b", "plain"] {
+            repo.set(key, &"v").unwrap();
+        }
+        assert_eq!(repo.list_keys(Some("a%")).unwrap(), vec!["a%b".to_string()]);
+        assert_eq!(repo.list_keys(Some("a_")).unwrap(), vec!["a_b".to_string()]);
+        assert_eq!(repo.list_keys(Some("a\\")).unwrap(), vec!["a\\b".to_string()]);
+        assert_eq!(
+            repo.list_keys(Some("a")).unwrap(),
+            vec![
+                "a%b".to_string(),
+                "aXb".to_string(),
+                "a\\b".to_string(),
+                "a_b".to_string(),
+            ]
+        );
+    }
+
+    #[test]
     fn settings_set_rejects_older_write_loudly() {
         let db = test_db();
         // Keep a handle for the raw connection; repos take ownership of their clone.

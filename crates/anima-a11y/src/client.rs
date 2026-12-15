@@ -575,4 +575,25 @@ mod tests {
             ["text: abcd…"]
         );
     }
+
+    #[test]
+    fn capture_stops_mid_sibling_at_node_budget() {
+        let bus = Fixture::new(Duration::ZERO);
+        let capture = Capture::new(&bus, ":1.1", "/root");
+        let opts = WalkOptions {
+            max_nodes: 3,
+            ..Default::default()
+        };
+        let digest = capture.digest(None, &opts).unwrap();
+        assert_eq!(
+            digest.lines,
+            ["application: Editor", "text: Editor", "text: Editor"]
+        );
+        let mut budget = 3;
+        let root = capture
+            .build_tree(":1.1", "/root", 0, &opts, &mut budget)
+            .unwrap();
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(budget, 0);
+    }
 }

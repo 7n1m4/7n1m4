@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:async';
+
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,6 +97,38 @@ void main() {
     );
     expect(find.text('No chat provider configured'), findsNothing);
     expect(find.text('Open settings'), findsNothing);
+  });
+
+  testWidgets('loading-to-configured clears nudge persistently', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final held =
+        client.deferredSettings = Completer<Map<String, dynamic>>();
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: ChatScreen(client: client))),
+    );
+    await tester.pump();
+    // Still loading the daemon-owned selection: the mirror defaults are
+    // empty, so the nudge shows until the read resolves.
+    expect(find.byKey(const Key('chat-provider-nudge')), findsOneWidget);
+    expect(find.text('No chat provider configured'), findsOneWidget);
+
+    held.complete(<String, dynamic>{
+      'activeProvider': 'chosen',
+      'activeModel': 'picked-model',
+    });
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const Key('chat-provider-nudge')), findsNothing);
+    expect(find.text('No chat provider configured'), findsNothing);
+    expect(find.text('Open settings'), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.text('No chat provider configured'), findsNothing);
+    expect(find.byKey(const Key('chat-provider-nudge')), findsNothing);
   });
 
   testWidgets('full ChatScreen settings mirror', (tester) async {

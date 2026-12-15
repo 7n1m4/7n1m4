@@ -93,6 +93,36 @@ void main() {
     },
   );
 
+  test(
+    'failed newer load is not overwritten by superseded late backend',
+    () async {
+      final entered = Completer<void>();
+      final gate = Completer<void>();
+      backend.onLoad = (_) async {
+        if (!entered.isCompleted) entered.complete();
+        await gate.future;
+      };
+      final pending = runtime.load(_vrm(asset.path));
+      await entered.future;
+      await runtime.load(_vrm('${temp.path}/missing.vrm'));
+      gate.complete();
+      await pending;
+
+      expect(
+        <Object?>[
+          runtime.snapshot.status,
+          runtime.snapshot.handle,
+          backend.disposed.map((h) => h.id).toList(),
+        ],
+        <Object?>[
+          ModelStageStatus.failed,
+          null,
+          <String>['recording-vrm-0'],
+        ],
+      );
+    },
+  );
+
   test('a missing asset fails loudly and never reaches the backend', () async {
     await runtime.load(_vrm('${temp.path}/missing.vrm'));
 

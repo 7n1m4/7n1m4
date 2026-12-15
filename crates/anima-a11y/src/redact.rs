@@ -298,4 +298,9 @@ mod tests {
         // Invalid-looking but valid UTF-8; must not panic.
         assert_eq!(redact("\u{0}\u{1f}\u{7f}sk-abc"), "\u{0}\u{1f}\u{7f}***");
     }
+
+    #[test]
+    fn multibyte_text_adjacent_to_two_redaction_spans() {
+        assert_eq!(redact("café—sk-aaa…ghp_bbb✔"), "café—***…***✔");
+    }
 }

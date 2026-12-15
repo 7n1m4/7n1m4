@@ -736,4 +736,20 @@ mod tests {
             ScriptCue::HitAreas(false, vec!["head".to_string(), "menu".to_string()])
         );
     }
+
+    #[test]
+    fn condition_and_assignment_in_one_script_flow() {
+        let mut vars = ScriptVariables::new();
+        vars.insert("intimacy".to_string(), 40.0);
+        assert!(!evaluate_condition(&vars, Some("intimacy greater_eq 50")));
+        execute_assignment(&mut vars, "intimacy add 10", rng_zero);
+        assert_eq!(vars["intimacy"], 50.0);
+        assert!(evaluate_condition(&vars, Some("intimacy greater_eq 50")));
+        execute_assignment(&mut vars, "intimacy subtract 5", rng_zero);
+        assert!(!evaluate_condition(&vars, Some("intimacy greater_eq 50")));
+        assert_eq!(
+            execute_script("intimacy add 10 ; start_mtn B40"),
+            vec![ScriptCue::StartMotion("B40".to_string())]
+        );
+    }
 }

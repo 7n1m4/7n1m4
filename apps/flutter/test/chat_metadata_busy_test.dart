@@ -463,6 +463,99 @@ void main() {
   });
 
   testWidgets(
+    'a failed write while a metadata read overlaps keeps busy until the read settles',
+    (tester) async {
+      final client = _BusyMetadataClient(
+        cards: const <Map<String, dynamic>>[
+          <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+          <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
+        ],
+      );
+      client.setFails = true;
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ChatScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('chat-character-liked')));
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Overlap a gated metadata read, then let the write fail first. Call
+      // onChanged directly so the read starts without a dropdown route
+      // animation; selecting the same card keeps the write's publish valid.
+      final readsBefore = client.calls
+          .where((c) => c.action == 'cards.metadata')
+          .length;
+      client.metadataGate = Completer<void>();
+      tester
+          .widget<DropdownButton<String?>>(
+            find.byKey(const Key('chat-character-dropdown')),
+          )
+          .onChanged!('card-1');
+      await tester.pump();
+      await tester.pump();
+      expect(
+        client.calls.where((c) => c.action == 'cards.metadata').length,
+        readsBefore + 1,
+        reason: 'the overlapping read actually started',
+      );
+      expect(
+        find.byType(CircularProgressIndicator),
+        findsOneWidget,
+        reason: 'the gated read owns busy alongside the write',
+      );
+      client.setGate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('actions off'), findsOneWidget);
+      expect(
+        find.byType(CircularProgressIndicator),
+        findsOneWidget,
+        reason: 'the overlapping read still owns busy',
+      );
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+          find.byKey(const Key('chat-character-bookmarked')),
+        )
+            .onPressed,
+        isNull,
+      );
+
+      client.metadataGate!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(
+        tester
+            .widget<IconButton>(find.byKey(const Key('chat-character-liked')))
+            .onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<IconButton>(
+          find.byKey(const Key('chat-character-bookmarked')),
+        )
+            .onPressed,
+        isNotNull,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'an older held write cannot clear busy or publish after a newer write starts',
     (tester) async {
       final client = _BusyMetadataClient(

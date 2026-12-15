@@ -344,6 +344,25 @@ mod tests {
     }
 
     #[test]
+    fn pause_during_lockdown_survives_lockdown_end() {
+        let mut a = Awareness::new();
+        assert!(a.lockdown_begin(LockdownReason::Locked));
+        // Manual pause arrives while lockdown is already active.
+        assert!(a.pause(true));
+        assert_eq!(a.paused_by(), "user");
+        // Ending the last lockdown reason reports lockdown ended, but the
+        // user kill switch must not be cleared by it.
+        assert!(a.lockdown_end(LockdownReason::Locked));
+        assert!(!a.lockdown_active());
+        assert!(a.user_paused());
+        assert!(a.paused());
+        assert_eq!(a.paused_by(), "user");
+        assert!(!a.effective_armed(Source::Media));
+        assert!(a.pause(false));
+        assert!(a.effective_armed(Source::Media));
+    }
+
+    #[test]
     fn sources_json_shape() {
         let a = Awareness::new();
         let v = a.sources_json();

@@ -399,4 +399,21 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(raw.get("allowActions").is_none());
     }
+
+    #[test]
+    fn malformed_token_heals_preserving_valid_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(
+            &path,
+            r#"{ "hostname": "0.0.0.0", "authToken": 123, "tlsConfig": {}, "allowActions": true }"#,
+        )
+        .unwrap();
+        let cfg = load_or_heal(&path).unwrap();
+        assert_eq!(cfg.hostname, "0.0.0.0");
+        assert_eq!(cfg.tls_config, Some(serde_json::json!({})));
+        assert_eq!(cfg.allow_actions, None);
+        assert_eq!(cfg.auth_token.len(), 36);
+        assert_eq!(load_or_heal(&path).unwrap(), cfg);
+    }
 }

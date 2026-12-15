@@ -65,6 +65,29 @@ void main() {
       },
     );
 
+    test('interleaved deltas reset to the latest message id', () {
+      final controller = StageCaptionController();
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'm1',
+        'delta': 'A',
+        'seq': 1,
+      });
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'm2',
+        'delta': 'B',
+        'seq': 2,
+      });
+      controller.applyTokenDelta(<String, dynamic>{
+        'message_id': 'm1',
+        'delta': 'C',
+        'seq': 3,
+      });
+      expect(
+        controller.snapshot.segments.map((segment) => segment.text).toList(),
+        <String>['C'],
+      );
+    });
+
     test('a new turn replaces the buffer; replays and junk are ignored', () {
       final controller = StageCaptionController();
       controller.applyTokenDelta(<String, dynamic>{

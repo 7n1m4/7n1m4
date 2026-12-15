@@ -599,6 +599,18 @@ mod tests {
     }
 
     #[test]
+    fn second_auth_after_authentication_is_unsupported_and_stays_open() {
+        let mut s = session();
+        s.handle_text(r#"{"type":"auth","authToken":"test-token-123"}"#);
+        let out = s.handle_text(r#"{"type":"auth","authToken":"test-token-123"}"#);
+        assert!(s.is_authenticated());
+        assert!(out.close.is_none());
+        let replies = outcome_replies(&out);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["error"]["code"], "unsupported_type");
+    }
+
+    #[test]
     fn server_runtime_auth_shape_accepts() {
         let mut s = session();
         let out = s.handle_text(

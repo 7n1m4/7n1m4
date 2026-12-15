@@ -392,6 +392,31 @@ mod tests {
         assert_eq!(sim.variables, Variables::default());
         assert!(sim.enabled, "reset leaves the enabled flag untouched");
     }
+
+    #[test]
+    fn tick_timer_after_disable_and_reenable_uses_reset_timer() {
+        let mut sim = DatingSim::default();
+        sim.enable();
+        sim.variables.set(Variable::Timer, 9.0);
+        assert_eq!(sim.variables.tick_timer(4.0), TimerOutcome::Pending);
+        assert_eq!(sim.variables.timer, 5.0);
+
+        sim.disable();
+        assert_eq!(sim.variables.timer, 0.0);
+        assert_eq!(
+            sim.variables.tick_timer(1.0),
+            TimerOutcome::Pending,
+            "reset timer must not fire after disable"
+        );
+
+        sim.enable();
+        assert_eq!(sim.variables.timer, 0.0);
+        sim.variables.set(Variable::Timer, 2.0);
+        assert_eq!(sim.variables.tick_timer(1.0), TimerOutcome::Pending);
+        assert_eq!(sim.variables.timer, 1.0);
+        assert_eq!(sim.variables.tick_timer(1.0), TimerOutcome::Fired);
+        assert_eq!(sim.variables.timer, 0.0);
+    }
 }
 
 use anima_store::{Database, DatingSimStateRepo};

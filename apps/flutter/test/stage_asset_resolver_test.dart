@@ -142,4 +142,21 @@ void main() {
       ),
     );
   });
+
+  test('a cache entry deleted after a valid resolution is re-downloaded', () async {
+    var downloads = 0;
+    final resolver = ModelAssetResolver(
+      cacheDirectory: temp,
+      downloader: (uri) async {
+        downloads++;
+        return <int>[9, 8, 7];
+      },
+    );
+    final first = await resolver.resolve(
+      _model('url', 'https://example.com/a.vrm'),
+    );
+    await File(first.path).delete();
+    await resolver.resolve(_model('url', 'https://example.com/a.vrm'));
+    expect(downloads, 2);
+  });
 }

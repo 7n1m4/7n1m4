@@ -84,6 +84,24 @@ void main() {
       expect(() => MessageKey('-1700000000000'), throwsArgumentError);
       expect(() => MessageKey('１７０００００００００００'), throwsArgumentError);
     });
+
+    test('mixed Unicode digit scripts separated by a non-digit reset the run', () {
+      // Same 10 mixed-script digits (values 1-0 across ASCII, Arabic-Indic,
+      // Extended Arabic-Indic, Devanagari, Bengali, Thai, Fullwidth) fold to
+      // a 10-digit run and are rejected contiguously...
+      expect(
+        () => MessageKey(
+          '1\u0662\u06F3\u096A\u09EB\u0E56\uFF17\u0668\u096F0',
+        ),
+        throwsArgumentError,
+      );
+      // ...but split 5+5 by non-digit 'x' the run resets, so it is accepted,
+      // and equality still uses the exact raw string, not the ASCII fold.
+      expect(
+        MessageKey('1\u0662\u06F3\u096A\u09EBx\u0E56\uFF17\u0668\u096F0'),
+        isNot(MessageKey('12345x67890')),
+      );
+    });
   });
 
   group('MessageDedupeIndex', () {

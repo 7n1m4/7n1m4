@@ -529,4 +529,33 @@ mod tests {
             .windows(2)
             .all(|pair| pair[0].weight >= pair[1].weight));
     }
+
+    #[test]
+    fn duplicate_topic_across_adjacent_buckets_merges_with_summed_decay() {
+        // The same bigram appears in all three sources: as the sole (most
+        // recent) turn at distance 0 (1.5 * 1.0), as the first summary at
+        // distance 20 (1.5 * 0.8), and as the newest echo chip
+        // (3.0 * 1.5 * 1.0). ScoreBoard must merge them into one entry.
+        let scored = score_recent_topics(&RecentTopicsInput {
+            turns: vec!["garden roses".into()],
+            summaries: vec!["garden roses".into()],
+            echo_chips: vec!["Garden Roses!".into()],
+        });
+        assert_eq!(
+            scored.iter().filter(|item| item.topic == "garden roses").count(),
+            1
+        );
+        close(
+            weight(&scored, "garden roses").expect("garden roses missing"),
+            1.5 + 1.2 + 4.5,
+        );
+        // Unigrams merge across the two text buckets (0.5 + 0.5 * 0.8) but
+        // are not produced by the echo-chip phrase.
+        assert_eq!(
+            scored.iter().filter(|item| item.topic == "garden").count(),
+            1
+        );
+        close(weight(&scored, "garden").expect("garden missing"), 0.5 + 0.4);
+        assert_eq!(scored.first().expect("no topics").topic, "garden roses");
+    }
 }

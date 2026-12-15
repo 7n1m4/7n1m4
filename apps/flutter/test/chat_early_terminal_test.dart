@@ -290,6 +290,81 @@ void main() {
   );
 
   testWidgets(
+    'unfinalized old terminal after replacement turn starts cannot close it',
+    (tester) async {
+      final client = await _pump(tester);
+      final ack1 = Completer<RpcReply>();
+      final ack2 = Completer<RpcReply>();
+      client.heldSends
+        ..add(ack1)
+        ..add(ack2);
+
+      // Turn1 is cancelled before its ack binds or any terminal applies, so
+      // m-1 is never finalized; only the replacement binding can gate it.
+      await tester.enterText(find.byType(TextField), 'A');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.stop));
+      await tester.pumpAndSettle();
+      expect(client.cancelledSessions, contains('s1'));
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+
+      // Replacement turn2 binds m-2 and streams partially.
+      await tester.enterText(find.byType(TextField), 'B');
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.send));
+      await tester.pumpAndSettle();
+      ack2.complete(_ack('m-2'));
+      await tester.pumpAndSettle();
+      client.emitEvent(
+        tokenDelta(sessionId: 's1', messageId: 'm-2', delta: 'B-part'),
+      );
+      await tester.pump();
+      expect(find.textContaining('B-part'), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.stop), findsOneWidget);
+
+      // Turn1's real terminal arrives only now, after replacement started.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-1',
+          delta: 'stale-A-end',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.widgetWithIcon(IconButton, Icons.stop),
+        findsOneWidget,
+        reason: 'unfinalized old terminal closed the replacement turn',
+      );
+      expect(find.textContaining('B-part'), findsOneWidget);
+      expect(find.textContaining('stale-A-end'), findsNothing);
+
+      // Turn2 finishes on its own terminal with only its own text.
+      client.emitEvent(
+        tokenDelta(
+          sessionId: 's1',
+          messageId: 'm-2',
+          delta: 'B-end',
+          isFinal: true,
+          reason: 'complete',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('B-partB-end'), findsOneWidget);
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+
+      // Resolve the superseded turn1 ack last: its serial gate must not
+      // rebind m-1 or revive Stop, and the held future must not dangle.
+      ack1.complete(_ack('m-1'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithIcon(IconButton, Icons.send), findsOneWidget);
+      expect(find.textContaining('stale-A-end'), findsNothing);
+    },
+  );
+
+  testWidgets(
     '64 deltas then a terminal with a non-empty delta keeps the tail text',
     (tester) async {
       final client = await _pump(tester);

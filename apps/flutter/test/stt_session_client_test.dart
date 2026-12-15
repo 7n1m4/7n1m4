@@ -285,6 +285,39 @@ void main() {
     expect(frames[2].text, isEmpty);
   });
 
+  test('wrong session id following a valid interim frame is dropped', () async {
+    final h = _harness();
+    addTearDown(() async {
+      await h.client.dispose();
+      h.fake.dispose();
+    });
+    await h.client.connect();
+
+    final frames = <SttSessionFrame>[];
+    final sub = h.client.frames.listen(frames.add);
+    addTearDown(sub.cancel);
+
+    _injectFrame(
+      h.fake,
+      sessionId: 'stt-minted-1',
+      kind: 'interim',
+      text: 'valid',
+    );
+    _injectFrame(
+      h.fake,
+      sessionId: 'someone-else',
+      kind: 'interim',
+      text: 'dropped',
+    );
+    await _pump();
+    await _pump();
+
+    expect(frames.map((f) => f.text), <String>['valid']);
+    expect(frames.single.isInterim, isTrue);
+    expect(h.client.state, SttSessionState.connected);
+    expect(h.client.sessionId, 'stt-minted-1');
+  });
+
   test('gated connect failure surfaces unavailable without throwing', () async {
     final h = _harness(connectOk: false);
     addTearDown(() async {

@@ -498,6 +498,41 @@ mod tests {
     }
 
     #[test]
+    fn select_entry_weighted_survivor_after_guards_fail() {
+        // All but one weighted entry fail their Type-1 guards, so the
+        // sole survivor is picked regardless of the roll — the guard
+        // filter runs before the weighted pick in `select_entry`.
+        let mut vars = heap();
+        vars.set("DateFlag", 2.0);
+        let entries = vec![
+            DslEntry {
+                command: Some("excluded".to_string()),
+                var_floats: vec![VarFloat::condition("DateFlag", "greater_equal 4")],
+                weight: Some(100.0),
+                ..Default::default()
+            },
+            DslEntry {
+                command: Some("survivor".to_string()),
+                weight: Some(1.0),
+                ..Default::default()
+            },
+        ];
+        for roll in [0.0, 0.999] {
+            let picked = select_entry(
+                &entries,
+                &mut SelectionContext {
+                    vars: &mut vars,
+                    intimacy: 0.0,
+                    now_ms: None,
+                },
+                &|| roll,
+            )
+            .and_then(|entry| entry.command.as_deref());
+            assert_eq!(picked, Some("survivor"), "roll {roll}");
+        }
+    }
+
+    #[test]
     fn selector_time_limit_quarter_wrap() {
         // selector.test.ts:68-79. Epoch ms for 2026-04-14T12:00Z and
         // 2026-01-10T12:00Z (TS uses local midday dates; UTC here, spec §10).

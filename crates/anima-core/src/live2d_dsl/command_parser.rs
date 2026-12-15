@@ -481,4 +481,30 @@ mod tests {
         assert_eq!(*index, Some(2));
         assert_eq!(raw, "change_cos 2");
     }
+
+    #[test]
+    fn unknown_command_between_two_motions_is_preserved_noop() {
+        let cmds = parse_command_chain(Some(
+            "start_mtn B10;frobnicate the_thing;start_mtn Face#2:07",
+        ));
+        assert_eq!(cmds.len(), 3);
+        assert_eq!(
+            cmds.iter().map(DslCommand::kind).collect::<Vec<_>>(),
+            ["start_mtn", "noop", "start_mtn"]
+        );
+        assert_eq!(cmds[1].raw(), "frobnicate the_thing");
+        let DslCommand::StartMtn { target, raw } = &cmds[0] else {
+            panic!("expected start_mtn");
+        };
+        assert_eq!(target.group, "B10");
+        assert_eq!(raw, "start_mtn B10");
+        let DslCommand::StartMtn { target, raw } = &cmds[2] else {
+            panic!("expected start_mtn");
+        };
+        assert_eq!(
+            (target.group.as_str(), target.lane, target.item.as_deref()),
+            ("Face", Some(2), Some("07"))
+        );
+        assert_eq!(raw, "start_mtn Face#2:07");
+    }
 }

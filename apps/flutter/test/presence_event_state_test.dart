@@ -235,6 +235,38 @@ void main() {
     expect(state.snapshot.presenceOf('user-42'), isNull);
   });
 
+  test('malformed update after valid presence snapshot preserves state', () async {
+    final (client, fake) = await _connectedClient();
+    addTearDown(client.dispose);
+    final state = PresenceEventState();
+    addTearDown(state.dispose);
+    final binding = PresenceEventStateBinding(client: client, state: state);
+    addTearDown(binding.dispose);
+
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":'
+      '{"seq":7,"state":"online","subject":"user-42",'
+      '"ts_ms":1700000000500}}',
+    );
+    await _pump();
+    expect(state.snapshot.presenceOf('user-42')!.state, 'online');
+    expect(state.snapshot.presenceOf('user-42')!.seq, 7);
+
+    // Malformed variants of both topics after the valid snapshot.
+    fake.receive(
+      '{"type":"event","topic":"presence.changed","data":{"state":"away"}}',
+    );
+    fake.receive(
+      '{"type":"event","topic":"status.changed","data":{"store_health":"ok"}}',
+    );
+    await _pump();
+
+    expect(state.snapshot.presenceOf('user-42')!.state, 'online');
+    expect(state.snapshot.presenceOf('user-42')!.seq, 7);
+    expect(state.snapshot.presenceOf('user-42')!.tsMs, 1700000000500);
+    expect(state.snapshot.coreHealth, isNull);
+  });
+
   test('stale payloads are dropped; no lip_sync.rms claim is made', () async {
     final (client, fake) = await _connectedClient();
     addTearDown(client.dispose);

@@ -94,6 +94,23 @@ void main() {
       expect(frames.last, isA<AmplitudeDone>());
     });
 
+    test('partial tail with negative samples uses squared RMS', () async {
+      // 100 Hz => 5 samples/window; 2 negative samples form only a partial
+      // tail. Signs must not cancel: sqrt((0.36+0.64)/2), not |mean| = 0.7.
+      final frames = await AmplitudeTap(
+        source: MemoryPcmSource(
+          sampleRate: 100,
+          channels: 1,
+          samples: <double>[-0.6, -0.8],
+        ),
+        abort: AbortHandle(),
+      ).run().toList();
+      expect(_levels(frames), hasLength(1));
+      expect(_levels(frames).single, closeTo(math.sqrt(0.5), 1e-12));
+      expect(frames.last, isA<AmplitudeDone>());
+      expect(frames.whereType<AmplitudeDone>(), hasLength(1));
+    });
+
     test('aborted tap is silent and emits no Done', () async {
       final abort = AbortHandle();
       abort.abort();

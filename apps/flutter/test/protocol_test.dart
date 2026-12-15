@@ -50,6 +50,17 @@ void main() {
     expect(missing.event?.rawTopic, '');
   });
 
+  test('unknown topic event preserves data and id in a valid envelope', () {
+    final frame = ServerFrame.parse(
+      '{"type":"event","topic":"future.topic","data":{"seq":7},"id":"evt-9"}',
+    );
+    expect(frame.kind, ServerFrameKind.event);
+    expect(frame.event?.topic, EventTopic.unknown);
+    expect(frame.event?.rawTopic, 'future.topic');
+    expect(frame.event?.data['seq'], 7);
+    expect(frame.event?.id, 'evt-9');
+  });
+
   test('malformed and unknown frames never throw', () {
     expect(ServerFrame.parse('not json').kind, ServerFrameKind.unknown);
     expect(ServerFrame.parse('[]').kind, ServerFrameKind.unknown);

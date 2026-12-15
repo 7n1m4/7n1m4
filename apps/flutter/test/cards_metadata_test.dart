@@ -22,6 +22,7 @@ class _RecordingCardsClient extends FakeChatClient {
   bool bookmarked = false;
   bool setFails = false;
   final pendingSets = <String, Completer<RpcReply>>{};
+  final pendingMetadata = <String, Completer<RpcReply>>{};
 
   @override
   Future<RpcReply> call(String action, {Map<String, dynamic>? payload}) async {
@@ -39,7 +40,7 @@ class _RecordingCardsClient extends FakeChatClient {
           if (action == 'cards.list')
             'cards': <Map<String, dynamic>>[
               <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
-              if (pendingSets.isNotEmpty)
+              if (pendingSets.isNotEmpty || pendingMetadata.isNotEmpty)
                 <String, dynamic>{'id': 'card-2', 'name': 'Card Two'},
             ]
           else
@@ -48,6 +49,10 @@ class _RecordingCardsClient extends FakeChatClient {
       );
     }
     if (action == 'cards.metadata' || action == 'cards.metadata.set') {
+      if (action == 'cards.metadata') {
+        final pending = pendingMetadata[payload?['id']];
+        if (pending != null) return pending.future;
+      }
       if (action == 'cards.metadata.set') {
         final pending = pendingSets[payload?['id']];
         if (pending != null) return pending.future;
@@ -283,6 +288,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<CheckboxListTile>(bookmark).enabled, isTrue);
     expect(tester.widget<CheckboxListTile>(bookmark).value, isTrue);
+  });
+
+  testWidgets(
+      'selection is unavailable while metadata read is pending, then next '
+      'card opens clean', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 3200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _RecordingCardsClient();
+    client.pendingMetadata['card-1'] = Completer<RpcReply>();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: CardsScreen(client: client))),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, 'Card One'));
+    await tester.pump();
+    expect(
+      client.calls.where((c) => c.action == 'cards.metadata').single.payload,
+      <String, dynamic>{'id': 'card-1'},
+    );
+    // _busy replaces the list with a spinner, so no second selection is
+    // possible while card-1's metadata read is in flight.
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Card Two'), findsNothing);
+    client.pendingMetadata['card-1']!.complete(const RpcReply(
+      action: 'cards.metadata',
+      ok: true,
+      data: {'id': 'card-1', 'liked': true, 'bookmarked': true},
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-detail-card-1')), findsOneWidget);
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'Liked'),
+          )
+          .value,
+      isTrue,
+    );
+    // Selection is re-enabled after completion and card-2 opens clean.
+    await tester.tap(find.widgetWithText(ListTile, 'Card Two'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('card-detail-card-2')), findsOneWidget);
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'Liked'),
+          )
+          .value,
+      isFalse,
+    );
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.widgetWithText(CheckboxListTile, 'Bookmarked'),
+          )
+          .value,
+      isFalse,
+    );
   });
 
   testWidgets('card CRUD surface is available', (tester) async {

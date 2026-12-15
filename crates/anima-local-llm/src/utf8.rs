@@ -110,6 +110,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_continuation_after_split_four_byte_then_ascii() {
+        let mut acc = PartialUtf8::new();
+        // Split U+1F980 (F0 9F A6 80) after byte 2, then supply ASCII
+        // 0x41 ('A') where a continuation byte was required.
+        assert_eq!(acc.push(&[0xF0, 0x9F]), "");
+        assert_eq!(acc.push(&[0x41, 0x42]), "\u{FFFD}AB");
+        assert_eq!(acc.finish(), "");
+    }
+
+    #[test]
     fn invalid_bytes_become_replacement_char() {
         let mut acc = PartialUtf8::new();
         let out = acc.push(&[0x61, 0xFF, 0x62]);

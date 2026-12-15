@@ -262,6 +262,25 @@ mod tests {
     }
 
     #[test]
+    fn prune_mixed_names_with_keep_zero_removes_only_matching_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["panic-a.log", "panic-b.log", "panic-c.log"] {
+            fs::write(dir.path().join(name), b"{}\n").unwrap();
+        }
+        for name in ["keep-me.log", "panic-notlogs.txt", "notes.txt"] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let removed = prune_panic_logs(dir.path(), 0).unwrap();
+        assert_eq!(removed, 3);
+        for name in ["panic-a.log", "panic-b.log", "panic-c.log"] {
+            assert!(!dir.path().join(name).exists());
+        }
+        for name in ["keep-me.log", "panic-notlogs.txt", "notes.txt"] {
+            assert!(dir.path().join(name).exists());
+        }
+    }
+
+    #[test]
     fn prune_missing_dir_is_ok() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("nope");

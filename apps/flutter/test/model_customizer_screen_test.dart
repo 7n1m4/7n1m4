@@ -377,6 +377,23 @@ void main() {
     expect(writes, isEmpty);
   });
 
+  testWidgets('unsupported capability mixed with a valid expression '
+      'fails closed', (tester) async {
+    final section = vrmSection();
+    final rows = section['catalog'] as List<Map<String, dynamic>>;
+    rows.first['expressionCapabilities'] = <Map<String, dynamic>>[
+      <String, dynamic>{'rawKey': 'Joy', 'label': 'Joy', 'usable': true},
+      <String, dynamic>{'rawKey': 42, 'label': 'Bad', 'usable': true},
+    ];
+    final writes = <String, Map<String, dynamic>>{};
+    await pumpCustomizer(tester, section: section, writes: writes);
+
+    expect(
+      find.byKey(const Key('model-customizer-shape-error')),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('unknown model id renders the TS empty state', (tester) async {
     final writes = <String, Map<String, dynamic>>{};
     await pumpCustomizer(

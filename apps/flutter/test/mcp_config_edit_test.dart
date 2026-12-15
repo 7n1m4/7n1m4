@@ -233,4 +233,57 @@ void main() {
 
     expect(setCalls, 0);
   });
+
+  testWidgets('failed edit preserves previously loaded config', (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    var loads = 0;
+    client.onCall = (action, payload) {
+      if (action == 'mcp.config.get') {
+        loads++;
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'filesystem': <String, dynamic>{
+              'transport': 'stdio',
+              'command': 'npx',
+            },
+          },
+        );
+      }
+      if (action == 'mcp.status') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'servers': <String>['filesystem']},
+        );
+      }
+      if (action == 'mcp.config.set') {
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{'ok': false});
+      }
+      throw StateError('unexpected $action');
+    };
+
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: McpConfigScreen(client: client))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('command: npx'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Edit'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'command'), 'node');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Save failed.'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(loads, 1);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('command: npx'), findsOneWidget);
+  });
 }

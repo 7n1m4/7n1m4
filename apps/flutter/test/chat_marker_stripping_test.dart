@@ -73,6 +73,11 @@ void main() {
       const raw = 'Hi <b>there</b>!\nA < B > C  <|NOT_A_MARKER> stays.';
       expect(stripMarkers(raw), raw);
     });
+
+    test('unterminated marker preserves following visible Unicode text', () {
+      const raw = 'café <|ACTOR\n雪 descends — naïve façade';
+      expect(stripMarkers(raw), raw);
+    });
   });
 
   group('ChatScreen display', () {

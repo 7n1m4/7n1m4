@@ -166,4 +166,19 @@ mod tests {
             "breathing should vary: [{breath_min}, {breath_max}]"
         );
     }
+
+    #[test]
+    fn large_step_advances_blink_phase_without_skipping_close() {
+        let mut idle = IdleController::default();
+        // One huge step only leaves Open (timer expires), one phase per tick.
+        idle.tick(10.0);
+        assert_eq!(idle.blink_weight(), 0.0);
+        // Next huge step saturates Closing at fully closed.
+        idle.tick(10.0);
+        assert_eq!(idle.blink_weight(), 1.0);
+        // Dwell/Opening steps saturate back to open.
+        idle.tick(10.0);
+        idle.tick(10.0);
+        assert_eq!(idle.blink_weight(), 0.0);
+    }
 }

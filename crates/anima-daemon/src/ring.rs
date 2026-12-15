@@ -100,4 +100,30 @@ mod tests {
         assert_eq!(got[0].ts_ms, 1);
         assert_eq!(got[1].ts_ms, 2);
     }
+
+    #[test]
+    fn clear_then_overflow_reused_ring_evicts_only_post_clear() {
+        let mut r = Ring::new(3);
+        r.push(ev(0, "power", "power: stale"));
+        r.clear();
+        r.push(ev(1, "network", "network: 1"));
+        let only = r.events();
+        assert_eq!(r.len(), 1);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].ts_ms, 1);
+        assert_eq!(only[0].event, "network: 1");
+        for i in 2..=5 {
+            r.push(ev(i, "network", &format!("network: {i}")));
+        }
+        let got = r.events();
+        assert_eq!(r.len(), 3);
+        assert_eq!(got.len(), 3);
+        assert_eq!(
+            got.iter().map(|e| e.ts_ms).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        assert_eq!(got[0].event, "network: 3");
+        assert_eq!(got[2].event, "network: 5");
+        assert!(got.iter().all(|e| e.event != "power: stale"));
+    }
 }

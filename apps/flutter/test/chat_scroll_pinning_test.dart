@@ -299,4 +299,89 @@ void main() {
     expect(find.text('live-tail'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'live append after older prepend while scrolled away does not follow to bottom',
+      (tester) async {
+    // A short viewport guarantees the 12-row page is more than twice the
+    // ListView height (the ListView is only the middle band of the column:
+    // context bar + composer also consume this height), so a one-third
+    // offset sits a full viewport away from the bottom, far outside the
+    // production 16px _bottomSlop in _onScroll.
+    tester.view.physicalSize = const Size(800, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final client = _PagingChatClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ChatScreen(client: client, initialSessionId: 's1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Capture the callback while the button is still built: ListView.builder
+    // recycles off-screen children once we scroll, so build it first and
+    // require it to be enabled before ever scrolling away.
+    final loadOlder = tester
+        .widget<TextButton>(find.byKey(const Key('chat-load-older-history')))
+        .onPressed;
+    expect(loadOlder, isNotNull);
+    final controller =
+        tester.widget<ListView>(find.byType(ListView)).controller!;
+    final viewport = controller.position.viewportDimension;
+    final initialExtent = controller.position.maxScrollExtent;
+    expect(initialExtent, greaterThan(2 * viewport),
+        reason: 'the 12-row page must exceed twice the ListView viewport');
+    controller.jumpTo(initialExtent / 3);
+    await tester.pump();
+    final awayOffset = controller.offset;
+    expect(awayOffset, greaterThan(0));
+    expect(awayOffset, lessThan(initialExtent - viewport),
+        reason:
+            'a one-third offset leaves a full viewport below it, so '
+            '_onScroll clears _isAtBottom well outside the 16px slop');
+
+    loadOlder!();
+    await tester.pumpAndSettle();
+    final afterPrependOffset = controller.offset;
+    final afterPrependExtent = controller.position.maxScrollExtent;
+    expect(afterPrependExtent, greaterThan(initialExtent),
+        reason: 'the older insert grew the transcript above the viewport');
+    expect(afterPrependOffset, lessThan(afterPrependExtent - viewport),
+        reason:
+            'the prepend shifted offset and extent by the same delta, so '
+            'a full viewport still sits below: still away from bottom');
+
+    client.emitEvent(
+      const GatewayEventFrame(
+        topic: EventTopic.tokenDelta,
+        rawTopic: 'token.delta',
+        data: <String, dynamic>{
+          'session_id': 's1',
+          'message_id': 'post-prepend-live',
+          'delta': 'post-prepend-tail',
+          'seq': 1,
+          'index': 0,
+          'final': false,
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Check the offset before moving: the lazy ListView has not built the
+    // appended tail yet, so maxScrollExtent still reports the pre-append
+    // extent (2000). Jumping to the bottom builds that tail, after which
+    // the real extent growth becomes observable (as in the overlap case).
+    expect(controller.offset, closeTo(afterPrependOffset, 1.0),
+        reason: 'a live append must not yank an away-scrolled viewport to bottom');
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pump();
+    expect(find.text('post-prepend-tail'), findsOneWidget);
+    expect(controller.position.maxScrollExtent, greaterThan(afterPrependExtent),
+        reason: 'the live append grew the tail below the viewport');
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -234,4 +234,45 @@ void main() {
     }
     expect(h.spoken, ['hello', 'again']);
   });
+
+  test('a late previous-session cancel does not stop the rebound session intent', () async {
+    final h = _Harness();
+    addTearDown(h.dispose);
+    final client = FakeChatClient();
+    final gates = <String, Completer<void>>{'hello': Completer<void>(), 'world': Completer<void>()};
+    final started = <String, Completer<void>>{'hello': Completer<void>(), 'world': Completer<void>()};
+    final aborts = <String, AbortHandle>{};
+    final spoken = <String>[];
+    final local = SpeechIntentQueue(sink: (text, {abort}) async {
+      spoken.add(text);
+      if (abort != null) aborts[text] = abort;
+      if (!started[text]!.isCompleted) started[text]!.complete();
+      await gates[text]!.future;
+    });
+    speakCompletedTurns(client, h.controller, queue: local);
+    addTearDown(local.stopAll);
+
+    client.emitEvent(tokenDelta(delta: 'hello', isFinal: true, reason: 'complete', sessionId: 's1'));
+    await started['hello']!.future.timeout(const Duration(seconds: 2));
+    gates['hello']!.complete();
+    await _settle();
+
+    client.emitEvent(tokenDelta(delta: 'world', isFinal: false, sessionId: 's2'));
+    client.emitEvent(tokenDelta(delta: '', isFinal: true, reason: 'complete', sessionId: 's2'));
+    await started['world']!.future.timeout(const Duration(seconds: 2));
+    expect(spoken, ['hello', 'world']);
+    expect(aborts['world']!.isAborted, isFalse);
+
+    client.emitEvent(tokenDelta(delta: '', isFinal: true, reason: 'cancelled', sessionId: 's1'));
+    await _settle();
+    expect(aborts['world']!.isAborted, isFalse);
+    expect(spoken, ['hello', 'world']);
+
+    client.emitEvent(tokenDelta(delta: '', isFinal: true, reason: 'cancelled', sessionId: 's2'));
+    await _settle();
+    expect(aborts['world']!.isAborted, isTrue);
+
+    gates['world']!.complete();
+    await _settle();
+  });
 }

@@ -73,6 +73,18 @@ void main() {
       expect(reply.error?.message, 'no handler');
     });
 
+    test('error reply without id decodes id as null', () {
+      final reply = RpcReply.fromJson(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'renderer.nope',
+        'ok': false,
+        'error': <String, dynamic>{'code': 'rpc_not_implemented', 'message': 'no handler'},
+      });
+      expect(reply.id, isNull);
+      expect(reply.isFailure, isTrue);
+      expect(reply.error?.code, 'rpc_not_implemented');
+    });
+
     test('core.status parses camelCase fields without secrets', () {
       final core = CoreStatus.fromJson(<String, dynamic>{
         'app': 'anima-daemon',

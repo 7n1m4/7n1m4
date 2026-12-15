@@ -73,6 +73,19 @@ mod tests {
     }
 
     #[test]
+    fn extreme_mouse_then_center_returns_to_forward() {
+        let mut g = GazeController::new();
+        g.set_mouse(100.0 * 1920.0, -100.0 * 1080.0, 1920.0, 1080.0);
+        let (y_extreme, p_extreme) = g.tick(1.0);
+        assert!(y_extreme > 25.0 && p_extreme < -25.0);
+        assert!(y_extreme.abs() <= 30.0 && p_extreme.abs() <= 30.0);
+        g.set_mouse(960.0, 540.0, 1920.0, 1080.0);
+        g.tick(1.0);
+        let (y, p) = g.tick(1.0);
+        assert!(y.abs() < 1e-3 && p.abs() < 1e-3);
+    }
+
+    #[test]
     fn corners_clamp() {
         let mut g = GazeController::new();
         g.set_mouse(0.0, 0.0, 1920.0, 1080.0);

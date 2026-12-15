@@ -72,6 +72,16 @@ void main() {
     expect(settingsCatalogTopology.orderedChildren('area-modules').map((node) => node.label).toList(), isNot(contains('Artistry (Deprecated)')));
   });
 
+  test('nested category keeps visible siblings ordered and excludes hidden destination', () {
+    final children = settingsCatalogTopology.orderedChildren('area-modules').toList();
+    expect(children.map((node) => node.id).toList(), <String>['mod-audio-llm', 'mod-dating-sim']);
+    expect(children.map((node) => node.label).toList(), <String>['Audio & LLM', 'Dating Sim']);
+    expect(children.every((node) => node.visible), isTrue);
+    final hidden = settingsCatalogTopology.nodesById['mod-artistry']!;
+    expect(hidden.visible, isFalse);
+    expect(children.map((node) => node.id), isNot(contains('mod-artistry')));
+  });
+
   test('topology nodes carry curated search keywords', () {
     expect(settingsCatalogTopology.nodesById['area-card']!.keywords, contains('persona'));
     expect(settingsCatalogTopology.nodesById['sys-connection']!.keywords, contains('websocket'));

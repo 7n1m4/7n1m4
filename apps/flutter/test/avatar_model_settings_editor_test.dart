@@ -281,4 +281,28 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'a failed second save keeps the first write and blocks the second',
+    (tester) async {
+      final sections = initialSections();
+      (sections['live2d'] as Map<String, dynamic>)['live2dShadowEnabled'] =
+          'oops';
+      final writes = <String, Map<String, dynamic>>{};
+      await pumpEditor(tester, sections: sections, writes: writes);
+
+      await editField(tester, 'Render scale', '1.25');
+      await tapSave(tester, 'Save Spine');
+
+      await editField(tester, 'Follow speed', '0.75');
+      await tapSave(tester, 'Save Live2D');
+
+      expect(
+        writes.map(
+          (key, value) => MapEntry(key, value['renderScale']),
+        ),
+        <String, dynamic>{'spine': 1.25},
+      );
+    },
+  );
 }
