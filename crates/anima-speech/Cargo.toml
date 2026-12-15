@@ -16,7 +16,6 @@ dirs = { workspace = true }
 futures-util = { workspace = true }
 hmac = { workspace = true }
 reqwest = { workspace = true }
-rodio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -27,7 +26,6 @@ ort = { workspace = true }
 # ONNX Runtime for Kokoro-82M local inference (P9 lane 3). Same pinned version as anima-stt.
 
 [dev-dependencies]
-mockito = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [
   "macros",

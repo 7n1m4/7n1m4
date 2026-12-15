@@ -21,10 +21,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 use crate::error::SpeechError;
-use crate::wav::encode_hex;
 
 const ENTRY_EXTS: [&str; 7] = ["mp3", "opus", "aac", "flac", "wav", "pcm", "bin"];
 
@@ -141,32 +138,6 @@ impl SpeechAudioCache {
         };
         cache.evict_to_limits(None);
         cache
-    }
-
-    /// Cache key for a synthesis request. See module docs for the field set.
-    #[must_use]
-    pub fn key_for(
-        provider_id: &str,
-        model: &str,
-        voice: &str,
-        format: &str,
-        speed: Option<f32>,
-        pitch: Option<f32>,
-        text: &str,
-    ) -> String {
-        let mut hasher = Sha256::new();
-        let payload = format!(
-            "{}|{}|{}|{}|{:.3}|{:.3}|{}",
-            provider_id.trim(),
-            model.trim(),
-            voice.trim(),
-            format.trim().to_ascii_lowercase(),
-            speed.unwrap_or(1.0),
-            pitch.unwrap_or(0.0),
-            text.trim()
-        );
-        hasher.update(payload.as_bytes());
-        encode_hex(&hasher.finalize())
     }
 
     /// Number of entries currently indexed.

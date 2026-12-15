@@ -109,7 +109,6 @@ mod client_voicevox;
 mod config;
 mod error;
 mod synth;
-mod tap;
 mod types;
 mod wav;
 
@@ -122,6 +121,5 @@ pub use config::{
 };
 pub use error::SpeechError;
 pub use synth::SpeechSynthesizer;
-pub use tap::{AmplitudeTap, BoxedSource};
 pub use types::{AudioFormat, AudioStream, SentenceId, SpeechEvent, SynthesizeOptions};
 pub use wav::wav_from_pcm16;
