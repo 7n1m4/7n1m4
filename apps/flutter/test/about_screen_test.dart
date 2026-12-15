@@ -79,6 +79,7 @@ void main() {
     // Supplied through the injectable lookup, not read from the production
     // constants: a card that ignores the defines cannot render these stamps.
     const Map<String, String> stamped = <String, String>{
+      'VERSION': '1.2.3',
       'BRANCH': 'feature/build-stamp',
       'COMMIT': '0c0ffee1',
       'BUILT_ON': '2026-11-26T03:04:05Z',
@@ -95,6 +96,7 @@ void main() {
     );
 
     // Expected strings are pinned as literals, independently of `stamped`.
+    expect(find.text('Version: 1.2.3'), findsOneWidget);
     expect(find.text('Branch: feature/build-stamp'), findsOneWidget);
     expect(find.text('Commit: 0c0ffee1'), findsOneWidget);
     expect(find.text('Built on: 2026-11-26T03:04:05Z'), findsOneWidget);
@@ -110,6 +112,7 @@ void main() {
     );
 
     // Pinned literally, not derived from production's bundled fallback.
+    expect(find.text('Version: unspecified'), findsOneWidget);
     expect(find.text('Branch: unspecified'), findsOneWidget);
     expect(find.text('Commit: unspecified'), findsOneWidget);
     expect(
@@ -131,6 +134,7 @@ void main() {
       ),
     );
 
+    expect(find.text('Version: unspecified'), findsOneWidget);
     expect(find.text('Branch: unspecified'), findsOneWidget);
     expect(find.text('Commit: deadbeef'), findsOneWidget);
     expect(

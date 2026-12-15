@@ -78,19 +78,26 @@ const List<({String label, String url, IconData icon})> aboutLinks =
 ];
 
 /// Build metadata stamped with
-/// `--dart-define=BRANCH=... --dart-define=COMMIT=... --dart-define=BUILT_ON=...`.
+/// `--dart-define=VERSION=... --dart-define=BRANCH=... --dart-define=COMMIT=... --dart-define=BUILT_ON=...`.
 /// Blank defines fall back to [_bundledBuildInfo], so an unstamped build shows
 /// honest bundled values instead of guessing repo state or reaching the network.
-typedef _BuildInfo = ({String branch, String commit, String builtOn});
+typedef _BuildInfo = ({
+  String version,
+  String branch,
+  String commit,
+  String builtOn,
+});
 typedef BuildDefineLookup = String Function(String name);
 
 const _BuildInfo _bundledBuildInfo = (
+  version: 'unspecified',
   branch: 'unspecified',
   commit: 'unspecified',
   builtOn: 'bundled build (no --dart-define values)',
 );
 
 const Map<String, String> _compiledDefines = <String, String>{
+  'VERSION': String.fromEnvironment('VERSION'),
   'BRANCH': String.fromEnvironment('BRANCH'),
   'COMMIT': String.fromEnvironment('COMMIT'),
   'BUILT_ON': String.fromEnvironment('BUILT_ON'),
@@ -105,6 +112,7 @@ _BuildInfo _resolveBuildInfo(BuildDefineLookup define) {
   }
 
   return (
+    version: stamp('VERSION', _bundledBuildInfo.version),
     branch: stamp('BRANCH', _bundledBuildInfo.branch),
     commit: stamp('COMMIT', _bundledBuildInfo.commit),
     builtOn: stamp('BUILT_ON', _bundledBuildInfo.builtOn),
@@ -117,8 +125,8 @@ String _compiledLookup(String name) => _compiledDefines[name] ?? '';
 /// values without recompiling with `--dart-define`; production uses the
 /// compiled-in [_compiledDefines].
 // Scope: the TS reference (about.vue:74-88) shows version and branch@commit on
-// one line; this slice deliberately uses labeled branch/commit/built-on lines
-// and omits VERSION (flag wiring is a separate bead, airi-psqe).
+// one line; this slice deliberately uses labeled version/branch/commit/built-on
+// lines instead.
 class AboutBuildInfoCard extends StatelessWidget {
   const AboutBuildInfoCard({super.key, this.lookup});
 
@@ -140,6 +148,7 @@ class AboutBuildInfoCard extends StatelessWidget {
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
+            Text('Version: ${info.version}'),
             Text('Branch: ${info.branch}'),
             Text('Commit: ${info.commit}'),
             Text('Built on: ${info.builtOn}'),

@@ -39,14 +39,26 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
+      # VERSION define below: the triggering release tag (or the
+      # workflow_dispatch tag input) with any leading "v" stripped; when
+      # neither is set, the pubspec version with its "+build" suffix
+      # stripped (e.g. 0.1.0+1 -> 0.1.0). The same derivation repeats in
+      # the APK and IPA steps.
       - name: Build AAB
         working-directory: apps/flutter
         env:
           BUILD_BRANCH: ${{ github.ref_name }}
           BUILD_COMMIT: ${{ github.sha }}
+          BUILD_VERSION_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           BUILD_BUILT_ON="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILD_VERSION="${BUILD_VERSION_TAG#v}"
+          if [ -z "$BUILD_VERSION" ]; then
+            BUILD_VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1)"
+            BUILD_VERSION="${BUILD_VERSION%%+*}"
+          fi
           flutter build appbundle --release \
+            --dart-define=VERSION="$BUILD_VERSION" \
             --dart-define=BRANCH="$BUILD_BRANCH" \
             --dart-define=COMMIT="$BUILD_COMMIT" \
             --dart-define=BUILT_ON="$BUILD_BUILT_ON"
@@ -55,9 +67,16 @@ jobs:
         env:
           BUILD_BRANCH: ${{ github.ref_name }}
           BUILD_COMMIT: ${{ github.sha }}
+          BUILD_VERSION_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           BUILD_BUILT_ON="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILD_VERSION="${BUILD_VERSION_TAG#v}"
+          if [ -z "$BUILD_VERSION" ]; then
+            BUILD_VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1)"
+            BUILD_VERSION="${BUILD_VERSION%%+*}"
+          fi
           flutter build apk --release \
+            --dart-define=VERSION="$BUILD_VERSION" \
             --dart-define=BRANCH="$BUILD_BRANCH" \
             --dart-define=COMMIT="$BUILD_COMMIT" \
             --dart-define=BUILT_ON="$BUILD_BUILT_ON"
@@ -99,9 +118,16 @@ jobs:
         env:
           BUILD_BRANCH: ${{ github.ref_name }}
           BUILD_COMMIT: ${{ github.sha }}
+          BUILD_VERSION_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           BUILD_BUILT_ON="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BUILD_VERSION="${BUILD_VERSION_TAG#v}"
+          if [ -z "$BUILD_VERSION" ]; then
+            BUILD_VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1)"
+            BUILD_VERSION="${BUILD_VERSION%%+*}"
+          fi
           flutter build ipa --release \
+            --dart-define=VERSION="$BUILD_VERSION" \
             --dart-define=BRANCH="$BUILD_BRANCH" \
             --dart-define=COMMIT="$BUILD_COMMIT" \
             --dart-define=BUILT_ON="$BUILD_BUILT_ON"
