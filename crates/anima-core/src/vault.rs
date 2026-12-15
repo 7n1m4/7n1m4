@@ -1242,6 +1242,29 @@ mod tests {
         anima_store::Database::open(&dir.path().join("test.sqlite")).expect("open test db")
     }
 
+    fn scrub_runs_recent(db: &anima_store::Database, limit: usize) -> Result<Vec<StoredScrubRun>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        db.with_connection(|conn| {
+            let mut stmt = conn.prepare(
+                "select id, started_at, sessions_scanned, images_extracted, bytes_extracted, backup_path
+                 from scrub_runs order by started_at desc, rowid desc limit ?1",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![limit], |row| {
+                    Ok(StoredScrubRun {
+                        id: row.get(0)?,
+                        started_at: row.get(1)?,
+                        sessions_scanned: row.get::<_, i64>(2)? as u64,
+                        images_extracted: row.get::<_, i64>(3)? as u64,
+                        bytes_extracted: row.get::<_, i64>(4)? as u64,
+                        backup_path: row.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<Vec<StoredScrubRun>, anyhow::Error>(rows)
+        })
+    }
+
     fn seed_chat(db: &anima_store::Database, with_image: bool) -> anima_store::StoredSession {
         let session = SessionRepo::new(db.clone())
             .create("s1", "vault test")
@@ -1392,9 +1415,7 @@ mod tests {
         assert_eq!(inspection.session_count, 1);
 
         // The scrub run was recorded.
-        let runs = anima_store::ScrubRunRepo::new(db.clone())
-            .list_recent(10)
-            .expect("runs");
+        let runs = scrub_runs_recent(&db, 10).expect("runs");
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].images_extracted, 1);
 
@@ -1405,9 +1426,7 @@ mod tests {
 
         // Both immediate runs produced two distinct scrub_runs rows: a
         // same-millisecond id collision would have failed the second insert.
-        let runs = anima_store::ScrubRunRepo::new(db.clone())
-            .list_recent(10)
-            .expect("runs after second pass");
+        let runs = scrub_runs_recent(&db, 10).expect("runs after second pass");
         assert_eq!(runs.len(), 2);
     }
 

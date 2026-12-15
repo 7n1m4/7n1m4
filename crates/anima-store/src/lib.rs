@@ -4088,29 +4088,6 @@ impl ScrubRunRepo {
         )?;
         Ok(())
     }
-
-    /// Most recent scrub runs, newest first.
-    pub fn list_recent(&self, limit: usize) -> Result<Vec<StoredScrubRun>> {
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let conn = self.db.conn.lock().expect("database mutex poisoned");
-        let mut stmt = conn.prepare(
-            "select id, started_at, sessions_scanned, images_extracted, bytes_extracted, backup_path
-             from scrub_runs order by started_at desc, rowid desc limit ?1",
-        )?;
-        let rows = stmt
-            .query_map(params![limit], |row| {
-                Ok(StoredScrubRun {
-                    id: row.get(0)?,
-                    started_at: row.get(1)?,
-                    sessions_scanned: row.get::<_, i64>(2)? as u64,
-                    images_extracted: row.get::<_, i64>(3)? as u64,
-                    bytes_extracted: row.get::<_, i64>(4)? as u64,
-                    backup_path: row.get(5)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
-    }
 }
 
 // ============================================================================
