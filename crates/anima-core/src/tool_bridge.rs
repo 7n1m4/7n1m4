@@ -4,17 +4,21 @@
 //! Deliberately no tool registry, daemon verb, wire type, IPC, SSE, or
 //! MCP/ACP caller: this module only decodes key/value argument strings.
 
+#[cfg(test)]
 use serde_json::{Map, Value};
 
+#[cfg(test)]
 fn is_ascii_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+#[cfg(test)]
 fn is_key_char(c: char) -> bool {
     is_ascii_word(c) || c == '-'
 }
 
 /// The JavaScript `\s` character class (used by the ported regexes).
+#[cfg(test)]
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -29,6 +33,7 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
+#[cfg(test)]
 fn skip_js_space(s: &str, mut i: usize) -> usize {
     while i < s.len() {
         let c = s[i..].chars().next().expect("char boundary");
@@ -42,6 +47,7 @@ fn skip_js_space(s: &str, mut i: usize) -> usize {
 }
 
 /// Consume one or more `[\w-]` chars (JS `\w` is ASCII-only here).
+#[cfg(test)]
 fn take_key(s: &str, mut i: usize) -> Option<(String, usize)> {
     let start = i;
     while i < s.len() {
@@ -60,6 +66,7 @@ fn take_key(s: &str, mut i: usize) -> Option<(String, usize)> {
 }
 
 /// Content and end offset of a `(?:"([^"]*)(?:"|$)|'([^']*)(?:'|$))` capture.
+#[cfg(test)]
 fn quoted_content(s: &str, quote_at: usize, quote: char) -> (&str, usize) {
     let content_start = quote_at + 1;
     let mut p = content_start;
@@ -73,6 +80,7 @@ fn quoted_content(s: &str, quote_at: usize, quote: char) -> (&str, usize) {
     (&s[content_start..], s.len())
 }
 
+#[cfg(test)]
 fn parse_complex(raw: &str) -> Value {
     let sanitized = raw.replace('\'', "\"");
     let trimmed = sanitized.trim();
@@ -86,6 +94,7 @@ fn parse_complex(raw: &str) -> Value {
     serde_json::from_str::<Value>(&to_parse).unwrap_or_else(|_| Value::String(raw.to_string()))
 }
 
+#[cfg(test)]
 struct KvMatch {
     end: usize,
     key: String,
@@ -93,6 +102,7 @@ struct KvMatch {
 }
 
 /// Next match of the key/value regex at or after byte offset `from`.
+#[cfg(test)]
 fn next_kv(input: &str, from: usize) -> Option<KvMatch> {
     let bytes = input.as_bytes();
     for (offset, _) in input[from..].char_indices() {
@@ -192,6 +202,7 @@ fn next_kv(input: &str, from: usize) -> Option<KvMatch> {
 }
 
 /// Equivalent of `.replace(/(\w+):/g, '"$1":')`.
+#[cfg(test)]
 fn quote_word_keys(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
@@ -220,6 +231,7 @@ fn quote_word_keys(s: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn object_literal_fallback(arguments_text: &str, args: &mut Map<String, Value>) {
     let trimmed = arguments_text.trim();
     let inner = trimmed.strip_prefix('{').unwrap_or(trimmed);
@@ -234,6 +246,7 @@ fn object_literal_fallback(arguments_text: &str, args: &mut Map<String, Value>) 
 }
 
 /// Decode JSON objects intact before trying loose key/value and object literals.
+#[cfg(test)]
 pub fn parse_bridge_arguments(arguments_text: &str) -> Map<String, Value> {
     if arguments_text.trim_start().starts_with('{') {
         if let Ok(args) = serde_json::from_str(arguments_text) {
