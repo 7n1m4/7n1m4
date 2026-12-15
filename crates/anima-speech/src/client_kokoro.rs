@@ -89,7 +89,7 @@ const REPO: &str = "onnx-community/Kokoro-82M-v1.0-ONNX";
 #[derive(Debug, Clone)]
 pub struct KokoroConfig {
     /// Path of the ONNX model file. If missing and `auto_download` is set, the
-    /// file is fetched from [`REPO`] into the models dir.
+    /// file is fetched from `REPO` into the models dir.
     pub model_path: PathBuf,
     /// Directory holding voice embedding bins.
     pub voices_dir: PathBuf,
