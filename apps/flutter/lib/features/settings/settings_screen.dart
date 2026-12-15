@@ -1303,6 +1303,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 dense: true,
                 enabled: false,
                 title: Text(item.label),
+                subtitle: const Text('Not a stage-strip button'),
               ),
         ],
       ],

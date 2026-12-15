@@ -174,7 +174,7 @@ class _RecordingDataClient extends FakeChatClient {
         data: <String, dynamic>{
           'archive': archive,
           'bytes': 3,
-          'domains': <String>['characters', 'chats', 'memory', 'backgrounds'],
+          'domains': <String>['characters', 'chats', 'memory'],
         },
       );
     }
@@ -491,7 +491,7 @@ void main() {
     expect(client.actions, contains('vault.archive.collect'));
     expect(
       client.lastPayload?['domains'],
-      <String>['characters', 'chats', 'memory', 'backgrounds'],
+      <String>['characters', 'chats', 'memory'],
     );
     expect(client.lastPayload?.containsKey('providers'), isFalse);
     expect(ports.zipSaveCalls, 1);

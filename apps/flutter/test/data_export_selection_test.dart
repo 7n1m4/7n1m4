@@ -23,7 +23,6 @@ const List<String> _allowedDomains = <String>[
   'characters',
   'chats',
   'memory',
-  'backgrounds',
 ];
 
 class _ZipPorts implements VaultFilePorts {
@@ -181,8 +180,8 @@ void main() {
       (tester) async {
     await _pump(tester, client);
     // Toggle last then first off and on; re-added entries must not move.
-    await _tap(tester, _domain('backgrounds'));
-    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _domain('memory'));
+    await _tap(tester, _domain('memory'));
     await _tap(tester, _domain('characters'));
     await _tap(tester, _domain('characters'));
 
@@ -204,17 +203,16 @@ void main() {
       (tester) async {
     await _pump(tester, client);
     await _tap(tester, _domain('characters'));
-    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _domain('memory'));
 
     expect(tester.widget<CheckboxListTile>(_domain('characters')).value, isFalse);
     expect(tester.widget<CheckboxListTile>(_domain('chats')).value, isTrue);
-    expect(tester.widget<CheckboxListTile>(_domain('memory')).value, isTrue);
-    expect(tester.widget<CheckboxListTile>(_domain('backgrounds')).value, isFalse);
+    expect(tester.widget<CheckboxListTile>(_domain('memory')).value, isFalse);
 
     await _tap(tester, _key('data-export-vault'));
 
     expect(client.collectCalls, 1);
-    expect(client.lastCollectedDomains, <String>['chats', 'memory']);
+    expect(client.lastCollectedDomains, <String>['chats']);
   });
 
   testWidgets('selected subset saves exact decoded archive bytes to saveZip',
@@ -229,11 +227,11 @@ void main() {
 
     await _pump(tester, binaryClient);
     await _tap(tester, _domain('characters'));
-    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _domain('memory'));
     await _tap(tester, _key('data-export-vault'));
 
     expect(binaryClient.collectCalls, 1);
-    expect(binaryClient.lastCollectedDomains, <String>['chats', 'memory']);
+    expect(binaryClient.lastCollectedDomains, <String>['chats']);
     expect(binaryPorts.saveCalls, 1);
     expect(binaryPorts.savedBytes, orderedEquals(expectedBytes));
   });
@@ -243,6 +241,7 @@ void main() {
     await _pump(tester, client);
 
     expect(_domain('providers'), findsNothing);
+    expect(_domain('backgrounds'), findsNothing);
     expect(_domain('unknown'), findsNothing);
 
     await _tap(tester, _domain('chats'));
@@ -252,7 +251,6 @@ void main() {
     expect(client.lastCollectedDomains, <String>[
       'characters',
       'memory',
-      'backgrounds',
     ]);
     expect(client.lastCollectedDomains, isNot(contains('providers')));
     expect(client.lastCollectedDomains!.every(_allowedDomains.contains), isTrue);
@@ -295,7 +293,6 @@ void main() {
       '256 B',
     );
     expect(tester.widget<CheckboxListTile>(_domain('memory')).secondary, isNull);
-    expect(tester.widget<CheckboxListTile>(_domain('backgrounds')).secondary, isNull);
   });
 
   testWidgets('byte counts use 1024-based units and drop trailing .0',
@@ -316,8 +313,6 @@ void main() {
     expect(shown('characters'), '1.5 KB');
     expect(shown('chats'), '1 MB');
     expect(shown('memory'), '0 B');
-    // backgrounds was not reported by the daemon, so no figure is shown.
-    expect(tester.widget<CheckboxListTile>(_domain('backgrounds')).secondary, isNull);
   });
 
   testWidgets('corrupt byte counts are not presented as real figures',
@@ -331,7 +326,7 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0, -1500));
     await tester.pumpAndSettle();
 
-    for (final domain in <String>['characters', 'chats', 'memory', 'backgrounds']) {
+    for (final domain in <String>['characters', 'chats', 'memory']) {
       expect(
         tester.widget<CheckboxListTile>(_domain(domain)).secondary,
         isNull,

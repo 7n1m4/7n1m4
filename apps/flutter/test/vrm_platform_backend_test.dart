@@ -63,6 +63,9 @@ Map<String, String> _declaredPluginClasses() {
   return declared;
 }
 
+ModelKind _kindForName(String name) =>
+    ModelKind.values.firstWhere((kind) => kind.name == name);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -75,11 +78,15 @@ void main() {
     for (final channel in channels) {
       expect(channel, startsWith('org.moeru.airi/anima/model/'));
     }
-    // The plugin is constructed per kind, so the channel name is the only
-    // thing that selects a native backend; a typo would silently route to a
-    // missing-plugin error rather than to the wrong renderer.
+    // The channel name is the only thing that selects a native backend; a
+    // typo would silently route to a missing-plugin error rather than to the
+    // wrong renderer. The app's MethodChannelModelBackend is the sole Dart
+    // client of this prefix (the package publishes only shared constants).
     for (final kind in kinds) {
-      expect(FlutterAnimaRender(kind).channel.name, '$kAnimaRenderChannelPrefix$kind');
+      expect(
+        runtimeFor(_kindForName(kind)).channelName,
+        '$kAnimaRenderChannelPrefix$kind',
+      );
     }
   });
 
@@ -121,15 +128,31 @@ void main() {
   });
 
   test('a kind whose platform never registered fails loudly, never fakes a texture', () async {
-    const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
-    TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, null);
+    const channelName = '${kAnimaRenderChannelPrefix}vrm-unregistered';
+    const channel = MethodChannel(channelName);
+    final messenger = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, null);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      channel.setMethodCallHandler(null);
+    });
 
-    final plugin = FlutterAnimaRender('vrm');
+    final backend = MethodChannelModelBackend(
+      ModelKind.vrm,
+      channelName,
+      channel: channel,
+    );
+    const asset = ResolvedModelAsset(
+      path: '/models/AvatarSample_A.vrm',
+      source: 'file',
+      originalValue: '/models/AvatarSample_A.vrm',
+      fingerprint: 'synthetic',
+      byteLength: 1,
+    );
     await expectLater(
-      plugin.load('/models/AvatarSample_A.vrm'),
+      backend.load(asset),
       throwsA(
-        isA<NativeRenderException>()
+        isA<ModelBackendException>()
             .having((e) => e.code, 'code', 'runtime-unavailable'),
       ),
     );
@@ -156,6 +179,10 @@ void main() {
     expect(source, contains('fl_texture_get_id'));
     expect(source, contains('fl_texture_registrar_unregister_texture'));
     expect(source, isNot(contains('textureId = 0')));
+    // The one load-progress payload the Dart client consumes.
+    expect(source, contains('"path"'));
+    expect(source, contains('"stage"'));
+    expect(source, contains('"detail"'));
     // The backend is created with the plugin's own register/release callbacks.
     expect(source, contains('airi_render_create('));
     expect(source, contains('platform_register_texture'));
@@ -197,13 +224,14 @@ void main() {
     }
   });
 
-  test('a platform that mints the output id draws the real frame', () async {
-    const channel = MethodChannel('${kAnimaRenderChannelPrefix}vrm');
+  test('a platform that mints the output id hands it to the stage handle', () async {
+    const channelName = '${kAnimaRenderChannelPrefix}vrm-minted';
+    const channel = MethodChannel(channelName);
     final minted = <int>[];
     final released = <int>[];
     var nextTexture = 100;
-    TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
+    final messenger = TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
       if (call.method == 'load') {
         // `load` mints one id per decoded page plus one for the output
         // surface the stage paints; every id comes from the platform.
@@ -217,11 +245,27 @@ void main() {
       }
       return null;
     });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      channel.setMethodCallHandler(null);
+    });
 
-    final texture = await FlutterAnimaRender('vrm').load('/models/AvatarSample_A.vrm');
+    final backend = MethodChannelModelBackend(
+      ModelKind.vrm,
+      channelName,
+      channel: channel,
+    );
+    const asset = ResolvedModelAsset(
+      path: '/models/AvatarSample_A.vrm',
+      source: 'file',
+      originalValue: '/models/AvatarSample_A.vrm',
+      fingerprint: 'synthetic',
+      byteLength: 1,
+    );
+    final handle = await backend.load(asset);
     expect(minted, <int>[100]);
-    expect(texture.textureId, 100);
-    await texture.dispose();
+    expect(handle.textureId, 100);
+    await backend.dispose(handle);
     expect(minted, isEmpty);
     expect(released, <int>[100]);
   });
@@ -297,15 +341,29 @@ void main() {
       );
     }
 
-    // A usable handle with a non-integer texture id still loads, with no
-    // fabricated texture id.
-    messenger.setMockMethodCallHandler(
-      channel,
-      (call) async =>
-          <String, dynamic>{'handle': 'vrm-1', 'textureId': '7'},
-    );
-    final handle = await backend.load(asset);
-    expect(handle.id, 'vrm-1');
-    expect(handle.textureId, isNull);
+    // A missing, malformed, or sentinel texture id is a failed load: the
+    // native contract always mints an output texture, so there is no
+    // legitimate null-texture handle to hand the stage.
+    for (final reply in <Object?>[
+      <String, dynamic>{'handle': 'vrm-1'},
+      <String, dynamic>{'handle': 'vrm-1', 'textureId': null},
+      <String, dynamic>{'handle': 'vrm-1', 'textureId': '7'},
+      <String, dynamic>{
+        'handle': 'vrm-1',
+        'textureId': kAnimaRenderNoTexture,
+      },
+    ]) {
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => reply,
+      );
+      await expectLater(
+        backend.load(asset),
+        throwsA(
+          isA<ModelBackendException>()
+              .having((e) => e.code, 'code', 'invalid-texture'),
+        ),
+      );
+    }
   });
 }

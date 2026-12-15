@@ -16,15 +16,11 @@ const List<({String label, String url})> expectedLinks =
     <({String label, String url})>[
   (
     label: 'Documentation',
-    url: 'https://dasilva333.github.io/airi/en/docs/overview/',
-  ),
-  (
-    label: 'Web Stage',
-    url: 'https://dasilva333.github.io/airi/web-stage/',
+    url: 'https://github.com/7n1m4/7n1m4/tree/main/docs',
   ),
   (
     label: 'GitHub',
-    url: 'https://github.com/dasilva333/airi',
+    url: 'https://github.com/7n1m4/7n1m4',
   ),
 ];
 

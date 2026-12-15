@@ -8,6 +8,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_anima_render/flutter_anima_render.dart';
 
 import 'model_backend.dart';
 import 'model_expression.dart';
@@ -66,7 +67,6 @@ class MethodChannelModelBackend implements ModelBackend {
     return null;
   }
 
-
   @override
   Future<NativeModelHandle> load(ResolvedModelAsset asset) async {
     final reply = await _call<Map<dynamic, dynamic>>('load', <String, dynamic>{
@@ -81,7 +81,17 @@ class MethodChannelModelBackend implements ModelBackend {
       );
     }
     final texture = reply['textureId'];
-    return NativeModelHandle(id, textureId: texture is int ? texture : null);
+    // The native load always mints an output texture and reports it as an
+    // int; `AIRI_RENDER_NO_TEXTURE` (UINT32_MAX) means none was minted. A
+    // missing, malformed, or sentinel id is a failed load, not a blank
+    // surface: fail loudly instead of handing the stage a null texture.
+    if (texture is! int || texture == kAnimaRenderNoTexture) {
+      throw const ModelBackendException(
+        'invalid-texture',
+        'The native renderer returned no texture id.',
+      );
+    }
+    return NativeModelHandle(id, textureId: texture);
   }
 
   @override

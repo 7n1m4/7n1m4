@@ -1,48 +1,62 @@
 # flutter_anima_render
 
-Native model rendering plugin for AIRI. It registers **one GPU texture per
-loaded model** and pumps frames on the platform thread; the Dart side holds
-**only the opaque integer texture id**. This package is the Dart half of the
-frozen native render/texture contract whose native half lives in
-`crates/anima-render` (`src/contract/**`, `cpp/render_contract.{h,cpp}`).
+Native model rendering plugin for AIRI. On Linux it registers **one GPU
+texture per loaded model** and pumps frames on the platform thread; Dart
+holds **only the opaque integer texture id**. The native half of the frozen
+contract lives in `crates/anima-render` (`src/contract/**`,
+`cpp/render_contract.{h,cpp}`).
 
 ## The frozen contract
 
-The contract is frozen: the Dart method-channel shape and the native C ABI are
-both fixed, and neither changes without a version bump
-(`CONTRACT_VERSION` in `crates/anima-render/src/contract/contract.rs`).
+The Dart method-channel shape and the native C ABI are both fixed; neither
+changes without a version bump (`CONTRACT_VERSION` in
+`crates/anima-render/src/contract/wire.rs`, currently `"1"`).
 
 ### Dart surface (this package)
 
-`FlutterAnimaRender(kind)` addresses one model kind over the frozen method
-channel `org.moeru.airi/anima/model/<kind>` (`kind` ∈ `vrm`, `spine`, `mmd`,
-`live2d`). The Dart surface is kind-generic. **The only plugin host
-implemented today is Linux, and it registers the VRM, Spine and MMD channels**:
-`linux/flutter_anima_render_plugin.cc` creates one backend per kind
-(`AIRI_RENDER_KIND_VRM`, `AIRI_RENDER_KIND_SPINE`, `AIRI_RENDER_KIND_MMD`) and
-registers `org.moeru.airi/anima/model/vrm`, `org.moeru.airi/anima/model/spine`
-and `org.moeru.airi/anima/model/mmd`. Live2D has no registered platform channel
-on any host (it is gated on the Cubism user-fetch; see
-`docs/design-live2d-legal-gate.md`); calling an unregistered channel fails
-loudly at the method channel rather than returning a fabricated texture.
-macOS/Windows have no plugin implementation (`pubspec.yaml` declares no such
-platform), and Android/iOS are not wired either. `pubspec.yaml` declares only
-the `linux` platform; channels are not declared per-platform there — the
-channel list lives in `linux/flutter_anima_render_plugin.cc` and is mirrored
-here. `load(assetPath)` returns a
+This package exports only the shared constants both sides must agree on. It
+has **no Dart `load()` client** of its own:
+
+```dart
+import 'package:flutter_anima_render/flutter_anima_render.dart';
+
+kAnimaRenderChannelPrefix // 'org.moeru.airi/anima/model/'
+kAnimaRenderNoTexture     // 0xFFFFFFFF (native AIRI_RENDER_NO_TEXTURE)
+```
+
+* `kAnimaRenderChannelPrefix` — the full channel for a model kind is
+  `<prefix><kind>`, e.g. `org.moeru.airi/anima/model/vrm`.
+* `kAnimaRenderNoTexture` — the native `AIRI_RENDER_NO_TEXTURE` sentinel
+  (`UINT32_MAX`): a `load` reply carrying this texture id minted no output
+  surface and must be treated as a failed load, never painted.
+
+The **single canonical Dart client** is `MethodChannelModelBackend` in the
+AIRI app (`apps/flutter/lib/features/stage/method_channel_backend.dart`). It
+owns the lifecycle over the frozen channel, the per-path
+`onLoadProgress(path, stage, detail)` progress stream (`begin` / `texture` /
+`loaded` / `failed`), texture-id validation (missing, malformed, or sentinel
+ids throw `invalid-texture`), and the typed `ModelBackendException`
+failures. There is deliberately no second client in this package.
+
+The wire methods the app client drives (implemented by the Linux host):
 
 | method | arguments | returns |
 | --- | --- | --- |
-| `load` | `path` | `handle:string`, `textureId:int` |
+| `load` | `path`, `source` | `handle:string`, `textureId:int` |
 | `setLipSync` | `handle`, `weight` | void |
 | `setEmotion` | `handle`, `tag`, `kind`, `intensity`, `seq`, `tsMs` | void |
 | `setAmbientPhase` | `handle`, `phase` | void |
 | `dispose` | `handle` | void |
 
-`NativeRenderTexture` exposes `textureId` (the only value Dart keeps), the four
-sinks, and an idempotent `dispose()` that releases the texture. Failures surface
-as a typed `NativeRenderException` (`runtime-unavailable`, `invalid-handle`,
-`invalid-texture`, or the platform error code) — never a fabricated model.
+**The only plugin host implemented today is Linux**
+(`pubspec.yaml` declares only `linux`, plugin class
+`FlutterAnimaRenderPlugin`), and it registers the VRM, Spine and MMD
+channels (`org.moeru.airi/anima/model/{vrm,spine,mmd}` in
+`linux/flutter_anima_render_plugin.cc`). Live2D has no registered channel on
+any host (Cubism licensing gate; see `docs/design-live2d-legal-gate.md`), and
+calling an unregistered channel fails loudly (`runtime-unavailable`) rather
+than returning a fabricated texture. macOS/Windows/Android/iOS have no
+implementation.
 
 ### Native surface (`crates/anima-render`)
 
@@ -71,6 +85,7 @@ links the Rust staticlib `libanima_render.a` plus the C++ backend archives
 Linux app, run `cargo build --locked -p anima-render --lib` from the repository
 root. Add `--release` for release archives. If both profiles exist, CMake
 selects the debug archives first.
+
 The live host registers a backend per implemented kind: VRM
 (`cpp/vrm_backend.*`, a Rust-driven CPU rasterizer writing RGBA into
 platform-minted `FlTexture`s), Spine (`cpp/spine_shell.*` over the vendored
@@ -93,14 +108,16 @@ phases (see `docs/plan-flutter-native-model-rendering.md`).
 cd packages/flutter_anima_render && flutter test
 ```
 
-`test/render_contract_test.dart` is hermetic (mock method channel, no GPU): it
-proves `load` mints an opaque texture id, `dispose` releases it exactly once and
-is idempotent, the sinks forward the frozen argument keys, and a missing native
-renderer fails loudly with a typed error.
+`test/render_contract_test.dart` is hermetic: it pins the exported prefix and
+no-texture sentinel to the native contract. Client behavior (load/dispose,
+progress, loud failures) is covered app-side by
+`apps/flutter/test/vrm_platform_backend_test.dart` and
+`apps/flutter/test/vrm_desktop_integration_test.dart`, which drive
+`MethodChannelModelBackend` against mock and recording platform channels.
 
 Native-side tests live in `crates/anima-render/tests/render_contract.rs`
 (end-to-end load/render/dispose through the C ABI with a synthetic spine bundle)
-and the byte-stability test in `src/contract/contract.rs`.
+and the wire-stability test in `src/contract/wire.rs`.
 
 ## License
 

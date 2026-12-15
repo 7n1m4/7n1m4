@@ -18,8 +18,6 @@ const String kProtocolId = 'airi-channel/1';
 /// Gateway WS path (`crates/anima-channel/src/client.rs:27`).
 const String kDefaultWsPath = '/ws';
 
-const int kDefaultPort = 6121;
-
 /// First frame on every connection MUST be an auth frame. Anything else before
 /// auth is rejected by the gateway (close 1008).
 String encodeAuthFrame(String token) => jsonEncode(<String, dynamic>{

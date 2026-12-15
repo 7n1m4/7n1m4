@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../connection/connection_settings.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/launch_url.dart';
 import 'third_party_notices.dart';
 
 /// Static about page. No telemetry, no update checks (window chrome does not
@@ -16,8 +18,8 @@ class AboutScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
-      children: const <Widget>[
-        Card(
+      children: <Widget>[
+        const Card(
           color: AppTheme.surface,
           child: Padding(
             padding: EdgeInsets.all(16),
@@ -29,59 +31,51 @@ class AboutScreen extends StatelessWidget {
                 Text('Full stage UI driven by anima-daemon.'),
                 SizedBox(height: 12),
                 Text(
-                  'The daemon owns all core state. Flutter renders models natively '
-                  'on desktop and mobile. The Vue web app remains the full-UI '
-                  'behaviour reference.',
+                  'The Rust daemon owns all core state. Flutter is the sole '
+                  'renderer: it renders models natively on desktop and mobile '
+                  'and talks to the daemon over the gateway.',
                 ),
               ],
             ),
           ),
         ),
-        ListTile(
+        const ListTile(
           title: Text('Gateway protocol'),
-          subtitle: Text('airi-channel/1 · JSON text frames · WS /ws :6121'),
+          subtitle: Text(
+            'airi-channel/1 · JSON text frames · WS /ws '
+            ':${ConnectionSettings.defaultPort}',
+          ),
         ),
-        ListTile(
+        const ListTile(
           title: Text('Design reference'),
           subtitle: Text('docs/design-flutter-godot-pivot.md'),
         ),
-        ListTile(
+        const ListTile(
           title: Text('License'),
           subtitle: Text('$projectLicenseSummary · Anima source code'),
         ),
-        AboutBuildInfoCard(),
-        AboutLinksSection(),
-        _NoticesTile(),
+        const AboutBuildInfoCard(),
+        const AboutLinksSection(),
+        const _NoticesTile(),
       ],
     );
   }
 }
 
-/// Official links, formerly kept in sync with the deleted
-/// `apps/stage-tamagotchi/src/renderer/pages/about.vue:27-31`
-/// (deleted with `apps/stage-tamagotchi`, T3-5a `7c945b5d4`) and
-/// `packages/stage-ui/src/components/scenarios/about/about-content.vue:16-19`
-/// (deleted web-death C3, `f40c2d277`).
+/// Official links to this repository and its documentation.
 const List<({String label, String url, IconData icon})> aboutLinks =
     <({String label, String url, IconData icon})>[
   (
     label: 'Documentation',
-    url: 'https://dasilva333.github.io/airi/en/docs/overview/',
+    url: 'https://github.com/7n1m4/7n1m4/tree/main/docs',
     icon: Icons.description_outlined,
   ),
   (
-    label: 'Web Stage',
-    url: 'https://dasilva333.github.io/airi/web-stage/',
-    icon: Icons.language,
-  ),
-  (
     label: 'GitHub',
-    url: 'https://github.com/dasilva333/airi',
+    url: 'https://github.com/7n1m4/7n1m4',
     icon: Icons.code,
   ),
 ];
-
-typedef LaunchUrl = Future<bool> Function(Uri url);
 
 /// Build metadata stamped with
 /// `--dart-define=BRANCH=... --dart-define=COMMIT=... --dart-define=BUILT_ON=...`.

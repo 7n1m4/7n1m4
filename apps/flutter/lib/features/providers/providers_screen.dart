@@ -1487,7 +1487,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                           if (_registryDefinitions.isNotEmpty) ...<Widget>[
                             const SizedBox(height: 8),
                             DropdownButtonFormField<String>(
-                              value: _selectedDefinition?.id,
+                              initialValue: _selectedDefinition?.id,
                               decoration: const InputDecoration(
                                 labelText: 'Definition',
                               ),
@@ -1579,7 +1579,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                           ),
                           const SizedBox(height: 8),
                           DropdownButtonFormField<String>(
-                            value: _activeProviderId,
+                            initialValue: _activeProviderId,
                             decoration: const InputDecoration(
                               labelText: 'Provider for chat',
                             ),
@@ -1611,7 +1611,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                             onChanged: _busy ? null : _onActiveProviderChanged,
                           ),
                           DropdownButtonFormField<String>(
-                            value: _activeModelId,
+                            initialValue: _activeModelId,
                             decoration: const InputDecoration(
                               labelText: 'Model for chat',
                             ),
@@ -1753,7 +1753,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                                 '${row.isPrimary ? ' · primary' : ''}',
                               ),
                             ),
-                          ButtonBar(
+                          OverflowBar(
+                            spacing: 8,
+                            alignment: MainAxisAlignment.end,
+                            overflowSpacing: 8,
+                            overflowAlignment: OverflowBarAlignment.end,
                             children: <Widget>[
                               TextButton(
                                 onPressed: () => _edit(row),

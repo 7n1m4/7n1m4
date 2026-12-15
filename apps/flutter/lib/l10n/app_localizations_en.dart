@@ -28,6 +28,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get navStage => 'Stage';
 
   @override
+  String get navSpeech => 'Speech';
+
+  @override
   String get statusGatewayHost => 'Gateway host';
 
   @override

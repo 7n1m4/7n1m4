@@ -44,13 +44,11 @@ class _DataScreenState extends State<DataScreen> {
     'characters',
     'chats',
     'memory',
-    'backgrounds',
   ];
   static const Map<String, String> _archiveDomainLabels = <String, String>{
     'characters': 'Characters',
     'chats': 'Chat sessions',
     'memory': 'Memory',
-    'backgrounds': 'Backgrounds',
   };
   /// All domains are selected by default: existing exports stay unchanged.
   final Set<String> _selectedArchiveDomains = _archiveDomains.toSet();

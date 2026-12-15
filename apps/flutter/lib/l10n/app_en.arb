@@ -6,6 +6,7 @@
   "navConnections": "Connections",
   "navAbout": "About",
   "navStage": "Stage",
+  "navSpeech": "Speech",
   "statusGatewayHost": "Gateway host",
   "statusAttempt": "Attempt",
   "connectionHost": "Host",

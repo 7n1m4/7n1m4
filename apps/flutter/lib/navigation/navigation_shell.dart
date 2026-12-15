@@ -596,7 +596,7 @@ class _NavigationShellState extends State<NavigationShell> {
           NavigationDestination(
             icon: const Icon(Icons.record_voice_over_outlined),
             selectedIcon: const Icon(Icons.record_voice_over),
-            label: 'Speech',
+            label: AppLocalizations.of(context)!.navSpeech,
           ),
         ],
       ),

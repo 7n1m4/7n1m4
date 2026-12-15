@@ -1957,7 +1957,6 @@ class DaemonClient {
     'characters',
     'chats',
     'memory',
-    'backgrounds',
   };
 
   /// Collect a ZIP archive of the selected vault domains
@@ -2422,10 +2421,8 @@ class DaemonClient {
   ///
   /// Splices [outfits] into the stored card document as-is, preserving every
   /// sibling key, and returns the applied outfits array. The daemon rejects a
-  /// non-array or an array with non-object items before any write.
-  ///
-  /// TODO: no outfit-editing UI hook exists in cards_screen.dart yet; this
-  /// wrapper is the seam for it. Wire a caller when an outfit editor lands.
+  /// non-array or an array with non-object items before any write. Called by
+  /// the outfit editor in `cards_screen.dart`.
   Future<List<Map<String, dynamic>>> cardsOutfitsSet(
     String id,
     List<Map<String, dynamic>> outfits,

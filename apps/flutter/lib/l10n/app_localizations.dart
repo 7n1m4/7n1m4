@@ -130,6 +130,12 @@ abstract class AppLocalizations {
   /// **'Stage'**
   String get navStage;
 
+  /// No description provided for @navSpeech.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech'**
+  String get navSpeech;
+
   /// No description provided for @statusGatewayHost.
   ///
   /// In en, this message translates to:

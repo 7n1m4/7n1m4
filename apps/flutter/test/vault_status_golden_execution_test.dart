@@ -285,7 +285,7 @@ void main() {
       expect(_statValue(tester, 'Journal entries'), '7');
 
       // Archive domain tiles exist for the daemon's allowlist only.
-      for (final domain in ['characters', 'chats', 'memory', 'backgrounds']) {
+      for (final domain in ['characters', 'chats', 'memory']) {
         expect(
           find.byKey(Key('data-archive-domain-$domain'), skipOffstage: false),
           findsOneWidget,
@@ -300,6 +300,14 @@ void main() {
         findsNothing,
         reason:
             'providers carries credentials and must never be an archive domain',
+      );
+      expect(
+        find.byKey(
+          const Key('data-archive-domain-backgrounds'),
+          skipOffstage: false,
+        ),
+        findsNothing,
+        reason: 'backgrounds is not a vault archive domain',
       );
       expect(find.text('Providers', skipOffstage: false), findsNothing);
 

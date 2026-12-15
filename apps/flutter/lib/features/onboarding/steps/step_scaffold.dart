@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Shared plumbing for the V3 first-run steps: the step contract plus the small
 // primitives (page frame, heading, section card, toggle row, choice chip, text
-// field, dropdown, footer) the generic step view composes.
+// field, footer) the generic step view composes.
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:flutter/material.dart';
@@ -224,50 +224,6 @@ class OnboardingTextField extends StatelessWidget {
             helperText: help,
             border: const OutlineInputBorder(),
           ),
-          onChanged: onChanged,
-        ),
-      ],
-    );
-  }
-}
-
-/// A labelled dropdown bound to a draft string field.
-class OnboardingDropdown extends StatelessWidget {
-  const OnboardingDropdown({
-    super.key,
-    required this.label,
-    required this.value,
-    required this.options,
-    required this.onChanged,
-    this.placeholder,
-  });
-
-  final String label;
-  final String? value;
-  final List<({String value, String label})> options;
-  final ValueChanged<String?> onChanged;
-  final String? placeholder;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(label, style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        DropdownButtonFormField<String?>(
-          initialValue: value,
-          isExpanded: true,
-          decoration: const InputDecoration(border: OutlineInputBorder()),
-          hint: placeholder == null ? null : Text(placeholder!),
-          items: <DropdownMenuItem<String?>>[
-            for (final option in options)
-              DropdownMenuItem<String?>(
-                value: option.value,
-                child: Text(option.label),
-              ),
-          ],
           onChanged: onChanged,
         ),
       ],

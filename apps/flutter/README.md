@@ -1,132 +1,84 @@
-# Anima — Flutter stage UI (desktop + mobile)
+# Anima — Flutter UI (desktop + mobile)
 
-Flutter is the primary renderer with native model rendering. The daemon owns core
-state (settings, chat sessions, cards, memory). The Vue/electrobun apps are
-references; Godot is purged. "Thin" means no competing state writer — view state
-only, closable without stopping the agent.
+Flutter is the sole renderer. The Rust daemon (`crates/anima-daemon`) owns all
+core state and business logic — settings, chat sessions, cards, memory,
+providers, speech synthesis — and Flutter talks to it over the WebSocket
+gateway (`airi-channel/1`). Flutter holds view state only; it is never a
+second state writer. There is no web app: the former Vue/electrobun apps were
+deleted, and git history is their only remaining reference.
 
-Authoritative design contract: [`docs/design-flutter-godot-pivot.md`](../../docs/design-flutter-godot-pivot.md)
-(decisions 1, 3, 10 and invariants 1–3, 5) and
-[`docs/design-daemon-client.md`](../../docs/design-daemon-client.md) (decision 1).
+Authoritative design contracts:
+[`docs/design-flutter-godot-pivot.md`](../../docs/design-flutter-godot-pivot.md)
+and [`docs/design-daemon-client.md`](../../docs/design-daemon-client.md).
 
-## What is in this scaffold
+## Layout
 
 | Area | Files | Notes |
 | --- | --- | --- |
-| Entry + theme | `lib/main.dart`, `lib/app.dart`, `lib/theme/app_theme.dart` | Material 3 dark companion palette. **Design parity with Vue is deferred** (see below). |
-| Navigation shell | `lib/navigation/navigation_shell.dart` | Control/Home, Chat, Settings, Connections, About — full stage-UI navigation shell; detailed Vue-parity surfaces are tracked in docs/feature-parity-checklist.md |
-| Feature placeholders | `lib/features/**` | No business logic; settings/providers/memory/cards/sessions are future daemon RPC verbs. |
-| Connection form | `lib/connection/connection_settings.dart`, `connection_settings_screen.dart` | Host/port/`ws`↔`wss`/token, validation, derived endpoint placeholder, fail-closed TLS note. |
-| Daemon client | `lib/daemon_client/**` | Frame codec, transport abstraction, auth handshake, typed RPC, `core.status` probe, backoff, clear error states. |
-| Tests | `test/**` | Pure Dart; in-memory fake transport, no live daemon and no socket. |
+| Entry + theme | `lib/main.dart`, `lib/app.dart`, `lib/theme/app_theme.dart` | Material 3 theme driven by daemon theme settings. |
+| Navigation shell | `lib/navigation/navigation_shell.dart` | Seven destinations: Control, Chat, Settings, Connections, About, Stage, Speech. Labels come from `AppLocalizations` (`lib/l10n/app_en.arb`). |
+| Feature screens | `lib/features/**` | Live RPC-backed screens: about, cards, chat, connections, data (vault), dating sim, home, memory, models, modules (MCP/ACP/Discord), onboarding, providers, sessions, settings, speech, stage, stickers. |
+| Connection form | `lib/connection/connection_settings.dart`, `connection_settings_screen.dart` | Host/port/`ws`↔`wss`/token, validation, derived endpoint. |
+| Daemon client | `lib/daemon_client/**` | Frame codec, transport abstraction, auth handshake, typed RPC, event subscription (`token.delta` streaming, re-subscribed after reconnect), backoff reconnect. |
+| Shared widgets | `lib/ui/**` | Snackbar, loading placeholder, model stage, lip-sync bridge, shared `LaunchUrl` typedef (`lib/ui/launch_url.dart`). |
+| Tests | `test/**` | 159 `*_test.dart` files plus `test/support/fakes.dart`; in-memory fake transport, no live daemon required for unit/widget tests. |
 
 ## How it talks to the daemon
 
-Protocol is reused verbatim from `crates/anima-channel/src/wire.rs` — nothing new
-is invented here:
+Protocol is reused verbatim from `crates/anima-channel/src/wire.rs` — nothing
+new is invented here:
 
-- WebSocket path `/ws`, default port `6121` (env override on the daemon side).
-- **First frame must be auth**: `{"type":"auth","authToken":"…"}` (or the mirror
-  `{"type":"module:authenticate","data":{"token":"…"}}`). Bad token → close 1008.
+- WebSocket path `/ws`, default port `6121` (`ConnectionSettings.defaultPort`;
+  env override on the daemon side).
+- **First frame must be auth**: `{"type":"auth","authToken":"…"}` (or the
+  mirror `{"type":"module:authenticate","data":{"token":"…"}}`). Bad token →
+  close 1008.
 - JSON text frames only, 1 MiB cap. Loopback plaintext `ws://`; non-loopback
-  forced `wss://` with the locally minted CA.
-- Built-in RPC actions: `runtime.ping`, `runtime.status`, `gateway.config`,
-  `gateway.auth`; the daemon registers `core.status`. Replies carry `ok`,
-  optional `data`/`error`, and echo the client-supplied `id`.
+  forced `wss://` with the locally minted CA (fail-closed — the bearer token
+  is never sent in cleartext).
+- Replies carry `ok`, optional `data`/`error`, and echo the client-supplied
+  `id`. Event frames arrive on the same socket via `event.subscribe`;
+  chat tokens stream as `token.delta` events after the `chat.send` ack.
 - Protocol identifier is the **literal carve-out `airi-channel/1`** — do not
   rename it to `anima-*` (wire version 1 stays additive).
 - **Keepalive**: once authenticated, the client sends `{"type":"ping"}` every
-  30 s (`DaemonClient.heartbeatInterval`). The daemon closes a peer that sends
-  no frame for `DEAD_PEER_TTL` (75 s), so this is what keeps an idle session
-  alive; it stops on disconnect/reconnect and never runs pre-auth.
+  30 s (`DaemonClient.heartbeatInterval`); it stops on disconnect/reconnect
+  and never runs pre-auth.
 
-`ConnectionSettings` mirrors the derivation rules of the deleted Vue reference
-`resolveWebSocketUrl` (`packages/stage-ui/src/stores/mods/api/channel-server.ts`,
-web-death C3) and its deleted settings form
-(`packages/stage-pages/src/pages/settings/system/ConnectionSettings.vue`, web-death C1):
-an unset endpoint derives from the daemon-mirrored gateway keys (default
-`ws://127.0.0.1:6121/ws`), and a non-loopback `ws://` is **fail-closed to
-`wss://`** rather than sending the bearer token in cleartext.
+`DaemonTransport` (`lib/daemon_client/transport.dart`) is the only
+socket-facing abstraction; `DirectWebSocketTransport` implements direct LAN/
+loopback WS today. Flutter is a remote thin client in every topology — there
+is no embedded core and no local mobile daemon.
 
-### Transport seams
+## Toolchain and commands
 
-`DaemonTransport` (`lib/daemon_client/transport.dart`) is the only socket-facing
-abstraction. `DirectWebSocketTransport` implements direct LAN/loopback WS today.
-Per the resolved mobile decision (D10 / decision B, 2026-11-21), mobile is a
-**remote client** over libp2p, Cloudflare Tunnel, or tunnel + libp2p — there is
-**no `flutter_rust_bridge` embedded core and no local mobile daemon**. A daemon
-hosted under Termux on Android is another acceptable endpoint for the same
-interface. Those remote transports are TODO seams (`airi-wxp.3.5`), not
-hard-wired; the UI stays thin in every topology for battery life.
-
-## Toolchain prerequisites
-
-- Flutter SDK with Dart `>=3.4.0` (use a stable channel).
-- `flutter pub get` to fetch `web_socket_channel` and `flutter_lints`.
-
-Then:
+Floors come from `pubspec.yaml`: Dart `>=3.13.0 <4.0.0`, Flutter `>=3.47.0`.
 
 ```sh
+flutter pub get
+flutter gen-l10n   # after editing lib/l10n/app_en.arb; never hand-edit generated files
 flutter analyze
 flutter test
 ```
 
-**Verified toolchain:** the scaffold was validated with Flutter 3.38.5 / Dart
-3.10.4 (fvm at `~/fvm/versions/3.38.5/bin`). `flutter analyze` reports 0 errors
-(a handful of info-level lint hints remain), and `flutter test` passes all 52
-tests. `pubspec.lock` is present, and the desktop hosts `linux/`,
-`macos/` and `windows/` now exist (generated with
-`flutter create --platforms=linux,macos,windows .` and checked in). They are
-build scaffolding only, not a release: no desktop release pipeline exists,
-and CI does not run `flutter build linux/macos/windows` because the
-platform-native plugin implementations are not landed. To regenerate a host
-with the SDK present, run
-`flutter create --platforms=linux,macos,windows,android,ios .` then
-`flutter pub get`.
+Localization: `app_en.arb` is the only ARB template (`en` only). Add keys
+there, run `flutter gen-l10n` from `apps/flutter`, and consume them via
+`AppLocalizations.of(context)!.<key>`. Generated files are
+`lib/l10n/app_localizations.dart` and `lib/l10n/app_localizations_en.dart`.
 
-### Desktop hosts in CI
+Desktop/mobile host scaffolding (`linux/`, `macos/`, `windows/`, `android/`,
+`ios/`) is checked in. CI job `flutter-desktop-hosts` in
+`.github/workflows/ci.yml` runs `flutter pub get`, `flutter analyze`, and
+`flutter test` in `apps/flutter`; that is not release validation.
 
-Job `flutter-desktop-hosts` in `.github/workflows/ci.yml` runs on
-`ubuntu-latest`: it asserts the generated host files exist, then runs
-`flutter config --enable-linux-desktop`, `flutter pub get`, `flutter analyze`
-and `flutter test` in `apps/flutter`. It is not release validation, and no
-macOS or Windows runner is involved.
+## Still deferred
 
-## Intentionally deferred (with reasons)
+- **Remote transports** (libp2p / Cloudflare Tunnel) for mobile: seams only
+  (`airi-wxp.3.5`); direct LAN/loopback WS is what ships today.
+- **Secure token storage**: the gateway token is held in memory only this
+  session; Keychain/Keystore persistence (`airi-u71.6`) is not landed.
+- **Packaging/signing and release pipelines** for desktop hosts.
 
-- **Event subscription + typed Dart event models.** The client owns the
-  `event.subscribe` RPC for `token.delta` and re-subscribes after every
-  reconnect. Received `event` frames are decoded into a typed envelope and
-  dispatched to every listener registered with `onEvent` (which returns an
-  unsubscribe handle callers must use in `dispose`). The long-term binding
-  strategy is still open (`airi-wxp.10`): generated bindings versus hand-written
-  models plus Rust golden conformance fixtures are not prejudged here.
-- **Chat streaming.** Working: `chat.send` returns an early ack, tokens arrive as
-  `token.delta` events, and the composer stays active until a final delta or a
-  `chat.cancel`. Cards remain out of scope and show an unavailable banner.
-- **Real control surfaces** (settings/providers/memory/sessions) are daemon RPC
-  verbs, never a second Dart store writer. Settings are read with `settings.get`
-  before any write so an empty section cannot reset unrelated keys.
-- **Secure token storage.** Token is memory-only this session; Keychain/Keystore
-  persistence and the LAN CA-trust UX are `airi-u71.6`.
-- **Remote transports / pairing / trust**: `airi-wxp.3.5`, `airi-wxp.3.4`.
-- **Packaging & signing**, **i18n/a11y parity**, **adaptive desktop
-  NavigationRail**, and **precise visual parity** are later work
-  (`airi-wxp.3.6`, `airi-wxp.3.7`).
-- The Vue web app was deleted (web-death C1-C3); git history is the behaviour
-  reference only. Do not fork its business logic into Dart to "catch up".
-  Extend the daemon instead.
-
-
-## Remote-client transport (libp2p / Cloudflare Tunnel)
-
-Flutter is a thin client: it never embeds core or runs a local daemon. It
-reaches the desktop daemon (or a Termux-hosted daemon) over the same WebSocket
-gateway, whether directly (LAN `ws://`/`wss://`), through a libp2p relay, or
-through a Cloudflare Tunnel URL. The connection settings `host`/`port`/`scheme`/
-`path`/`authToken` describe the reachable endpoint; `reconnect_policy.dart`
-governs backoff. Trust boundaries follow `docs/design-daemon-gateway.md`: the
-auth token is the shared secret, non-loopback plaintext is fail-closed to
-`wss://`, and remote endpoints must present a valid TLS certificate. Wrong-peer
-or tunnel rejection surfaces as a terminal `failed` connection state with a
-clear reason; no credentials are persisted beyond memory.
+Everything else above — settings, providers, memory, cards, sessions, chat
+streaming, event subscription — is implemented against live daemon RPC verbs,
+never a second Dart store.

@@ -169,7 +169,7 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
             keyboardType: TextInputType.number,
             decoration: const InputDecoration(
               labelText: 'Port',
-              helperText: 'Gateway default: 6121',
+              helperText: 'Gateway default: ${ConnectionSettings.defaultPort}',
               border: OutlineInputBorder(),
             ),
             validator: (_) {
@@ -179,7 +179,7 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
-            value: _scheme,
+            initialValue: _scheme,
             decoration: const InputDecoration(labelText: 'Scheme', border: OutlineInputBorder()),
             items: const <DropdownMenuItem<String>>[
               DropdownMenuItem<String>(value: 'ws', child: Text('ws:// (loopback only)')),

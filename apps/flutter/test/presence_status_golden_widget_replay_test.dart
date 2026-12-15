@@ -63,7 +63,7 @@ Object? _dataFor(String action) => switch (action) {
   'event.subscribe' => <String, dynamic>{'subscribed': true},
   'event.unsubscribe' => <String, dynamic>{'subscribed': false},
   'runtime.status' => <String, dynamic>{
-    'app': 'airi-slint',
+    'app': 'anima-daemon',
     'version': '0.1.0',
   },
   'providers.list' => <String, dynamic>{'providers': <dynamic>[]},

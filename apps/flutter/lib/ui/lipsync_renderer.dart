@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../speech/lip_sync_rms_data.dart';
+import '../theme/app_theme.dart';
 
 /// Renders a pet that swells in proportion to the latest RMS level.
 ///
@@ -80,8 +81,14 @@ class _LipSyncRendererState extends State<LipSyncRenderer> {
   Widget build(BuildContext context) {
     final level = _latest?.level ?? 0.0;
     final scale = _baseScale + _maxSwell * level;
-    final tint = Color.lerp(AppThemeLipSync.idle, AppThemeLipSync.speaking, level) ??
-        AppThemeLipSync.idle;
+    // Derive the pet tint from the ambient theme: the muted surface token
+    // at rest, the scheme primary while speaking.
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final idle = theme.brightness == Brightness.dark
+        ? AppTheme.surface
+        : scheme.surfaceContainerHighest;
+    final tint = Color.lerp(idle, scheme.primary, level) ?? idle;
     final label = _latest == null
         ? 'No lip-sync frames yet'
         : '${_latest!.actorId} · level ${_latest!.level.toStringAsFixed(2)} · '
@@ -113,10 +120,4 @@ class _LipSyncRendererState extends State<LipSyncRenderer> {
       ),
     );
   }
-}
-
-/// Local palette; kept here so the renderer has no dependency on a screen.
-abstract final class AppThemeLipSync {
-  static const Color idle = Color(0xFF3C4656);
-  static const Color speaking = Color(0xFF8AB4F8);
 }

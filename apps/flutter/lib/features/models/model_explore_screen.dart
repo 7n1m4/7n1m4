@@ -3,9 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// Opens an external download page. Injectable so widget tests can assert
-/// the exact URLs without opening a browser (same seam as the About links).
-typedef ModelExploreLaunchUrl = Future<bool> Function(Uri url);
+import '../../ui/launch_url.dart';
 
 /// One community spotlight entry, mirrored from `SPOTLIGHT_MODELS` in
 /// the deleted `packages/stage-ui/src/constants/marketplaces.ts`
@@ -124,7 +122,7 @@ const List<String> _filterFormats = <String>[
 class ModelExploreScreen extends StatefulWidget {
   const ModelExploreScreen({super.key, this.launch = _launchExternal});
 
-  final ModelExploreLaunchUrl launch;
+  final LaunchUrl launch;
 
   static Future<bool> _launchExternal(Uri url) =>
       launchUrl(url, mode: LaunchMode.externalApplication);
