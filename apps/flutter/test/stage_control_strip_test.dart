@@ -3,7 +3,7 @@
 // Focused, hermetic coverage of the control-strip host state and widget.
 // Taps report intent through `onAction`; nothing here contacts a daemon.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/stage/stage_control_strip.dart';
 import 'package:anima_control/features/stage/stage_control_strip_state.dart';

@@ -29,7 +29,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../connection/connection_error.dart';
 import '../../daemon_client/daemon_client.dart';

@@ -7,7 +7,7 @@
 // with unknown keys preserved. A finite numeric is clamped into range; a
 // present wrong-type value fails closed before settings.set.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

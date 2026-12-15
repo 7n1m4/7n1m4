@@ -10,7 +10,7 @@
 
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'model_stage_state.dart';
 import 'model_backend.dart' show ModelLoadProgress;

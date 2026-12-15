@@ -12,7 +12,7 @@
 // The widget is pure: it renders a [StageCaptionSnapshot] and never reads or
 // writes daemon state.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'stage_overlay_state.dart';
 

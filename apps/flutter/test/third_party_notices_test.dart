@@ -2,7 +2,7 @@
 
 // Open the license tiles against the real assets bundled by Flutter.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/about/about_screen.dart';
 

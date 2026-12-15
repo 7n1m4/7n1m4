@@ -4,7 +4,7 @@
 // readout widget. Only plain event maps and local render state are involved;
 // no daemon, platform channel, native backend or asset is used.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/stage/model_expression.dart';

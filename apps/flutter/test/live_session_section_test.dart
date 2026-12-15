@@ -10,7 +10,7 @@ import 'dart:typed_data';
 import 'package:anima_control/daemon_client/live_session_client.dart';
 import 'package:anima_control/features/speech/live_session_controller.dart';
 import 'package:anima_control/features/speech/speech_playground_screen.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';

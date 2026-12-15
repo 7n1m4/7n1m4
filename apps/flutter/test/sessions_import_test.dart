@@ -4,7 +4,7 @@
 // only `applied` is a success and triggers a sessions.list refresh;
 // duplicate/older/conflict are reported as not-applied.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

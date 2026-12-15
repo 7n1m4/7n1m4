@@ -4,7 +4,7 @@
 // persisted key: the history lives in ChatComposerController and is cleared on
 // dispose.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

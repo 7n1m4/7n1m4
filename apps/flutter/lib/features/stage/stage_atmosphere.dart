@@ -13,7 +13,7 @@
 // nothing here is persisted or claimed as daemon-owned. Persisting the
 // selection (or giving the daemon a canonical field) is a separate decision.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Particle atmosphere shown on a stage surface (Vue `StageAtmosphere`).
 enum StageAtmosphere { none, hearts, petals, stars, bubbles, crosses, notes }

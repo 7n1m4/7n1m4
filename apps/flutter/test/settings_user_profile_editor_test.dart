@@ -5,7 +5,7 @@
 // four camelCase string fields, preserve unknown keys, and fail closed on
 // malformed persisted values instead of PATCHing them back to the daemon.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/settings/settings_screen.dart';

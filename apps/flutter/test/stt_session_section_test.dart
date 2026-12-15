@@ -17,7 +17,7 @@ import 'package:anima_control/features/speech/speech_playground_screen.dart';
 import 'package:anima_control/features/speech/stt_session_controller.dart';
 import 'package:anima_control/speech/mic_input.dart';
 import 'package:anima_control/speech/record_mic_input.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';

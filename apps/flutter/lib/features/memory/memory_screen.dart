@@ -3,7 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/async/latest_operation.dart';
 import '../../daemon_client/daemon_client.dart';

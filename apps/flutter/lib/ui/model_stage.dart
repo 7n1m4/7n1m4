@@ -9,7 +9,7 @@
 // the native backend through a client-local [ModelStageRuntime].
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../daemon_client/daemon_client.dart';
 import '../features/stage/method_channel_backend.dart';

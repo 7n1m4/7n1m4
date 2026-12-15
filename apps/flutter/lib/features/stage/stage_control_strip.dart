@@ -9,7 +9,7 @@
 // The host is intentionally dumb: it renders [StageControlStripState] and
 // reports taps.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'stage_control_strip_state.dart';
 

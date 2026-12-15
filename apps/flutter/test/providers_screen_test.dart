@@ -6,7 +6,7 @@
 // Secrets are never part of a list reply, so the tiles below assert that only
 // metadata is rendered and no key is ever sent back on list/delete.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

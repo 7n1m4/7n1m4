@@ -6,7 +6,7 @@
 // AboutScreen renders the sections, each tap hands the exact canonical URL to
 // url_launcher, and the card shows the supplied stamps or bundled fallback.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/about/about_screen.dart';
 

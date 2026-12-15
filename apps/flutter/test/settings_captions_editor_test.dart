@@ -4,7 +4,7 @@
 // (crates/anima-core/src/settings.rs:807-861). The editor must fail closed on
 // malformed persisted values instead of PATCHing them back to the daemon.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/features/settings/captions_values.dart';

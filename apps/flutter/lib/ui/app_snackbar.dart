@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Shows a [SnackBar] with [message] in the nearest [ScaffoldMessenger].
 ///

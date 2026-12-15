@@ -6,7 +6,7 @@
 // client-side engines show "runs on device" (never a fake loaded state),
 // and the catalog browses daemon-owned rows.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

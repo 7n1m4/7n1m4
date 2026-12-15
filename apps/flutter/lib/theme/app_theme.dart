@@ -2,7 +2,7 @@
 
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Companion palette constants shared by surfaces that paint directly
 /// (cards, chat bubbles). Theme-driven surfaces should use [Theme.of] instead.

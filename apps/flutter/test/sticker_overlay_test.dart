@@ -14,7 +14,7 @@ import 'package:anima_control/daemon_client/daemon_client.dart';
 import 'package:anima_control/features/stage/stage_overlay_state.dart';
 import 'package:anima_control/features/stage/stage_screen.dart';
 import 'package:anima_control/features/stickers/sticker_overlay.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fakes.dart';

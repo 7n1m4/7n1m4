@@ -5,7 +5,7 @@
 // A viewport scrolled into history must keep its position.
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

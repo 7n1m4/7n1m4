@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// True while chat is not fully configured: a provider AND a model must both
 /// be selected (mirrors the Vue `consciousness.configured` predicate). Pure so

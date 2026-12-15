@@ -5,7 +5,7 @@
 // it back. The 350 ms double-Enter window uses an injected clock so the
 // boundary is asserted exactly (349 ms sends, 351 ms does not).
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

@@ -4,7 +4,7 @@
 // production ModelStage through the production DaemonClient wrapper with the
 // shared in-memory fake; no model asset is fabricated and no renderer is claimed.
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';

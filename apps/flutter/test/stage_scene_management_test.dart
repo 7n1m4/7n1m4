@@ -8,7 +8,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/services.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/stage/stage_background.dart';
 import 'package:anima_control/features/stage/stage_scene_manager.dart';
