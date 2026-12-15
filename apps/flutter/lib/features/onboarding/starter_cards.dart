@@ -13,7 +13,9 @@ library;
 import 'onboarding_rules.dart';
 
 /// Greeting/persona text for one starter. Kept separate from [StarterCompanion]
-/// because `onboarding_rules.dart` is a frozen mirror of the Vue/Rust rule set.
+/// because `onboarding_rules.dart` is the frozen Vue rule set (its former
+/// Rust mirror retired in w7409).
+
 class StarterCardPersona {
   const StarterCardPersona({
     required this.greetings,

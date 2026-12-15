@@ -111,7 +111,7 @@ Flutter library paths below are relative to `apps/flutter/lib/`. Other paths sta
 
 | Guide | When to use it and where to start |
 | --- | --- |
-| [airi-onboarding-v3](../.agents/skills/airi-onboarding-v3/SKILL.md) | Trace `features/onboarding/first_run_gate.dart`, draft state and starter-card commit against `crates/anima-core/src/onboarding_rules.rs`. |
+| [airi-onboarding-v3](../.agents/skills/airi-onboarding-v3/SKILL.md) | Trace `features/onboarding/first_run_gate.dart`, draft state and starter-card commit against `features/onboarding/onboarding_rules.dart` (the former Rust mirror in `crates/anima-core/src/onboarding_rules.rs` retired in w7409). |
 | [airi-card-manager-hub](../.agents/skills/airi-card-manager-hub/SKILL.md) | Investigate library selection, file import and metadata display in `features/cards/cards_screen.dart`. Use the schema guide for interchange failures. |
 | [airi-card-editor-wizard](../.agents/skills/airi-card-editor-wizard/SKILL.md) | Trace editable fields and save behavior from `features/cards/cards_screen.dart` to `crates/anima-core/src/cards.rs`. The guide covers the current editor without assuming the former wizard layout. |
 | [airi-card-schema](../.agents/skills/airi-card-schema/SKILL.md) | Inspect card payloads, import/export and field preservation in `crates/anima-core/src/cards.rs` and `crates/anima-channel/src/wire.rs`. |

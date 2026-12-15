@@ -6,17 +6,17 @@ description: >-
 
 # AIRI Onboarding V3
 
-Rust daemon owns rules and persistence; Flutter is the sole UI. Keep step order and commit ordering in sync across both sides.
+Rust daemon owns persistence; Flutter is the sole UI and the sole home of the quick-start rules. Keep step order and commit ordering in the Dart wizard.
 
 ## Owners
 
-- `crates/anima-core/src/onboarding_rules.rs`: frozen pure quick-start rules: `STARTER_COMPANIONS`, `starter_companion`, `normalize_speech_provider_id`, `companion_voice`, `initial_llm_provider`, `pacing_for_ttft_ms`. Owns no store, daemon verb, wire type, or UI state.
+- `apps/flutter/lib/features/onboarding/onboarding_rules.dart`: sole truth for the frozen pure quick-start rules (`starterCompanions`, `starterCompanion`, `normalizeSpeechProviderId`, `companionVoice`, `initialLlmProvider`, `pacingForTtftMs`, `StarterCompanion`, `PacingPreset`). Owns no store, daemon verb, wire type, or UI state. The former Rust mirror `crates/anima-core/src/onboarding_rules.rs` (`STARTER_COMPANIONS`, `starter_companion`, `companion_voice`, `initial_llm_provider`, `pacing_for_ttft_ms`, core `normalize_speech_provider_id`) retired in w7409; the daemon's own live `normalize_speech_provider_id` in `crates/anima-daemon/src/core.rs` is a different copy and stays live.
 - `crates/anima-core/src/settings.rs`: `onboarding_module_preset` archetype bundles the Flutter preset mirrors.
 - `apps/flutter/lib/features/onboarding/step_defs.dart`: `OnboardingStepId`, `onboardingStepDefs`, `activeOnboardingSteps`. Canonical order: `welcome, triage, appearance, experience, profile, vessel, consciousness, persona, hearing, speech, thinking, emotions, vision, screen, proactivity, artistry, memory, tools, finale` (19 ids).
 - `apps/flutter/lib/features/onboarding/draft_store.dart`: `OnboardingDraft`, `OnboardingDraftStore`, `onboardingModulePreset`, `onboardingModuleKeys`.
 - `apps/flutter/lib/features/onboarding/onboarding_flow.dart` and `first_run_gate.dart`: wizard shell and whether first-run still shows.
 - `apps/flutter/lib/features/onboarding/use_starter_card_commit.dart`: `StarterCardCommit`, `buildDocument`, `commit`.
-- `apps/flutter/lib/features/onboarding/starter_cards.dart`: starter catalog and `buildStarterCardDocument`. `onboarding_rules.dart` mirrors the Rust rules in Dart.
+- `apps/flutter/lib/features/onboarding/starter_cards.dart`: starter catalog and `buildStarterCardDocument`, built on `onboarding_rules.dart` above.
 - `apps/flutter/lib/features/onboarding/steps/onboarding_step_view.dart`: step rendering.
 
 ## Step rules
@@ -24,10 +24,10 @@ Rust daemon owns rules and persistence; Flutter is the sole UI. Keep step order 
 1. Never hardcode numeric step indices. Traverse `activeOnboardingSteps(modules, hasNoVessel: ...)`: drop a step when its `moduleKey` is off in the draft, and drop `vessel` when the archetype binds no body. Always-show steps have a null `moduleKey`.
 2. `onboardingModuleKeys` covers `hearing, speech, thinking, emotions, memory, vision, screen, proactivity, artistry, tools`; note `screen` is separate from `vision` and from `proactivity`.
 3. Archetype presets (`casual` default for unknown ids, plus `quiet`, `muse`, `copilot`, `roommate`, `swiss-army`/`performer`): seed `OnboardingDraft.modules` from `onboardingModulePreset`, then overlay any persisted `modules`. A stale persisted bundle can hide the preset change; check both layers.
-4. Starter lookup: unknown `personaCardId` falls back to the catalog head (`starterCompanions.first` / `STARTER_COMPANIONS[0]`, ReLU). Do not invent a default companion elsewhere.
-5. Provider choice (`initial_llm_provider` in `crates/anima-core/src/onboarding_rules.rs`): explicit non-empty draft provider wins; otherwise native platforms take `apple-core-ai`; then any registered `web-llm`/`webllm` returns `web-llm`; then registered `kilo` returns `kilo`; then `available_providers[0]` only when non-empty; otherwise (missing list or empty first entry) `openai`. An empty first entry does not fall through to entry 1 — it goes straight to `openai`.
-6. Voice choice (`companion_voice`): normalize the engine first (`normalize_speech_provider_id`, Kokoro then Pocket then Moss, unknown ids unchanged). Pocket uses `pocket_tts_voice`; Moss uses `moss_nano_voice` falling back to `pocket_tts_voice`; everything else uses `kokoro_voice`.
-7. Pacing (`pacing_for_ttft_ms`): `<800` ms snappy, `800..=2500` balanced, `>2500` deep. Boundary values 800 and 2500 are balanced.
+4. Starter lookup: unknown `personaCardId` falls back to the catalog head (`starterCompanions.first` / `starterCompanions[0]`, ReLU) in `onboarding_rules.dart`. Do not invent a default companion elsewhere.
+5. Provider choice (`initialLlmProvider` in `onboarding_rules.dart`): explicit non-empty draft provider wins; otherwise native platforms take `apple-core-ai`; then any registered `web-llm`/`webllm` returns `web-llm`; then registered `kilo` returns `kilo`; then `availableProviders[0]` only when non-empty; otherwise (missing list or empty first entry) `openai`. An empty first entry does not fall through to entry 1 — it goes straight to `openai`.
+6. Voice choice (`companionVoice` in `onboarding_rules.dart`): normalize the engine first (`normalizeSpeechProviderId`, Kokoro then Pocket then Moss, unknown ids unchanged). Pocket uses `pocketTtsVoice`; Moss uses `mossNanoVoice` falling back to `pocketTtsVoice`; everything else uses `kokoroVoice`.
+7. Pacing (`pacingForTtftMs` in `onboarding_rules.dart`): `<800` ms snappy, `800..=2500` balanced, `>2500` deep. Boundary values 800 and 2500 are balanced.
 
 ## Draft vs committed state
 
@@ -55,4 +55,5 @@ There is no transaction or rollback across the two RPCs. If `cards.create` fails
 
 ## Verify
 
-From repo root: `cargo test -p anima-core onboarding_rules` passes the frozen Rust rules. From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` passes Dart/Rust parity for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. These are pure-rule tests: they do not prove daemon commit ordering or wizard rendering.
+From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` pins the Dart rules for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. The former Rust `onboarding_rules` mirror tests retired with the Rust copy in w7409. These are pure-rule tests: they do not prove daemon commit ordering or wizard rendering.
+

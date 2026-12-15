@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Parity tests for the frozen quick-start rules. References:
-//   Rust: crates/anima-core/src/onboarding_rules.rs:44-190
+// Tests for the frozen quick-start rules. References:
+//   Dart: apps/flutter/lib/features/onboarding/onboarding_rules.dart (sole truth; the former Rust mirror in crates/anima-core/src/onboarding_rules.rs retired in w7409)
 //   Vue:  packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue
 //
 // These exercise pure rules only: no routing, no daemon verb, no completion

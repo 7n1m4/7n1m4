@@ -1,6 +1,7 @@
 # AIRI Onboarding V3: Architecture Specification & Progress Journal
 
-> **wave58 rewrite pointer:** Live homes: Flutter onboarding V3 (`apps/flutter/lib/features/onboarding/`; daemon `settings/onboarding` via `crates/anima-core/src/onboarding_rules.rs`). The Vue step components/journals below were deleted (web-death C1-C3, 2026-12-13) and survive only in git history.
+> **wave58 rewrite pointer:** Live homes: Flutter onboarding V3 (`apps/flutter/lib/features/onboarding/`, with the quick-start rules in `onboarding_rules.dart`; daemon `settings/onboarding`). The former Rust rules mirror in `crates/anima-core/src/onboarding_rules.rs` retired in w7409. The Vue step components/journals below were deleted (web-death C1-C3, 2026-12-13) and survive only in git history.
+
 
 ---
 

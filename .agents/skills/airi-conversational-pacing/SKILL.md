@@ -28,8 +28,10 @@ prewarm, or reasoning channel exists on the live client yet.
   `pcmFillerPlayer`.
 - Chat binding/TTFT feed: `apps/flutter/lib/features/chat/chat_screen.dart`
   — `_pacing`, `_bindPacing`, `_ttftRing`, `recordTtft`, `onAnswer`.
-- Onboarding preset: `crates/anima-core/src/onboarding_rules.rs`
-  — `pacing_for_ttft_ms`.
+- Onboarding preset: `apps/flutter/lib/features/onboarding/onboarding_rules.dart`
+  — `pacingForTtftMs` (the former Rust `pacing_for_ttft_ms` mirror in
+  `crates/anima-core/src/onboarding_rules.rs` retired in w7409).
+
 
 ## Invariants
 

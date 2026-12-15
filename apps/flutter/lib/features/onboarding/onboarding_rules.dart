@@ -3,8 +3,10 @@
 /// Pure onboarding V3 quick-start rules, frozen from the deleted Vue
 /// reference at
 /// `packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/quick-start.vue`
-/// (web-death C3, `f40c2d277`) and mirrored from
-/// `crates/anima-core/src/onboarding_rules.rs`.
+/// (web-death C3, `f40c2d277`). This Dart library is the sole truth: the
+/// former Rust mirror in `crates/anima-core/src/onboarding_rules.rs`
+/// retired in w7409.
+
 ///
 /// This library is a read-only asset: it owns no store, no daemon verb, no wire
 /// type and no UI state. It never writes `onboarding/v3-completed` (the caller

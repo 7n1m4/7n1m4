@@ -46,6 +46,9 @@ transient gap state so completed turns don't carry stale indicators.
 
 `StreamCursor { epoch: u64, seq: u64 }` is added as an `Option` field named
 `cursor` with `serde(default, skip_serializing_if = "Option::is_none")` on the
-existing outbound snapshot/delta envelopes (`ChatDelta`, `ChatMessage`) only.
+existing outbound snapshot envelope (`ChatMessage`) only. The former
+`ChatDelta` delta envelope retired in w7409; live deltas are `TokenDeltaData`
+on topic `token.delta`.
 Additive change; no breaking wire change.
+
 " path="/home/vi/Code/AnimA/docs/protocol/wire-decisions.md

@@ -1,7 +1,7 @@
 ---
 name: airi-card-schema
 description: >-
-  Extend/debug CCv2/CCv3 card serialization, CharacterCard/CardData, extensions.airi/AiriExtension/AiriCard, parse_card_json, PNG tEXt import/export, write_card_png, cards.import/export wire payloads. Card editing UI uses airi-card-editor-wizard.
+  Extend/debug CCv2/CCv3 card serialization, CharacterCard/CardData, extensions.airi/AiriExtension/AiriCard, parse_card_json, PNG tEXt import (export is JSON-only; the former `write_card_png`/`save_card_file` PNG-write pair retired in w7409), cards.import/export wire payloads. Card editing UI uses airi-card-editor-wizard.
 ---
 
 # Card Schema: Rust Core + Wire Playbook
@@ -21,7 +21,7 @@ description: >-
 4. AIRI data lives at `data.extensions.airi` (`Extensions::airi: Option<AiriExtension>`), accessed via `CharacterCard::airi_extension()`. Add new sub-objects as typed structs under `AiriExtension` in `crates/anima-core/src/cards.rs`; keep vendor/extension maps as `BTreeMap<String, serde_json::Value>` only at explicit extension boundaries.
 5. `AiriCard` in `crates/anima-core/src/cards.rs` is only a camelCase serde editor-document struct (`name`, `version`, `greetings`, `extensions.airi` via `AiriCardExtensions`); its sole impl is `airi_extension()`. The struct doc comment claims CC v3 conversion, but no `From`/`Into`/conversion function exists in `crates/anima-core/src/cards.rs`. Do not cite or build on a conversion pipeline: RPC paths never convert `AiriCard`/`CharacterCard` — daemon writes/reads the stored JSON document (see invariant 6), and `cards.export` in `crates/anima-daemon/src/gateway.rs` returns `core.card_export(id)` output directly.
 6. Stored document is the source of truth. `card_create`/`card_update` in `crates/anima-daemon/src/core.rs` store the document JSON (key order/spacing not preserved after serde `Value` round-trip); `card_get` returns it as opaque JSON; `card_export` returns the stored JSON text. Do not promise byte-stability across export then import: import may rename on collision (invariant 9) and re-serializes the document, and PNG import re-serializes via `card_to_json_bytes`.
-7. `cards.export` reply is `{card, json, pngBase64: null}` from the gateway handler in `crates/anima-daemon/src/gateway.rs`. There is no RPC PNG export path; PNG writing is core-only via `write_card_png`/`save_card_file`. Do not wire a Dart PNG encoder.
+7. `cards.export` reply is `{card, json, pngBase64: null}` from the gateway handler in `crates/anima-daemon/src/gateway.rs`. There is no RPC or core PNG export path: the former core-only `write_card_png`/`save_card_file` PNG-write pair retired in w7409, leaving the live PNG read path `extract_card_from_png` for import. Do not wire a Dart PNG encoder.
 8. `cards.import` (`CardImportRequest`) takes exactly one of `card` (JSON document) or `pngBase64` (camelCase wire name). Both or neither is an error in `card_import`.
 9. Name collision on import: `unique_name` appends ` (2)`, ` (3)`, ... and `rewrite_document_name` rewrites `data.name` (wrapped) or top-level `name` (flat) so the stored document matches the listing name. Reply carries `renamed`.
 10. `cards.metadata`/`cards.metadata.set` liked/bookmarked state is daemon-side metadata (`CardMetadataReply` in `crates/anima-channel/src/wire.rs`), not part of the card document and not exported. Saved metadata is not embedded card data.
@@ -30,8 +30,7 @@ description: >-
 
 - Import: `extract_card_from_png` scans `tEXt`/`iTXt`/`zTXt` chunks before the first `IDAT` for case-insensitive keyword `ccv3` (wins) or `chara`. Payload tries standard/no-pad/URL-safe base64, then falls back to raw UTF-8 JSON. Errors list the keywords actually found.
 - Limit: keywords after `IDAT` are invisible (the `png` crate reads metadata up to first `IDAT` in `read_info`). Symptom: valid third-party PNG imports as "no character card chunk" - check chunk placement before changing the parser.
-- Export to PNG: `write_card_png(png_bytes, card)` replaces the old card chunk with a fresh `tEXt` chunk before the first `IDAT`, re-encodes `card_to_json_bytes` (pretty wrapped JSON) as standard base64, picks keyword `ccv3` for V3 else `chara`, and copies all other chunks verbatim so pixels survive. It validates the PNG signature and chunk CRCs (via `walk_png_chunks`/`encode_png_chunk`) and fails on bad CRC or trailing garbage after `IEND`.
-- `save_card_file` dispatches on extension: `.png` rewrites the existing file via `write_card_png`, everything else writes pretty JSON. Both paths use `atomic_write` (temp file in same directory plus rename); never write files in place.
+- Export to PNG: none. The former `write_card_png` (fresh `tEXt` chunk before the first `IDAT`, keyword `ccv3` for V3 else `chara`) and `save_card_file` (extension dispatch via `write_card_png`, else pretty JSON through `atomic_write`) retired in w7409; `cards.export` stays `{card, json, pngBase64: null}` and the live PNG path is the import-side `extract_card_from_png` read.
 - `card_import` PNG path decodes `pngBase64` with the standard alphabet only, then `extract_card_from_png`, then re-serializes with `card_to_json_bytes`. Any failure surfaces as the flat error `invalid pngBase64`: check `extract_card_from_png` directly when debugging.
 
 ## Add or change a schema field
@@ -47,7 +46,7 @@ description: >-
 - `cards.import` rejects a valid document: `card_name_from_document` in `crates/anima-daemon/src/core.rs` serializes the `card` value and runs `anima_core::cards::parse_card_json` on it to derive the name (`invalid card document` on failure), or both `card` and `pngBase64` were sent. Exactly one source is required.
 - Export then re-import changes the name: expected after a collision rename (` (2)` suffix plus document rewrite), not a bug.
 - Third-party PNG has no card: keyword after `IDAT`, unknown keyword, or payload is neither base64 nor raw JSON. `extract_card_from_png` error lists found keywords.
-- PNG re-save corrupt: bad CRC in a kept chunk or trailing bytes after `IEND`; `write_card_png` fails loudly by design.
+- PNG re-save corrupt: no PNG write path survives (the former `write_card_png` retired in w7409); a corrupt PNG now fails on the import read in `extract_card_from_png`.
 
 ## Verify
 
