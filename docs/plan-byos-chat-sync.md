@@ -1,7 +1,16 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Plan: BYOS / daemon-gateway chat sync
 
-- **Status:** accepted (2026-11-22)
+> **RETIRED / Historical (2026-11-25):** Opt-in remote sync/BYOS was retired
+> 2026-11-25; do not reintroduce it or a replacement without explicit user
+> authorization (AGENTS.md trust gate). Evidence:
+> [`feature-parity-checklist.md`](./feature-parity-checklist.md) (opt-in TS
+> remote-sync retirement gate) and
+> [`plan-ts-remote-sync-retirement.md`](./plan-ts-remote-sync-retirement.md).
+> This plan is kept as historical record. `packages/stage-ui/...` paths below
+> are deleted with the TypeScript/Vue tree and are not current source of truth.
+
+- **Status:** accepted (2026-11-22) — superseded by the retirement above
 - **Bead:** `airi-94l`
 - **Supersedes:** the hosted `/api/chats/sync` mirror and the stage-ui
   `syncSessionToRemote()` path.
@@ -18,8 +27,9 @@ The daemon remains the source of truth for daemon mode:
 Thin clients (Flutter, the Vue reference) call daemon RPCs; they do not
 invent a second HTTP chat API.
 
-BYOS reconciliation for the TypeScript/IndexedDB store already exists and
-stays in place: `packages/stage-ui/src/stores/sync-engine.ts` reconciles
+BYOS reconciliation for the TypeScript/IndexedDB store existed in the
+deleted TS tree (`packages/stage-ui/src/stores/sync-engine.ts`, deleted
+with the TS/Vue tree) and reconciled
 `db/chat/sessions/*` with per-session LWW rules
 (`docs/project-byos-cloud-sync.md`, “Index-Driven Selective Sync for
 Sessions”). The daemon snapshot exchange uses the same snapshot file shape so
@@ -89,8 +99,9 @@ never resurrects or deletes a session implicitly.
    `SessionImportReply` in `crates/anima-channel/src/wire.rs` and regenerated
    TypeScript wire types.
 3. **Retire the hosted mirror.** Remove `syncSessionToRemote()` and its
-   `remoteSyncEnabled && isAuthenticated` gate from
-   `packages/stage-ui/src/stores/chat/session-store.ts`; delete the
+   `remoteSyncEnabled && isAuthenticated` gate from the former
+   `packages/stage-ui/src/stores/chat/session-store.ts` (deleted with the
+   TS/Vue tree); delete the
    `/api/chats/sync` route, its service/schema, and its tests. Local
    IndexedDB persistence and BYOS reconciliation are unchanged.
 4. **Thin-client adoption.** Flutter calls `sessions.export` /

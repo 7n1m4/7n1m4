@@ -1,8 +1,14 @@
 # Nan0 System 1 Semantic Search Bridge & Peer Review Resolution
 
+> **Historical (Sep 2026 record for the deleted TS/Vue tree):**
+> `packages/stage-ui/...` / `packages/nan0-runtime/...` paths below are
+> deleted with the TS/Vue tree and are not current source of truth; the
+> current app is the Rust daemon + Flutter UI. The "Implemented, verified"
+> status below described that deleted tree at the time.
+
 **Repository:** `dasilva333/airi`
 **Date:** 2026-09-27
-**Status:** Implemented, verified (346/346 tests passing, zero typecheck errors across runtime & stage-ui)
+**Status:** Historical — Implemented, verified at the time in the deleted TS/Vue tree (346/346 tests passing, zero typecheck errors across runtime & stage-ui)
 
 ---
 

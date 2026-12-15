@@ -1,5 +1,9 @@
 **Nan0 pragmatic slot-filler shootout: peer review**
 
+> **Historical (Sep 2026 peer review):** TS/Vue-era record. `packages/...`
+> paths below are deleted with the TS/Vue tree and are not current source
+> of truth; the current app is the Rust daemon + Flutter UI.
+
 Reviewed September 18, 2026. Anchor: [133e5541b3a14260329a1d4fd34f38e1ac9231ad](https://github.com/dasilva333/airi/commit/133e5541b3). Scope: read-only review of the Python runner, dataset, trace, and emotional runtime. No repository files were changed and no new Needle inference was run.
 
 **Recommendation: proceed with a separate telemetry-only integration milestone after repairing the host validation, fixture reporting, and worker lifecycle. Do not enable persistent affect updates from either candidate yet.** Strengthened lexical matching is the better candidate for a future inexpensive synchronous detector. Its 33/33 development result does not establish production semantic reliability.

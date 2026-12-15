@@ -1,5 +1,14 @@
 # Live2D Native Integration Notes (Cubism Core)
 
+> **Partially superseded (web-stage claims):** The former web Live2D stack
+> (`packages/stage-ui-live2d`, `apps/stage-web`) was deleted with the
+> TypeScript/Vue tree. Live2D rendering in the current Rust daemon + Flutter
+> app remains a license-gated stub (no Cubism Core linked, no channel
+> registered); see [`design-live2d-legal-gate.md`](./design-live2d-legal-gate.md)
+> and [`feature-parity-checklist.md`](./feature-parity-checklist.md). The
+> native-backend gate notes below remain the current record; the web-stage
+> bullet in §1 is historical.
+
 Status: **blocked on the licensing gate**. This document lists the exact
 integration points for the native Live2D backend in the Flutter client
 (`packages/flutter_anima_render` + `crates/anima-render`) and the license gates
@@ -31,10 +40,11 @@ Phase 6 / gate C6, [`research-godot-renderer-spike.md`](./research-godot-rendere
   channel exists. The Dart side (`apps/flutter/lib/features/stage/model_runtime.dart`)
   carries `ModelRuntimeBlocker.cubismLicense` for `ModelKind.live2d`, so the
   stage advertises it as unavailable.
-- The web stage has a working Live2D stack (`packages/stage-ui-live2d`,
-  `packages/live2d-runtime`, patched `pixi-live2d-display`); it is a web/WASM
-  path and is **not** a source of a native backend, only of behavioral
-  reference (expression parameters, lip-sync mapping, `.model3.json` parsing).
+- The former web stage had a working Live2D stack (`packages/stage-ui-live2d`,
+  `packages/live2d-runtime`, patched `pixi-live2d-display`; deleted with the
+  TypeScript/Vue tree); it was a web/WASM path and was **not** a source of a
+  native backend, only of behavioral reference (expression parameters,
+  lip-sync mapping, `.model3.json` parsing).
 
 ## 2. What is missing (in dependency order)
 
@@ -44,7 +54,8 @@ Phase 6 / gate C6, [`research-godot-renderer-spike.md`](./research-godot-rendere
    (the `.a`/`.lib`/`.so` binary, e.g. `libLive2DCubismCore.a`) is downloaded
    by the *user* from Live2D after accepting the Live2D terms. It is never
    committed, never mirrored, never fetched by CI. Expected local location is
-   the git-ignored `.cache/` (precedent: `apps/stage-web/.cache/assets/js/CubismSdkForWeb-5-r.3/`);
+   the git-ignored `.cache/` (historical precedent in the deleted web tree:
+   `apps/stage-web/.cache/assets/js/CubismSdkForWeb-5-r.3/`);
    a native analogue such as `.cache/cubism-native/` with the SDK unpacked
    there is the natural choice. The exact path is a build-time decision, not a
    runtime one.

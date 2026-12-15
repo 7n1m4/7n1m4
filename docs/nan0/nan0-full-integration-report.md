@@ -1,5 +1,10 @@
 # AIRI + Nan0 Integration Report
 
+> **Historical (Sep 2026 report for the deleted TS/Vue tree):** Electron/Vue
+> production-build record. `packages/stage-ui/...` paths below are deleted
+> with the TS/Vue tree and are not current source of truth; the current app
+> is the Rust daemon + Flutter UI.
+
 ## Status
 
 This repository is a coherent, buildable, locally committed AIRI + Nan0 integration, but it is **not declared fully validated or complete**. Static validation, 332 focused tests, the supported Electron production build, and a real desktop launch pass. The remaining acceptance blocker is credentialed end-to-end evidence: a real provider-backed Nan0 turn, configured TTS playback, interactive card persistence/restart, and live processor switching were not executed in a disposable profile.

@@ -1,5 +1,11 @@
 # Nan0 Full Integration Matrix
 
+> **Historical / Superseded (Sep 2026 matrix for the deleted TS/Vue tree):**
+> This matrix targeted the former TypeScript/Vue host. All
+> `packages/stage-ui/...` / `packages/nan0-runtime/...` paths below are
+> deleted with the TS/Vue tree and are not current source of truth. The
+> current app is the Rust daemon + Flutter UI.
+
 ## Scope and evidence
 
 This matrix is the implementation boundary for merging the complete current Nan0 runtime into Richard's official AIRI checkpoint without replacing AIRI's host architecture.

@@ -1,4 +1,9 @@
 # Project Nan0 Roadmap
+
+> **Historical (Sep 2026 roadmap for the deleted TS/Vue tree):** Planning
+> record only. Any `packages/...` / Electron / Vue paths in this roadmap are
+> deleted with the TS/Vue tree and are not current source of truth; the
+> current app is the Rust daemon + Flutter UI.
 ## Building a Persistent Digital Being on AIRI
 
 ### Mission

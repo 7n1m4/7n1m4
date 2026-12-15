@@ -1,6 +1,14 @@
 # Nan0-AIRI Integration: Architectural Realignment & Feedback
 
-> **Canonical copy (2026-11-25):** This file is the canonical copy — the root `docs/design-nan0-integration-feedback.md` is a stub that points here. The source of truth for each claim is the code and generated docs: vector search in `packages/stage-ui/src/libs/search/layered-memory.ts`, Discord command surface in `packages/stage-ui/src/stores/modules/discord.ts`, and `docs/rosetta-stone.md` / `docs/data-catalog.md`. Note the spec's own links use stale `docs/...` prefixes; paths below are repo-root-relative.
+> **Historical / Superseded (TS/Vue-era record):** This file described the
+> deleted TypeScript/Vue host (`packages/stage-ui/...`, `apps/stage-web`).
+> Those paths are deleted and are not current source of truth; the current
+> app is the Rust daemon + Flutter UI. Links below were fixed to the
+> surviving docs (`../rosetta-stone.md`, `../design-gemini-live-api-integration.md`,
+> `../arch-chat-stt-proactivity-pipelines.md`); references to deleted TS
+> files are kept as inline-code historical mentions.
+>
+> **Canonical copy (2026-11-25, historical):** This file was the canonical copy — the root `docs/design-nan0-integration-feedback.md` is a stub that points here. At the time, the source of truth for each claim was the code and generated docs: vector search in the former `packages/stage-ui/src/libs/search/layered-memory.ts` (deleted), Discord command surface in the former `packages/stage-ui/src/stores/modules/discord.ts` (deleted), and `docs/rosetta-stone.md` / `docs/data-catalog.md`.
 
 This document outlines the architectural feedback and design requirements for integrating the Nan0 cognition system into the AIRI ecosystem. It serves as a guide to realign the integration strategy with AIRI's core design principles, citing established project architecture documents and database schemas.
 
@@ -11,13 +19,13 @@ This document outlines the architectural feedback and design requirements for in
 We reject the proposal to maintain a standalone Python process or sidecar to hoist Nan0's memory and cognition engines. Doing so introduces significant maintenance overhead, installer bloat, and breaks cross-platform desktop/web parity.
 
 ### Why a Python Subprocess is Rejected:
-* **Breaks Web Stage (`web-stage`)**: As indexed in [docs/rosetta-stone.md](docs/rosetta-stone.md#L16), AIRI supports a browser-only deployment (`apps/stage-web`). A web browser cannot spawn a local Python subprocess. To ensure that `web-stage` can leverage the exact same features, the companion's cognition and memory must be written in native TypeScript/JavaScript.
+* **Breaks Web Stage (`web-stage`, historical)**: As formerly indexed in [docs/rosetta-stone.md](../rosetta-stone.md), the deleted TS tree supported a browser-only deployment (`apps/stage-web`, deleted with the TS/Vue tree). A web browser cannot spawn a local Python subprocess. To ensure that `web-stage` could leverage the exact same features, the companion's cognition and memory had to be written in native TypeScript/JavaScript.
 * **Installer Bloat & Distribution**: Packaging a Python environment, compiler tools, and native extensions inside an Electron app adds hundreds of megabytes to the final installer.
 * **Dependency Hell**: Spawning and managing a python subprocess on end-user machines (handling virtual environments and native library links) is fragile compared to clean, single-process npm dependencies.
 
 ### Why Porting is Highly Straightforward:
 The audit states that Nan0's memory skill uses Chroma DB for storing diary entries and episodic events. Porting this to AIRI is simple because AIRI **already implements browser-native vector search**:
-* **Vector Indexing & Storage**: As defined in Section 9 of the [Rosetta Stone](docs/rosetta-stone.md#L249-L253), AIRI uses [layered-memory.ts](packages/stage-ui/src/libs/search/layered-memory.ts), which manages an in-browser hybrid search index using **Orama** and **Transformers.js** (backed by IndexedDB).
+* **Vector Indexing & Storage**: As defined in Section 9 of the [Rosetta Stone](../rosetta-stone.md), the deleted TS host used `packages/stage-ui/src/libs/search/layered-memory.ts` (deleted with the TS/Vue tree), which managed an in-browser hybrid search index using **Orama** and **Transformers.js** (backed by IndexedDB).
 * **Actor & Relationship Schema**: The audit claims AIRI's memory system lacks actor semantics. However, AIRI’s `SearchDocumentMeta` and storage repositories use open schema payloads. Storing actor metadata is as simple as adding `actorId`, `targetActorId`, and `relationship` properties to the document objects during indexing:
   ```typescript
   // Simply feed diaries and episodic events into the existing indexer:
@@ -46,10 +54,10 @@ The integration must adhere strictly to the design principles laid out in the [f
 * **Importance**: For "home base" users who want the high-fidelity desktop speakers to play speech in their room while commanding the companion remotely, deleting this option breaks the core loop. It must remain an active option.
 
 ### B. Real-Time Voice Calls vs. Classic TTS
-* **Reference**: [design-gemini-live-api-integration.md](docs/content/en/docs/advanced/architecture/design-gemini-live-api-integration.md) and [arch-chat-stt-proactivity-pipelines.md](docs/content/en/docs/advanced/architecture/arch-chat-stt-proactivity-pipelines.md)
+* **Reference**: [design-gemini-live-api-integration.md](../design-gemini-live-api-integration.md) and [arch-chat-stt-proactivity-pipelines.md](../arch-chat-stt-proactivity-pipelines.md)
 * **Feedback on Gemini Live**: The other agent proposed a hybrid voice call where Gemini Live is routed through a manual `STT -> thought engine -> TTS` loop. This is architecturally flawed:
-  1. As documented in [design-gemini-live-api-integration.md: Overview](docs/content/en/docs/advanced/architecture/design-gemini-live-api-integration.md#L13-L20), Gemini Live processes raw audio and returns text transcriptions and audio output **simultaneously** with sub-second latency. Wrapping this in a serial STT-to-thought loop destroys the real-time nature of the connection.
-  2. The **Mandatory Audio Rule** ([design-gemini-live-api-integration.md: Line 21](docs/content/en/docs/advanced/architecture/design-gemini-live-api-integration.md#L21-L28)) dictates that Gemini Live requires the audio modality to stay active.
+  1. As documented in [design-gemini-live-api-integration.md: Overview](../design-gemini-live-api-integration.md), Gemini Live processes raw audio and returns text transcriptions and audio output **simultaneously** with sub-second latency. Wrapping this in a serial STT-to-thought loop destroys the real-time nature of the connection.
+  2. The **Mandatory Audio Rule** ([design-gemini-live-api-integration.md: Line 21](../design-gemini-live-api-integration.md)) dictates that Gemini Live requires the audio modality to stay active.
   3. **High Cost**: Continuous WebSocket connections with Gemini Live are extremely expensive.
 * **Realignment**: Since Kyo wants to utilize Deepgram STT, a custom LLM (e.g., local/custom endpoints), and a custom TTS (rather than Gemini's native voice), the integration should **focus entirely on implementing the classic `tts` mode** (Discord Audio -> STT -> LLM -> TTS -> Discord Audio) and leave the Gemini Live option deferred.
 

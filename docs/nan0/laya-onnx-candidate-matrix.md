@@ -1,5 +1,10 @@
 # Laya ONNX Candidate Matrix & Web Integration Analysis
 
+> **Historical (Sep 2026 survey for the deleted TS/Vue tree):** Browser/
+> Electron survey record. `packages/...` paths below are deleted with the
+> TS/Vue tree and are not current source of truth; the current app is the
+> Rust daemon + Flutter UI.
+
 ## 1. Overview & Context
 Laya (`convaiinnovations/laya`) is the open-weights, non-autoregressive System 1 decision model based on ModernBERT-large (421M parameters). It accepts a state (conversational history, observations, context) and typed questions (choice, score, noul), returning calibrated probabilities and answers in a single forward pass without autoregressive text generation.
 

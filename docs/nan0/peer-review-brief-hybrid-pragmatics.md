@@ -1,5 +1,9 @@
 # Architectural Consultation & Peer Review Brief: The Pragmatic Slot-Filler Hybrid
 
+> **Historical (Sep 2026 peer-review brief):** The `packages/nan0-runtime/...`
+> path below is deleted with the TS/Vue tree and is kept as an inline-code
+> historical mention, not a live link or current source of truth.
+
 **Date:** September 16, 2026
 **Target Subsystem:** Nan0 Living Cognition Pre-Processor & Emotional Dynamics
 **Repository Anchor Commit:** [`564f1cd63d`](https://github.com/dasilva333/airi/commit/564f1cd63d) (`main`)
@@ -20,7 +24,7 @@ In Phase 5, we tested independent single-span probes (`extract_self_admission`, 
 
 ## 2. Returning to Ground Truth: The Canonical Perturbation Groups
 
-In the actual codebase, Nan0’s emotional dynamics are **not** governed by abstract moral reasoning. They are governed by concrete lexical/token perturbation groups defined in [`packages/nan0-runtime/src/emotional/Nan0EmotionalDynamics.ts`](packages/nan0-runtime/src/emotional/Nan0EmotionalDynamics.ts#L54-L67) and the legacy pre-processor:
+In the actual codebase at the time, Nan0’s emotional dynamics were **not** governed by abstract moral reasoning. They were governed by concrete lexical/token perturbation groups defined in `packages/nan0-runtime/src/emotional/Nan0EmotionalDynamics.ts` (deleted with the TS/Vue tree) and the legacy pre-processor:
 
 1. **Commitment & Trust** (The "Famous Sentence" Group): `promise`, `plan`, `commit`, `trust`, `wait`, `why` $\to$ `suspicion` / `attachment`
 2. **Affection & Care**: `love`, `care about`, `miss you`, `appreciate you` $\to$ `attachment +0.08`

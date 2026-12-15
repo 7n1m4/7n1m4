@@ -2,19 +2,30 @@
 
 This document tracks blockers for the TS→Rust/Flutter port that require user action, licensing, or external assets.
 
+> **Note (2026-12-16):** The TS→Rust/Flutter migration is complete (Rust
+> daemon + Flutter UI). The VRM fixture section below is updated to the
+> current tracked fixture path; the former `packages/stage-ui/...` VRM path
+> was deleted with the TypeScript/Vue tree.
+
 ## VRM Fixture Binary Missing (`AvatarSample_A.vrm`)
 
 **Status:** Tests gated with `#[ignore]` (see `crates/anima-render/tests/vrm_*_test.rs`)
 
-**Description:** The bundled VRM fixture at `packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm` is not present in the repository. The file is gitignored per `.gitignore`:
+**Description:** The tracked VRM test fixture is now at
+`apps/flutter/test/fixtures/AvatarSample_A.vrm` (used by
+`crates/anima-render/tests/vrm_desktop_integration.rs` and
+`crates/anima-render/tests/vrm_generic_contract_test.rs` via
+`CARGO_MANIFEST_DIR/../../apps/flutter/test/fixtures/AvatarSample_A.vrm`).
+The former bundled path
+`packages/stage-ui/src/assets/vrm/models/AvatarSample-A/AvatarSample_A.vrm`
+(deleted with the TypeScript/Vue tree) matched the `.gitignore` pattern:
 
 ```
 **/assets/vrm/models/*
 ```
 
-**Impact:** 
-- 13 integration tests fail when the fixture is missing
-- Tests now marked `#[ignore = "requires bundled VRM fixture (gitignored asset)"]`
+**Impact:**
+- Ignored VRM tests are marked `#[ignore = "requires bundled VRM fixture (gitignored asset)"]` in `crates/anima-render/tests/vrm_desktop_integration.rs` (6) and `crates/anima-render/tests/vrm_generic_contract_test.rs` (3)
 - `cargo test --workspace --locked` passes (ignored tests don't run)
 
 **Resolution Options:**

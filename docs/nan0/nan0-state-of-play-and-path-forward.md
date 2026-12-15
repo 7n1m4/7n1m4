@@ -1,4 +1,9 @@
 Nan0 Integration: State of Play and Path Forward
+
+> **Historical (Sep 2026 synthesis for the deleted TS/Vue tree):** Electron/
+> web-stage record. `packages/...` / `apps/stage-web` paths in this synthesis
+> are deleted with the TS/Vue tree and are not current source of truth; the
+> current app is the Rust daemon + Flutter UI.
 Overview
 
 The AIRI data‑catalog archive contains 101 documents ranging from feature proposals and porting guides to architecture overviews. Only one document, nan0‑integration‑feedback.md, specifically targets the Nan0 cognition system, but many other files describe the broader architecture needed to integrate Nan0 cleanly into AIRI. This report synthesizes the relevant information from every document to assess where AIRI currently stands and what still needs to be built to support Nan0. Citations are provided from the source documents as evidence of the current design state.

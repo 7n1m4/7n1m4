@@ -1,5 +1,10 @@
 # Nan0 Headless CLI & Cognition Test Harness
 
+> **Historical (Sep 2026 harness for the deleted TS tree):** The
+> `packages/nan0-runtime/scripts/nan0-cli.ts` path below is deleted with the
+> TS/Vue tree and is not current source of truth; the current app is the
+> Rust daemon + Flutter UI.
+
 The Nan0 Headless CLI & Test Harness (`packages/nan0-runtime/scripts/nan0-cli.ts`) is an automated, zero-UI execution and simulation harness for the Nan0 dual-loop cognitive kernel. It enables headless execution of single-turn inputs, state injection, failure simulations, and multi-turn regression scenario replays directly against live or mocked reasoning and reflex engines.
 
 ---

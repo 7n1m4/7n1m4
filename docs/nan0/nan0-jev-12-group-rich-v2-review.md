@@ -1,5 +1,9 @@
 **Nan0 Jev rich contrastive questions — v2 candidate and rationale**
 
+> **Historical (Sep 2026 cleanroom record):** Runner and trace paths below
+> (`scripts/tests/...`, `reports/nan0-cleanroom/...`) are untracked/deleted
+> and are kept as inline-code historical mentions, not live links.
+
 Date: September 18, 2026. Deliverable: nan0-jev-12-group-rich-v2.questions.json. Status: structurally validated, unbenchmarked proposal. All 12 group identifiers and their order are preserved from the supplied brief. No repository code, attachment, or runtime state was modified.
 
 **Use the JSON as the request's questions object.**
@@ -154,8 +158,8 @@ No live Jev inference, API-key access, repository edit, or deployment was perfor
 ## Engineering Verification Addendum: Empirical 3-Arm Shootout Results
 
 **Date:** September 18, 2026
-**Runner:** [`scripts/tests/rwkv-harness/experiments/jev-v1-vs-v2-shootout.py`](../../scripts/tests/rwkv-harness/experiments/jev-v1-vs-v2-shootout.py)
-**Committed Trace:** [`reports/nan0-cleanroom/nan0-v1-vs-v2-shootout-trace.json`](../../reports/nan0-cleanroom/nan0-v1-vs-v2-shootout-trace.json)
+**Runner (historical, untracked/deleted):** `scripts/tests/rwkv-harness/experiments/jev-v1-vs-v2-shootout.py`
+**Committed Trace (historical, untracked/deleted):** `reports/nan0-cleanroom/nan0-v1-vs-v2-shootout-trace.json`
 **Model:** `typesafe/jev-1.13` via OpenRouter Decision API (`POST /api/alpha/decisions`)
 **Cases Evaluated:** 43 canonical contrastive cases across 3 experimental arms (129 total network requests).
 
@@ -195,8 +199,8 @@ The refined 80-choice V2 schema is **fully verified empirically**: it combines t
 ## Engineering Verification Addendum 2: Local Inference Shootout (Convai Laya ONNX vs. TypeSafe Jev)
 
 **Date:** September 20, 2026
-**Runner:** [`scripts/tests/laya-cleanroom/run-laya-vs-jev-shootout.mjs`](../../scripts/tests/laya-cleanroom/run-laya-vs-jev-shootout.mjs)
-**Committed Trace:** [`reports/nan0-cleanroom/nan0-laya-vs-jev-shootout-trace.json`](../../reports/nan0-cleanroom/nan0-laya-vs-jev-shootout-trace.json)
+**Runner (historical, untracked/deleted):** `scripts/tests/laya-cleanroom/run-laya-vs-jev-shootout.mjs`
+**Committed Trace (historical, untracked/deleted):** `reports/nan0-cleanroom/nan0-laya-vs-jev-shootout-trace.json`
 **Local Model:** `convaiinnovations/laya` (ModernBERT encoder + Decision Head, ONNX Runtime via `@receptron/laya`)
 **Cloud Baseline:** `typesafe/jev-1.13` (OpenRouter Decision API)
 **Cases Evaluated:** 43 canonical contrastive cases on V2 80-choice schema.

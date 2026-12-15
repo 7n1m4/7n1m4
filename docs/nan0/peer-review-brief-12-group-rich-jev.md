@@ -1,5 +1,9 @@
 # Peer Review Brief: 12-Group Rich Contrastive Decision Architecture on TypeSafe Jev 1.13
 
+> **Historical (Sep 2026 peer-review brief):** Runner and trace paths below
+> (`scripts/tests/...`, `reports/nan0-cleanroom/...`) are untracked/deleted
+> and are kept as inline-code historical mentions, not live links.
+
 **Document ID:** `docs/nan0/peer-review-brief-12-group-rich-jev.md`
 **Date:** September 18, 2026
 **Target Subsystem:** Project Nan0 Living Cognition Pre-Processor & Tier 2 Subconscious Reflex
@@ -8,8 +12,8 @@
 **Associated Documents:**
 - [`docs/nan0/design-nan0-cognition-runtime.md`](./design-nan0-cognition-runtime.md) — Canonical 5-segment Living Cognition architecture & drift correction.
 - [`docs/proposal-jev-integration.md`](../proposal-jev-integration.md) — TypeSafe Jev 1.13 decision engine RFC & shootout scorecard.
-- [`scripts/tests/rwkv-harness/experiments/jev-shallow-vs-rich-shootout.py`](../../scripts/tests/rwkv-harness/experiments/jev-shallow-vs-rich-shootout.py) — Cleanroom shootout runner.
-- [`reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json`](../../reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json) — Full 43-case execution trace.
+- `scripts/tests/rwkv-harness/experiments/jev-shallow-vs-rich-shootout.py` (historical, untracked/deleted) — Cleanroom shootout runner.
+- `reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json` (historical, untracked/deleted) — Full 43-case execution trace.
 
 ---
 
@@ -70,7 +74,7 @@ To determine the optimal query structure for Jev on OpenRouter, we authored and 
 
 ### 3.1 Empirical Shootout Scorecard
 
-**Committed Trace:** [`reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json`](../../reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json)
+**Committed Trace (historical, untracked/deleted):** `reports/nan0-cleanroom/nan0-shallow-vs-rich-shootout-trace.json`
 **Model:** `typesafe/jev-1.13` via OpenRouter Decisions API.
 **Cases Evaluated:** 43 contrastive cases (including reviewer counterexamples `F18A`–`F22B`).
 

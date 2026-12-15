@@ -1,14 +1,21 @@
 # Architectural Assessment & Integration Spec: Project Nan0 Cognition Runtime & Needle Due Diligence
 
-**Status:** Technical Due Diligence & Architecture Specification
+> **Historical / Superseded (2026-09-16 spec for the deleted TS/Vue tree):**
+> This is a dated due-diligence record for the former TypeScript/Vue host.
+> Paths such as `packages/stage-ui/...`, `packages/stage-pages/...`, and
+> `packages/nan0-runtime/...` below are deleted with the TS/Vue tree and are
+> not current source of truth. The current app is the Rust daemon + Flutter
+> UI; do not use this spec as a live integration boundary.
+
+**Status:** Historical — Technical Due Diligence & Architecture Specification (2026-09-16; TS/Vue tree deleted)
 **Author:** AIRI Engineering & AI Assistant
 **Date:** 2026-09-16
-**Target Systems:**
-- `packages/nan0-runtime/` (Canonical Nan0 Runtime Package from `kayo-nan0`)
-- `packages/stage-ui/src/stores/nan0.ts`, `nan0-bridge.ts`, `nan0-config.ts`
-- `packages/stage-ui/src/stores/chat.ts` (Official Two-Hop Cognition Pipeline Seam)
-- `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue` (Cognition Tab UI)
-- `packages/stage-ui/src/workers/needle/` (Needle 2 WASM Subconscious Runtime Assessment)
+**Target Systems (historical, deleted with the TS/Vue tree):**
+- `packages/nan0-runtime/` (former Nan0 Runtime Package from `kayo-nan0`; deleted)
+- `packages/stage-ui/src/stores/nan0.ts`, `nan0-bridge.ts`, `nan0-config.ts` (deleted)
+- `packages/stage-ui/src/stores/chat.ts` (former Official Two-Hop Cognition Pipeline Seam; deleted)
+- `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue` (former Cognition Tab UI; deleted)
+- `packages/stage-ui/src/workers/needle/` (former Needle 2 WASM Subconscious Runtime Assessment; deleted)
 
 ---
 
@@ -214,15 +221,15 @@ An empirical codebase audit conducted on September 23, 2026 revealed the exact b
 
 ### 5.1 The Two-Layer Split
 1. **The Cognitive Research & UI Layer (Modern & Shipped)**:
-   - **12-Group Jev Pragmatics**: Evaluated in cleanroom shootouts (`docs/nan0/nan0-jev-12-group-rich-v2-review.md`), resulting in the 80-choice contrastive choice schema ([`docs/nan0/nan0-jev-12-group-rich-v2.questions.json`](./nan0-jev-12-group-rich-v2.questions.json)) with 100% full-vector accuracy. Shipped in production via [`packages/stage-ui/src/stores/modules/system-one.ts`](packages/stage-ui/src/stores/modules/system-one.ts).
-   - **Owner Identity Normalization**: Shipped in character card schema ([`packages/stage-ui/src/types/card.schema.ts`](packages/stage-ui/src/types/card.schema.ts)) as `companionAnchorOverride` and in the UI ([`CognitionSubTabAffect.vue`](packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue)) resolving `globalUserName`.
+   - **12-Group Jev Pragmatics**: Evaluated in cleanroom shootouts ([`docs/nan0/nan0-jev-12-group-rich-v2-review.md`](./nan0-jev-12-group-rich-v2-review.md)), resulting in the 80-choice contrastive choice schema ([`docs/nan0/nan0-jev-12-group-rich-v2.questions.json`](./nan0-jev-12-group-rich-v2.questions.json)) with 100% full-vector accuracy. Formerly shipped in the deleted TS tree via `packages/stage-ui/src/stores/modules/system-one.ts` (deleted with the TS/Vue tree).
+   - **Owner Identity Normalization**: Formerly shipped in the deleted TS tree in the character card schema (`packages/stage-ui/src/types/card.schema.ts`, deleted) as `companionAnchorOverride` and in the UI (`CognitionSubTabAffect.vue` at `packages/stage-pages/src/pages/settings/airi-card/components/tabs/cognition/CognitionSubTabAffect.vue`, deleted) resolving `globalUserName`.
    - **Living Cognition UI**: 5-segment sub-tab layout (`Playground`, `Routing`, `Affect`, `Triggers`, `Memory`) in `CardCreationTabCognition.vue`.
 2. **The Ported Package Layer (`packages/nan0-runtime/` - Unmodified Raw Port)**:
    - Only two commits ever touched `packages/nan0-runtime/` (`1e84e9e8ea` raw port, and `9e4981b22c` shadow engine addition).
    - `src/identity/ActorIdentity.ts` still hardcodes `kyo` and `nan0` as the only first-class actors (`Nan0ActorKind = 'kyo' | 'nan0' | 'external' | 'unknown'`). The UI's `companionAnchorOverride` was never wired into the runtime package.
    - `src/shadow/Nan0SubconsciousShadowEngine.ts` still runs `Nan0StrengthenedLexicalExtractor.ts` (the 43-case regex extractor). The validated 80-choice Jev schema has not yet been connected to the TypeScript engine.
    - `src/relationship/RelationshipMemory.ts` still uses naive 4-letter word substring matching (`extractTriggerPhrases()`) and a flat 50-moment FIFO buffer.
-   - `packages/stage-ui/src/stores/chat.ts` line 1443 still uses a temporary prompt/parser regex placeholder and does not boot `Nan0Kernel`.
+   - The former `packages/stage-ui/src/stores/chat.ts` (deleted) at line 1443 still used a temporary prompt/parser regex placeholder and did not boot `Nan0Kernel`.
 
 This diagnosis confirms: **no wheels need to be reinvented**. The research and frontend contracts are already complete; our task is to methodically wire them into `packages/nan0-runtime` in isolated, test-driven domain phases.
 

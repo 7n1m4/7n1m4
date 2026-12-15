@@ -1,5 +1,9 @@
 # Peer Review Brief: Pragmatic Shootout V2 — 43 Cases, Host Hardening & Peer Review Follow-up
 
+> **Historical (Sep 2026 peer-review brief):** Trace paths below
+> (`reports/nan0-cleanroom/...`) are untracked/deleted and are kept as
+> inline-code historical mentions, not live links.
+
 **Date:** September 17, 2026
 **Target Subsystem:** Project Nan0 Emotional Dynamics & Subconscious Pre-Processor Reflex
 **Repository Branch:** `main` (`https://github.com/dasilva333/airi.git`)
@@ -10,7 +14,7 @@
 
 ## 1. Executive Summary & Reviewer Feedback Ingestion
 
-Following the reviewer's detailed audit of commit `133e5541b3` ([`docs/nan0/Nan0-Pragmatic-Shootout-Review-133e5541b3.md`](./Nan0-Pragmatic-Shootout-Review-133e5541b3.md)), we implemented all recommended fixes across the host runner, test fixtures, and lexical resolver, and expanded the benchmark from **33 to 43 contrastive cases** in [`reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics.json`](../../reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics.json).
+Following the reviewer's detailed audit of commit `133e5541b3` ([`docs/nan0/Nan0-Pragmatic-Shootout-Review-133e5541b3.md`](./Nan0-Pragmatic-Shootout-Review-133e5541b3.md)), we implemented all recommended fixes across the host runner, test fixtures, and lexical resolver, and expanded the benchmark from **33 to 43 contrastive cases** in `reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics.json` (historical, untracked/deleted).
 
 ### 1.1. Host & Lifecycle Regressions Resolved
 1. **P01–P12 Base Fixtures Fully Enabled**: All 12 base fixtures (`P01`–`P12`) from cleanroom v1 are now executed and strictly validated via `run_host_fixtures()`.
@@ -40,7 +44,7 @@ Following the reviewer's detailed audit of commit `133e5541b3` ([`docs/nan0/Nan0
 
 ## 2. Empirical Shootout Scorecard (43 Cases)
 
-**Committed Trace:** [`reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics-run-1789695835.json`](../../reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics-run-1789695835.json)
+**Committed Trace (historical, untracked/deleted):** `reports/nan0-cleanroom/nan0-probe-benchmark-v2-pragmatics-run-1789695835.json`
 **Backend:** Cactus Needle 2 (`2.0.15`) running natively on macOS Apple Silicon CPU.
 **Fixtures:** 12/12 Host Policy Fixtures (`P01`–`P12`) verified + 4 safety gate assertions passed.
 

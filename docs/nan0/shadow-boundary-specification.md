@@ -1,6 +1,13 @@
 # Nan0 Needle reflex: telemetry-only shadow boundary
 
-Status: benchmark contract implemented; live chat integration is specified, not wired.
+> **Historical / Superseded (Sep 2026 spec for the deleted TS/Vue tree):**
+> `packages/stage-ui/...` paths below are deleted with the TS/Vue tree and
+> are not current source of truth; trace paths under
+> `reports/nan0-cleanroom/...` are untracked/deleted and are kept as
+> inline-code historical mentions, not live links. The current app is the
+> Rust daemon + Flutter UI.
+
+Status: Historical — benchmark contract implemented at the time; live chat integration was specified, not wired (TS/Vue tree deleted).
 Base checkpoint: 0e540d574f. Date: 2026-09-17.
 
 ## Scope and runtime distinction
@@ -166,8 +173,8 @@ Both recorded runs use cactus-needle 2.0.15 on this Linux native CPU host, with 
 
 | Run | Case deadline | Timeouts | Mean wall time | Research admission recall | Research accepted proposals |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Bounded run](../../reports/nan0-cleanroom/nan0-probe-benchmark-v2-phase5-run.json) | 2,000 ms | 24/24 | 2008.8 ms | 0/2 | 0/24 |
-| [Extended diagnostic](../../reports/nan0-cleanroom/nan0-probe-benchmark-v2-phase5-diagnostic.json) | 10,000 ms | 0/24 | 3295.7 ms | 0/2 | 0/24 |
+| Bounded run (`reports/nan0-cleanroom/nan0-probe-benchmark-v2-phase5-run.json`, historical/untracked) | 2,000 ms | 24/24 | 2008.8 ms | 0/2 | 0/24 |
+| Extended diagnostic (`reports/nan0-cleanroom/nan0-probe-benchmark-v2-phase5-diagnostic.json`, historical/untracked) | 10,000 ms | 0/24 | 3295.7 ms | 0/2 | 0/24 |
 
 All 48 effective policies contain zero deltas and apply_to_state=false. Production proposals all abstain because no calibration is configured. The diagnostic research policy also accepts nothing: 0/22 false spikes accompanies 0/2 recall and undefined spike precision. Its 21/24 suspicion-only matches equal always-abstain. The 10-second diagnostic is explicitly outside the intended execution budget. Parent termination/cleanup adds a small measured overrun to the two-second deadline.
 

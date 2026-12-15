@@ -1,5 +1,9 @@
 # Nan0 System 1 modernization peer review
 
+> **Historical (Sep 2026 peer review):** TS/Vue-era record. `packages/...`
+> paths below are deleted with the TS/Vue tree and are not current source
+> of truth; the current app is the Rust daemon + Flutter UI.
+
 **Repository:** `dasilva333/airi`
 **Reviewed commit:** [`1af48a744f25784c200f568d291b273c62603416`](https://github.com/dasilva333/airi/commit/1af48a744f25784c200f568d291b273c62603416)
 **Date:** 2026-09-27

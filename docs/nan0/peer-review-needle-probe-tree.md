@@ -1,13 +1,18 @@
 # Architectural Peer Review Brief: Subconscious Probe Tree & Nuance Cascade for Project Nan0
 
+> **Historical (Sep 2026 peer-review brief):** Runner and Vue paths below
+> (`scripts/tests/...`, `packages/stage-pages/...`) are untracked/deleted
+> with the TS/Vue tree and are kept as inline-code historical mentions,
+> not live links or current source of truth.
+
 **Document ID:** `docs/nan0/peer-review-needle-probe-tree.md`
 **Target Subsystem:** Nan0 Living Cognition Pre-Processor & Subconscious Reflex Engine
 **Repository Anchor Commit:** `1e84e9e8ea` (`main`)
 **Associated Documents:**
 - [`docs/nan0/design-nan0-cognition-runtime.md`](./design-nan0-cognition-runtime.md) — Canonical Nan0 Living Cognition runtime & 3-segment UI spec.
 - [`docs/design-needle-subconscious-runtime.md`](../design-needle-subconscious-runtime.md) — Needle 2 Subconscious Runtime & Daydreaming architecture.
-- [`scripts/tests/rwkv-harness/experiments/needle-nan0-intent-cleanroom.py`](../../scripts/tests/rwkv-harness/experiments/needle-nan0-intent-cleanroom.py) — Cleanroom stress-test harness.
-- [`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue`](../../packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue) — Card Editor Cognition Tab (Routing, Affect, Continuity).
+- `scripts/tests/rwkv-harness/experiments/needle-nan0-intent-cleanroom.py` (historical, untracked/deleted) — Cleanroom stress-test harness.
+- `packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabCognition.vue` (historical, deleted with the TS/Vue tree) — Card Editor Cognition Tab (Routing, Affect, Continuity).
 
 ---
 

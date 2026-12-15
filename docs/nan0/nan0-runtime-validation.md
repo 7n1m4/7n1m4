@@ -1,5 +1,10 @@
 # Nan0 Runtime Validation
 
+> **Historical (Sep 2026 validation for the deleted TS/Vue tree):**
+> Electron/Vue build record. `packages/...` paths and `pnpm`/Electron
+> commands below describe the deleted tree and are not current source of
+> truth; the current app is the Rust daemon + Flutter UI.
+
 ## Result
 
 The unified source, deterministic cognition runtime, affected host workspaces, production Electron bundle, and real desktop startup pass. The validation does **not** establish the task's final provider-backed acceptance criteria: no credentialed Nan0 inference turn or configured TTS playback was executed, and the card migration/restart/processor-switch sequence was not performed against a disposable credentialed desktop profile. Accordingly, this checkpoint is buildable and runtime-launchable but is not described as fully validated or complete.

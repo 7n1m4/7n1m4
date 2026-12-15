@@ -1,5 +1,9 @@
 # Nan0 / Needle 2 peer review and benchmark proposal
 
+> **Historical (Sep 2026 peer review):** TS/Vue-era record. Any
+> `packages/...` paths below are deleted with the TS/Vue tree and are not
+> current source of truth; the current app is the Rust daemon + Flutter UI.
+
 Reviewed checkpoint: a3834c79e0. Review date: September 17, 2026. Handoff date: September 16, 2026.
 
 Recommendation: retain this checkpoint as an experiment and proceed with shadow evaluation. Do not enable its affect mutations yet. The cascade is wired, but the reported suspicion gain equals the always-spike baseline, and its numeric output disagrees with that label in one case.
