@@ -3,8 +3,7 @@
 //!
 //! This module is the per-format driver the platform binds to the
 //! [`RendererBackend`] trait. It composes the frozen C ABI
-//! ([`crate::contract::ffi::RenderBackend`]) with the animation-name
-//! conventions ([`crate::spine::animation`]). Skeleton posing and draw
+//! ([`crate::contract::ffi::RenderBackend`]). Skeleton posing and draw
 //! collection happen in the C++ shell (`cpp/spine_shell.cpp`); the Rust
 //! side only hosts the ZIP load shim in [`crate::spine::session`]
 //! (`anima_spine_load_zip`, called from `cpp/render_contract.cpp`).

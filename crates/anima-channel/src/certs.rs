@@ -471,12 +471,6 @@ pub fn server_config(cert_pem: &str, key_pem: &str) -> Result<rustls::ServerConf
     Ok(config)
 }
 
-/// Sanity check used by tests and the daemon's startup path: can we build
-/// a TLS configuration from these bytes?
-pub fn server_config_available(cert_pem: &str, key_pem: &str) -> bool {
-    server_config(cert_pem, key_pem).is_ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -601,7 +595,7 @@ mod tests {
         crate::install_default_crypto_provider();
         let tmp = tempfile::tempdir().unwrap();
         let bundle = get_or_create_certs(tmp.path(), &san_domains(&[])).unwrap();
-        assert!(server_config_available(&bundle.cert_pem, &bundle.key_pem));
+        assert!(server_config(&bundle.cert_pem, &bundle.key_pem).is_ok());
     }
 
     #[test]
