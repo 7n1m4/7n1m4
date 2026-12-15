@@ -2433,15 +2433,10 @@ impl Gateway {
                             return Err("empty content".to_string());
                         }
                         let kind = value.get("kind").and_then(|v| v.as_str()).unwrap_or("note");
+                        let parsed_scope = stmm_scope(value)?;
                         let scope = anima_store::JournalScope {
-                            character_id: value
-                                .get("character_id")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string),
-                            universe_id: value
-                                .get("universe_id")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string),
+                            character_id: parsed_scope.character_id,
+                            universe_id: parsed_scope.universe_id,
                         };
                         // Optional precomputed embedding. Accept both camelCase
                         // and snake_case keys; non-numeric entries are dropped
@@ -2581,8 +2576,9 @@ impl Gateway {
                         .unwrap_or("")
                         .to_string();
                     let limit = rpc_limit(value, 50);
-                    let scope_char: Option<String> = value.get("character_id").and_then(|v| v.as_str()).map(str::to_string);
-                    let scope_univ: Option<String> = value.get("universe_id").and_then(|v| v.as_str()).map(str::to_string);
+                    let parsed_scope = stmm_scope(value)?;
+                    let scope_char: Option<String> = parsed_scope.character_id;
+                    let scope_univ: Option<String> = parsed_scope.universe_id;
                     // Optional query embedding for semantic (cosine) ranking.
                     // Accept camelCase and snake_case keys.
                     let query_embedding: Option<Vec<f32>> = value
@@ -12074,6 +12070,146 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(index.list_missing_sources().unwrap()[0].content, "garden");
+    }
+
+    #[test]
+    fn journal_append_camelcase_scope_stores_scoped_row() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+        let reply = append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "camel scoped note",
+                "characterId": "hero",
+                "universeId": "story"
+            }),
+        )
+        .unwrap();
+        assert_eq!(reply["character_id"], "hero");
+        assert_eq!(reply["universe_id"], "story");
+
+        let search = handlers.get("journal.search").unwrap();
+        let scoped = search(
+            "journal.search",
+            &serde_json::json!({
+                "query": "camel scoped note",
+                "characterId": "hero",
+                "universeId": "story"
+            }),
+        )
+        .unwrap();
+        let entries = scoped["entries"].as_array().unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "camelCase scope must be searchable: {scoped}"
+        );
+        assert_eq!(entries[0]["character_id"], "hero");
+        assert_eq!(entries[0]["universe_id"], "story");
+
+        let other = search(
+            "journal.search",
+            &serde_json::json!({
+                "query": "camel scoped note",
+                "character_id": "other"
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            other["entries"].as_array().unwrap().len(),
+            0,
+            "scoped row must not match a different scope: {other}"
+        );
+    }
+
+    #[test]
+    fn journal_empty_scope_behaves_as_absent() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+        let reply = append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "empty scope note",
+                "character_id": "",
+                "universe_id": "   "
+            }),
+        )
+        .unwrap();
+        assert!(
+            reply["character_id"].is_null(),
+            "empty character_id must store NULL-global, got: {reply}"
+        );
+        assert!(
+            reply["universe_id"].is_null(),
+            "whitespace universe_id must store NULL-global, got: {reply}"
+        );
+
+        let search = handlers.get("journal.search").unwrap();
+        let empty_scoped = search(
+            "journal.search",
+            &serde_json::json!({
+                "query": "empty scope note",
+                "character_id": "",
+                "universeId": "   "
+            }),
+        )
+        .unwrap();
+        let entries = empty_scoped["entries"].as_array().unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "empty search scope must behave as absent: {empty_scoped}"
+        );
+        assert!(
+            entries[0]["character_id"].is_null(),
+            "row must be NULL-global: {entries:?}"
+        );
+        assert!(
+            entries[0]["universe_id"].is_null(),
+            "row must be NULL-global: {entries:?}"
+        );
+    }
+
+    #[test]
+    fn journal_whitespace_scope_is_trimmed_for_append_and_search() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+        let reply = append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "trimmed scope note",
+                "character_id": "  hero  ",
+                "universe_id": "\tstory "
+            }),
+        )
+        .unwrap();
+        assert_eq!(reply["character_id"], "hero");
+        assert_eq!(reply["universe_id"], "story");
+
+        let search = handlers.get("journal.search").unwrap();
+        let trimmed = search(
+            "journal.search",
+            &serde_json::json!({
+                "query": "trimmed scope note",
+                "character_id": " hero ",
+                "universeId": " story"
+            }),
+        )
+        .unwrap();
+        let entries = trimmed["entries"].as_array().unwrap();
+        assert_eq!(
+            entries.len(),
+            1,
+            "trimmed search scope must match trimmed row: {trimmed}"
+        );
+        assert_eq!(entries[0]["character_id"], "hero");
+        assert_eq!(entries[0]["universe_id"], "story");
     }
 
     #[test]

@@ -1609,6 +1609,9 @@ impl ChatService {
         let Some(server) = settings.get(&server_name) else {
             return format!("tool error: no MCP server `{server_name}` configured");
         };
+        if !server.enabled {
+            return format!("tool error: MCP server `{server_name}` is disabled");
+        }
         let tool = bare_name.to_string();
         let served = server.clone();
         let scratch = self.mcp_scratch.lock().ok().and_then(|guard| guard.clone());
@@ -5913,6 +5916,34 @@ mod tests {
             "a capped turn produced no assistant text to persist"
         );
         assert!(!outcome.stopped, "the cap is not a cancellation");
+    }
+
+    #[tokio::test]
+    async fn run_tool_call_rejects_disabled_mcp_server() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db.clone());
+        // Server advertised its spec earlier in the turn, then was disabled.
+        // Its bogus command must never be spawned: post-fix the call returns
+        // the is-disabled error before any execution is attempted.
+        let mut disabled = std::collections::HashMap::new();
+        disabled.insert(
+            "srv".to_string(),
+            crate::settings::McpServerSettings {
+                transport: "stdio".to_string(),
+                command: "/nonexistent/mcp-server-that-must-not-run".to_string(),
+                enabled: false,
+                ..Default::default()
+            },
+        );
+        SettingsRepo::new(db)
+            .set(McpSettings::KEY, &disabled)
+            .unwrap();
+
+        let result = service
+            .run_tool_call("srv::echo", r#"{"text":"hi"}"#, &tool_specs())
+            .await;
+
+        assert_eq!(result, "tool error: MCP server `srv` is disabled");
     }
 
     fn set_model_favorites(db: &Database, favorites: serde_json::Value) {

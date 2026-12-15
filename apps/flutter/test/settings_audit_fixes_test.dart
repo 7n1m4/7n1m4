@@ -138,6 +138,22 @@ class _OverlapSettingsClient extends FakeChatClient {
   }
 }
 
+/// Records every write and replies `ok=false` from settingsSet, pinning the
+/// wire contract the daemon does not currently emit.
+class _RejectingSettingsClient extends FakeChatClient {
+  final List<Map<String, dynamic>> captures = <Map<String, dynamic>>[];
+
+  @override
+  Future<bool> settingsSet(
+    String section,
+    Map<String, dynamic> settings,
+  ) async {
+    captures.add(Map<String, dynamic>.from(settings));
+    lastSettingsWritten = settings;
+    return false;
+  }
+}
+
 Future<void> _enterFontSize(WidgetTester tester, String text) async {
   final field = find.widgetWithText(TextField, 'Font size (%)');
   await tester.ensureVisible(field);
@@ -311,6 +327,60 @@ void main() {
         client.captures.single['fontSize'],
         150,
         reason: 'an uncommitted edit is never overwritten by a reload',
+      );
+    });
+  });
+
+  group('settingsSet ok=false', () {
+    testWidgets('a rejected save keeps the draft dirty and shows an error', (
+      tester,
+    ) async {
+      final client = _RejectingSettingsClient()
+        ..settingsToLoad = _captionsBlob(100);
+      addTearDown(client.dispose);
+      await tester.pumpWidget(_settingsScreen(client));
+      await tester.pumpAndSettle();
+
+      await _enterFontSize(tester, '150');
+      await _saveCaptions(tester, 'Save captions');
+      await tester.pumpAndSettle();
+      expect(client.captures.single['fontSize'], 150);
+
+      // The failure surfaces through the error slot, not the saved status.
+      final message = find.text('Captions settings were not saved.');
+      expect(message, findsOneWidget);
+      expect(find.text('Captions settings saved.'), findsNothing);
+      final errorColor = Theme.of(
+        tester.element(message),
+      ).colorScheme.error;
+      expect(
+        tester.widget<Text>(message).style?.color,
+        errorColor,
+        reason: 'the rejected save is styled as an error, not a status',
+      );
+
+      // The draft was not committed and stays dirty, so a reload carrying
+      // the still-saved 100 must skip this section instead of replacing it.
+      client.emitEvent(
+        const GatewayEventFrame(
+          topic: EventTopic.settingsChanged,
+          rawTopic: 'settings.changed',
+          data: <String, dynamic>{'section': 'captions'},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await _saveCaptions(tester, 'Save captions');
+      await tester.pumpAndSettle();
+      expect(
+        client.captures.last['fontSize'],
+        150,
+        reason: 'a rejected save retries the uncommitted edit, not the '
+            'reloaded saved value',
+      );
+      expect(
+        find.text('Captions settings were not saved.'),
+        findsOneWidget,
       );
     });
   });

@@ -513,24 +513,38 @@ impl ShortTermMemoryService {
     /// remaining budget is skipped entirely (never partially injected).
     /// Returns an empty string when there is nothing worth injecting.
     ///
-    /// Unscoped compatibility wrapper over
-    /// [`Self::build_context_scoped`] with [`SummaryScope::all`]; production
-    /// prompt assembly must use the scoped variant so another character's
-    /// or universe's summaries never leak into a turn.
+    /// Global-only compatibility wrapper over
+    /// [`Self::build_context_scoped`] with [`SummaryScope::all`]: under
+    /// PROMPT semantics an absent scope dimension admits only NULL
+    /// (global) rows, so this injects fully-global summaries only.
+    /// Production prompt assembly must use the scoped variant (or load
+    /// rows unscoped and filter with [`prompt_summary_matches`]) so
+    /// another character's or universe's summaries never leak into a turn.
     pub fn build_context(&self, days: &[String]) -> Result<String> {
         self.build_context_scoped(days, &SummaryScope::all())
     }
 
-    /// [`Self::build_context`] restricted to `scope`: only summaries whose
-    /// character/universe match `scope` — or are NULL (legacy/global) —
-    /// are injected (see [`SummaryScope`]).
+    /// [`Self::build_context`] restricted to `scope`, with PROMPT
+    /// semantics (see [`prompt_summary_matches`]): a row is injected only
+    /// when, per dimension, it is NULL (legacy/global) or equals the
+    /// scope value; an absent (`None`) scope dimension admits only NULL
+    /// rows for that dimension. This deliberately differs from the store
+    /// filter ([`SummaryScope::matches`], where `None` imposes no filter)
+    /// so an unscoped or partially-scoped caller cannot leak scoped rows
+    /// into a wrong-scope prompt.
     pub fn build_context_scoped(&self, days: &[String], scope: &SummaryScope) -> Result<String> {
         let mut unique: Vec<String> = days.to_vec();
         unique.sort();
         unique.dedup();
         let mut day_rows: Vec<Vec<StoredSummary>> = Vec::with_capacity(unique.len());
         for day in &unique {
-            day_rows.push(self.summaries.list_by_day_scoped(day, scope)?);
+            let rows = self
+                .summaries
+                .list_by_day(day)?
+                .into_iter()
+                .filter(|row| prompt_summary_matches(scope, row))
+                .collect();
+            day_rows.push(rows);
         }
         Ok(self.build_context_from_day_rows(&unique, &day_rows))
     }
@@ -1273,6 +1287,91 @@ mod tests {
             "NULL/global must be present: {ctx}"
         );
         assert!(!ctx.contains("bravo-scope-fact"), "B must be absent: {ctx}");
+    }
+
+    // Regression: the public scoped loader must use PROMPT semantics, not
+    // store (GOE) semantics — an absent scope dimension admits only NULL
+    // rows for that dimension, never every row.
+    #[test]
+    fn build_context_scoped_absent_dimension_admits_only_global_rows() {
+        let (_dir, db) = test_db();
+        let repo = SummaryRepo::new(db.clone());
+        let seed =
+            |id: &str, content: &str, character_id: Option<&str>, universe_id: Option<&str>| {
+                repo.insert(&StoredSummary {
+                    id: id.to_string(),
+                    day: "2026-11-10".to_string(),
+                    content: content.to_string(),
+                    source_session_ids: vec![],
+                    token_estimate: 1,
+                    created_at: 1,
+                    character_id: character_id.map(str::to_string),
+                    universe_id: universe_id.map(str::to_string),
+                })
+                .unwrap();
+            };
+        seed("global", "global-fact", None, None);
+        seed("hero-u1", "hero-u1-fact", Some("hero"), Some("u1"));
+        seed("hero-null", "hero-global-uni-fact", Some("hero"), None);
+        seed("null-u1", "global-char-u1-fact", None, Some("u1"));
+        seed("villain", "villain-fact", Some("villain"), Some("u2"));
+
+        let svc = ShortTermMemoryService::new(db);
+        let days = ["2026-11-10".to_string()];
+
+        // (a)+(c): fully absent scope admits only the NULL/NULL row, and
+        // the legacy build_context wrapper (all-None scope) is global-only.
+        for ctx in [
+            svc.build_context_scoped(&days, &SummaryScope::all())
+                .unwrap(),
+            svc.build_context(&days).unwrap(),
+        ] {
+            assert!(ctx.contains("global-fact"), "global must be present: {ctx}");
+            for leaked in [
+                "hero-u1-fact",
+                "hero-global-uni-fact",
+                "global-char-u1-fact",
+                "villain-fact",
+            ] {
+                assert!(!ctx.contains(leaked), "{leaked} must be absent: {ctx}");
+            }
+        }
+
+        // (a)+(b)+(c): absent universe admits only NULL-universe rows for
+        // the (matching or global) character; scoped-universe rows leak not.
+        let hero_only = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: None,
+        };
+        let ctx = svc.build_context_scoped(&days, &hero_only).unwrap();
+        assert!(ctx.contains("global-fact"), "global must be present: {ctx}");
+        assert!(
+            ctx.contains("hero-global-uni-fact"),
+            "hero/NULL row must be present: {ctx}"
+        );
+        for leaked in ["hero-u1-fact", "global-char-u1-fact", "villain-fact"] {
+            assert!(!ctx.contains(leaked), "{leaked} must be absent: {ctx}");
+        }
+
+        // (b)+(c): fully scoped admits equal-or-NULL per dimension only;
+        // cross-character/universe rows are excluded.
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let ctx = svc.build_context_scoped(&days, &hero_u1).unwrap();
+        for present in [
+            "global-fact",
+            "hero-u1-fact",
+            "hero-global-uni-fact",
+            "global-char-u1-fact",
+        ] {
+            assert!(ctx.contains(present), "{present} must be present: {ctx}");
+        }
+        assert!(
+            !ctx.contains("villain-fact"),
+            "villain must be absent: {ctx}"
+        );
     }
 
     #[test]

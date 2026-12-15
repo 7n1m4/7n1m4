@@ -147,10 +147,21 @@ mod tests {
         let data_len = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
         assert_eq!(data_len / 2, samples.len());
         let decoded: Vec<i16> = wav[44..44 + data_len]
-            .chunks_exact(2)
-            .map(|b| i16::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
             .collect();
         assert_eq!(decoded, samples);
+        let mut odd_data = wav[44..44 + data_len].to_vec();
+        odd_data.push(0xFF);
+        let decoded_odd: Vec<i16> = odd_data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        assert_eq!(decoded_odd, samples);
     }
 
     #[test]

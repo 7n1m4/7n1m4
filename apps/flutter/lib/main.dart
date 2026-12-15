@@ -243,6 +243,7 @@ void speakCompletedTurns(
             samples: samples,
           );
           await controller.feed(memory, abort: abort);
+          if (abort?.isAborted ?? false) return;
           await player.play(
             _pcm16Bytes(samples),
             sampleRate: source.sampleRate,
@@ -279,6 +280,7 @@ void speakCompletedTurns(
       // A cancelled/failed turn leaves a previous intent synthesizing. Stop
       // only this client's queue; the daemon keeps its own speech state.
       speechQueue.stopAll();
+      unawaited(player?.stop());
       return;
     }
     if (text.isNotEmpty) {

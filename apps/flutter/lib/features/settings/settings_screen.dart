@@ -460,11 +460,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final ok = await widget.client.settingsSet(section.key, updated);
         if (!mounted) return;
         setState(() {
-          _drafts[section] = _SectionDraft(updated);
-          _dirtySections.remove(section);
-          _settingsStatus = ok
-              ? '${section.label} settings saved.'
-              : '${section.label} settings were not saved.';
+          if (ok) {
+            _drafts[section] = _SectionDraft(updated);
+            _dirtySections.remove(section);
+            _settingsStatus = '${section.label} settings saved.';
+          } else {
+            // A rejected save commits nothing: the draft stays dirty so a
+            // reload cannot replace the user's uncommitted edit, and the
+            // failure surfaces through the error slot like a thrown error.
+            _settingsError = '${section.label} settings were not saved.';
+          }
         });
       } on DaemonClientException catch (e) {
         if (mounted) {

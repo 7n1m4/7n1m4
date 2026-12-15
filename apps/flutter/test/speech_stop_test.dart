@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/main.dart' show speakCompletedTurns;
+import 'package:anima_control/speech/pcm_player.dart';
 import 'package:anima_control/speech/speech.dart';
 import 'package:anima_control/ui/lip_sync_controller.dart';
 
@@ -50,6 +51,45 @@ class _ControlledEngine extends TtsEngine {
   @override
   void dispose() {}
 }
+
+class _CountingPlayer extends PcmPlayer {
+  _CountingPlayer() : super(queuedPlay: (_) async {});
+
+  int playCalls = 0;
+  int stopCalls = 0;
+
+  @override
+  Future<void> play(Uint8List pcm16Bytes, {int sampleRate = 24000}) async {
+    playCalls++;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+}
+
+class _GatedFeedController extends LipSyncController {
+  _GatedFeedController({required super.actorId, required super.engine});
+
+  final Completer<void> feedStarted = Completer<void>();
+  final Completer<void> feedGate = Completer<void>();
+
+  @override
+  Future<void> feed(PcmSource source, {AbortHandle? abort}) async {
+    if (!feedStarted.isCompleted) feedStarted.complete();
+    await feedGate.future;
+  }
+}
+
+LipSyncController _finiteController() => LipSyncController(
+      actorId: 'pet',
+      engine: _ControlledEngine(
+        _ControlledPcmSource(
+          Stream<double>.fromIterable(const [0.5, 0.5]),
+        ),
+      ),
+    );
 
 Future<void> _settle() async {
   for (var i = 0; i < 8; i++) {
@@ -131,6 +171,12 @@ class _Harness {
   void dispose() {
     controller.dispose();
     if (!samples.isClosed) samples.close();
+  }
+}
+
+Future<void> _waitFor(bool Function() condition) async {
+  for (var i = 0; i < 50 && !condition(); i++) {
+    await _settle();
   }
 }
 
@@ -361,4 +407,100 @@ void main() {
       expect(spoken, ['hello', 'clean']);
     },
   );
+
+  test('cancelled terminal calls player.stop() exactly once', () async {
+    final controller = _finiteController();
+    addTearDown(controller.dispose);
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final player = _CountingPlayer();
+    speakCompletedTurns(client, controller, player: player);
+
+    client.emitEvent(
+      tokenDelta(
+        delta: 'hello',
+        isFinal: true,
+        reason: 'complete',
+        sessionId: 's1',
+      ),
+    );
+    await _waitFor(() => player.playCalls == 1);
+    expect(player.playCalls, 1);
+
+    client.emitEvent(
+      tokenDelta(
+        delta: '',
+        isFinal: true,
+        reason: 'cancelled',
+        sessionId: 's1',
+      ),
+    );
+    await _settle();
+    expect(player.stopCalls, 1);
+  });
+
+  test('complete terminal does not stop the player', () async {
+    final controller = _finiteController();
+    addTearDown(controller.dispose);
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final player = _CountingPlayer();
+    speakCompletedTurns(client, controller, player: player);
+
+    client.emitEvent(
+      tokenDelta(
+        delta: 'hello',
+        isFinal: true,
+        reason: 'complete',
+        sessionId: 's1',
+      ),
+    );
+    await _waitFor(() => player.playCalls == 1);
+    await _settle();
+    expect(player.playCalls, 1);
+    expect(player.stopCalls, 0);
+  });
+
+  test('abort during feed prevents player.play()', () async {
+    final controller = _GatedFeedController(
+      actorId: 'pet',
+      engine: _ControlledEngine(
+        _ControlledPcmSource(
+          Stream<double>.fromIterable(const [0.5, 0.5]),
+        ),
+      ),
+    );
+    addTearDown(() {
+      if (!controller.feedGate.isCompleted) controller.feedGate.complete();
+    });
+    addTearDown(controller.dispose);
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final player = _CountingPlayer();
+    speakCompletedTurns(client, controller, player: player);
+
+    client.emitEvent(
+      tokenDelta(
+        delta: 'hello',
+        isFinal: true,
+        reason: 'complete',
+        sessionId: 's1',
+      ),
+    );
+    await controller.feedStarted.future
+        .timeout(const Duration(seconds: 2));
+
+    client.emitEvent(
+      tokenDelta(
+        delta: '',
+        isFinal: true,
+        reason: 'cancelled',
+        sessionId: 's1',
+      ),
+    );
+    await _settle();
+    controller.feedGate.complete();
+    await _settle();
+    expect(player.playCalls, 0);
+  });
 }

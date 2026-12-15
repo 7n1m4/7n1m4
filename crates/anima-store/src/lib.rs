@@ -1749,11 +1749,32 @@ impl SummaryRepo {
         limit: usize,
         scope: &SummaryScope,
     ) -> Result<Vec<StoredSummary>> {
-        Ok(self
-            .list_recent(limit)?
-            .into_iter()
-            .filter(|row| scope.matches(row))
-            .collect())
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let mut stmt = conn.prepare(
+            "select id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id
+             from summaries
+             where (?1 is null or character_id is null or character_id = ?1)
+               and (?2 is null or universe_id is null or universe_id = ?2)
+             order by day desc, created_at desc, rowid desc limit ?3",
+        )?;
+        let rows = stmt.query_map(
+            params![scope.character_id, scope.universe_id, limit],
+            |row| {
+                Ok(SummaryRow {
+                    id: row.get(0)?,
+                    day: row.get(1)?,
+                    content: row.get(2)?,
+                    source_session_ids: row.get(3)?,
+                    token_estimate: row.get(4)?,
+                    created_at: row.get(5)?,
+                    character_id: row.get(6)?,
+                    universe_id: row.get(7)?,
+                })
+            },
+        )?;
+        rows.map(|r| r.map_err(Into::into).and_then(row_to_summary))
+            .collect()
     }
 
     /// Number of stored summaries.
@@ -3401,6 +3422,118 @@ mod tests {
         };
         let rows = repo.list_recent_scoped(10, &hero_only).unwrap();
         assert_eq!(rows.len(), 3);
+    }
+
+    // Contract: `list_recent_scoped` applies the scope before LIMIT, so
+    // an older scoped row is not crowded out by newer non-matching rows
+    // (the `list_recent(limit)`-then-filter bug via `stmm.list`).
+    #[test]
+    fn list_recent_scoped_filters_before_limit() {
+        let db = test_db();
+        let repo = SummaryRepo::new(db);
+        let mk = |id: &str, day: &str, created_at: i64| StoredSummary {
+            id: id.to_string(),
+            day: day.to_string(),
+            content: format!("body {id}"),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at,
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        repo.insert(&mk("scoped-old", "2026-01-01", 10)).unwrap();
+        for (id, day, created_at) in [
+            ("other-1", "2026-02-01", 20),
+            ("other-2", "2026-02-02", 30),
+            ("other-3", "2026-02-03", 40),
+        ] {
+            let mut row = mk(id, day, created_at);
+            row.character_id = Some("villain".to_string());
+            repo.insert(&row).unwrap();
+        }
+
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        let rows = repo.list_recent_scoped(2, &hero_u1).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["scoped-old"]);
+    }
+
+    // Contract (GOE / R-047): a `Some` scope still admits NULL (global)
+    // rows when filtering before LIMIT; a `None` dimension imposes no
+    // constraint, so an all-`None` scope admits every row.
+    #[test]
+    fn list_recent_scoped_admits_global_rows_and_none_scope_admits_all() {
+        let db = test_db();
+        let repo = SummaryRepo::new(db);
+        let mk = |id: &str,
+                  day: &str,
+                  created_at: i64,
+                  character_id: Option<&str>,
+                  universe_id: Option<&str>| StoredSummary {
+            id: id.to_string(),
+            day: day.to_string(),
+            content: format!("body {id}"),
+            source_session_ids: vec![],
+            token_estimate: 1,
+            created_at,
+            character_id: character_id.map(str::to_string),
+            universe_id: universe_id.map(str::to_string),
+        };
+        repo.insert(&mk("global-old", "2026-01-01", 10, None, None))
+            .unwrap();
+        repo.insert(&mk("hero-u2", "2026-01-15", 15, Some("hero"), Some("u2")))
+            .unwrap();
+        repo.insert(&mk("hero-mid", "2026-02-01", 20, Some("hero"), Some("u1")))
+            .unwrap();
+        repo.insert(&mk(
+            "villain-1",
+            "2026-03-01",
+            30,
+            Some("villain"),
+            Some("u1"),
+        ))
+        .unwrap();
+        repo.insert(&mk(
+            "villain-2",
+            "2026-03-02",
+            40,
+            Some("villain"),
+            Some("u1"),
+        ))
+        .unwrap();
+
+        let hero_u1 = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: Some("u1".to_string()),
+        };
+        // Filter-before-LIMIT + GOE: the global row survives alongside
+        // the scoped row despite two newer villain rows; the hero/u2
+        // row is excluded by the universe dimension.
+        let rows = repo.list_recent_scoped(2, &hero_u1).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["hero-mid", "global-old"]);
+        assert_eq!(repo.list_recent_scoped(10, &hero_u1).unwrap().len(), 2);
+
+        // `None` universe imposes no constraint: both hero rows plus
+        // the global row match a character-only scope.
+        let hero_only = SummaryScope {
+            character_id: Some("hero".to_string()),
+            universe_id: None,
+        };
+        let rows = repo.list_recent_scoped(10, &hero_only).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["hero-mid", "hero-u2", "global-old"]);
+
+        // All-`None` scope admits everything.
+        assert_eq!(
+            repo.list_recent_scoped(10, &SummaryScope::all())
+                .unwrap()
+                .len(),
+            5
+        );
     }
 
     // Contract (T3-5b :56, v13): retag_universe moves every row tagged
