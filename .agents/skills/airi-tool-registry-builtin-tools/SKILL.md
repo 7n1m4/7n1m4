@@ -15,7 +15,7 @@ Rust daemon owns tool collection/execution; Flutter is sole renderer, sends no t
 
 - MCP chat tools: `collect_tool_specs` in `crates/anima-core/src/chat.rs` — enabled `settings/mcp` servers, `initialize_and_list`, qualified `server::tool` by `tool_spec_for` (`anima_mcp::TOOL_NAME_SEPARATOR`). Daemon-side only.
 - Hosted search: `OPENROUTER_WEB_SEARCH_TOOL`/`openrouter_web_search_spec()` in `crates/anima-core/src/chat.rs` — provider-executed spec.
-- `crates/anima-core/src/tool_bridge.rs` (`parse_bridge_arguments`, kept live): argument-string parsing seam only, no registry/caller. The former marker-recognition surface retired. Live recovery is `drain_tool_calls` in `chat.rs` (JSON-object calls when finish=`tool_calls` but no structured calls).
+- `crates/anima-core/src/tool_bridge.rs` (`parse_bridge_arguments` retired in w7423, `#[cfg(test)]`-gated; prod parses via `parse_tool_arguments` in `chat.rs`): argument-string parsing seam only, no registry/caller. The former marker-recognition surface retired. Live recovery is `drain_tool_calls` in `chat.rs` (JSON-object calls when finish=`tool_calls` but no structured calls).
 - Card-name strings are not tools: `text_journal`/`image_journal` appear in Flutter `allows()` instructions (`apps/flutter/lib/features/chat/chat_composer_controller.dart`) and a `chat.rs` test ACL; neither registers a callable spec.
 
 ## Turn flow and gates
