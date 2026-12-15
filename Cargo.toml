@@ -15,7 +15,6 @@ members = [
   "crates/anima-acp",
   "crates/anima-jsonrpc",
   "crates/anima-channel",
-  "crates/anima-discord",
   "crates/anima-daemon",
   "crates/anima-a11y",
 ]
@@ -95,9 +94,6 @@ dbus = "0.9"
 tempfile = "3"
 # Scrub transient secret-bearing scratch buffers during provider fingerprinting
 zeroize = { version = "1", features = [ "alloc" ] }
-
-# Discord gateway WebSocket (user decision 2026-11-11)
-tungstenite = { version = "0.24", features = [ "rustls-tls-webpki-roots" ] }
 
 [profile.dev]
 opt-level = 1

@@ -43,8 +43,7 @@
 //!   verification.
 //! - Reconnect is owned by clients; auth failures are terminal; token rotation
 //!   does not force-close existing sessions.
-//! - Helpers `daemon_connect` / `daemon_connect_with_ca`; `fromUri` (Dart)
-//!   exist so each client constructs its own transport.
+//! - `fromUri` (Dart) exists so each client constructs its own transport.
 //! - Client conformance: Rust drift check and Flutter `dart test`.
 //!
 //! ## Security posture (read before enabling on a network)
@@ -87,11 +86,9 @@
 //! that registry is a separate decision — handlers here must never touch
 //! `QObject`s directly; they get plain JSON and return plain JSON.
 
-pub mod asset;
 pub mod audit;
 pub mod base64;
 pub mod certs;
-pub mod client;
 pub mod config;
 pub mod control;
 pub mod dispatch;
@@ -108,8 +105,6 @@ pub use certs::{
     ca_cert_pem, certs_exist, get_or_create_certs, san_domains, server_config as tls_server_config,
     CertBundle, CertsError,
 };
-pub use client::{daemon_connect, daemon_connect_with_ca};
-pub use client::{GatewayClient, GatewayClientError};
 pub use config::{default_config_path, load_or_heal, ChannelConfig, ConfigError, DEFAULT_HOSTNAME};
 pub use control::{GatewayControlApply, GatewayControlStatus};
 pub use dispatch::{

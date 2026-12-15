@@ -9655,14 +9655,239 @@ mod tests {
             .as_str()
             .expect("auth token")
             .to_string();
-        let url = format!("ws://127.0.0.1:{port}/ws");
-        let mut client =
-            anima_channel::GatewayClient::connect_with_timeout(&url, None, Duration::from_secs(10))
-                .expect("connect to production channel socket");
-        client.authenticate(&token).expect("auth");
-        let subscribed = client
-            .subscribe(&[anima_channel::EventTopic::AcpEvent])
-            .expect("subscribe acp.event");
+        // Raw-socket client on the surviving pub primitives (TcpStream +
+        // anima_channel::{ws,base64,wire}); mirrors the retired
+        // GatewayClient semantics: masked client frames, OP_PING->OP_PONG,
+        // events buffered while awaiting an RPC reply (read_frame pops
+        // them first), rpc() errors carry the server message.
+        struct RawWs {
+            stream: std::net::TcpStream,
+            decoder: anima_channel::ws::FrameDecoder,
+            pending: std::collections::VecDeque<anima_channel::GatewayEvent>,
+            masks: u32,
+            closed: bool,
+        }
+        impl RawWs {
+            fn connect(port: u16) -> Self {
+                use std::io::{Read as _, Write as _};
+                let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+                let stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+                    .expect("connect to production channel socket");
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .expect("set read timeout");
+                stream
+                    .set_write_timeout(Some(Duration::from_secs(10)))
+                    .expect("set write timeout");
+                let mut client = Self {
+                    stream,
+                    decoder: anima_channel::ws::FrameDecoder::new(
+                        anima_channel::ws::MAX_WS_PAYLOAD_BYTES,
+                    ),
+                    pending: std::collections::VecDeque::new(),
+                    masks: 0,
+                    closed: false,
+                };
+                let key = anima_channel::base64::base64_encode(&[
+                    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x18, 0x29, 0x3a, 0x4b, 0x5c, 0x6d,
+                    0x7e, 0x0f, 0x10,
+                ]);
+                let authority = format!("127.0.0.1:{port}");
+                let request = format!(
+                    "GET /ws HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                );
+                client
+                    .stream
+                    .write_all(request.as_bytes())
+                    .expect("write upgrade request");
+                client.stream.flush().expect("flush upgrade request");
+                let mut headers = Vec::new();
+                let mut byte = [0u8; 1];
+                while !headers.windows(4).any(|w| w == b"\r\n\r\n") {
+                    client
+                        .stream
+                        .read_exact(&mut byte)
+                        .expect("read upgrade response");
+                    headers.push(byte[0]);
+                    assert!(
+                        headers.len() <= anima_channel::ws::MAX_HTTP_HEADER_BYTES,
+                        "upgrade header block too large"
+                    );
+                }
+                let text = String::from_utf8(headers).expect("upgrade headers must be UTF-8");
+                let mut lines = text.lines();
+                let status_line = lines.next().expect("upgrade status line");
+                assert!(
+                    status_line
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|code| code == "101"),
+                    "expected 101 upgrade, got {status_line:?}"
+                );
+                let expected = anima_channel::ws::accept_key(&key);
+                let actual = lines
+                    .filter_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.trim()
+                            .eq_ignore_ascii_case("sec-websocket-accept")
+                            .then(|| value.trim().to_string())
+                    })
+                    .next()
+                    .expect("missing Sec-WebSocket-Accept header");
+                assert_eq!(actual, expected, "Sec-WebSocket-Accept mismatch");
+                client
+            }
+            fn next_mask(&mut self) -> [u8; 4] {
+                self.masks = self.masks.wrapping_add(1);
+                self.masks.to_be_bytes()
+            }
+            fn send_ws(&mut self, opcode: u8, payload: &[u8]) {
+                use std::io::Write as _;
+                assert!(!self.closed, "client already closed");
+                let mask = self.next_mask();
+                let frame = anima_channel::ws::encode_frame(opcode, payload, Some(mask));
+                self.stream
+                    .write_all(&frame)
+                    .expect("write ws frame on the one socket");
+                self.stream.flush().expect("flush ws frame");
+            }
+            fn send_json(&mut self, frame: &anima_channel::GatewayClientFrame) {
+                let payload = serde_json::to_vec(frame).expect("serialize client frame");
+                self.send_ws(anima_channel::ws::OP_TEXT, &payload);
+            }
+            fn read_ws_frame(&mut self) -> anima_channel::ws::Frame {
+                use std::io::Read as _;
+                loop {
+                    while let Some(frame) = self
+                        .decoder
+                        .next_frame()
+                        .expect("decode ws frame on the one socket")
+                    {
+                        match frame.opcode {
+                            anima_channel::ws::OP_PING => {
+                                self.send_ws(anima_channel::ws::OP_PONG, &frame.payload);
+                            }
+                            anima_channel::ws::OP_PONG => {}
+                            anima_channel::ws::OP_CLOSE => {
+                                panic!("server sent close frame: {:?}", frame.payload)
+                            }
+                            anima_channel::ws::OP_TEXT => {
+                                assert!(frame.fin, "fragmented frames unsupported");
+                                return frame;
+                            }
+                            opcode => {
+                                panic!("unsupported opcode 0x{opcode:x}")
+                            }
+                        }
+                    }
+                    let mut buf = [0u8; 4096];
+                    let read = self
+                        .stream
+                        .read(&mut buf)
+                        .expect("read ws frame on the one socket");
+                    assert!(read > 0, "connection closed without a close frame");
+                    self.decoder.push(&buf[..read]);
+                }
+            }
+            fn read_json(&mut self) -> anima_channel::GatewayServerFrame {
+                let frame = self.read_ws_frame();
+                let text =
+                    String::from_utf8(frame.payload).expect("server text frame was not UTF-8");
+                serde_json::from_str(&text).expect("invalid server frame JSON")
+            }
+            fn read_frame(&mut self) -> anima_channel::GatewayServerFrame {
+                if let Some(event) = self.pending.pop_front() {
+                    return anima_channel::GatewayServerFrame::Event {
+                        topic: event.topic,
+                        data: event.data,
+                        id: event.id,
+                    };
+                }
+                self.read_json()
+            }
+            fn read_non_event(&mut self) -> anima_channel::GatewayServerFrame {
+                loop {
+                    match self.read_json() {
+                        anima_channel::GatewayServerFrame::Event { topic, data, id } => self
+                            .pending
+                            .push_back(anima_channel::GatewayEvent { topic, data, id }),
+                        frame => return frame,
+                    }
+                }
+            }
+            fn authenticate(&mut self, token: &str) {
+                self.send_json(&anima_channel::GatewayClientFrame::Auth {
+                    auth_token: token.to_string(),
+                });
+                match self.read_non_event() {
+                    anima_channel::GatewayServerFrame::Auth { ok: true } => {}
+                    anima_channel::GatewayServerFrame::Error { error } => {
+                        panic!("auth failed {}: {}", error.code, error.message)
+                    }
+                    frame => panic!(
+                        "expected auth reply, got {:?}",
+                        std::mem::discriminant(&frame)
+                    ),
+                }
+            }
+            fn rpc(
+                &mut self,
+                action: &str,
+                payload: Option<serde_json::Value>,
+            ) -> Result<serde_json::Value, String> {
+                if self.closed {
+                    return Err("client already closed".to_string());
+                }
+                self.send_json(&anima_channel::GatewayClientFrame::Rpc {
+                    action: action.to_string(),
+                    payload: Some(payload.unwrap_or_else(|| serde_json::json!({}))),
+                    id: None,
+                });
+                match self.read_non_event() {
+                    anima_channel::GatewayServerFrame::Rpc {
+                        action: reply_action,
+                        ok: true,
+                        data,
+                        error: None,
+                        ..
+                    } if reply_action == action => Ok(data.unwrap_or(serde_json::Value::Null)),
+                    anima_channel::GatewayServerFrame::Rpc {
+                        action: reply_action,
+                        ok: false,
+                        error: Some(error),
+                        ..
+                    } if reply_action == action => Err(error.message),
+                    anima_channel::GatewayServerFrame::Error { error } => Err(error.message),
+                    frame => Err(format!(
+                        "expected RPC reply for {action}, got {:?}",
+                        std::mem::discriminant(&frame)
+                    )),
+                }
+            }
+            fn subscribe(
+                &mut self,
+                topics: &[anima_channel::EventTopic],
+            ) -> anima_channel::EventSubscriptionReply {
+                let payload = serde_json::json!({
+                    "topics": topics.iter().map(|t| t.as_str()).collect::<Vec<_>>()
+                });
+                let value = self
+                    .rpc("event.subscribe", Some(payload))
+                    .expect("subscribe acp.event");
+                serde_json::from_value(value).expect("invalid event.subscribe reply")
+            }
+            fn close(&mut self) {
+                if self.closed {
+                    return;
+                }
+                let payload = 1000u16.to_be_bytes();
+                self.send_ws(anima_channel::ws::OP_CLOSE, &payload);
+                self.closed = true;
+            }
+        }
+        let mut client = RawWs::connect(port);
+        client.authenticate(&token);
+        let subscribed = client.subscribe(&[anima_channel::EventTopic::AcpEvent]);
         assert!(subscribed
             .topics
             .contains(&anima_channel::EventTopic::AcpEvent));
@@ -9672,22 +9897,15 @@ mod tests {
         // id=2, then collect both replies by id in whichever order the
         // server emits them (run finishes only after the answer lands,
         // so answer-ack normally lands first, but neither is assumed).
-        fn send_rpc(
-            client: &mut anima_channel::GatewayClient,
-            action: &str,
-            payload: serde_json::Value,
-            id: u64,
-        ) {
-            client
-                .send_frame(&anima_channel::GatewayClientFrame::Rpc {
-                    action: action.to_string(),
-                    payload: Some(payload),
-                    id: Some(serde_json::json!(id)),
-                })
-                .expect("send rpc frame on the one socket");
+        fn send_rpc(client: &mut RawWs, action: &str, payload: serde_json::Value, id: u64) {
+            client.send_json(&anima_channel::GatewayClientFrame::Rpc {
+                action: action.to_string(),
+                payload: Some(payload),
+                id: Some(serde_json::json!(id)),
+            });
         }
         fn run_and_answer(
-            client: &mut anima_channel::GatewayClient,
+            client: &mut RawWs,
             agent_suffix: &str,
             decision: &str,
             expected_session: &str,
@@ -9711,7 +9929,7 @@ mod tests {
                 1,
             );
             let (session_id, request_id) = loop {
-                match client.read_frame().expect("read frame on the one socket") {
+                match client.read_frame() {
                     anima_channel::GatewayServerFrame::Event { data, .. } => {
                         let anima_channel::EventPayload::AcpEvent(data) = data else {
                             continue;
@@ -9743,7 +9961,7 @@ mod tests {
             let mut run_reply = None;
             let mut ack_reply = None;
             while run_reply.is_none() || ack_reply.is_none() {
-                match client.read_frame().expect("read reply on the one socket") {
+                match client.read_frame() {
                     anima_channel::GatewayServerFrame::Rpc {
                         action,
                         ok,
@@ -9811,7 +10029,7 @@ mod tests {
                 Some(serde_json::json!({ "requestId": request_id1, "decision": "allow_once" })),
             )
             .expect_err("replayed permission id must error");
-        assert!(err.to_string().contains("pending"), "{err}");
+        assert!(err.contains("pending"), "{err}");
 
         // Explicit close drops the handle; the mock also rejects any
         // further prompt on the closed session.
@@ -9832,8 +10050,8 @@ mod tests {
                 })),
             )
             .expect_err("prompt after close must error");
-        assert!(err.to_string().contains("sess-mock-1"), "{err}");
-        let _ = client.close();
+        assert!(err.contains("sess-mock-1"), "{err}");
+        client.close();
     }
 
     #[test]

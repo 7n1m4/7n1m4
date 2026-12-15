@@ -189,19 +189,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anima-discord"
-version = "0.1.0"
-dependencies = [
- "mockito",
- "reqwest",
- "serde",
- "serde_json",
- "thiserror 1.0.69",
- "tracing",
- "tungstenite",
-]
-
-[[package]]
 name = "anima-jsonrpc"
 version = "0.1.0"
 dependencies = [
@@ -4481,7 +4468,6 @@ dependencies = [
  "sha1 0.10.7",
  "thiserror 1.0.69",
  "utf-8",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]

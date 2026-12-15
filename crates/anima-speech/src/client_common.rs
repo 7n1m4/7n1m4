@@ -43,25 +43,6 @@ pub fn byte_stream(
     Box::pin(stream.map(|chunk| chunk.map_err(SpeechError::from)))
 }
 
-/// Collect an [`AudioStream`] into memory, enforcing a size cap.
-///
-/// # Errors
-/// [`SpeechError::Provider`] when the cap is exceeded; transport errors propagate.
-pub async fn collect_stream(stream: AudioStream, cap_bytes: usize) -> Result<Vec<u8>, SpeechError> {
-    let mut out = Vec::new();
-    futures_util::pin_mut!(stream);
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        if out.len() + chunk.len() > cap_bytes {
-            return Err(SpeechError::Provider(format!(
-                "audio payload exceeds the {cap_bytes} byte cap"
-            )));
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
-}
-
 /// Read an error body, truncated for inclusion in [`SpeechError::Provider`].
 pub async fn error_body(resp: reqwest::Response) -> String {
     match resp.text().await {
@@ -77,26 +58,4 @@ pub fn truncate(text: &str, max: usize) -> String {
         return text.to_string();
     }
     text.chars().take(max).collect::<String>() + "…"
-}
-
-/// Detect the container of an encoded audio payload from its magic bytes.
-/// Best-effort; falls back to `None` (caller decides how to handle).
-#[must_use]
-pub fn sniff_format(bytes: &[u8]) -> Option<crate::types::AudioFormat> {
-    use crate::types::AudioFormat;
-    if bytes.len() >= 3
-        && (&bytes[..3] == b"ID3" || (bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0))
-    {
-        return Some(AudioFormat::Mp3);
-    }
-    if bytes.len() >= 12 && &bytes[8..12] == b"WAVE" {
-        return Some(AudioFormat::Wav);
-    }
-    if bytes.len() >= 4 && &bytes[..4] == b"fLaC" {
-        return Some(AudioFormat::Flac);
-    }
-    if bytes.len() >= 4 && &bytes[..4] == b"OggS" {
-        return Some(AudioFormat::Opus);
-    }
-    None
 }
