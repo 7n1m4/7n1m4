@@ -73,29 +73,23 @@ impl TextJournalService {
 
     /// Append a `milestone` entry; returns the entry id.
     pub fn append_milestone(&self, content: &str) -> Result<String> {
-        self.append_milestone_scoped(content, &JournalScope::all())
-    }
-
-    /// Append a `milestone` entry with an explicit scope; returns the entry id.
-    pub fn append_milestone_scoped(&self, content: &str, scope: &JournalScope) -> Result<String> {
-        self.repo
-            .append_scoped(JournalKind::Milestone.as_str(), content, None, scope)
+        self.repo.append_scoped(
+            JournalKind::Milestone.as_str(),
+            content,
+            None,
+            &JournalScope::all(),
+        )
     }
 
     /// Append a `dream` entry recording a dream-gate outcome; returns the
     /// entry id.
     pub fn append_dream_gate_outcome(&self, content: &str) -> Result<String> {
-        self.append_dream_gate_outcome_scoped(content, &JournalScope::all())
-    }
-
-    /// Append a `dream` entry with an explicit scope; returns the entry id.
-    pub fn append_dream_gate_outcome_scoped(
-        &self,
-        content: &str,
-        scope: &JournalScope,
-    ) -> Result<String> {
-        self.repo
-            .append_scoped(JournalKind::Dream.as_str(), content, None, scope)
+        self.repo.append_scoped(
+            JournalKind::Dream.as_str(),
+            content,
+            None,
+            &JournalScope::all(),
+        )
     }
 
     /// Append an entry of the given kind, without an embedding.

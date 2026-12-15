@@ -78,7 +78,6 @@ pub fn rasterize(
 pub mod shading {
     use crate::contract::raster::{normalize, to_rgba, Sample};
 
-    pub use crate::contract::raster::Sample as SampleAttrs;
     pub use crate::vrm::materials::MtoonParams as MToonParams;
 
     /// Shade one fragment with the MToon model.
@@ -253,6 +252,3 @@ pub mod shading {
         }
     }
 }
-
-/// Re-export of the shared fragment sample, kept for existing callers.
-pub use shading::SampleAttrs as RasterSample;

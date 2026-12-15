@@ -635,16 +635,6 @@ impl Engine {
         self.lip_sync.set_rms(amplitude);
     }
 
-    /// Look at a screen position (normalized against monitor size).
-    pub fn look_at(&mut self, x: f32, y: f32, monitor_w: f32, monitor_h: f32) {
-        self.gaze.set_mouse(x, y, monitor_w, monitor_h);
-    }
-
-    /// Reset gaze to the forward direction.
-    pub fn clear_look_at(&mut self) {
-        self.gaze.set_mouse(0.5, 0.5, 1.0, 1.0);
-    }
-
     /// Set an expression weight. `name` is normalized (`joy` → `happy`);
     /// known document emotions animate via the expression engine, anything
     /// else is applied directly as an unmanaged preset weight.

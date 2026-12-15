@@ -233,15 +233,6 @@ impl ModelBundle {
             texture_zip_paths: textures,
         })
     }
-
-    /// Convenience: zip-path → extracted path map for all entries (used to
-    /// resolve atlas-relative page paths and texture loads).
-    pub fn path_map(&self) -> BTreeMap<String, PathBuf> {
-        self.entries
-            .iter()
-            .map(|e| (e.zip_path.clone(), e.extracted_path.clone()))
-            .collect()
-    }
 }
 
 fn is_manifest_json(zip_path: &str) -> bool {

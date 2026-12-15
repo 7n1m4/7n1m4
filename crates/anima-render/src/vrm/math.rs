@@ -364,11 +364,6 @@ impl Mat4 {
         Self { m }
     }
 
-    /// Flattened column-major array.
-    pub fn to_column_major(self) -> [f32; 16] {
-        self.m
-    }
-
     /// Compose from TRS.
     pub fn compose(t: [f32; 3], r: Quat, s: [f32; 3]) -> Self {
         let q = r.normalized();

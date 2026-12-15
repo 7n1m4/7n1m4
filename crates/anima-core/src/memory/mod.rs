@@ -22,9 +22,9 @@
 //! Boundary between the lanes: lane ① owns the `summaries` / `journal_entries`
 //! tables (including `journal_entries.embedding`, which lane ① writes as a
 //! NULL-by-default JSON-array column). Lane ② keeps its own retrieval index
-//! in `memory_embeddings` and never writes lane ① tables; it only reads them
-//! (existence-checked) to backfill missing embeddings in
-//! [`retrieval::MemoryIndexer::index_missing`].
+//! in `memory_embeddings` and never writes lane ① tables. Journal append
+//! indexes text and supplied vectors atomically in
+//! `journal_entries.embedding`; prompt retrieval reads that live index.
 //!
 //! Not in scope (P9): lifetime artifacts, echo chips, event-log/ledger, and
 //! LLM-powered 5W analysis (the 5W hook is an extractive placeholder).

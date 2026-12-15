@@ -66,19 +66,6 @@ pub fn collect_morph_targets(doc: &VrmDocument) -> Vec<MorphTarget> {
     out
 }
 
-/// Names of lip-sync vowel presets carried by this document
-/// (subset of `aa/ih/ou/ee/oh` actually bound).
-pub fn lip_sync_presets(targets: &[MorphTarget]) -> Vec<&str> {
-    let mut v: Vec<&str> = targets
-        .iter()
-        .map(|t| t.preset.as_str())
-        .filter(|p| ["aa", "ih", "ou", "ee", "oh"].contains(p))
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
 /// Resolve a node index to its mesh index (VRM 1.0 morph binds use nodes).
 fn node_to_mesh(doc: &VrmDocument, node: u32) -> Option<u32> {
     doc.gltf

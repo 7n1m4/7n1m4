@@ -141,17 +141,6 @@ impl ExpressionEngine {
         &self.weights
     }
 
-    /// Update the intensity multiplier mid-transition (mirrors
-    /// `updateIntensity` in the reference).
-    pub fn update_intensity(&mut self, intensity: f32) {
-        self.intensity = intensity.clamp(0.0, 1.0);
-        for (p, w) in &mut self.weights {
-            if self.managed.contains(p) {
-                *w *= self.intensity;
-            }
-        }
-    }
-
     /// Current weight for a preset (0.0 if absent).
     pub fn weight(&self, preset: &str) -> f32 {
         self.weights.get(preset).copied().unwrap_or(0.0)

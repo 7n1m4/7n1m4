@@ -50,16 +50,6 @@ impl BackendKind {
     pub fn to_wire(self) -> i32 {
         self as i32
     }
-
-    /// The method-channel suffix (`vrm`, `spine`, `mmd`, `live2d`).
-    pub fn channel_name(self) -> &'static str {
-        match self {
-            BackendKind::Vrm => "vrm",
-            BackendKind::Spine => "spine",
-            BackendKind::Mmd => "mmd",
-            BackendKind::Live2d => "live2d",
-        }
-    }
 }
 
 /// One emotion cue's sequencing stamp, carried alongside the cue.

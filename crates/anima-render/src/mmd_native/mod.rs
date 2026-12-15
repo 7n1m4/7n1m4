@@ -141,18 +141,6 @@ impl MorphSlot {
             MorphSlot::Serious => &["真面目", "じと目", "serious", "Serious"],
         }
     }
-
-    /// True for the five mouth vowels.
-    pub fn is_vowel(self) -> bool {
-        matches!(
-            self,
-            MorphSlot::VowelA
-                | MorphSlot::VowelI
-                | MorphSlot::VowelU
-                | MorphSlot::VowelE
-                | MorphSlot::VowelO
-        )
-    }
 }
 
 /// The five vowel slots in mixer order (`あいうえお`).
@@ -1356,15 +1344,6 @@ impl MmdNativeRenderer {
         Ok(())
     }
 
-    /// Drop the bound motion (the model returns to its rest pose + mixer).
-    pub fn clear_motion(&mut self, handle: airi_render_handle) -> anyhow::Result<()> {
-        let model = self.model_mut(handle)?;
-        model.motion = None;
-        model.pose = Pose::default();
-        model.tick(0.0);
-        Ok(())
-    }
-
     /// The VMD time in seconds (diagnostics).
     pub fn motion_time(&self, handle: airi_render_handle) -> anyhow::Result<f32> {
         Ok(self.model(handle)?.time_seconds)
@@ -1418,32 +1397,11 @@ impl MmdNativeRenderer {
             .unwrap_or_default()
     }
 
-    /// Every morph name the document exposes.
-    pub fn available_morphs(&self, handle: airi_render_handle) -> Vec<String> {
-        self.model(handle)
-            .map(|model| model.mixer.available().to_vec())
-            .unwrap_or_default()
-    }
-
     /// The current weight of a logical slot, as the mixer applied it.
     pub fn slot_weight(&self, handle: airi_render_handle, slot: MorphSlot) -> f32 {
         self.model(handle)
             .map(|model| model.weights[slot_index(slot)])
             .unwrap_or(0.0)
-    }
-
-    /// The document's material names, index-aligned with the primitives.
-    pub fn material_names(&self, handle: airi_render_handle) -> Vec<String> {
-        self.model(handle)
-            .map(|model| {
-                model
-                    .rest
-                    .materials()
-                    .iter()
-                    .map(|material| material.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// How many models are live (diagnostics).
@@ -2020,13 +1978,4 @@ unsafe fn store_error(renderer: *mut MmdCInstance, message: &str) {
     error.clear();
     error.extend_from_slice(message.as_bytes());
     error.push(b'\0');
-}
-
-/// The path a `.pmx` resolves its textures against (kept for the C++ shell's
-/// diagnostics; the parser already resolves relative to the model).
-#[must_use]
-pub fn model_dir(asset_path: &str) -> &Path {
-    Path::new(asset_path)
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
 }

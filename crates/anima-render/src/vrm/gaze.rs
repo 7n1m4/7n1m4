@@ -42,11 +42,6 @@ impl GazeController {
         self.pitch += (self.target_pitch - self.pitch) * k;
         (self.yaw, self.pitch)
     }
-
-    /// Eye offsets (normalized [-1,1] from smoothed yaw/pitch).
-    pub fn eye_offsets(&self) -> (f32, f32) {
-        (self.yaw / 30.0, self.pitch / 30.0)
-    }
 }
 
 #[cfg(test)]

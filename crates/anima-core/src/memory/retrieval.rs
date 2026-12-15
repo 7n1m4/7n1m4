@@ -25,29 +25,21 @@
 //! `min_score` and returns an empty string when nothing qualifies, so callers
 //! can `push_str` unconditionally.
 //!
-//! # 5W hooks
-//!
-//! [`five_w`] provides the 5W *slot* interface (`who/what/when/where_/why`)
-//! that the rest of the memory pipeline is built against. The shipped
-//! implementation is an **extractive placeholder**, NOT an LLM analysis; see
-//! its module docs. [`MemoryRetrieval::search_expanded`] feeds
-//! [`five_w::FiveWAnalysis::expanded_query`] into [`MemoryRetrieval::search`].
-//!
 //! # Notes
 //!
-//! - `search`/`search_expanded`/`build_prompt_block` are `async` and return
+//! - `search`/`build_prompt_block` are `async` and return
 //!   `Result<_>` (embedding goes over HTTP); the spec sketch
 //!   (`fn search(...) -> Vec<RetrievedMemory>`) is a simplification.
 //! - `kind` filter values: `'journal'` | `'summary'`. `None` searches both.
 //! - At most [`MAX_EMBEDDINGS_SCANNED`] (2000) most-recent rows are scored
 //!   per query.
-//! - Journal append indexes text and supplied vectors atomically. An explicit
-//!   [`MemoryIndexer::index_missing`] backfill can add missing vectors.
+//! - Journal append indexes text and supplied vectors atomically in
+//!   `journal_entries.embedding`; prompt retrieval reads that live column.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use anima_store::{Database, MemoryEmbeddingRecord, MemoryEmbeddingRepo, SummaryScope};
+use anima_store::{Database, MemoryEmbeddingRepo, SummaryScope};
 use anyhow::Result;
 
 use crate::memory::embedding::Embedder;
@@ -70,17 +62,6 @@ pub struct RetrievedMemory {
     pub content: String,
     /// Hybrid score in `[0.0, 1.0]`; higher is more relevant.
     pub score: f32,
-}
-
-/// A memory entry to index, as provided by the caller.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexEntry {
-    /// Source row id (`'summary:' || summaries.id` for summaries).
-    pub source_id: String,
-    /// `'journal'` | `'summary'`.
-    pub kind: String,
-    /// Text to embed and store.
-    pub content: String,
 }
 
 /// Tokenize for lexical matching: lowercase alphanumeric words.
@@ -218,19 +199,6 @@ impl MemoryRetrieval {
         Ok(scored)
     }
 
-    /// 5W-expanded search: [`five_w::FiveWAnalysis::expanded_query`] of
-    /// `query` is used for the lexical/semantic match, and the raw query
-    /// remains available to callers for prompt wording.
-    pub async fn search_expanded(
-        &self,
-        query: &str,
-        kind: Option<&str>,
-        top_k: usize,
-    ) -> Result<Vec<RetrievedMemory>> {
-        let analysis = five_w::FiveWAnalysis::analyze(query);
-        self.search(&analysis.expanded_query(), kind, top_k).await
-    }
-
     /// Build a self-contained prompt block for callers outside `chat.rs`.
     ///
     /// `chat.rs` maps [`Self::search`] hits into grounding items instead, so
@@ -264,346 +232,6 @@ fn cosine_opt(a: &[f32], b: &[f32]) -> Option<f32> {
         return None;
     }
     Some(cosine(a, b))
-}
-
-/// Indexing pipeline: embeds entries and upserts them into
-/// `memory_embeddings`.
-pub struct MemoryIndexer {
-    repo: MemoryEmbeddingRepo,
-    embedder: Arc<dyn Embedder>,
-}
-
-impl MemoryIndexer {
-    /// Bind the indexer to a database handle and an embedder.
-    pub fn new(db: Database, embedder: Arc<dyn Embedder>) -> Self {
-        Self {
-            repo: MemoryEmbeddingRepo::new(db),
-            embedder,
-        }
-    }
-
-    /// Index a journal entry by its `journal_entries.id`.
-    pub async fn index_journal_entry(&self, id: &str, content: &str) -> Result<()> {
-        self.index_entries(&[IndexEntry {
-            source_id: id.to_string(),
-            kind: "journal".to_string(),
-            content: content.to_string(),
-        }])
-        .await
-        .map(|_| ())
-    }
-
-    /// Index a daily summary by its `summaries.id`; the source id is
-    /// `'summary:' || id`, so multiple summaries on one day stay distinct.
-    pub async fn index_summary(&self, id: &str, content: &str) -> Result<()> {
-        self.index_entries(&[IndexEntry {
-            source_id: format!("summary:{id}"),
-            kind: "summary".to_string(),
-            content: content.to_string(),
-        }])
-        .await
-        .map(|_| ())
-    }
-
-    /// Explicitly embed `entry` when enabled and return whether it was indexed.
-    pub async fn index_if_enabled(&self, enabled: bool, entry: &IndexEntry) -> Result<bool> {
-        if !enabled {
-            return Ok(false);
-        }
-        self.index_entries(std::slice::from_ref(entry)).await?;
-        Ok(true)
-    }
-
-    /// Batch-embed entries and upsert them. Returns the number indexed.
-    pub async fn index_entries(&self, entries: &[IndexEntry]) -> Result<usize> {
-        if entries.is_empty() {
-            return Ok(0);
-        }
-        let texts: Vec<String> = entries.iter().map(|e| e.content.clone()).collect();
-        let vectors = self.embedder.embed(&texts).await?;
-        anyhow::ensure!(
-            vectors.len() == entries.len(),
-            "embedder returned {} vectors for {} inputs",
-            vectors.len(),
-            entries.len()
-        );
-        let now = crate::now_ms();
-        for (entry, vector) in entries.iter().zip(vectors) {
-            self.repo.upsert(&MemoryEmbeddingRecord {
-                id: entry.source_id.clone(),
-                kind: entry.kind.clone(),
-                content: entry.content.clone(),
-                vector,
-                created_at: now,
-            })?;
-        }
-        Ok(entries.len())
-    }
-
-    /// Backfill: scan lane ①'s `journal_entries` / `summaries` tables (when
-    /// present) for rows missing an embedding and embed them in one call.
-    ///
-    /// Lane ① table shapes (migration v2): `journal_entries(id, content,
-    /// ...)` and `summaries(id, day, content, ...)`. Both are probed via
-    /// `sqlite_master`; absent tables are skipped and yield 0 indexed rows.
-    /// Lane ② never writes lane ① tables.
-    pub async fn index_missing(&self) -> Result<usize> {
-        let entries = self.collect_missing_entries()?;
-        self.index_entries(&entries).await
-    }
-
-    fn collect_missing_entries(&self) -> Result<Vec<IndexEntry>> {
-        Ok(self
-            .repo
-            .list_missing_sources()?
-            .into_iter()
-            .map(|m| IndexEntry {
-                source_id: m.id,
-                kind: m.kind,
-                content: m.content,
-            })
-            .collect())
-    }
-}
-
-/// 5W query hooks for memory retrieval.
-///
-/// **Placeholder quality.** AIRI's memory pipeline is designed around 5W
-/// slots (who/what/when/where/why). This module ships an honest, minimal
-/// extractive heuristic — NOT an LLM analysis — so that the rest of the
-/// pipeline can depend on the slot interface today. An LLM-powered analyzer
-/// may replace [`FiveWAnalysis::analyze`] later without changing the API.
-///
-/// Heuristics (documented, deliberately naive):
-///
-/// - `when`: temporal words/phrases — `today`, `tonight`, `tomorrow`,
-///   `yesterday`, `now`, `soon`, `later`, `recently`, `this|last|next <word>`,
-///   English weekday and month names, ISO dates (`YYYY-MM-DD`).
-/// - `who`: person-ish capitalized token runs appearing after the first
-///   token, plus possessive/entity references (`my`, `user's`, `the user`),
-///   normalized to `user` where applicable.
-/// - `what`: possessive noun-phrase spans of the form
-///   `<possessive> <1-2 words>` (e.g. `user's cat`); this is the closest
-///   thing to an "object of interest" an extractive heuristic can honestly
-///   produce.
-/// - `where_` / `why`: no reliable heuristic exists, so they return the
-///   trimmed query verbatim.
-/// - Slots with no match also fall back to the trimmed query verbatim.
-///
-/// [`FiveWAnalysis::expanded_query`] joins unique tokens from all slots with
-/// single spaces for query expansion.
-pub mod five_w {
-    /// Extracted 5W slots for a query.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub struct FiveWAnalysis {
-        /// Person-ish entities; fallback: trimmed query.
-        pub who: String,
-        /// Object-of-interest span; fallback: trimmed query.
-        pub what: String,
-        /// Temporal expressions; fallback: trimmed query.
-        pub when: String,
-        /// Place-ish content; no heuristic — always the trimmed query.
-        pub where_: String,
-        /// Reason-ish content; no heuristic — always the trimmed query.
-        pub why: String,
-    }
-
-    const TEMPORAL_WORDS: &[&str] = &[
-        "today",
-        "tonight",
-        "tomorrow",
-        "yesterday",
-        "now",
-        "soon",
-        "later",
-        "recently",
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-        "january",
-        "february",
-        "march",
-        "april",
-        "may",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    ];
-
-    const POSSESSIVES: &[&str] = &["my", "user's", "the user's", "the user", "user"];
-
-    impl FiveWAnalysis {
-        /// Extract 5W slots from `query` with the placeholder heuristics
-        /// documented on this module.
-        pub fn analyze(query: &str) -> Self {
-            let trimmed = query.trim();
-            let fallback = || trimmed.to_string();
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-
-            let when = extract_when(&tokens).unwrap_or_else(fallback);
-            let who = extract_who(&tokens).unwrap_or_else(fallback);
-            let what = extract_what(&tokens).unwrap_or_else(fallback);
-
-            Self {
-                who,
-                what,
-                when,
-                where_: trimmed.to_string(),
-                why: trimmed.to_string(),
-            }
-        }
-
-        /// Query expansion: unique tokens from all slots, first-occurrence
-        /// order, joined with single spaces.
-        pub fn expanded_query(&self) -> String {
-            let mut seen = std::collections::HashSet::new();
-            let mut out: Vec<&str> = Vec::new();
-            for slot in [
-                self.who.as_str(),
-                self.what.as_str(),
-                self.when.as_str(),
-                self.where_.as_str(),
-                self.why.as_str(),
-            ] {
-                for token in slot.split_whitespace() {
-                    let key = token.to_lowercase();
-                    if seen.insert(key) {
-                        out.push(token);
-                    }
-                }
-            }
-            out.join(" ")
-        }
-    }
-
-    fn trim_token(token: &str) -> &str {
-        token.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'')
-    }
-
-    fn is_capitalized(token: &str) -> bool {
-        let mut chars = token.chars();
-        match chars.next() {
-            Some(first) => first.is_uppercase() && token.len() > 1,
-            None => false,
-        }
-    }
-
-    fn extract_when(tokens: &[&str]) -> Option<String> {
-        let mut spans: Vec<String> = Vec::new();
-        let mut i = 0;
-        while i < tokens.len() {
-            let bare = trim_token(tokens[i]);
-            let lower = bare.to_lowercase();
-            // ISO date: YYYY-MM-DD
-            if is_iso_date(bare) {
-                spans.push(bare.to_string());
-                i += 1;
-                continue;
-            }
-            // this|last|next <word>
-            if matches!(lower.as_str(), "this" | "last" | "next") && i + 1 < tokens.len() {
-                let next = trim_token(tokens[i + 1]);
-                if !next.is_empty() {
-                    spans.push(format!("{bare} {next}"));
-                    i += 2;
-                    continue;
-                }
-            }
-            if TEMPORAL_WORDS.contains(&lower.as_str()) {
-                spans.push(bare.to_string());
-            }
-            i += 1;
-        }
-        if spans.is_empty() {
-            None
-        } else {
-            Some(spans.join(", "))
-        }
-    }
-
-    fn is_iso_date(token: &str) -> bool {
-        let bytes = token.as_bytes();
-        if bytes.len() != 10 {
-            return false;
-        }
-        bytes.iter().enumerate().all(|(i, b)| match i {
-            4 | 7 => *b == b'-',
-            _ => b.is_ascii_digit(),
-        })
-    }
-
-    fn extract_who(tokens: &[&str]) -> Option<String> {
-        let mut names: Vec<String> = Vec::new();
-        // Possessive/entity references → the user.
-        let joined_lower = tokens
-            .iter()
-            .map(|t| trim_token(t).to_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        if POSSESSIVES.iter().any(|p| joined_lower.contains(p)) {
-            names.push("user".to_string());
-        }
-        // Capitalized token runs after the first token (sentence-initial
-        // capitalization is not evidence of a name).
-        let mut run: Vec<&str> = Vec::new();
-        for (index, token) in tokens.iter().enumerate() {
-            let bare = trim_token(token);
-            if index > 0 && is_capitalized(bare) {
-                run.push(bare);
-            } else {
-                if !run.is_empty() {
-                    names.push(run.join(" "));
-                    run.clear();
-                }
-            }
-        }
-        if !run.is_empty() {
-            names.push(run.join(" "));
-        }
-        if names.is_empty() {
-            None
-        } else {
-            Some(names.join(", "))
-        }
-    }
-
-    fn extract_what(tokens: &[&str]) -> Option<String> {
-        let lowers: Vec<String> = tokens
-            .iter()
-            .map(|t| trim_token(t).to_lowercase())
-            .collect();
-        for i in 0..lowers.len() {
-            let pair = if i + 1 < lowers.len() {
-                format!("{} {}", lowers[i], lowers[i + 1])
-            } else {
-                lowers[i].clone()
-            };
-            let possessive_len = if pair == "the user's" || pair == "the user" {
-                2
-            } else if matches!(lowers[i].as_str(), "my" | "user's" | "user") {
-                1
-            } else {
-                continue;
-            };
-            // Possessive + up to 2 following words, e.g. `user's cat named`.
-            let start = i;
-            let end = (i + possessive_len + 2).min(tokens.len());
-            let span: Vec<&str> = tokens[start..end].iter().map(|t| trim_token(t)).collect();
-            let span = span.join(" ");
-            if !span.is_empty() {
-                return Some(span);
-            }
-        }
-        None
-    }
 }
 
 #[cfg(test)]
@@ -659,15 +287,6 @@ mod tests {
         }
     }
 
-    struct FailingEmbedder;
-
-    #[async_trait]
-    impl Embedder for FailingEmbedder {
-        async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, EmbeddingError> {
-            Err(EmbeddingError::Empty)
-        }
-    }
-
     fn seeded_db() -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("test.sqlite")).expect("open db");
@@ -680,18 +299,6 @@ mod tests {
                 "insert into journal_entries (id, content, created_at, updated_at)
                           values (?1, ?2, 1, 1)",
                 [id, content],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    }
-
-    fn seed_summary(db: &Database, content: &str) {
-        db.with_connection(|conn| {
-            conn.execute(
-                "insert into summaries (id, day, content, created_at)
-                          values ('sum-1', '2026-11-09', ?1, 1)",
-                [content],
             )?;
             Ok(())
         })
@@ -723,102 +330,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn retrieval_returns_seeded_fact_for_paraphrase() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
-        seed_journal(&db, "j1", "The user's cat is named Miso");
-        indexer
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
-            .unwrap();
-        seed_journal(
-            &db,
-            "j2",
-            "The user likes hiking and the trail near the lake",
-        );
-        indexer
-            .index_journal_entry("j2", "The user likes hiking and the trail near the lake")
-            .await
-            .unwrap();
-        seed_journal(&db, "j3", "The office wifi password is hunter2");
-        indexer
-            .index_journal_entry("j3", "The office wifi password is hunter2")
-            .await
-            .unwrap();
-        seed_summary(&db, "The user talked about their cat  Miso again");
-        indexer
-            .index_summary("sum-1", "The user talked about their cat  Miso again")
-            .await
-            .unwrap();
-
-        let retrieval = MemoryRetrieval::new(db, embedder);
-        let hits = retrieval
-            .search("what is the user's feline called?", None, 3)
-            .await
-            .unwrap();
-        let ids: Vec<&str> = hits.iter().map(|m| m.source_id.as_str()).collect();
-        assert!(
-            ids.contains(&"j1"),
-            "expected seeded fact j1 in top-3, got {ids:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn retrieval_kind_filter_excludes_other_kinds() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
-        seed_journal(&db, "j1", "The user's cat is named Miso");
-        indexer
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
-            .unwrap();
-        seed_summary(&db, "Summary mentions the user's cat Miso");
-        indexer
-            .index_summary("sum-1", "Summary mentions the user's cat Miso")
-            .await
-            .unwrap();
-
-        let retrieval = MemoryRetrieval::new(db, embedder);
-        let only_summaries = retrieval
-            .search("cat Miso", Some("summary"), 10)
-            .await
-            .unwrap();
-        assert!(only_summaries.iter().all(|m| m.kind == "summary"));
-        assert!(only_summaries
-            .iter()
-            .any(|m| m.source_id == "summary:sum-1"));
-    }
-
-    #[tokio::test]
-    async fn index_summary_keys_by_id_so_same_day_summaries_stay_distinct() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder);
-        indexer
-            .index_summary("sum-a", "first summary for the day")
-            .await
-            .unwrap();
-        indexer
-            .index_summary("sum-b", "second summary for the day")
-            .await
-            .unwrap();
-
-        let rows = MemoryEmbeddingRepo::new(db)
-            .list_latest(10, Some("summary"))
-            .unwrap();
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-        assert_eq!(
-            ids.len(),
-            2,
-            "summaries must not overwrite each other: {ids:?}"
-        );
-        assert!(ids.contains(&"summary:sum-a"), "{ids:?}");
-        assert!(ids.contains(&"summary:sum-b"), "{ids:?}");
-    }
-
     #[test]
     fn cosine_basic_properties() {
         let a = vec![1.0, 0.0, 0.0];
@@ -847,54 +358,6 @@ mod tests {
         assert!((hybrid_score(Some(0.0), 1.0) - LEXICAL_WEIGHT).abs() < 1e-6);
         // Semantic unavailable → lexical only.
         assert_eq!(hybrid_score(None, 0.4), 0.4);
-    }
-
-    #[tokio::test]
-    async fn lexical_fallback_when_embedder_fails() {
-        let (_dir, db) = seeded_db();
-        let good: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), good);
-        seed_journal(&db, "j1", "The user's cat is named Miso");
-        indexer
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
-            .unwrap();
-        seed_journal(&db, "j2", "utterly unrelated content xylophone zephyr");
-        indexer
-            .index_journal_entry("j2", "utterly unrelated content xylophone zephyr")
-            .await
-            .unwrap();
-
-        let retrieval = MemoryRetrieval::new(db, Arc::new(FailingEmbedder));
-        let hits = retrieval.search("cat Miso", None, 2).await.unwrap();
-        assert_eq!(hits[0].source_id, "j1");
-    }
-
-    #[tokio::test]
-    async fn lexical_semantic_overlap_ranks_once() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
-        // Shared strong hit: exact lexical overlap plus a matching embedding,
-        // so it receives both the lexical and semantic terms.
-        seed_journal(&db, "j1", "cat Miso");
-        indexer.index_journal_entry("j1", "cat Miso").await.unwrap();
-        // Weaker lexical-only hit: shares `cat`, but has no embedding row
-        // vector, so it can only receive the lexical term.
-        let lexical_only_id = anima_store::JournalRepo::new(db.clone())
-            .append("note", "cat other words here for dilution", None)
-            .unwrap();
-
-        let retrieval = MemoryRetrieval::new(db, embedder);
-        let hits = retrieval.search("cat Miso", None, 10).await.unwrap();
-        let ids: Vec<&str> = hits.iter().map(|m| m.source_id.as_str()).collect();
-        assert_eq!(ids, vec!["j1", lexical_only_id.as_str()], "{ids:?}");
-        assert_eq!(
-            ids.iter().filter(|id| **id == "j1").count(),
-            1,
-            "shared strong hit must appear exactly once: {ids:?}"
-        );
-        assert!(hits[0].score > hits[1].score, "{hits:?}");
     }
 
     #[tokio::test]
@@ -930,155 +393,5 @@ mod tests {
         assert_eq!(hits[0].score, hits[1].score, "{hits:?}");
         let ids: Vec<&str> = hits.iter().map(|m| m.source_id.as_str()).collect();
         assert_eq!(ids, vec!["a-tie", "b-tie"], "{ids:?}");
-    }
-
-    #[tokio::test]
-    async fn index_if_enabled_respects_flag() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder);
-        let entry = IndexEntry {
-            source_id: "j9".to_string(),
-            kind: "journal".to_string(),
-            content: "disabled write".to_string(),
-        };
-        assert!(!indexer.index_if_enabled(false, &entry).await.unwrap());
-        assert!(indexer.index_if_enabled(true, &entry).await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn index_missing_backfills_from_lane1_tables() {
-        let (_dir, db) = seeded_db();
-        // Simulate lane ①'s v2 tables (real migration lands separately).
-        db.with_connection(|conn| {
-            conn.execute_batch(
-                r#"
-                create table if not exists journal_entries (
-                    id text primary key,
-                    kind text not null default 'note',
-                    content text not null,
-                    embedding text,
-                    created_at integer not null,
-                    updated_at integer not null,
-                    character_id text,
-                    universe_id text
-                );
-                create table if not exists summaries (
-                    id text primary key,
-                    day text not null,
-                    content text not null,
-                    source_session_ids text not null default '[]',
-                    token_estimate integer not null default 0,
-                    created_at integer not null
-                );
-                insert into journal_entries values ('j1', 'note', 'The user''s cat is named Miso', null, 1, 1, null, null);
-                insert into summaries (id, day, content, source_session_ids, token_estimate, created_at) values ('s1', '2026-11-09', 'Discussed the cat Miso at length', '[]', 10, 2);
-                "#,
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder);
-        let indexed = indexer.index_missing().await.unwrap();
-        assert_eq!(indexed, 2);
-        // Idempotent: second run finds nothing missing.
-        let indexed_again = indexer.index_missing().await.unwrap();
-        assert_eq!(indexed_again, 0);
-    }
-
-    #[tokio::test]
-    async fn build_prompt_block_formats_memories() {
-        let (_dir, db) = seeded_db();
-        let embedder: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), embedder.clone());
-        seed_journal(&db, "j1", "The user's cat is named Miso");
-        indexer
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
-            .unwrap();
-        let retrieval = MemoryRetrieval::new(db, embedder);
-        let block = retrieval
-            .build_prompt_block("cat Miso", 3, 0.25)
-            .await
-            .unwrap();
-        assert!(
-            block.contains("[journal] The user's cat is named Miso"),
-            "block: {block}"
-        );
-        let empty = retrieval
-            .build_prompt_block("zz qqq", 3, 0.25)
-            .await
-            .unwrap();
-        assert!(
-            empty.is_empty() || empty.starts_with("Relevant memories"),
-            "unexpected block: {empty}"
-        );
-    }
-
-    #[tokio::test]
-    async fn build_prompt_block_filters_hits_below_min_score() {
-        let (_dir, db) = seeded_db();
-        // Query-time embedding outage degrades to lexical-only, keeping this
-        // test deterministic: j1 scores 2/6 ≈ 0.33, j2 scores 0.0.
-        let indexer: Arc<dyn Embedder> = Arc::new(MockEmbedder);
-        let indexer = MemoryIndexer::new(db.clone(), indexer);
-        seed_journal(&db, "j1", "The user's cat is named Miso");
-        indexer
-            .index_journal_entry("j1", "The user's cat is named Miso")
-            .await
-            .unwrap();
-        seed_journal(&db, "j2", "utterly unrelated content xylophone zephyr");
-        indexer
-            .index_journal_entry("j2", "utterly unrelated content xylophone zephyr")
-            .await
-            .unwrap();
-        let retrieval = MemoryRetrieval::new(db, Arc::new(FailingEmbedder));
-
-        let at_default = retrieval
-            .build_prompt_block("cat Miso", 3, 0.25)
-            .await
-            .unwrap();
-        assert!(
-            at_default.contains("The user's cat is named Miso"),
-            "{at_default}"
-        );
-        assert!(!at_default.contains("xylophone"), "{at_default}");
-
-        let strict = retrieval
-            .build_prompt_block("cat Miso", 3, 0.5)
-            .await
-            .unwrap();
-        assert!(
-            strict.is_empty(),
-            "0.33 must fall below a 0.5 floor: {strict}"
-        );
-    }
-
-    #[test]
-    fn five_w_extracts_temporal_and_possessive() {
-        let analysis = five_w::FiveWAnalysis::analyze("what is the user's feline called tomorrow?");
-        assert_eq!(analysis.when, "tomorrow");
-        assert!(analysis.who.contains("user"), "who: {}", analysis.who);
-        assert!(analysis.what.contains("user's"), "what: {}", analysis.what);
-        assert_eq!(analysis.where_, analysis.why);
-    }
-
-    #[test]
-    fn five_w_falls_back_to_trimmed_query() {
-        let analysis = five_w::FiveWAnalysis::analyze("hello world");
-        // no temporal words, no capitalized tokens after position 0, no possessives
-        assert_eq!(analysis.when, "hello world");
-        assert_eq!(analysis.who, "hello world");
-        assert_eq!(analysis.what, "hello world");
-    }
-
-    #[test]
-    fn five_w_expanded_query_dedups_tokens() {
-        let analysis = five_w::FiveWAnalysis::analyze("cat cat cat");
-        let expanded = analysis.expanded_query();
-        let count = expanded.split_whitespace().filter(|t| *t == "cat").count();
-        assert_eq!(count, 1, "expanded: {expanded}");
     }
 }
