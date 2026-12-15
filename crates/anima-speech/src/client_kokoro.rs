@@ -24,8 +24,10 @@
 //!   `<dirs::data_dir()>/airi-slint/models/kokoro/voices/<voice>.bin`.
 //!   Override the directory with `AIRI_QT_KOKORO_VOICES_DIR`.
 //!
-//! First-run semantics mirror the Silero VAD lane (`airi-stt::vad`): cache-hit
-//! fast path, atomic rename after download, `AIRI_QT_KOKORO_SKIP_DOWNLOAD=1`
+//! First-run semantics mirror the former Silero VAD lane (`airi-stt::vad`,
+//! retired in w7385; no Rust VAD remains — Dart `VadGate` is the production
+//! replacement): cache-hit fast path, atomic rename after download,
+//! `AIRI_QT_KOKORO_SKIP_DOWNLOAD=1`
 //! disables the network path (CI). Live inference is covered by a test gated
 //! behind `KOKORO_TEST_MODEL=1`.
 //!

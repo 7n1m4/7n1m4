@@ -44,8 +44,7 @@ pub struct TextEvent {
     pub entry: DslEntry,
 }
 
-/// A `Choices` menu suspended pending
-/// [`super::interpreter::DslVirtualMachine::select_choice`]
+/// A `Choices` menu suspended pending choice selection
 /// (TS `showChoices` payload / VM pending state).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingChoices {

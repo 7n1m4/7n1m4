@@ -15,7 +15,7 @@ description: >-
 
 - Root `docs/*.md`: engineering record — architecture, decisions, RFCs (`arch-*`, `design-*`/`decision-*`, `proposal-*`/`project-*`, `research-*`). Shipped/died proposals move to `docs/archive/` with a row in `docs/archive/README.md`.
 - `docs/content/en/`: user-facing how-to only (e.g. `docs/content/en/docs/manual/memory.md`, `docs/content/en/docs/showcase/*.md`, `docs/content/en/index.md`). Free of RPC names, store schemas, blueprints.
-- Per-feature technical detail lives beside the code: memory `crates/anima-core/src/memory/`, Live2D DSL `crates/anima-core/src/live2d_dsl/`, cards `crates/anima-core/src/cards.rs`, stage/captions `apps/flutter/lib/features/stage/`. Manual pages are short stubs linking out; extend the code-colocated doc, keep the stub a stub.
+- Per-feature technical detail lives beside the code: memory `crates/anima-core/src/memory/`, cards `crates/anima-core/src/cards.rs`, stage/captions `apps/flutter/lib/features/stage/`. (Live2D DSL `crates/anima-core/src/live2d_dsl/` was retired in w7387 — see the airi-live2d-dsl-interpreter historical pointer; do not point new detail there.) Manual pages are short stubs linking out; extend the code-colocated doc, keep the stub a stub.
 
 ## No docs viewer in Flutter
 

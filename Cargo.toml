@@ -76,7 +76,7 @@ image = { version = "0.25", features = [
 ] }
 png = "0.17"
 
-# ONNX Runtime (anima-speech, anima-stt)
+# ONNX Runtime (anima-speech)
 ort = "2.0.0-rc.15"
 
 sha2 = { version = "0.11", features = [ "zeroize" ] }

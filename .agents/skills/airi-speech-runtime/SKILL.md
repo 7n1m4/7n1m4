@@ -11,7 +11,7 @@ Rust daemon owns state; Flutter is the sole UI and audible playback owner for co
 ## Playback paths (do not conflate)
 
 1. **Flutter production path:** `apps/flutter/lib/main.dart` `speakCompletedTurns` subscribes to `EventTopic.tokenDelta`, buffers per bound session, on terminal opens a client-local `SpeechIntentQueue` intent. Sink: `controller.engine.synthesizeToSource`, collect samples (checking `abort`), `controller.feed` for lip-sync, then `PcmPlayer.play` (RIFF/WAVE over `audioplayers`). No player wired: tap/renderer only, silent by design.
-2. **Rust crate path: retired.** `crates/anima-speech/src/pipeline.rs` (`SpeechPipeline`), `player.rs` (rodio sink), and `tap.rs` (`AmplitudeTap`) were deleted in w7378/w7382: the Rust speech crate now only synthesizes (`synth.rs`, `client_*.rs`, `SpeechEvent` in `types.rs`) and returns bytes. The surviving `AmplitudeTap` is the Flutter class in `apps/flutter/lib/speech/amplitude_tap.dart` on the path above. Never claim daemon-audible playback from Rust.
+2. **Rust crate path: retired.** `crates/anima-speech/src/pipeline.rs` (`SpeechPipeline`), `player.rs` (rodio sink), and `tap.rs` (`AmplitudeTap`) were deleted in w7378/w7382: the Rust speech crate now only synthesizes (`synth.rs`, `client_*.rs`; shared shapes in `types.rs`) and returns bytes. The former `cache.rs` (`SpeechAudioCache`/`SentenceId`) and `SpeechEvent` surface is retired (w7385). The surviving `AmplitudeTap` is the Flutter class in `apps/flutter/lib/speech/amplitude_tap.dart` on the path above. Never claim daemon-audible playback from Rust.
 3. Other Flutter `PcmPlayer` callers (playground, live session, chat screen fallback) reuse the player, not necessarily `speakCompletedTurns`; check each construction site in `apps/flutter/lib/`.
 
 ## Flutter queue invariants
@@ -27,9 +27,9 @@ Rust daemon owns state; Flutter is the sole UI and audible playback owner for co
 - Session binding: first delta binds `session_id`; a foreign-session delta/terminal is ignored, even for cancel. Keep binding across a terminal; only a new turn's first delta while buffer empty rebinds. Symptom "foreign cancel killed my speech" = this guard broken; "stale speech after Stop" = `stopAll`/player `stop` not called.
 - `apps/flutter/lib/speech/pcm_player.dart`: `player.stop()` is the device-level stop (ends clip + `playToEnd` waiters, awaits in-flight, never throws, safe before first play; queued paths use generation guard) — distinct from queue `stopAll()`, which aborts/clears intents but does not itself call `player.stop()`. The Stop terminal in `speakCompletedTurns` calls only `speechQueue.stopAll()`; already-buffered device audio stops only if the sink abort breaks sample collection / a later `play`/`stop()` supersedes it. Queued paths covered by `pcm_player_queue_test.dart`; empty/non-positive-rate `play` throws `ArgumentError` (programmer error), queued chunks drop instead.
 
-## Rust synthesis events (surviving surface)
+## Rust synthesis events (retired surface)
 
-- `crates/anima-speech/src/types.rs` `SpeechEvent` (`Started`/`Amplitude`/`Done`/`Aborted`/`Error`) is still the synth-client event shape; the retired pipeline's `current`-mutex linearization, `commit_play` ownership checks, and rodio sink thread are gone with `pipeline.rs`/`player.rs`/`tap.rs`. Cancellation of a daemon synth request is the gateway/Flutter abort path above, not a Rust sink stop.
+- The former `crates/anima-speech/src/types.rs` `SpeechEvent` (`Started`/`Amplitude`/`Done`/`Aborted`/`Error`) and `cache.rs` (`SpeechAudioCache`/`SentenceId`) are retired (w7385); the surviving synth clients return bytes/`SpeechError` via `synth.rs` and shared shapes in `types.rs` (`AudioFormat`, `SynthesizeOptions`). The retired pipeline's `current`-mutex linearization, `commit_play` ownership checks, and rodio sink thread are gone with `pipeline.rs`/`player.rs`/`tap.rs`. Cancellation of a daemon synth request is the gateway/Flutter abort path above, not a Rust sink stop.
 
 ## Symptoms -> first check
 

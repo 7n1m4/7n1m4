@@ -1,7 +1,7 @@
 ---
 name: airi-character-rendering
 description: >-
-  Load/render/debug VRM, Spine, MMD, Live2D stage playback: Linux-only native renderer availability, frozen texture contract, asset resolution, expression/lip-sync cues, runtime-unavailable failures. Live2D rendering is license-gated; mapping editor uses airi-model-customizer, DSL VM uses airi-live2d-dsl-interpreter.
+  Load/render/debug VRM, Spine, MMD, Live2D stage playback: Linux-only native renderer availability, frozen texture contract, asset resolution, expression/lip-sync cues, runtime-unavailable failures. Live2D rendering is license-gated (stub); mapping editor uses airi-model-customizer; the former Live2D DSL VM was retired in w7387 (see airi-live2d-dsl-interpreter historical pointer).
 ---
 
 # Character Rendering: Rust Native Backend + Flutter Sole UI
@@ -21,7 +21,7 @@ description: >-
 ## Owns vs neighbors
 
 - This skill: native playback — resolve asset, load once, drive lip-sync/emotion/ambient, dispose — via `apps/flutter/lib/features/stage/model_stage_runtime.dart` (`ModelStageRuntime.load/lipSync/emotion/ambient/clear`), `apps/flutter/lib/features/stage/model_backend.dart` (`ModelBackend`, `ModelBackendRegistry`, `UnavailableModelBackend`), and `packages/flutter_anima_render/lib/flutter_anima_render.dart` (`FlutterAnimaRender`, `NativeRenderTexture`, `kAnimaRenderChannelPrefix`).
-- `airi-model-customizer`: expression/motion mapping editor and saved metadata. `airi-live2d-dsl-interpreter`: `crates/anima-core/src/live2d_dsl/` VM only — a ported DSL is not Live2D rendering. `airi-stage-ui-surfaces`: stage shell/layout. `airi-binary-safety`: asset byte boundaries. `airi-acting-cue-act-tokens`: ACT marker parsing upstream of `emotion.tag` cues.
+- `airi-model-customizer`: expression/motion mapping editor and saved metadata. `airi-live2d-dsl-interpreter`: historical pointer only — the Live2D DSL VM in `crates/anima-core/src/live2d_dsl/` was retired in w7387 (do not claim its files exist); Live2D rendering remains the license-gated stub above. `airi-stage-ui-surfaces`: stage shell/layout. `airi-binary-safety`: asset byte boundaries. `airi-acting-cue-act-tokens`: ACT marker parsing upstream of `emotion.tag` cues.
 
 ## Saved metadata vs active playback (do not conflate)
 
