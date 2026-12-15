@@ -4,15 +4,13 @@
 //! AIRI speech (TTS) crate — P5 lane.
 //!
 //! Port of the AIRI speech provider registry (`packages/stage-ui/src/stores/providers/registry/speech.ts`,
-//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients and an LRU disk cache
+//! deleted web-death C3, `f40c2d277`) to Rust: provider-family clients.
 //!
 //! - [`SpeechSynthesizer`]: the provider trait. Implementations are plain HTTP clients
 //!   (plus one noop) and one in-process ONNX engine, [`KokoroSynthesizer`]; the
 //!   in-process/WASM adapters the Vue app has (Moss, Pocket TTS, Ming) are not here.
 //! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
 //!   is the full registry catalog (26 ids) with per-provider port status.
-//! - [`SpeechAudioCache`]: disk LRU (200 entries / 50 MB), keyed by
-//!   `sha256(scope | model | voice | format | speed | pitch | text)`.
 //!
 //! Layering: no toolkit, no `airi-core`. The stage bridge (airi-slint) consumes `SpeechEvent`s
 //! on its own thread — wire-up is a later integration step, not this crate's concern.
@@ -79,9 +77,6 @@
 //! - The AWS Polly signature is unverified against the live service, and
 //!   VOICEVOX/AivisSpeech/Player2 have no sandbox here — their ports are byte-faithful
 //!   from the Vue/xsai sources but not desk-verified against live engines.
-//! - The cache key mixes `speed`/`pitch` on top of the plan's literal
-//!   `sha256(provider|model|voice|format|text)`; they alter the audio bytes and the Vue
-//!   cache does the same.
 //! - `speech-noop` emits WAV silence rather than an empty buffer (an empty buffer does not
 //!   decode), which differs from the Vue provider whose output never reaches a decoder.
 //! - `anima-core` does not re-export this crate yet (integration step for a later phase),
@@ -92,7 +87,6 @@
 //!
 //! `cargo test -p anima-speech --all-targets` — Polly signing unit tests.
 
-mod cache;
 mod client_common;
 mod client_elevenlabs;
 mod client_gemini_tts;
@@ -112,7 +106,6 @@ mod synth;
 mod types;
 mod wav;
 
-pub use cache::{CachedAudio, SpeechAudioCache};
 pub use client_kokoro::{KokoroConfig, KokoroSynthesizer, DEFAULT_VOICE, SAMPLE_RATE};
 pub use config::{
     build_tts_client, build_tts_client_with_voice, find_tts_provider, tts_provider_ids,

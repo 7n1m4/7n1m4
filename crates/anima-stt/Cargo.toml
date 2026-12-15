@@ -22,7 +22,6 @@ futures-util = { workspace = true }
 bytes = { workspace = true }
 dirs = { workspace = true }
 reqwest = { workspace = true }
-cpal = { workspace = true }
 ort = "2.0.0-rc.15"
 # Keep tokio-tungstenite on the 0.24 line: a single
 # tungstenite major in the lock file instead of 0.24 + 0.30.

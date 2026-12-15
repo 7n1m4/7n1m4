@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-//! Speech error type shared by all clients, the pipeline and the cache.
+//! Speech error type shared by all clients.
 
-/// Error type for speech synthesis, playback and caching.
+/// Error type for speech synthesis and playback.
 #[derive(Debug, thiserror::Error)]
 pub enum SpeechError {
     /// I/O or transport failure talking to the provider.
@@ -26,12 +26,9 @@ pub enum SpeechError {
     /// Local espeak-ng binary could not be spawned / exited non-zero (Kokoro G2P).
     #[error("espeak error: {0}")]
     Espeak(String),
-    /// Local I/O failure outside the cache (model files, voice bins).
+    /// Local I/O failure (model files, voice bins).
     #[error("io error: {0}")]
     Io(String),
-    /// Cache I/O failure (best-effort caches report this, callers may ignore it).
-    #[error("cache error: {0}")]
-    Cache(String),
 }
 
 impl From<std::io::Error> for SpeechError {
