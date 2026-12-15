@@ -176,4 +176,59 @@ void main() {
 
     expect(await result, isEmpty);
   });
+
+  test('mcpToolsList recovers after rejected reply with next typed result',
+      () async {
+    final (fake, client) = await _connectedClient();
+
+    final rejected = client.mcpToolsList(command: 'bad-server');
+    await _pump();
+    final rejectedFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(rejectedFrame['action'], 'mcp.tools_list');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'mcp.tools_list',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'spawn_failed',
+          'message': 'cannot start MCP server',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(
+      rejected,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.code, 'code', 'spawn_failed')
+            .having((e) => e.message, 'message', 'cannot start MCP server'),
+      ),
+    );
+
+    final recovered = client.mcpToolsList(command: 'good-server');
+    await _pump();
+    final recoveredFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(recoveredFrame['action'], 'mcp.tools_list');
+    expect(recoveredFrame['payload'], <String, dynamic>{
+      'command': 'good-server',
+    });
+    expect(recoveredFrame['id'], isNot(rejectedFrame['id']));
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'mcp.tools_list',
+        'ok': true,
+        'data': <String, dynamic>{
+          'tools': <Map<String, dynamic>>[
+            <String, dynamic>{'name': 'recovered_tool'},
+          ],
+        },
+        'id': recoveredFrame['id'],
+      }),
+    );
+    expect(await recovered, <Map<String, dynamic>>[
+      <String, dynamic>{'name': 'recovered_tool'},
+    ]);
+  });
 }

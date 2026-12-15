@@ -368,6 +368,64 @@ fn unknown_signature_rejected() {
 }
 
 #[test]
+fn inflated_section_counts_rejected_as_invalid_data() {
+    // Counts above the documented allocation limits must be rejected
+    // eagerly (InvalidData) rather than attempting huge allocations or
+    // surfacing as a misleading Truncated error.
+    let cases: Vec<Vec<u8>> = vec![
+        build_vmd(
+            SIGNATURE_0002,
+            "m",
+            &Sections {
+                bones: (&[], (MAX_VMD_BONE_KEYS + 1) as u32),
+                ..Sections::empty()
+            },
+        ),
+        build_vmd(
+            SIGNATURE_0002,
+            "m",
+            &Sections {
+                morphs: (&[], (MAX_VMD_MORPH_KEYS + 1) as u32),
+                ..Sections::empty()
+            },
+        ),
+        build_vmd(
+            SIGNATURE_0002,
+            "m",
+            &Sections {
+                cameras: Some((&[], MAX_VMD_CAMERA_KEYS + 1)),
+                ..Sections::empty()
+            },
+        ),
+        build_vmd(
+            SIGNATURE_0002,
+            "m",
+            &Sections {
+                lights: Some((&[], MAX_VMD_LIGHT_KEYS + 1)),
+                ..Sections::empty()
+            },
+        ),
+        build_vmd(
+            SIGNATURE_0002,
+            "m",
+            &Sections {
+                shadows: Some((&[], MAX_VMD_SHADOW_KEYS + 1)),
+                ..Sections::empty()
+            },
+        ),
+    ];
+    for (i, bytes) in cases.iter().enumerate() {
+        assert!(
+            matches!(
+                VmdMotion::parse(bytes),
+                Err(MmdError::InvalidData(_))
+            ),
+            "case {i}: expected InvalidData for over-limit count"
+        );
+    }
+}
+
+#[test]
 fn mutated_bytes_never_panic() {
     let bytes = build_full_fixture();
     // xorshift64 — deterministic; no external fuzzer needed.

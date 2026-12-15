@@ -316,6 +316,46 @@ fn updated_frame_metadata_matches_page_pixels() {
     backend.dispose(handle).expect("dispose");
 }
 
+/// The trait-level `load` (ffi.rs `RendererBackend::load`) must hand back a
+/// handle *plus* the first fully-resolved frame in one call, and a later
+/// failed load must not disturb the model that is already live.
+#[test]
+fn trait_load_returns_handle_and_first_frame_and_failure_preserves_live_model() {
+    use anima_render::contract::RendererBackend;
+    let file = minimal_vrm::expression_fixture();
+    let state_ptr = Box::into_raw(Box::new(RegistryState::new()));
+    let registry = TextureRegistry::new(register, release, state_ptr as *mut c_void);
+    let mut backend = RenderBackend::create(kind::VRM, registry);
+
+    let (handle, frame) =
+        RendererBackend::load(&mut backend, file.path().to_str().unwrap()).expect("trait load");
+    assert_ne!(handle.id, 0, "trait load must return a live handle");
+    assert_eq!(
+        (
+            frame.geometry.vertices.len(),
+            frame.geometry.indices.len(),
+            frame.geometry.draws.len(),
+        ),
+        (3, 3, 1),
+        "first frame from trait load must be the resolved minimal triangle"
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("definitely-missing.vrm");
+    let error = RendererBackend::load(&mut backend, missing.to_str().unwrap())
+        .expect_err("missing model must fail loudly through the trait load too");
+    assert!(!error.to_string().is_empty());
+
+    // The failed load must not clobber the live model.
+    let frame_after = backend.render(handle, 1.0 / 60.0).expect("live handle still renders");
+    assert_eq!(frame_after.geometry.vertices.len(), 3);
+    backend.dispose(handle).expect("dispose");
+    drop(backend);
+    unsafe {
+        drop(Box::from_raw(state_ptr));
+    }
+}
+
 /// A load that fails after the platform minted page textures must release
 /// those ids exactly once. The driver installs its model only on success, so
 /// this exercises the rollback guard rather than the dispose path.

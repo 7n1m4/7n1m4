@@ -241,4 +241,38 @@ void main() {
     );
     await expectation;
   });
+
+  test('llmComplete rejects non-string finishReason as protocol failure',
+      () async {
+    final (client, fake) = await _connectedClient();
+
+    final result = client.llmComplete(
+      messages: <Map<String, dynamic>>[
+        <String, dynamic>{'role': 'user', 'content': 'Hello'},
+      ],
+    );
+    await _pump();
+    final expectation = expectLater(
+      result,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.protocol)
+            .having(
+              (e) => e.message,
+              'message',
+              'Invalid finishReason in llm.complete reply.',
+            ),
+      ),
+    );
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'llm.complete');
+    _replyOk(fake, frame, <String, dynamic>{
+      'text': 'Hello!',
+      'json': <String, dynamic>{'reply': 'hi'},
+      'finishReason': 42,
+      'providerId': 'openai',
+      'model': 'gpt-4o-mini',
+    });
+    await expectation;
+  });
 }

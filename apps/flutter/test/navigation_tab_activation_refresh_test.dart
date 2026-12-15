@@ -25,6 +25,7 @@ class _RefreshClient extends FakeChatClient {
   final List<String> sectionReads = <String>[];
   Map<String, dynamic> captions = <String, dynamic>{'docking': 'none'};
   Completer<RpcReply>? deferredCaptions;
+  final List<Completer<RpcReply>> captionQueue = <Completer<RpcReply>>[];
 
   int count(String action) => counts[action] ?? 0;
   int captionReads() => sectionReads.where((s) => s == 'captions').length;
@@ -32,7 +33,11 @@ class _RefreshClient extends FakeChatClient {
   @override
   Future<Map<String, dynamic>> settingsGet(String section) async {
     sectionReads.add(section);
-    final deferred = section == 'captions' ? deferredCaptions : null;
+    final deferred = section == 'captions'
+        ? (captionQueue.isNotEmpty
+              ? captionQueue.removeAt(0)
+              : deferredCaptions)
+        : null;
     if (deferred != null) {
       final reply = await deferred.future;
       final data = reply.data;
@@ -203,6 +208,58 @@ void main() {
       tester.widget<StageScreen>(find.byType(StageScreen)).captionStyle!.docking,
       StageCaptionDocking.top,
       reason: 'the refreshed caption style is applied',
+    );
+  });
+
+  testWidgets('a stale caption reply cannot overwrite a newer caption style', (
+    tester,
+  ) async {
+    final client = _RefreshClient();
+    addTearDown(client.dispose);
+    await _pumpShell(tester, client);
+    await _tapDestination(tester, 'Stage');
+
+    final stale = Completer<RpcReply>();
+    final newer = Completer<RpcReply>();
+    client.captionQueue.addAll([stale, newer]);
+
+    Future<void> tapNoSettle(String label) async {
+      await tester.tap(find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text(label),
+      ));
+      await tester.pump();
+    }
+
+    await tapNoSettle('Chat');
+    await tapNoSettle('Stage');
+
+    newer.complete(const RpcReply(
+      action: 'settings.get',
+      ok: true,
+      data: <String, dynamic>{
+        'settings': <String, dynamic>{'docking': 'top', 'enabled': true},
+      },
+    ));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).captionStyle!.docking,
+      StageCaptionDocking.top,
+      reason: 'the newer caption reply applies first',
+    );
+
+    stale.complete(const RpcReply(
+      action: 'settings.get',
+      ok: true,
+      data: <String, dynamic>{
+        'settings': <String, dynamic>{'docking': 'none', 'enabled': true},
+      },
+    ));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).captionStyle!.docking,
+      StageCaptionDocking.top,
+      reason: 'the older reply arriving last must not revert the style',
     );
   });
 

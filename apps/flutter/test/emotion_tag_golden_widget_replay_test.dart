@@ -375,4 +375,69 @@ void main() {
     expect(closed, isTrue, reason: 'unsubscribe and disconnect must complete');
     await closing;
   });
+
+  testWidgets(
+    'motion and vfx emotion.tag wires label the badge by channel, not emotion',
+    (tester) async {
+      final state = StageRenderState(actorId: 'character-7');
+      addTearDown(state.dispose);
+      final harness = await _bootClient(tester);
+      final binding = StageRenderStateBinding(
+        client: harness.client,
+        state: state,
+      );
+      await harness.peer.drain(() => tester.pump());
+      await _pumpBadge(tester, state);
+      final fixture = _readJson(_eventFile);
+      final data = fixture['data'] as Map<String, dynamic>;
+
+      Future<void> deliverWire(
+        String kind,
+        String tag,
+        int seq,
+      ) async {
+        harness.transport.receive(jsonEncode(<String, dynamic>{
+          ...fixture,
+          'data': <String, dynamic>{
+            ...data,
+            'kind': kind,
+            'tag': tag,
+            'seq': seq,
+            'ts_ms': 1700000000200 + seq,
+          },
+        }));
+        await harness.peer.drain(() => tester.pump());
+        await tester.pumpAndSettle();
+      }
+
+      await deliverWire('motion', 'wave', 50);
+      expect(state.cue!.kind, 'motion');
+      expect(state.cueChannel, StageCueChannel.motion);
+      expect(state.cue!.isMotion, isTrue);
+      expect(find.text('motion wave'), findsOneWidget);
+      expect(find.text('emotion wave'), findsNothing);
+
+      await deliverWire('vfx', 'sparkle', 51);
+      expect(state.cue!.kind, 'vfx');
+      expect(state.cueChannel, StageCueChannel.vfx);
+      expect(state.cue!.isNonFacial, isTrue);
+      expect(find.text('vfx sparkle'), findsOneWidget);
+      expect(find.text('motion sparkle'), findsNothing);
+
+      expect(tester.takeException(), isNull);
+      var closed = false;
+      final closing = binding.dispose().then((_) async {
+        await harness.client.disconnect();
+        harness.transport.dispose();
+        closed = true;
+      });
+      for (var pass = 0; !closed && pass < 8; pass++) {
+        await harness.peer.drain(() => tester.pump());
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump();
+      }
+      expect(closed, isTrue, reason: 'unsubscribe and disconnect must complete');
+      await closing;
+    },
+  );
 }

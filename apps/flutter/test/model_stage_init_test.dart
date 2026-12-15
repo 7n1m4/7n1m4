@@ -24,4 +24,17 @@ void main() {
     });
     expect(LipSyncRmsData.fromJson(frame.toJson()).toString(), frame.toString());
   });
+
+  test('LipSyncRmsData.fromJson normalizes JSON numbers to its typed fields', () {
+    final frame = LipSyncRmsData.fromJson(const <String, dynamic>{
+      'actor_id': 'pet-1',
+      'level': 1,
+      'seq': 7.0,
+      'ts_ms': 1700000000123.0,
+    });
+
+    expect(frame.level, 1.0);
+    expect(frame.seq, 7);
+    expect(frame.tsMs, 1700000000123);
+  });
 }

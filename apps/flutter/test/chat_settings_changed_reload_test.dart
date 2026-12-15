@@ -28,6 +28,7 @@ class _ChatRefreshClient extends FakeChatClient {
   };
   final List<Completer<Map<String, dynamic>>> deferredProviderSettings =
       <Completer<Map<String, dynamic>>>[];
+  bool historyFails = false;
 
   int count(String action) => counts[action] ?? 0;
   int reads(String section) =>
@@ -81,6 +82,9 @@ class _ChatRefreshClient extends FakeChatClient {
           },
         );
       case 'chat.history':
+        if (historyFails) {
+          return RpcReply(action: action, ok: false);
+        }
         return RpcReply(
           action: action,
           ok: true,
@@ -509,6 +513,41 @@ void main() {
     expect(find.text('STALE OLD MESSAGE'), findsNothing);
     expect(find.text('live message'), findsOneWidget);
     expect(find.text('Session s2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a failed reload history read keeps the transcript and a later successful reload clears the banner', (
+    tester,
+  ) async {
+    final client = _ChatRefreshClient();
+    addTearDown(client.dispose);
+    final key = GlobalKey<ChatScreenState>();
+    await _pumpChat(tester, client, key: key, initialSessionId: 's1');
+    expect(find.text('old message'), findsOneWidget);
+    expect(
+      find.text('Chat history unavailable for this session.'),
+      findsNothing,
+    );
+
+    client.historyFails = true;
+    await key.currentState!.reload();
+    await tester.pump();
+
+    expect(
+      find.text('Chat history unavailable for this session.'),
+      findsOneWidget,
+    );
+    expect(find.text('old message'), findsOneWidget);
+
+    client.historyFails = false;
+    await key.currentState!.reload();
+    await tester.pump();
+
+    expect(
+      find.text('Chat history unavailable for this session.'),
+      findsNothing,
+    );
+    expect(find.text('old message'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

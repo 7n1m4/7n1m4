@@ -313,3 +313,23 @@ fn session_delete_is_daemon_owned_and_idempotent() {
     let client_profile = tempdir().unwrap();
     assert!(!store_path(client_profile.path()).exists());
 }
+
+#[test]
+fn open_with_profile_path_as_file_is_unavailable() {
+    // A regular file where the profile directory should be makes the store
+    // path unreachable: `open` must degrade to unavailable (no store, no
+    // counts, reason surfaced) instead of reporting a usable daemon.
+    let dir = tempdir().unwrap();
+    let file_profile = dir.path().join("not-a-dir");
+    std::fs::write(&file_profile, b"x").unwrap();
+
+    let svc = CoreService::open(Some(file_profile));
+
+    assert!(!svc.available());
+    assert!(svc.db().is_none());
+    let snap = svc.snapshot().unwrap();
+    assert!(!snap.available);
+    assert_eq!(snap.reason.as_deref(), Some("store open failed"));
+    assert_eq!(snap.session_count, 0);
+    assert_eq!(snap.message_count, 0);
+}

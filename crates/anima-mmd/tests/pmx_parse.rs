@@ -515,6 +515,21 @@ fn invalid_index_size_returns_error() {
 }
 
 #[test]
+fn section_count_over_limit_returns_error() {
+    // Declaring an impossible vertex count must be rejected by the count
+    // limit as InvalidData, not surface later as Truncated or an allocation
+    // attempt for the declared section.
+    let mut buf = base_header(ENC_UTF8, 0);
+    w_names(&mut buf, ENC_UTF8);
+    w_u32(&mut buf, u32::MAX); // vertex count far exceeds MAX_VERTICES
+    let err = from_bytes(&buf).unwrap_err();
+    assert!(
+        matches!(err, MmdError::InvalidData(msg) if msg.contains("section count exceeds limit")),
+        "expected InvalidData(section count exceeds limit), got {err:?}"
+    );
+}
+
+#[test]
 fn grant_and_ik_bones_decode() {
     let enc = ENC_UTF8;
     let mut buf = base_header(enc, 0);

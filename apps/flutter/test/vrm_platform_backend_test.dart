@@ -36,6 +36,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_anima_render/flutter_anima_render.dart';
 import 'package:anima_control/features/stage/method_channel_backend.dart';
+import 'package:anima_control/features/stage/model_asset_resolver.dart';
 import 'package:anima_control/features/stage/model_backend.dart';
 import 'package:anima_control/features/stage/model_runtime.dart';
 import 'package:anima_control/ui/model_stage.dart';
@@ -253,5 +254,58 @@ void main() {
 
     expect(events, hasLength(1));
     expect(events.single.label, 'AvatarSample_A.vrm · texture 512x1024');
+  });
+
+  test('backend load rejects a platform reply with no usable handle', () async {
+    const channelName = '${kAnimaRenderChannelPrefix}vrm-invalid-handle';
+    const channel = MethodChannel(channelName);
+    final messenger =
+        TestWidgetsFlutterBinding.instance.defaultBinaryMessenger;
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      channel.setMethodCallHandler(null);
+    });
+
+    const asset = ResolvedModelAsset(
+      path: '/models/AvatarSample_A.vrm',
+      source: 'file',
+      originalValue: '/models/AvatarSample_A.vrm',
+      fingerprint: 'synthetic',
+      byteLength: 1,
+    );
+    final backend = MethodChannelModelBackend(
+      ModelKind.vrm,
+      channelName,
+      channel: channel,
+    );
+
+    for (final reply in <Object?>[
+      <String, dynamic>{'textureId': 7},
+      <String, dynamic>{'handle': '', 'textureId': 7},
+      <String, dynamic>{'handle': 7, 'textureId': 7},
+    ]) {
+      messenger.setMockMethodCallHandler(
+        channel,
+        (call) async => reply,
+      );
+      await expectLater(
+        backend.load(asset),
+        throwsA(
+          isA<ModelBackendException>()
+              .having((e) => e.code, 'code', 'invalid-handle'),
+        ),
+      );
+    }
+
+    // A usable handle with a non-integer texture id still loads, with no
+    // fabricated texture id.
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async =>
+          <String, dynamic>{'handle': 'vrm-1', 'textureId': '7'},
+    );
+    final handle = await backend.load(asset);
+    expect(handle.id, 'vrm-1');
+    expect(handle.textureId, isNull);
   });
 }

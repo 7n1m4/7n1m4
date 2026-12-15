@@ -30,51 +30,56 @@ Map<String, dynamic> _requestFor(ScriptedTransport transport, String action) {
   fail('no $action request reached the wire');
 }
 
+Future<(ScriptedTransport, DaemonClient)> _connectedClient() async {
+  final transport = ScriptedTransport();
+  final client = DaemonClient(
+    transportFactory: () => transport,
+    authTimeout: const Duration(seconds: 2),
+    rpcTimeout: const Duration(seconds: 2),
+  );
+  final connecting = client.connect(const ConnectionSettings(authToken: 'tok'));
+  await _pump();
+  transport.receive('{"type":"auth","ok":true}');
+  await _pump();
+  final probe = jsonDecode(transport.sent[1]) as Map<String, dynamic>;
+  transport.receive(
+    jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'core.status',
+      'ok': true,
+      'data': _healthyCore,
+      'id': probe['id'],
+    }),
+  );
+  await connecting;
 
-void main() {
-  test('event_log.clear roundtrip emits verb and decodes ok reply', () async {
-    final transport = ScriptedTransport();
-    final client = DaemonClient(
-      transportFactory: () => transport,
-      authTimeout: const Duration(seconds: 2),
-      rpcTimeout: const Duration(seconds: 2),
-    );
-    addTearDown(client.dispose);
-
-    final connecting = client.connect(const ConnectionSettings(authToken: 'tok'));
-    await _pump();
-    transport.receive('{"type":"auth","ok":true}');
-    await _pump();
-    final probe = jsonDecode(transport.sent[1]) as Map<String, dynamic>;
+  // Drain event.subscribe.
+  final subscribeIds = <Object?>[];
+  for (final frame in transport.sent) {
+    final decoded = jsonDecode(frame) as Map<String, dynamic>;
+    if (decoded['action'] == 'event.subscribe') {
+      subscribeIds.add(decoded['id']);
+    }
+  }
+  for (final id in subscribeIds) {
     transport.receive(
       jsonEncode(<String, dynamic>{
         'type': 'rpc',
-        'action': 'core.status',
+        'action': 'event.subscribe',
         'ok': true,
-        'data': _healthyCore,
-        'id': probe['id'],
+        'data': <String, dynamic>{'ok': true},
+        'id': id,
       }),
     );
-    await connecting;
+  }
+  await _pump();
+  return (transport, client);
+}
 
-    // Drain event.subscribe.
-    final subscribeIds = <Object?>[];
-    for (final frame in transport.sent) {
-      final decoded = jsonDecode(frame) as Map<String, dynamic>;
-      if (decoded['action'] == 'event.subscribe') subscribeIds.add(decoded['id']);
-    }
-    for (final id in subscribeIds) {
-      transport.receive(
-        jsonEncode(<String, dynamic>{
-          'type': 'rpc',
-          'action': 'event.subscribe',
-          'ok': true,
-          'data': <String, dynamic>{'ok': true},
-          'id': id,
-        }),
-      );
-    }
-    await _pump();
+void main() {
+  test('event_log.clear roundtrip emits verb and decodes ok reply', () async {
+    final (transport, client) = await _connectedClient();
+    addTearDown(client.dispose);
 
     final clearing = client.eventLogClear();
     await _pump();
@@ -103,4 +108,37 @@ void main() {
 
     expect(await clearing, isTrue);
   });
+
+  test(
+    'event_log.clear malformed non-bool inner ok raises protocol failure',
+    () async {
+      final (transport, client) = await _connectedClient();
+      addTearDown(client.dispose);
+
+      final clearing = client.eventLogClear();
+      await _pump();
+      final request = _requestFor(transport, 'event_log.clear');
+      transport.receive(
+        jsonEncode(<String, dynamic>{
+          'type': 'rpc',
+          'action': 'event_log.clear',
+          'ok': true,
+          'data': <String, dynamic>{'ok': 'yes'},
+          'id': request['id'],
+        }),
+      );
+      await expectLater(
+        clearing,
+        throwsA(
+          isA<DaemonClientException>()
+              .having((e) => e.kind, 'kind', DaemonFailureKind.protocol)
+              .having(
+                (e) => e.message,
+                'message',
+                contains('Invalid event_log.clear reply.'),
+              ),
+        ),
+      );
+    },
+  );
 }

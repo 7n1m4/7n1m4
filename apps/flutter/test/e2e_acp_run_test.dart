@@ -166,4 +166,67 @@ void main() {
       ),
     );
   });
+
+  test('acpRun recovers after rejection without stale result on next call', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final rejected = client.acpRun(command: 'opencode', prompt: 'first attempt');
+    await _pump();
+    final rejectedFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(rejectedFrame['action'], 'acp.run');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.run',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'spawn_failed',
+          'message': 'agent exited before initialize',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(
+      rejected,
+      throwsA(isA<DaemonClientException>().having((e) => e.code, 'code', 'spawn_failed')),
+    );
+
+    final recovered = client.acpRun(command: 'opencode', prompt: 'second attempt');
+    await _pump();
+    final recoveredFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(recoveredFrame['action'], 'acp.run');
+    expect(recoveredFrame['id'], isNot(rejectedFrame['id']));
+    expect(recoveredFrame['payload'], <String, dynamic>{
+      'command': 'opencode',
+      'prompt': 'second attempt',
+      'permission_policy': 'auto-all',
+    });
+
+    final data = <String, dynamic>{
+      'sessionId': 'sess-recovered',
+      'stopReason': 'end_turn',
+      'finalText': 'Recovered result.',
+      'updateCount': 0,
+      'updates': <Map<String, dynamic>>[],
+    };
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.run',
+        'ok': true,
+        'data': data,
+        'id': recoveredFrame['id'],
+      }),
+    );
+
+    expect(await recovered, data);
+    expect(client.snapshot.state, DaemonConnectionState.connected);
+  });
 }

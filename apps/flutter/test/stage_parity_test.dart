@@ -533,6 +533,40 @@ void main() {
       );
       expect(tester.takeException(), isNull);
     });
+
+    test('the atmosphere painter repaints only on preset or elapsed change', () {
+      const base = StageAtmospherePainter(
+        preset: StageAtmosphere.stars,
+        elapsed: Duration(seconds: 2),
+      );
+      expect(
+        base.shouldRepaint(
+          const StageAtmospherePainter(
+            preset: StageAtmosphere.stars,
+            elapsed: Duration(seconds: 2),
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        base.shouldRepaint(
+          const StageAtmospherePainter(
+            preset: StageAtmosphere.stars,
+            elapsed: Duration(seconds: 3),
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        base.shouldRepaint(
+          const StageAtmospherePainter(
+            preset: StageAtmosphere.bubbles,
+            elapsed: Duration(seconds: 2),
+          ),
+        ),
+        isTrue,
+      );
+    });
   });
 
   group('StageScreen integration', () {

@@ -220,6 +220,47 @@ async fn partial_deltas_before_provider_error() {
 }
 
 #[tokio::test]
+async fn openai_malformed_sse_payload_after_delta_is_decode_error_and_terminates() {
+    let mut server = Server::new_async().await;
+    let sse_body = concat!(
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"A\"},\"finish_reason\":null}]}\n\n",
+        "data: {not json}\n\n",
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"B\"},\"finish_reason\":null}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let _mock = server
+        .mock("POST", "/v1/chat/completions")
+        .with_status(200)
+        .with_header("content-type", "text/event-stream")
+        .with_body(sse_body)
+        .create_async()
+        .await;
+    let reg = ProviderRegistry::new();
+    let def = reg.get("openai-compatible").unwrap();
+    let client = build_client(def, test_config(&format!("{}/v1", server.url()))).unwrap();
+    let mut stream = client.stream(simple_request()).await.unwrap();
+    let mut deltas = Vec::new();
+    let mut err = None;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(chunk) if !chunk.delta.is_empty() => deltas.push(chunk.delta),
+            Ok(_) => {}
+            Err(e) => {
+                err = Some(e);
+                break;
+            }
+        }
+    }
+    assert_eq!(deltas, vec!["A"]);
+    assert!(
+        matches!(err, Some(LlmError::Decode(_))),
+        "expected Decode error after partials, got {err:?}"
+    );
+    // Stream terminated on the decode error: no further items (no "B").
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
 async fn anthropic_stream_emits_text_and_stop_reason() {
     let mut server = Server::new_async().await;
     let sse_body = concat!(

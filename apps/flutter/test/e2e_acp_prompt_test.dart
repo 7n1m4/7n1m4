@@ -265,4 +265,70 @@ void main() {
       ),
     );
   });
+
+  test('acpPrompt recovers after a rejected prompt without stale data', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final rejected = client.acpPrompt(command: 'opencode', prompt: 'first');
+    await _pump();
+    final rejectedFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.prompt',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'rpc_invalid_request',
+          'message': 'session not found',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(
+      rejected,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.code, 'code', 'rpc_invalid_request')
+            .having((e) => e.message, 'message', 'session not found'),
+      ),
+    );
+
+    final recovered =
+        client.acpPrompt(command: 'opencode', prompt: 'second');
+    await _pump();
+    final recoveredFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(recoveredFrame['action'], 'acp.prompt');
+    expect(recoveredFrame['payload'], <String, dynamic>{
+      'command': 'opencode',
+      'prompt': 'second',
+      'permission_policy': 'auto-all',
+    });
+    expect(recoveredFrame['id'], isNot(rejectedFrame['id']));
+
+    final data = <String, dynamic>{
+      'sessionId': 'sess-after-recovery',
+      'stopReason': 'end_turn',
+      'finalText': 'recovered answer',
+      'updateCount': 1,
+    };
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.prompt',
+        'ok': true,
+        'data': data,
+        'id': recoveredFrame['id'],
+      }),
+    );
+    expect(await recovered, data);
+  });
 }

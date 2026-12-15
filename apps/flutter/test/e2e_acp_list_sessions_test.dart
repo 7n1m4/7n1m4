@@ -143,4 +143,61 @@ void main() {
 
     expect(await listing, isEmpty);
   });
+
+  test(
+      'acpListSessions recovers after rejection without stale sessions',
+      () async {
+    final fake = ScriptedTransport();
+    final client = await _connected(fake);
+    addTearDown(client.dispose);
+
+    final first = client.acpListSessions(command: 'agent-cmd');
+    await _pump();
+    final firstFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(firstFrame['action'], 'acp.list_sessions');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.list_sessions',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'spawn_failed',
+          'message': 'agent exited before initialize',
+        },
+        'id': firstFrame['id'],
+      }),
+    );
+    await expectLater(
+      first,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.code, 'code', 'spawn_failed'),
+      ),
+    );
+
+    final second = client.acpListSessions(command: 'agent-retry');
+    await _pump();
+    final secondFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(secondFrame['action'], 'acp.list_sessions');
+    expect(secondFrame['payload'], <String, dynamic>{
+      'command': 'agent-retry',
+    });
+    expect(secondFrame['id'], isNot(firstFrame['id']));
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.list_sessions',
+        'ok': true,
+        'data': <String, dynamic>{
+          'sessions': <Map<String, dynamic>>[
+            <String, dynamic>{'sessionId': 'sess-recovered'},
+          ],
+        },
+        'id': secondFrame['id'],
+      }),
+    );
+    expect(await second, <Map<String, dynamic>>[
+      <String, dynamic>{'sessionId': 'sess-recovered'},
+    ]);
+  });
 }

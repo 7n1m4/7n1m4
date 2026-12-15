@@ -201,4 +201,45 @@ void main() {
 
     await expectation;
   });
+
+  test('eventLogAppend preserves explicitly false optionals', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final result = client.eventLogAppend(
+      category: 'chat',
+      type: 'message',
+      source: 'chat',
+      textSummary: 'User sent a message',
+      autonomous: false,
+      inspectable: false,
+    );
+    await _pump();
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'event_log.append');
+    expect(frame['payload'], <String, dynamic>{
+      'category': 'chat',
+      'type': 'message',
+      'source': 'chat',
+      'textSummary': 'User sent a message',
+      'autonomous': false,
+      'inspectable': false,
+    });
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'event_log.append',
+        'ok': true,
+        'data': <String, dynamic>{'id': 'evt-44'},
+        'id': frame['id'],
+      }),
+    );
+    expect(await result, <String, dynamic>{'id': 'evt-44'});
+  });
 }

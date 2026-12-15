@@ -249,6 +249,25 @@ mod tests {
     }
 
     #[test]
+    fn acquire_creates_missing_dir_and_reports_io_when_dir_is_a_file() {
+        let base = tempfile::tempdir().unwrap();
+        let nested = base.path().join("a/b/c");
+        assert!(!nested.exists());
+        let guard = acquire(&nested).unwrap();
+        assert!(guard.path().exists());
+        drop(guard);
+
+        let file_dir = base.path().join("not-a-dir");
+        fs::write(&file_dir, "x").unwrap();
+        match acquire(&file_dir) {
+            Err(SingleInstanceError::Io { lock_path, .. }) => {
+                assert_eq!(lock_path, file_dir.join(LOCK_FILE_NAME));
+            }
+            other => panic!("expected Io, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn drop_releases_the_lock() {
         let dir = tempfile::tempdir().unwrap();
         let lock = dir.path().join(LOCK_FILE_NAME);

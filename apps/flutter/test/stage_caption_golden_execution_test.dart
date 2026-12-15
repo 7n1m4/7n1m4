@@ -424,4 +424,69 @@ void main() {
     await closing;
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('golden duplicate and out-of-order replay never doubles caption', (
+    tester,
+  ) async {
+    final golden = _readGolden();
+    final rawFrames = (golden['frames'] as List).cast<Map<String, dynamic>>();
+    final harness = await _bootClient(tester);
+    final client = harness.client;
+    final transport = harness.transport;
+    final peer = harness.peer;
+    final state = StageRenderState(actorId: 'character-7');
+    addTearDown(state.dispose);
+    final binding = StageRenderStateBinding(
+      client: client,
+      state: state,
+      boundSessionId: 'sess-abc',
+    );
+    expect(binding.isBound, isTrue);
+    await peer.drain(() => tester.pump());
+    var deltaEvents = 0;
+    final off = client.onEvent((event) {
+      if (event.topic == EventTopic.tokenDelta) deltaEvents++;
+    });
+    addTearDown(off);
+    Future<void> deliver(int index) async {
+      final decoded = ServerFrame.parse(jsonEncode(rawFrames[index]));
+      expect(decoded.event, isNotNull, reason: 'golden frame $index');
+      transport.receive(jsonEncode(decoded.raw));
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+    }
+
+    await deliver(2);
+    await deliver(3);
+    expect(state.caption.segments.single.text, 'Hello world');
+    // Reconnect-style resend: stale seq 5 and duplicate seq 6 both reach
+    // the bus but the binding-fed caption controller must drop them.
+    await deliver(2);
+    expect(deltaEvents, 3);
+    expect(state.caption.segments.single.text, 'Hello world');
+    await deliver(3);
+    expect(deltaEvents, 4);
+    expect(state.caption.segments.single.text, 'Hello world');
+    await deliver(4);
+    expect(deltaEvents, 5);
+    expect(
+      state.caption.segments.map((segment) => segment.text).toList(),
+      <String>['Hello world'],
+    );
+    expect(state.caption.segments.single.isActive, isTrue);
+    var closed = false;
+    final closing = binding.dispose().then((_) async {
+      await client.disconnect();
+      transport.dispose();
+      closed = true;
+    });
+    for (var pass = 0; !closed && pass < 8; pass++) {
+      await peer.drain(() => tester.pump());
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(closed, isTrue, reason: 'unsubscribe and disconnect must complete');
+    await closing;
+    expect(tester.takeException(), isNull);
+  });
 }

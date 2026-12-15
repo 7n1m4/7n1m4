@@ -145,6 +145,21 @@ void main() {
       expect(await controller.handleSend(), isNull);
       expect(actions, isEmpty);
     });
+    test('whitespace-only draft never sends and is preserved', () async {
+      final client = FakeChatClient();
+      addTearDown(client.dispose);
+      final actions = <String>[];
+      client.onCall = (action, payload) {
+        actions.add(action);
+        return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+      };
+      final controller = ChatComposerController(client: client);
+      controller.input.text = '  \n\t  ';
+      expect(await controller.handleSend(), isNull);
+      expect(actions, isEmpty);
+      expect(controller.input.text, '  \n\t  ');
+      expect(controller.isComposing, isFalse);
+    });
     test('a failed send restores the draft and clears composing', () async {
       final client = FakeChatClient();
       addTearDown(client.dispose);

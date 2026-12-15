@@ -39,5 +39,32 @@ void main() {
     // tolerates the split-render form without weakening the phrase match.
     expect(find.textContaining('GNU GENERAL PUBLIC LICENSE'), findsWidgets);
     expect(find.textContaining('Version 3, 29 June 2007'), findsWidgets);
+
+    // Detail AppBar carries the file name (list AppBar is
+    // 'Third-party notices'); popping returns to the list.
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('GPL-3.0-or-later.txt'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('Third-party notices'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.widgetWithText(ListTile, 'GPL-3.0-or-later.txt'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('GNU GENERAL PUBLIC LICENSE'), findsNothing);
+    expect(find.byType(SelectableText), findsNothing);
   });
 }

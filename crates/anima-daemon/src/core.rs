@@ -4198,6 +4198,24 @@ mod tests {
     }
 
     #[test]
+    fn reopen_restores_persisted_discord_running_flag() {
+        let dir = tempdir().unwrap();
+        {
+            let svc = CoreService::open(Some(dir.path().to_path_buf()));
+            assert!(!svc.discord_status().unwrap().running);
+            svc.discord_set_running(true).unwrap();
+            assert!(svc.discord_status().unwrap().running);
+        }
+        // Reopen must rehydrate the lifecycle flag from settings/discord,
+        // not reset it to the unavailable/default false.
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        assert!(
+            svc.discord_status().unwrap().running,
+            "discordRunning=true must survive reopen"
+        );
+    }
+
+    #[test]
     fn forced_open_error_is_unavailable_not_panic() {
         let dir = tempdir().unwrap();
         // Make a directory at the db path so opening fails.

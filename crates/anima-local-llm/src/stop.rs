@@ -219,4 +219,18 @@ mod tests {
         assert_eq!(m.flush(), "EN");
         assert_eq!(m.flush(), "");
     }
+
+    #[test]
+    fn stop_still_hits_after_false_partial_prefix_released() {
+        let mut m = StopMatcher::new(&["<|eot_id|>"]);
+        let (emit1, hit1) = m.feed("answer<|eo");
+        assert!(!hit1);
+        assert_eq!(emit1, "answer");
+        let (emit2, hit2) = m.feed("x");
+        assert!(!hit2);
+        assert_eq!(emit2, "<|eox");
+        let (emit3, hit3) = m.feed(" more<|eot_id|>trailing");
+        assert!(hit3);
+        assert_eq!(emit3, " more");
+    }
 }

@@ -107,7 +107,7 @@ class _Harness {
   final _ReplayPeer peer;
 }
 
-/// Boot a real client (auth -> core.status -> four event.subscribe RPCs).
+/// Boot a real client (auth -> core.status -> five event.subscribe RPCs).
 Future<_Harness> _bootClient(WidgetTester tester) async {
   final transport = ScriptedTransport();
   final client = DaemonClient(
@@ -130,14 +130,29 @@ Future<_Harness> _bootClient(WidgetTester tester) async {
   await connecting;
   await peer.drain(micro);
   expect(client.snapshot.state, DaemonConnectionState.connected);
-  expect(
-    transport.sent
-        .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
-        .where((frame) => frame['action'] == 'event.subscribe')
-        .length,
-    4,
-    reason: 'the client subscribes to its four built-in topics',
-  );
+  // Exact canonical built-in set (daemon_client.dart _subscribeEvents):
+  // one topic per request, no duplicates, order-independent.
+  const expectedTopics = <String>{
+    'token.delta',
+    'settings.changed',
+    'presence.changed',
+    'status.changed',
+    'acp.event',
+  };
+  final subscribeFrames = transport.sent
+      .map((frame) => jsonDecode(frame) as Map<String, dynamic>)
+      .where((frame) => frame['action'] == 'event.subscribe')
+      .toList();
+  expect(subscribeFrames, hasLength(expectedTopics.length));
+  final sentTopics = subscribeFrames.map((frame) {
+    final payload = frame['payload'] as Map<String, dynamic>;
+    final topics = payload['topics'] as List<dynamic>;
+    expect(topics, hasLength(1), reason: 'one topic per subscribe request');
+    return topics.single as String;
+  }).toList();
+  expect(sentTopics.toSet(), expectedTopics);
+  expect(sentTopics.toSet(), hasLength(sentTopics.length),
+      reason: 'no duplicate built-in topics');
   return _Harness(client, transport, peer);
 }
 
@@ -345,4 +360,55 @@ void main() {
       // client/binding teardown is added here (see the dispose comment above).
     },
   );
+
+  testWidgets('swapping the client clears old values and rebinds the chip', (
+    tester,
+  ) async {
+    final online = _decodeGolden(
+      _readJson(_onlineFile),
+      EventTopic.presenceChanged,
+      'presence.changed',
+    );
+    final healthy = _decodeGolden(
+      _readJson(_healthyFile),
+      EventTopic.statusChanged,
+      'status.changed',
+    );
+
+    final first = await _bootClient(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PresenceStatusChip(client: first.client)),
+      ),
+    );
+    await first.peer.drain(() => tester.pump());
+    await _feed(tester, first.transport, first.peer, healthy);
+    await _feed(tester, first.transport, first.peer, online);
+    expect(find.text('user-42: online'), findsOneWidget);
+    expect(find.text('Core: true, store: true, health: ok'), findsOneWidget);
+
+    // didUpdateWidget on a new client must drop the previous snapshot: the
+    // old client's values are not current truth for the new connection.
+    final second = await _bootClient(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: PresenceStatusChip(client: second.client)),
+      ),
+    );
+    await second.peer.drain(() => tester.pump());
+    expect(find.text('Presence'), findsOneWidget);
+    expect(find.textContaining('user-42:'), findsNothing);
+    expect(find.textContaining('Core:'), findsNothing);
+
+    // Frames on the abandoned client no longer reach the chip.
+    await _feed(tester, first.transport, first.peer, online);
+    expect(find.textContaining('user-42:'), findsNothing);
+
+    // The new client's golden frames drive it again.
+    await _feed(tester, second.transport, second.peer, healthy);
+    await _feed(tester, second.transport, second.peer, online);
+    expect(find.text('user-42: online'), findsOneWidget);
+    expect(find.text('Core: true, store: true, health: ok'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

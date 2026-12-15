@@ -138,6 +138,27 @@ async fn empty_pcm_is_rejected_before_network() {
 }
 
 #[tokio::test]
+async fn request_model_and_prompt_override_client_defaults() {
+    let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
+    let client = OpenAiTranscribeClient::new(&base_url, None).with_model("client-model");
+    let mut request = SttRequest::from_pcm(vec![0; 1600]);
+    request.model = Some("request-model".to_string());
+    request.prompt = Some("bias toward proper nouns".to_string());
+    let _ = client
+        .transcribe_pcm(request)
+        .await
+        .expect("transcription must succeed");
+    let captured = captured.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(captured.body_contains(b"name=\"model\""));
+    assert!(captured.body_contains(b"request-model"));
+    assert!(!captured.body_contains(b"client-model"));
+    assert!(captured.body_contains(b"name=\"prompt\""));
+    assert!(captured.body_contains(b"bias toward proper nouns"));
+    // Language was not set on the request, so no language part is sent.
+    assert!(!captured.body_contains(b"name=\"language\""));
+}
+
+#[tokio::test]
 async fn missing_text_field_is_protocol_error() {
     let (base_url, _captured) = serve_once(r#"{"unexpected": true}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None);

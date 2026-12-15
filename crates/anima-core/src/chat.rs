@@ -3241,6 +3241,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn register_client_replaces_previous_client_for_provider() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client("mock", Arc::new(MockChatClient::scripted(&["old"])));
+        service.register_client("mock", Arc::new(MockChatClient::scripted(&["new"])));
+
+        let outcome = service
+            .send_message(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.content, "new");
+    }
+
+    #[tokio::test]
     async fn stream_uses_explicit_messages_and_persists_assistant() {
         let (_dir, db) = test_db();
         let verify_db = db.clone();

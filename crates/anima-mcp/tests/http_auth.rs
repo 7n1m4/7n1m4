@@ -349,3 +349,48 @@ fn token_with_control_bytes_is_rejected_without_echo() {
         }
     }
 }
+
+#[test]
+fn failed_initialized_notification_surfaces_typed_http_error() {
+    let mut server = mockito::Server::new();
+    let initialize_mock = server
+        .mock("POST", "/mcp")
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
+        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_header("Mcp-Session-Id", "session-from-failed-handshake")
+        .with_body(json_response(1, INITIALIZE_RESULT))
+        .expect(1)
+        .create();
+    let initialized_mock = server
+        .mock("POST", "/mcp")
+        .match_header("mcp-session-id", "session-from-failed-handshake")
+        .match_header(
+            "authorization",
+            mockito::Matcher::Exact(format!("Bearer {TOKEN}")),
+        )
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .with_status(500)
+        .with_body("initialized rejected")
+        .expect(1)
+        .create();
+    let url = format!("{}/mcp", server.url());
+
+    let mut client =
+        McpHttpClient::connect_with_auth(&url, Some(TOKEN)).expect("connect with auth");
+    match client.initialize() {
+        Err(McpError::HttpStatus { status: 500, body }) => {
+            assert_eq!(body, "initialized rejected");
+            assert!(!body.contains(TOKEN));
+        }
+        other => panic!("expected McpError::HttpStatus(500), got {other:?}"),
+    }
+    initialize_mock.assert();
+    initialized_mock.assert();
+}

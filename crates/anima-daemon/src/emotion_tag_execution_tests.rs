@@ -529,3 +529,57 @@ fn presence_status_golden_events_replay_through_real_publisher() {
         );
     }
 }
+
+#[test]
+fn rejected_daemon_owned_chat_send_leaves_no_partial_state() {
+    let _turn_guard = crate::gateway::lock_chat_turns();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_dir = tmp.path().join("server-channel");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    let config_path = config_dir.join("config.json");
+    let mut config = anima_channel::ChannelConfig::healed();
+    config.allow_actions = Some(true);
+    fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).expect("config.json");
+    let core = CoreService::open(Some(tmp.path().to_path_buf()));
+    assert!(core.available(), "isolated core must be available");
+    let publisher = EventPublisher::new(anima_channel::EventBus::with_defaults());
+    let acp_registry = std::sync::Arc::new(anima_acp::AcpClientRegistry::new());
+    let handlers =
+        Gateway::renderer_handlers(&core, &publisher, &acp_registry, &config_path, "127.0.0.1");
+    let lane = publisher.bus().new_lane();
+    lane.subscribe(EventTopic::ALL);
+    publisher.bus().register_lane(&lane);
+
+    let session_id = "sess-rejected-own-keys";
+    for forbidden in ["system", "a2ui"] {
+        let payload = json!({
+            "sessionId": session_id,
+            "content": "must not persist",
+            (forbidden): "client injected prompt"
+        });
+        let err = handlers
+            .get("chat.send")
+            .expect("chat.send registered")("chat.send", &payload)
+            .expect_err("daemon-owned prompt keys must be rejected before dispatch");
+        assert!(
+            err.contains("daemon-owned"),
+            "rejection must name the daemon-owned key: {err}"
+        );
+        let db = core.db().expect("db");
+        assert!(
+            anima_store::SessionRepo::new(db.clone())
+                .get(session_id)
+                .expect("session query")
+                .is_none(),
+            "rejected chat.send for `{forbidden}` must not create a session row"
+        );
+        assert!(
+            anima_store::MessageRepo::new(db)
+                .list(session_id)
+                .expect("message query")
+                .is_empty(),
+            "rejected chat.send for `{forbidden}` must not persist a user turn"
+        );
+        assert_eq!(lane.len(), 0, "rejected chat.send must publish no events");
+    }
+}

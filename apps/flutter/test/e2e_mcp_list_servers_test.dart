@@ -142,4 +142,60 @@ void main() {
 
     expect(await result, isEmpty);
   });
+
+  test('mcpListServers recovers after rejected reply with fresh servers',
+      () async {
+    final (:client, :fake) = await _connected();
+
+    final rejected = client.mcpListServers(query: 'file');
+    await _pump();
+    final rejectedFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(rejectedFrame['action'], 'mcp.list_servers');
+    expect(rejectedFrame['payload'], <String, dynamic>{
+      'query': 'file',
+      'limit': 50,
+    });
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'mcp.list_servers',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'mcp_registry_unavailable',
+          'message': 'registry offline',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(
+      rejected,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.rpc)
+            .having((e) => e.code, 'code', 'mcp_registry_unavailable')
+            .having((e) => e.message, 'message', 'registry offline'),
+      ),
+    );
+
+    final recoveredServers = <Map<String, dynamic>>[
+      <String, dynamic>{'id': 'fs', 'name': 'filesystem'},
+    ];
+    final recovered = client.mcpListServers();
+    await _pump();
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'mcp.list_servers');
+    expect(frame['payload'], <String, dynamic>{'limit': 50});
+    expect(frame['id'], isNot(rejectedFrame['id']));
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'mcp.list_servers',
+        'ok': true,
+        'data': <String, dynamic>{'servers': recoveredServers},
+        'id': frame['id'],
+      }),
+    );
+    expect(await recovered, recoveredServers);
+  });
 }

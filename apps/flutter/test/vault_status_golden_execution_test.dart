@@ -402,4 +402,42 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );
+
+  testWidgets('cancelling the vault archive picker sends no import RPC', (
+    tester,
+  ) async {
+    final harness = await _pumpScreen(tester);
+    _reply(harness, 'vault.status', <String, dynamic>{'available': false});
+    await tester.pump();
+    _reply(harness, 'sessions.list', <String, dynamic>{
+      'sessions': <dynamic>[],
+    });
+    await tester.pump();
+    _reply(harness, 'vault.secret_key_policy', <String, dynamic>{
+      'rule': 'Normalize; patterns are synthetic.',
+      'substrings': <dynamic>[],
+      'suffixes': <dynamic>[],
+      'storage_substrings': <dynamic>[],
+      'storage_prefixes': <dynamic>[],
+      'examples': <dynamic>[],
+    });
+    await tester.pumpAndSettle();
+    final sentBeforeTap = harness.transport.sent.length;
+
+    await tester.ensureVisible(
+      find.byKey(const Key('data-import-vault'), skipOffstage: false),
+    );
+    await tester.tap(
+      find.byKey(const Key('data-import-vault'), skipOffstage: false),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<Text>(find.byKey(const Key('data-status'), skipOffstage: false))
+          .data,
+      'Archive import cancelled; no file was selected.',
+    );
+    expect(harness.transport.sent.length, sentBeforeTap);
+  }, timeout: const Timeout(Duration(seconds: 60)));
 }

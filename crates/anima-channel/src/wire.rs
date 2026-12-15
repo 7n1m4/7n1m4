@@ -3750,4 +3750,42 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&data).unwrap()).unwrap();
         assert_eq!(payload.topic(), EventTopic::SttSessionFrame);
     }
+
+    #[test]
+    fn event_topic_realtime_control_partition_covers_every_topic() {
+        // Lane shedding keys off this partition (event_bus drops a realtime
+        // frame to admit a control one); misclassifying a control topic as
+        // realtime would let it be shed first. Assert the full partition.
+        for topic in EventTopic::ALL {
+            assert_ne!(
+                topic.is_realtime(),
+                topic.is_control(),
+                "{} must be exactly one of realtime/control",
+                topic
+            );
+        }
+        let realtime: Vec<EventTopic> = EventTopic::ALL
+            .iter()
+            .filter(|t| t.is_realtime())
+            .copied()
+            .collect();
+        assert_eq!(
+            realtime,
+            [
+                EventTopic::LipSyncRms,
+                EventTopic::TokenDelta,
+                EventTopic::LiveSessionFrame,
+                EventTopic::SttSessionFrame,
+            ]
+        );
+        for topic in [
+            EventTopic::EmotionTag,
+            EventTopic::PresenceChanged,
+            EventTopic::StatusChanged,
+            EventTopic::SettingsChanged,
+            EventTopic::AcpEvent,
+        ] {
+            assert!(topic.is_control(), "{} must be control", topic);
+        }
+    }
 }

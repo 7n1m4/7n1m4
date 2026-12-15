@@ -70,3 +70,24 @@ fn rust_smoothing_matches_shared_fixture() {
         assert_eq!(smoother.weight().to_bits(), weight.to_bits(), "step {i}");
     }
 }
+
+#[test]
+fn out_of_range_rms_is_clamped() {
+    let mut smoother = LipSync::new();
+    smoother.set_rms(1.5);
+    assert_eq!(
+        smoother.tick(0.010),
+        1.0,
+        "overrange rms must clamp the attack weight to 1"
+    );
+
+    smoother.set_rms(-0.5);
+    for _ in 0..20 {
+        smoother.tick(0.010);
+    }
+    assert_eq!(
+        smoother.weight(),
+        0.0,
+        "underrange rms must floor decay at 0, never go negative"
+    );
+}

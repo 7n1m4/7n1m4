@@ -286,4 +286,35 @@ void main() {
 
     await expectation;
   });
+
+  test('visionDescribe rejects an otherwise valid reply missing caption',
+      () async {
+    final (client, fake) = await _connectedClient();
+
+    final result = client.visionDescribe(
+      imageB64: 'aGVsbG8=',
+      mimeType: 'image/png',
+    );
+    final expectation = expectLater(
+      result,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.kind,
+          'kind',
+          DaemonFailureKind.protocol,
+        ),
+      ),
+    );
+    await _pump();
+
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'vision.describe');
+    _replyOk(fake, frame, <String, dynamic>{
+      'finishReason': 'stop',
+      'providerId': 'openai',
+      'model': 'gpt-4o-mini',
+    });
+
+    await expectation;
+  });
 }

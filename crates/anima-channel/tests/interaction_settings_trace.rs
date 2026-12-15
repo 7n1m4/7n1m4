@@ -235,3 +235,36 @@ fn section_update_preserves_siblings() {
     expected.insert(changed_field.clone(), new_value.clone());
     assert_eq!(merged, expected, "only the patched field changed");
 }
+
+#[test]
+fn rpc_failure_frame_carries_error_and_echoed_id_without_data() {
+    let wire = json!({
+        "type": "rpc",
+        "action": "settings.set",
+        "ok": false,
+        "error": { "code": "rpc_unknown_method", "message": "unknown method" },
+        "id": 42
+    });
+    let decoded: GatewayServerFrame =
+        serde_json::from_value(wire.clone()).expect("failure frame decodes");
+    let GatewayServerFrame::Rpc {
+        action,
+        ok,
+        data,
+        error,
+        id,
+    } = &decoded
+    else {
+        panic!("failure frame is not an rpc reply: {decoded:?}");
+    };
+    assert_eq!(action, "settings.set");
+    assert!(!*ok);
+    assert!(data.is_none(), "failure replies carry no data");
+    let error = error.as_ref().expect("failure replies carry an error");
+    assert_eq!(error.code, "rpc_unknown_method");
+    assert_eq!(error.message, "unknown method");
+    assert_eq!(id.as_ref(), Some(&json!(42)), "numeric id echoed verbatim");
+    let round_trip = serde_json::to_value(&decoded).expect("failure frame re-serializes");
+    assert_eq!(round_trip, wire, "failure frame survives a wire round trip");
+    assert!(round_trip.get("data").is_none(), "no data key on the wire");
+}

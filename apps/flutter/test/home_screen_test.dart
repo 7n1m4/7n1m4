@@ -39,6 +39,33 @@ void main() {
     );
   });
 
+  testWidgets('core unavailable renders down states and zero counts',
+      (tester) async {
+    final client = ErrorStatusClient(const DaemonStatus(
+      state: DaemonConnectionState.connected,
+      core: CoreStatus(
+        app: 'anima',
+        version: '9.9.9',
+        coreAvailable: false,
+        storeAvailable: false,
+        storeHealth: 'degraded',
+        protocol: 'v2',
+        sessionCount: 0,
+        messageCount: 0,
+      ),
+    ));
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: HomeScreen(client: client)),
+    ));
+    expect(find.text('anima 9.9.9'), findsOneWidget);
+    expect(find.text('v2'), findsOneWidget);
+    expect(find.text('unavailable'), findsOneWidget);
+    expect(find.text('degraded (down)'), findsOneWidget);
+    expect(find.text('0'), findsNWidgets(2));
+    expect(find.text('—'), findsNWidgets(2));
+    expect(find.textContaining('No core.status snapshot yet'), findsNothing);
+  });
+
   testWidgets('rebuild recovers from transient status failure', (tester) async {
     final client = _RecoveringStatusClient(const DaemonStatus(
       state: DaemonConnectionState.failed,

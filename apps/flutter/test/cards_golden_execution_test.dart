@@ -364,10 +364,66 @@ void main() {
       await _scrollToTop(tester, find.text('Saved "Aria v2" (card-7)'));
       expect(find.text('Saved "Aria v2" (card-7)'), findsOneWidget);
 
-      // Delete: cards.delete.reply.json drives list back to empty.
+      // Cancel path before the confirmed delete: an unsaved detail edit must
+      // survive a cancelled confirmation, and no delete may be sent.
+      await tester.scrollUntilVisible(
+        _detailNameField(),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(_detailNameField(), 'Aria unsaved');
+      await _scrollToTop(tester, find.text('Saved "Aria v2" (card-7)'));
       final delete = find.byTooltip('Delete card');
       await _reveal(tester, delete);
       await tester.tap(delete);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete card?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      await peer.drain(() => tester.pump());
+      expect(
+        peer.actions,
+        isNot(contains('cards.delete')),
+        reason: 'cancelled confirmation must not send cards.delete',
+      );
+      await tester.scrollUntilVisible(
+        _detailNameField(),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(_detailNameField()).controller!.text,
+        'Aria unsaved',
+      );
+      final v2RowAfterCancel = find.widgetWithText(ListTile, 'Aria v2');
+      await _scrollToTop(tester, find.text('Saved "Aria v2" (card-7)'));
+      await _reveal(tester, v2RowAfterCancel);
+      expect(v2RowAfterCancel, findsOneWidget);
+      await tester.tap(v2RowAfterCancel);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        _detailNameField(),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(_detailNameField()).controller!.text,
+        'Aria v2',
+        reason: 'reopening re-reads persisted card, discarding cancelled draft',
+      );
+
+      // Delete: cards.delete.reply.json drives list back to empty.
+      // Reopening cleared the status via _open(clearStatus: true), so anchor
+      // the scroll-to-top on the always-present 'New card' heading instead.
+      await _scrollToTop(tester, find.text('New card'));
+      final deleteAgain = find.byTooltip('Delete card');
+      await _reveal(tester, deleteAgain);
+      await tester.tap(deleteAgain);
       await tester.pumpAndSettle();
       expect(find.text('Delete card?'), findsOneWidget);
       await tester.tap(find.widgetWithText(FilledButton, 'Delete'));

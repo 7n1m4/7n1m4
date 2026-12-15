@@ -143,4 +143,53 @@ void main() {
     expect(written['dark'], isFalse,
         reason: 'a palette reset must not flip the brightness choice');
   });
+  testWidgets('manual hue slider gates on dynamic hue and tracks chosen swatch',
+      (tester) async {
+    final client = FakeChatClient()
+      ..settingsToLoad = <String, dynamic>{
+        'hue': 12.5,
+        'hueDynamic': true,
+        'chromaMultiplier': 1.5,
+        'dark': true,
+      };
+    addTearDown(client.dispose);
+
+    await tester.pumpWidget(screen(client));
+    await tester.pumpAndSettle();
+    await reveal(tester);
+
+    Slider hueSlider() => tester
+        .widgetList<Slider>(find.byType(Slider))
+        .singleWhere((s) => s.max == 360);
+
+    expect(find.text('Hue: 12.5'), findsOneWidget);
+    expect(hueSlider().onChanged, isNull,
+        reason: 'dynamic hue owns the hue, so the manual slider is locked');
+    expect(hueSlider().value, 12.5);
+
+    tester
+        .widget<TextButton>(
+          find.byKey(const ValueKey<String>('theme-swatch-warm-crimson')),
+        )
+        .onPressed!();
+    await tester.pump();
+
+    expect(find.text('Hue: 17.58'), findsOneWidget);
+    expect(hueSlider().value, 17.58);
+    expect(hueSlider().onChanged, isNotNull,
+        reason: 'choosing a hue makes it manual and unlocks the slider');
+
+    final dynamicToggle =
+        tester.widget<SwitchListTile>(
+          find.widgetWithText(SwitchListTile, 'Dynamic hue'),
+        );
+    expect(dynamicToggle.value, isFalse);
+    dynamicToggle.onChanged!(true);
+    await tester.pump();
+
+    expect(hueSlider().onChanged, isNull,
+        reason: 're-enabling dynamic hue locks the manual slider again');
+    expect(hueSlider().value, 17.58,
+        reason: 'toggling dynamic hue does not rewrite the chosen hue');
+  });
 }

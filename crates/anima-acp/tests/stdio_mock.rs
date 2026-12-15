@@ -242,6 +242,53 @@ fn prompt_accumulates_updates_and_reports_stop_reason() {
     assert_eq!(text, "Hello world");
 }
 
+/// A second concurrent prompt on the same session must fail fast with the
+/// typed `PromptInProgress` error while the first turn is still blocked
+/// awaiting a permission answer, and must not disturb that first turn.
+#[test]
+fn second_prompt_same_session_while_first_in_flight_fails_prompt_in_progress() {
+    let client = Arc::new(spawn_mock("perm_read", PermissionPolicy::Prompt));
+    let session = initialize_and_session(&client);
+
+    // Run the first prompt on a background thread; it blocks awaiting a
+    // permission answer. Receiving that request on this thread proves the
+    // first turn's subscription is already registered (registration happens
+    // before the prompt RPC is written), so the second prompt below is
+    // deterministically concurrent.
+    let holder = {
+        let client = Arc::clone(&client);
+        let session = session.clone();
+        std::thread::spawn(move || client.prompt(&session, "please read"))
+    };
+    let request = {
+        let requests = client.permission_requests();
+        let receiver = requests.lock().expect("permission receiver lock poisoned");
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("timed out waiting for first prompt's permission request")
+    };
+
+    let second = client.prompt(&session, "concurrent");
+
+    client
+        .answer_permission(&request.request_id, PromptDecision::AllowOnce)
+        .expect("failed to answer first prompt's permission request");
+    let first_text = holder
+        .join()
+        .expect("holder thread panicked")
+        .expect("first prompt failed")
+        .final_text;
+
+    assert!(
+        matches!(&second, Err(AcpError::PromptInProgress(id)) if id == &session),
+        "second concurrent prompt must fail with PromptInProgress({session}), got {second:?}"
+    );
+    assert_eq!(
+        first_text, "allow-1",
+        "first turn must complete undisturbed after the rejected second prompt"
+    );
+}
+
 #[test]
 fn auto_read_policy_allows_read_tool() {
     let client = spawn_mock("perm_read", PermissionPolicy::AutoRead);

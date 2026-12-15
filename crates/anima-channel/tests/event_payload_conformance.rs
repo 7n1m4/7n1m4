@@ -5,7 +5,10 @@
 //! topic and retain all payload fields. Unknown and non-object data are rejected
 //! without a panic; absent optional values retain their defaults.
 
-use anima_channel::wire::{AcpEventKind, CueKind, EventPayload, GatewayServerFrame};
+use anima_channel::wire::{
+    AcpEventKind, CueKind, EventPayload, EventTopic, GatewayEvent, GatewayServerFrame,
+    LiveSessionFrameData, SttSessionFrameData, SttSessionFrameKind,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +68,79 @@ fn lip_sync_rms_fixtures_round_trip() {
         assert_eq!(data.level, source["level"].as_f64().unwrap() as f32);
         assert_eq!(data.seq, source["seq"].as_u64().unwrap());
         assert_eq!(data.ts_ms, source["ts_ms"].as_u64().unwrap());
+    }
+}
+
+#[test]
+fn live_and_stt_session_frames_round_trip_through_event_envelope() {
+    // Verbatim upstream Bidi text (including JSON escapes and non-ASCII)
+    // must survive the typed envelope unchanged, and the payload must
+    // report the topic its variant belongs to.
+    let message = "{\"text\":\"héllo\",\"audio\":null}";
+    let live = EventPayload::LiveSessionFrame(LiveSessionFrameData {
+        session_id: "relay-1".to_string(),
+        message: message.to_string(),
+        seq: 7,
+        ts_ms: 1_700_000_000_001,
+    });
+    assert_eq!(live.topic(), EventTopic::LiveSessionFrame);
+    let frame = GatewayServerFrame::event(GatewayEvent::new(
+        EventTopic::LiveSessionFrame,
+        live.clone(),
+    ));
+    let decoded: GatewayServerFrame =
+        serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
+    let GatewayServerFrame::Event { topic, data, .. } = decoded else {
+        panic!("live_session frame did not decode as event");
+    };
+    assert_eq!(topic, EventTopic::LiveSessionFrame);
+    assert_eq!(data, live);
+    let EventPayload::LiveSessionFrame(inner) = &data else {
+        panic!("live_session payload collapsed into another variant");
+    };
+    assert_eq!(inner.message, message);
+    assert_eq!(inner.session_id, "relay-1");
+
+    // STT error frames carry the scrubbed message in `error` with empty
+    // text; interim frames omit `error` on the wire entirely.
+    for stt in [
+        SttSessionFrameData {
+            session_id: "stt-1".to_string(),
+            kind: SttSessionFrameKind::Interim,
+            text: "héllo".to_string(),
+            error: None,
+            seq: 8,
+            ts_ms: 1_700_000_000_002,
+        },
+        SttSessionFrameData {
+            session_id: "stt-1".to_string(),
+            kind: SttSessionFrameKind::Error,
+            text: String::new(),
+            error: Some("provider unavailable".to_string()),
+            seq: 9,
+            ts_ms: 1_700_000_000_003,
+        },
+    ] {
+        let payload = EventPayload::SttSessionFrame(stt.clone());
+        assert_eq!(payload.topic(), EventTopic::SttSessionFrame);
+        let wire = serde_json::to_value(&payload).unwrap();
+        if stt.kind == SttSessionFrameKind::Interim {
+            assert!(wire.get("error").is_none(), "interim frame leaks error field");
+        } else {
+            assert_eq!(wire["error"], "provider unavailable");
+            assert_eq!(wire["text"], "");
+        }
+        let frame = GatewayServerFrame::event(GatewayEvent::new(
+            EventTopic::SttSessionFrame,
+            payload,
+        ));
+        let decoded: GatewayServerFrame =
+            serde_json::from_value(serde_json::to_value(&frame).unwrap()).unwrap();
+        let GatewayServerFrame::Event { topic, data, .. } = decoded else {
+            panic!("stt_session frame did not decode as event");
+        };
+        assert_eq!(topic, EventTopic::SttSessionFrame);
+        assert_eq!(data, EventPayload::SttSessionFrame(stt));
     }
 }
 

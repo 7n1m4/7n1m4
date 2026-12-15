@@ -245,3 +245,15 @@ fn group_morph_with_out_of_range_member_returns_error() {
         "expected InvalidData, got {err:?}"
     );
 }
+
+#[test]
+fn unknown_encoding_flag_returns_error() {
+    // Encoding flag 2 does not exist in PMX 2.0 (0=UTF-16LE, 1=UTF-8);
+    // the parser must reject it in the header instead of misdecoding strings.
+    let buf = base_header(2, 0);
+    let err = from_bytes(&buf).unwrap_err();
+    assert!(
+        matches!(err, MmdError::InvalidData(_)),
+        "expected InvalidData, got {err:?}"
+    );
+}

@@ -22,6 +22,33 @@ fn golden_chat_send_persists_user_turn() {
     assert_eq!(messages[0].content, "hello");
 }
 
+/// A user turn persisted by `chat_send` survives closing and reopening the
+/// daemon store over the same profile, and the reopened service appends to
+/// (rather than recreates) that history.
+#[test]
+fn golden_chat_send_persists_user_turn_across_reopen() {
+    let profile = tempdir().unwrap();
+    {
+        let svc = CoreService::open(Some(profile.path().to_path_buf()));
+        assert!(svc.available());
+        svc.chat_send("golden-sess", "before-restart").unwrap();
+    }
+    let reopened = CoreService::open(Some(profile.path().to_path_buf()));
+    assert!(reopened.available());
+    let db = reopened.db().unwrap();
+    let messages = MessageRepo::new(db.clone()).list("golden-sess").unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].role, "user");
+    assert_eq!(messages[0].content, "before-restart");
+    reopened.chat_send("golden-sess", "after-restart").unwrap();
+    let messages = MessageRepo::new(db).list("golden-sess").unwrap();
+    assert_eq!(messages.len(), 2);
+    let mut contents: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
+    contents.sort_unstable();
+    assert_eq!(contents, ["after-restart", "before-restart"]);
+    assert!(messages.iter().all(|m| m.role == "user"));
+}
+
 /// The daemon joins the golden persona fixture into the exact system prefix
 /// the provider receives: fixed section order, nickname prefix, greeting
 /// bullets, and no daemon-owned keys crossing the wire.

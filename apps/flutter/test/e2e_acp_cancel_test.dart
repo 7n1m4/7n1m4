@@ -206,4 +206,57 @@ void main() {
       ),
     );
   });
+
+  test('concurrent acpCancel calls route reversed replies by request id',
+      () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final first = client.acpCancel(sessionId: 'sess-first');
+    final second = client.acpCancel(sessionId: 'sess-second');
+    await _pump();
+
+    final firstFrame =
+        jsonDecode(fake.sent[fake.sent.length - 2]) as Map<String, dynamic>;
+    final secondFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(firstFrame['action'], 'acp.cancel');
+    expect(secondFrame['action'], 'acp.cancel');
+    expect(firstFrame['payload'], <String, dynamic>{
+      'session_id': 'sess-first',
+    });
+    expect(secondFrame['payload'], <String, dynamic>{
+      'session_id': 'sess-second',
+    });
+    expect(firstFrame['id'], isNot(secondFrame['id']));
+
+    // Reply to the second caller first, with opposite outcomes.
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.cancel',
+        'ok': true,
+        'data': <String, dynamic>{'ok': false},
+        'id': secondFrame['id'],
+      }),
+    );
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.cancel',
+        'ok': true,
+        'data': <String, dynamic>{'ok': true},
+        'id': firstFrame['id'],
+      }),
+    );
+
+    expect(await first, isTrue);
+    expect(await second, isFalse);
+  });
 }

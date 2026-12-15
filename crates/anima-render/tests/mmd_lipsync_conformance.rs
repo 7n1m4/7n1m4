@@ -265,3 +265,19 @@ fn a_model_without_vowel_morphs_is_rejected_loudly() {
     let minted = unsafe { &*raw };
     assert_eq!(minted.load(Ordering::SeqCst), 1, "only the counter seed");
 }
+
+#[test]
+fn lip_sync_on_a_disposed_handle_fails_loudly() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) = load(dir.path(), "m.pmx", &[("あ", "a")]);
+
+    renderer.set_lip_sync(handle, 1.0).expect("lip sync");
+    renderer.dispose(handle).expect("dispose");
+    // Disposal is idempotent, but lip-sync must not resurrect the model.
+    renderer.dispose(handle).expect("dispose again");
+    assert!(
+        renderer.set_lip_sync(handle, 1.0).is_err(),
+        "set_lip_sync on a disposed handle must fail loudly"
+    );
+    assert_eq!(renderer.slot_weight(handle, MorphSlot::VowelA), 0.0);
+}

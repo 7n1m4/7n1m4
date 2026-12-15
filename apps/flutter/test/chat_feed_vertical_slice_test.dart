@@ -368,6 +368,36 @@ void main() {
     expect(controller.gap, isNull);
   });
 
+  testWidgets('a duplicate buffered frame cannot overwrite the buffered text', (
+    WidgetTester tester,
+  ) async {
+    final adapter = ScriptedChatFeedAdapter();
+    final controller = ChatFeedController(adapter);
+    addTearDown(controller.dispose);
+    addTearDown(() async => adapter.close());
+
+    await tester.pumpWidget(_harness(controller));
+
+    adapter.emit(const ChatFeedFrame(seq: 1, text: 'A'));
+    adapter.emit(const ChatFeedFrame(seq: 3, text: 'C'));
+    await tester.pump();
+    expect(controller.gap?.missingSeqs, <int>[2]);
+    expect(controller.renderedText, 'A');
+
+    // A second frame for the already-buffered seq 3 must not replace it.
+    adapter.emit(const ChatFeedFrame(seq: 3, text: 'X'));
+    await tester.pump();
+    expect(controller.gap?.missingSeqs, <int>[2]);
+    expect(controller.renderedText, 'A');
+
+    adapter.emit(const ChatFeedFrame(seq: 2, text: 'B'));
+    await tester.pump();
+    expect(controller.gap, isNull);
+    expect(controller.renderedText, 'ABC');
+    expect(find.text('ABC'), findsOneWidget);
+    expect(find.textContaining('X'), findsNothing);
+  });
+
   group('immutable feed value objects', () {
     test('frames, tokens and gaps compare by value', () {
       expect(

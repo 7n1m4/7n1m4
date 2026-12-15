@@ -307,6 +307,60 @@ void main() {
     expect(options.tildeReplacement, 'nyan');
   });
 
+  testWidgets('failed speech reload keeps last good options and later reloads again',
+      (tester) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final controller =
+        LipSyncController(actorId: 'pet', engine: IdleEngine());
+    addTearDown(controller.dispose);
+    final spoken = <String>[];
+    final queue = SpeechIntentQueue(
+      sink: (text, {abort}) async => spoken.add(text),
+    );
+    var options = const UstOptions();
+    speakCompletedTurns(
+      client,
+      controller,
+      queue: queue,
+      optionsForTurn: () => options,
+    );
+    reloadUstOptionsOnSettingsChanged(client, (loaded) => options = loaded);
+
+    client.settingsToLoad = _speechSettings('nyan');
+    client.emitEvent(_settingsChanged('speech'));
+    await tester.pump();
+    expect(options.tildeReplacement, 'nyan');
+    expect(client.settingsLoads, 1);
+
+    // A settings.get failure must leave the last good profile in place.
+    final failedReply = Completer<Map<String, dynamic>>();
+    client.deferredSettings = failedReply;
+    client.emitEvent(_settingsChanged('speech'));
+    expect(client.settingsLoads, 2);
+    failedReply.completeError(StateError('settings.get failed'));
+    await tester.pump();
+    expect(options.tildeReplacement, 'nyan');
+
+    client.emitEvent(tokenDelta(delta: 'a~b', isFinal: true, reason: 'complete'));
+    await tester.pump();
+    expect(spoken, <String>['a nyan b']);
+
+    // The failure must not wedge the in-flight guard: the next speech
+    // change starts a fresh read whose profile wins for later speech.
+    client.deferredSettings = null;
+    client.settingsToLoad = _speechSettings('meow');
+    client.emitEvent(_settingsChanged('speech'));
+    await tester.pump();
+    expect(client.settingsLoads, 3);
+    expect(options.tildeReplacement, 'meow');
+
+    client.emitEvent(tokenDelta(delta: 'a~b', isFinal: true, reason: 'complete'));
+    await tester.pump();
+    expect(spoken, <String>['a nyan b', 'a meow b']);
+    expect(client.lastSettingsWritten, isNull);
+  });
+
   testWidgets(
       'bounded connection wait cancels its status subscription on timeout',
       (tester) async {

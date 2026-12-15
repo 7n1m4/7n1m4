@@ -411,3 +411,70 @@ fn activated_fork_isolates_source_history() {
         "activated fork includes copied prefix plus fork-only text"
     );
 }
+
+#[test]
+fn rejected_import_leaves_no_partial_session_in_list() {
+    let source_tmp = tempfile::tempdir().expect("source tempdir");
+    let (source_core, source_handlers) = isolated_daemon(&source_tmp);
+    let session_id = "sess-rejected-import";
+    source_core
+        .ensure_chat_session(session_id)
+        .expect("seed source session");
+    anima_store::MessageRepo::new(source_core.db().expect("source db"))
+        .insert(&anima_store::StoredMessage {
+            id: "sess-rejected-m1".to_string(),
+            session_id: session_id.to_string(),
+            role: "user".to_string(),
+            content: "seeded".to_string(),
+            created_at: 1,
+            metadata: json!({}),
+        })
+        .expect("seed source message");
+    let export = source_handlers
+        .get("sessions.export")
+        .expect("sessions.export registered")(
+        "sessions.export",
+        &json!({ "session_id": session_id }),
+    )
+    .expect("export seeded session");
+    let jsonl = export["jsonl"].as_str().expect("JSONL string");
+
+    // Corrupt the message line: header is valid, body is rejected input.
+    let mut lines: Vec<&str> = jsonl.lines().collect();
+    assert!(lines.len() >= 2, "export has header plus a message line");
+    lines[1] = "not-json";
+    let corrupt = lines.join("\n");
+
+    let fresh_tmp = tempfile::tempdir().expect("fresh tempdir");
+    let (fresh_core, fresh_handlers) = isolated_daemon(&fresh_tmp);
+    assert!(
+        fresh_handlers
+            .get("sessions.import")
+            .expect("sessions.import registered")("sessions.import", &json!({ "jsonl": corrupt }))
+            .is_err(),
+        "corrupt message line must be rejected"
+    );
+
+    // Observable state via real dispatch: no partial session may appear.
+    let listed = fresh_handlers
+        .get("sessions.list")
+        .expect("sessions.list registered")("sessions.list", &json!({ "limit": 50 }))
+        .expect("sessions.list must ack");
+    let listed_ids: Vec<&str> = listed["sessions"]
+        .as_array()
+        .expect("sessions array")
+        .iter()
+        .map(|row| row["id"].as_str().expect("session id"))
+        .collect();
+    assert!(
+        listed_ids.is_empty(),
+        "rejected import must not leave a partial session in list: {listed_ids:?}"
+    );
+    assert!(
+        anima_store::SessionRepo::new(fresh_core.db().expect("fresh db"))
+            .get(session_id)
+            .expect("post-reject session query")
+            .is_none(),
+        "rejected import must not persist the header session row"
+    );
+}

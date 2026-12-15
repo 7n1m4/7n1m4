@@ -608,6 +608,42 @@ mod tests {
     }
 
     #[test]
+    fn core_status_counts_unchanged_after_rejected_sessions_create() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let created = call(
+            &fixture,
+            "sessions.create",
+            serde_json::json!({ "title": "kept" }),
+        );
+        assert!(!created["sessionId"].as_str().unwrap().is_empty());
+        let before = call(&fixture, "core.status", serde_json::json!({}));
+        assert_eq!(before["sessionCount"], 1);
+        assert_eq!(before["messageCount"], 0);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            call(
+                &fixture,
+                "sessions.create",
+                serde_json::json!({ "metadata": "nope" }),
+            )
+        }));
+        assert!(result.is_err(), "non-object metadata must be rejected");
+
+        let after = call(&fixture, "core.status", serde_json::json!({}));
+        assert_eq!(after["sessionCount"], before["sessionCount"]);
+        assert_eq!(after["messageCount"], before["messageCount"]);
+        let list = call(
+            &fixture,
+            "sessions.list",
+            serde_json::json!({ "limit": 10 }),
+        );
+        let rows = list["sessions"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "rejected create must not add a session row");
+        assert_eq!(rows[0]["id"], created["sessionId"], "kept session must remain");
+    }
+
+    #[test]
     fn session_delete_message_count_zero_after_delete() {
         let _turn_guard = crate::gateway::lock_chat_turns();
         let fixture = isolated_gateway();

@@ -153,4 +153,72 @@ void main() {
 
     expect(await listing, isEmpty);
   });
+
+  test('acpListAgents recovers after a rejected reply with fresh agents',
+      () async {
+    final (fake, client) = await _connectedClient();
+
+    final rejected = client.acpListAgents();
+    // Attach the error expectation before replying so the rejection is not
+    // reported as unhandled.
+    final rejection = expectLater(
+      rejected,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.kind,
+          'kind',
+          DaemonFailureKind.rpc,
+        ),
+      ),
+    );
+    await _pump();
+    final rejectFrame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(rejectFrame['action'], 'acp.list_agents');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.list_agents',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'rpc_error',
+          'message': 'registry unavailable',
+        },
+        'id': rejectFrame['id'],
+      }),
+    );
+    await rejection;
+
+    final listing = client.acpListAgents();
+    await _pump();
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'acp.list_agents');
+    expect(frame['id'], isNot(rejectFrame['id']));
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.list_agents',
+        'ok': true,
+        'data': <String, dynamic>{
+          'agents': <dynamic>[
+            <String, dynamic>{
+              'name': 'recovered-agent',
+              'state': 'stopped',
+              'command': 'recovered',
+              'enabled': true,
+            },
+          ],
+        },
+        'id': frame['id'],
+      }),
+    );
+
+    expect(await listing, <Map<String, dynamic>>[
+      <String, dynamic>{
+        'name': 'recovered-agent',
+        'state': 'stopped',
+        'command': 'recovered',
+        'enabled': true,
+      },
+    ]);
+  });
 }

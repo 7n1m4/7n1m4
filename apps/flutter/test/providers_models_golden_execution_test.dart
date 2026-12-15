@@ -86,6 +86,10 @@ class _ProvidersGoldenPeer {
   /// Every emitted rpc request frame, in wire order.
   final List<Map<String, dynamic>> requests = <Map<String, dynamic>>[];
 
+  /// When non-null, the next `providers.models` reply is sent with this
+  /// payload despite being `ok`, exercising the client's shape validation.
+  Map<String, dynamic>? nextModelsData;
+
   int _handled = 0;
 
   Future<void> drain(Future<void> Function() flush) async {
@@ -130,6 +134,11 @@ class _ProvidersGoldenPeer {
       case 'providers.list':
         return listGolden;
       case 'providers.models':
+        final injected = nextModelsData;
+        if (injected != null) {
+          nextModelsData = null;
+          return injected;
+        }
         return modelsGolden;
       default:
         return <String, dynamic>{};
@@ -308,6 +317,84 @@ void main() {
         isNotNull,
         reason: 'empty replay must finish loading back to the idle state',
       );
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
+  testWidgets(
+    'malformed providers.models reply surfaces safe error and keeps prior models',
+    (tester) async {
+      final modelsGolden = _read('providers.models.reply.json');
+      final listGolden = _listWithCanary(_read('providers_list.reply.json'));
+      final transport = ScriptedTransport();
+      final peer = _ProvidersGoldenPeer(
+        transport,
+        listGolden: listGolden,
+        modelsGolden: modelsGolden,
+      );
+      final client = DaemonClient(
+        transportFactory: () => transport,
+        authTimeout: const Duration(seconds: 5),
+        rpcTimeout: const Duration(seconds: 5),
+        heartbeatInterval: const Duration(hours: 1),
+      );
+      addTearDown(client.dispose);
+
+      final connecting = client.connect(
+        const ConnectionSettings(authToken: 'tok'),
+      );
+      await tester.pump();
+      transport.receive('{"type":"auth","ok":true}');
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await connecting;
+      await peer.drain(() => tester.pump());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ProvidersScreen(client: client)),
+        ),
+      );
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+
+      final modelsButton = find.widgetWithText(OutlinedButton, 'Models');
+      await tester.drag(find.byType(ListView), const Offset(0, -600));
+      await tester.pump();
+      await tester.ensureVisible(modelsButton);
+      await tester.pumpAndSettle();
+      await tester.tap(modelsButton);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-4o'), findsOneWidget);
+
+      // Shape-invalid ok reply (missing providerId): DaemonClient throws a
+      // protocol exception; the screen must show the generic safe message,
+      // never the raw payload, and must not lose the prior model list.
+      peer.nextModelsData = <String, dynamic>{
+        'models': <dynamic>[
+          <String, dynamic>{'id': 'injected-model', 'ownedBy': 'x'},
+        ],
+      };
+      await tester.ensureVisible(modelsButton);
+      await tester.pumpAndSettle();
+      await tester.tap(modelsButton);
+      await tester.pump();
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(ListView), const Offset(0, 600));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('gpt-4o'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Connection failed. Check the daemon and retry.'),
+        findsOneWidget,
+      );
+      expect(find.text('gpt-4o'), findsOneWidget);
+      expect(find.textContaining('injected-model'), findsNothing);
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );

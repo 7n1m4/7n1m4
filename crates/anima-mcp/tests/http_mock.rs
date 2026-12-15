@@ -510,6 +510,42 @@ fn non_success_on_tools_call_surfaces_typed_error() {
 }
 
 #[test]
+fn initialize_method_not_found_surfaces_unsupported_without_notification() {
+    let mut server = mockito::Server::new();
+    server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex("\"method\":\"initialize\"".into()))
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found: initialize"}}"#,
+        )
+        .expect(1)
+        .create();
+    // initialize must fail before sending notifications/initialized.
+    let notification = server
+        .mock("POST", "/mcp")
+        .match_body(mockito::Matcher::Regex(
+            "\"method\":\"notifications/initialized\"".into(),
+        ))
+        .with_status(202)
+        .with_body("")
+        .expect(0)
+        .create();
+    let url = format!("{}/mcp", server.url());
+
+    let mut client = McpHttpClient::connect(&url).expect("connect builds client");
+    match client.initialize() {
+        Err(McpError::Unsupported { method }) => {
+            assert_eq!(method, "initialize");
+        }
+        other => panic!("expected McpError::Unsupported for initialize, got {other:?}"),
+    }
+    assert_eq!(client.session_id(), None);
+    notification.assert();
+}
+
+#[test]
 fn connect_rejects_invalid_urls() {
     assert!(matches!(
         McpHttpClient::connect("not a url"),

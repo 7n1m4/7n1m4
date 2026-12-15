@@ -278,6 +278,44 @@ fn spine_native_missing_bundle_fails_loudly_not_empty() {
 }
 
 #[test]
+fn spine_native_malformed_bundle_fails_without_registering_and_recovers() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bad = dir.path().join("bad.bundle");
+    let good = dir.path().join("good.bundle");
+    // Truncated bundle: declares a skeleton length longer than the payload.
+    let mut bytes = encode_bundle();
+    bytes.truncate(12);
+    std::fs::write(&bad, &bytes).expect("write bad bundle");
+    std::fs::write(&good, encode_bundle()).expect("write good bundle");
+
+    let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut renderer = SpineNativeRenderer::create(registry);
+
+    let err = renderer.load(bad.to_str().unwrap()).unwrap_err();
+    assert!(
+        matches!(err, SpineNativeError::Load(_)),
+        "expected typed Load error, got {err:?}"
+    );
+    let s = unsafe { &*(state as *const RecordingRegistry) };
+    assert_eq!(
+        s.registered.load(Ordering::SeqCst),
+        0,
+        "a malformed bundle must not mint a texture"
+    );
+
+    // The renderer stays usable: a valid bundle loads after the failure.
+    let (handle, frame) = renderer.load(good.to_str().unwrap()).expect("valid bundle after malformed one");
+    assert!(!frame.geometry.vertices.is_empty());
+    assert_eq!(s.registered.load(Ordering::SeqCst), 1);
+    renderer.dispose(handle).expect("dispose");
+    assert_eq!(s.released.load(Ordering::SeqCst), 1);
+
+    drop(renderer);
+    unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
+}
+
+#[test]
 fn spine_native_rejects_a_non_spine_kind_as_missing_runtime() {
     // A Live2D-kind backend has no native spine backend; the reserved kind's
     // own backend fails loudly ("Cubism Core not present"), which the renderer

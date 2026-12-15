@@ -157,6 +157,22 @@ fn disposing_one_session_preserves_other() {
 }
 
 #[test]
+fn ffi_session_load_reports_animation_durations() {
+    let session = SpineSession::load(SKELETON_JSON.as_bytes(), false, ATLAS)
+        .expect("synthetic skeleton should load");
+    let animations = session.animations();
+    let duration = |name: &str| {
+        animations
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, d)| *d)
+            .unwrap_or_else(|| panic!("missing animation {name}"))
+    };
+    assert!((duration("idle") - 2.0).abs() < 1e-6, "idle duration");
+    assert!((duration("hit_body") - 0.5).abs() < 1e-6, "hit_body duration");
+}
+
+#[test]
 fn ffi_session_reports_errors_cleanly() {
     // NB: spine-cpp's JSON parser is assert-driven on malformed bytes (in
     // debug builds), so exercise the graceful error path instead: a

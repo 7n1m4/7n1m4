@@ -399,4 +399,20 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );
+
+  testWidgets('non-object vault.status reply surfaces vault failure text', (
+    tester,
+  ) async {
+    final harness = await _connect(tester);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MemoryScreen(client: harness.client)),
+      ),
+    );
+    await tester.pump();
+    _reply(harness, 'vault.status', null);
+    await tester.pumpAndSettle();
+    expect(find.text('vault.status failed'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  }, timeout: const Timeout(Duration(seconds: 60)));
 }

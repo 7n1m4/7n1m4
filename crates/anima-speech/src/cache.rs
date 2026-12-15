@@ -331,3 +331,17 @@ fn reopened_cache_evicts_oldest_only() {
     assert_eq!(cache.get("b").unwrap().bytes, b"bbb");
     assert_eq!(cache.get("c").unwrap().bytes, b"ccc");
 }
+
+#[test]
+fn get_drops_dangling_entry_and_reaccounts_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cache = SpeechAudioCache::open_with_caps(dir.path(), 10, 1024);
+    cache.insert("gone", "wav", b"audio").unwrap();
+    cache.insert("kept", "wav", b"next").unwrap();
+    assert_eq!(cache.total_bytes(), 9);
+    std::fs::remove_file(dir.path().join("gone.wav")).unwrap();
+    assert!(cache.get("gone").is_none());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.total_bytes(), 4);
+    assert_eq!(cache.get("kept").unwrap().bytes, b"next");
+}

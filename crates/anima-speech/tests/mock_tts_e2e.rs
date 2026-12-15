@@ -609,3 +609,65 @@ async fn queued_error_does_not_poison_next_utterance() {
         "exactly one Error event: {seen:?}"
     );
 }
+
+struct CountingSynth {
+    wav: Vec<u8>,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl anima_speech::SpeechSynthesizer for CountingSynth {
+    fn id(&self) -> &str {
+        "counting"
+    }
+
+    async fn synthesize(
+        &self,
+        _text: &str,
+        _voice: &str,
+        _options: &SynthesizeOptions,
+    ) -> Result<anima_speech::AudioStream, anima_speech::SpeechError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let wav = self.wav.clone();
+        Ok(Box::pin(futures_util::stream::once(async move {
+            Ok(bytes::Bytes::from(wav))
+        })))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_disabled_refetches_every_speak() {
+    let synth = Arc::new(CountingSynth {
+        wav: sine_wav(0.2),
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let sink = Arc::new(RecorderSink::new());
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let cache = SpeechAudioCache::open(temp_dir.path().join("speech-cache"));
+    let pipeline = SpeechPipeline::new(synth.clone(), cache, sink.clone(), "e2e-nocache");
+    pipeline.set_cache_enabled(false);
+
+    let first = pipeline
+        .speak("same text", "alloy", &SynthesizeOptions::default())
+        .await
+        .expect("first speak succeeds");
+    let second = pipeline
+        .speak("same text", "alloy", &SynthesizeOptions::default())
+        .await
+        .expect("second speak succeeds");
+
+    assert_ne!(first, second, "each speak gets a distinct sentence id");
+    assert_eq!(
+        synth.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "cache-disabled speak must resynthesize identical text"
+    );
+    assert_eq!(
+        sink.played_sentences(),
+        vec![first, second],
+        "both cache-disabled turns reach the sink in order"
+    );
+    let stats = pipeline.cache_stats().await;
+    assert_eq!(stats.entries, 0, "disabled cache stores no entries");
+    assert_eq!(stats.bytes, 0, "disabled cache stores no bytes");
+}

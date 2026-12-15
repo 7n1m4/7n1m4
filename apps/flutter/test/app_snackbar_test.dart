@@ -53,4 +53,19 @@ void main() {
     expect(find.text('Second'), findsOneWidget);
     expect(find.text('First'), findsNothing);
   });
+
+  testWidgets('long message is ellipsized to two lines', (tester) async {
+    await tester.pumpWidget(_subject(
+      first: 'a very long snapshot message that keeps going and going '
+          'without any natural break so it must overflow the snackbar width '
+          'instead of growing it indefinitely',
+    ));
+
+    await tester.tap(find.text('Show'));
+    await tester.pump();
+
+    final Text text = tester.widget<Text>(find.textContaining('a very long'));
+    expect(text.maxLines, 2);
+    expect(text.overflow, TextOverflow.ellipsis);
+  });
 }

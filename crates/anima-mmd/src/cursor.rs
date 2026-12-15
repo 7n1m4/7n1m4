@@ -220,6 +220,23 @@ mod tests {
     }
 
     #[test]
+    fn signed_and_unsigned_indices_decode_same_width_differently() {
+        // PMX bone/material indices are signed (-1 = no reference); face
+        // indices are unsigned. Same bytes must not sign-flip, and both
+        // readers must consume exactly `size` bytes.
+        for (size, unsigned) in [(1u8, 255u32), (2, 65535), (4, u32::MAX)] {
+            let mut bytes = [0xFF; 5];
+            bytes[size as usize] = 0x42;
+            let mut signed = Cursor::new(&bytes);
+            assert_eq!(signed.index_signed(size).unwrap(), -1);
+            assert_eq!(signed.u8().unwrap(), 0x42);
+            let mut unsigned_cursor = Cursor::new(&bytes);
+            assert_eq!(unsigned_cursor.index_unsigned(size).unwrap(), unsigned);
+            assert_eq!(unsigned_cursor.u8().unwrap(), 0x42);
+        }
+    }
+
+    #[test]
     fn decodes_utf8_cp932_fallback_and_broken_utf16() {
         let utf8 = "あいうえお";
         assert_eq!(decode_string(utf8.as_bytes(), PmxEncoding::Utf8), utf8);

@@ -136,6 +136,41 @@ void main() {
       }
     });
 
+    test('real WAVE file: seqOffset frames, aborted rerun yields no frames',
+        () async {
+      final wavBytes = _realWav16(
+        sampleRate: 100,
+        channels: 1,
+        samples: List<int>.filled(10, 16384),
+      );
+      final abort = AbortHandle();
+      final generator = LipSyncGenerator(
+        actorId: 'pet-1',
+        source: WavPcmSource.fromBytes(wavBytes),
+        abort: abort,
+        windowMs: 50,
+        seqOffset: 7,
+        now: () => DateTime.fromMillisecondsSinceEpoch(1700000003000),
+      );
+      final first = await generator.frames().toList();
+      expect(first.map((f) => f.seq), <int>[7, 8]);
+      expect(first.map((f) => f.level), everyElement(closeTo(0.5, 1e-3)));
+      expect(first.every((f) => f.tsMs == 1700000003000), isTrue);
+
+      abort.abort();
+      // PcmSource.open() is one-shot, so the aborted path uses a fresh
+      // source/generator sharing the aborted handle.
+      final second = await LipSyncGenerator(
+        actorId: 'pet-1',
+        source: WavPcmSource.fromBytes(wavBytes),
+        abort: abort,
+        windowMs: 50,
+        seqOffset: 9,
+        now: () => DateTime.fromMillisecondsSinceEpoch(1700000003000),
+      ).frames().toList();
+      expect(second, isEmpty);
+    });
+
     test('missing model is reported, never replaced by fake PCM', () async {
       final engine = PiperTtsEngine(
         executable: 'piper',

@@ -174,4 +174,36 @@ mod tests {
         assert_eq!(b[0].chip_json, "{\"v\":2}");
         assert_eq!(b[0].universe_id.as_deref(), Some("uni-2"));
     }
+
+    #[test]
+    fn chips_survive_reopen_with_distinct_universe_scopes() {
+        let (dir, svc) = setup();
+        svc.upsert(&EchoChip {
+            id: "c1".into(),
+            character_id: "char1".into(),
+            chip_json: "{\"v\":1}".into(),
+            universe_id: Some("uni-1".into()),
+            created_at: 1,
+        })
+        .unwrap();
+        svc.upsert(&EchoChip {
+            id: "c2".into(),
+            character_id: "char1".into(),
+            chip_json: "{\"v\":2}".into(),
+            universe_id: Some("uni-2".into()),
+            created_at: 2,
+        })
+        .unwrap();
+        drop(svc);
+        let svc = EchoService::new(Database::open(&dir.path().join("echo.sqlite")).expect("reopen db"));
+        let mut list = svc.list("char1").unwrap();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "c1");
+        assert_eq!(list[0].chip_json, "{\"v\":1}");
+        assert_eq!(list[0].universe_id.as_deref(), Some("uni-1"));
+        assert_eq!(list[1].id, "c2");
+        assert_eq!(list[1].chip_json, "{\"v\":2}");
+        assert_eq!(list[1].universe_id.as_deref(), Some("uni-2"));
+    }
 }

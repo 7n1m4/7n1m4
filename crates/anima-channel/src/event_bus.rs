@@ -514,4 +514,38 @@ mod tests {
             .collect();
         assert_eq!(levels, vec![0.1, 0.3], "queued event survives unsubscribe; event published while unsubscribed is not delivered");
     }
+
+    #[test]
+    fn clear_drops_only_cleared_lane_queue_and_keeps_subscription() {
+        let bus = EventBus::with_defaults();
+        let cleared = bus.new_lane();
+        let peer = bus.new_lane();
+        cleared.subscribe(&[EventTopic::LipSyncRms]);
+        peer.subscribe(&[EventTopic::LipSyncRms]);
+        bus.register_lane(&cleared);
+        bus.register_lane(&peer);
+        bus.publish(rms("a", 0.1));
+        cleared.clear();
+        assert!(cleared.is_empty(), "clear drops the lane's queued event");
+        assert_eq!(peer.len(), 1, "clearing one lane must not touch its peer");
+        bus.publish(rms("a", 0.3));
+        let cleared_levels: Vec<f32> = cleared
+            .drain()
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::LipSyncRms(d) => d.level,
+                _ => unreachable!(),
+            })
+            .collect();
+        let peer_levels: Vec<f32> = peer
+            .drain()
+            .iter()
+            .map(|e| match &e.data {
+                EventPayload::LipSyncRms(d) => d.level,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(cleared_levels, vec![0.3], "cleared lane still receives next publication without resubscribing");
+        assert_eq!(peer_levels, vec![0.1, 0.3], "peer keeps queued event and receives next publication");
+    }
 }

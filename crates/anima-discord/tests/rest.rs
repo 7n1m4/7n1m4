@@ -348,6 +348,23 @@ fn malformed_json_maps_to_decode() {
 }
 
 #[test]
+fn get_current_bot_user_missing_required_username_maps_to_decode() {
+    let mut server = Server::new();
+    let _mock = server
+        .mock("GET", "/users/@me")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(json!({ "id": "42" }).to_string())
+        .create();
+
+    let mut c = client(&server);
+    match c.get_current_bot_user() {
+        Err(DiscordError::Decode(_)) => {}
+        other => panic!("expected Decode, got {other:?}"),
+    }
+}
+
+#[test]
 fn debug_output_redacts_the_token() {
     let server = Server::new();
     let c = client(&server);

@@ -109,6 +109,31 @@ void main() {
     expect(calls[2].arguments, <String, dynamic>{'handle': 'h-1', 'phase': 0.25});
   });
 
+  test('a malformed platform reply fails loudly without minting a texture', () async {
+    TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'load') {
+            return <String, dynamic>{'handle': 'h-3', 'textureId': 'not-an-int'};
+          }
+          return null;
+        });
+    final plugin = FlutterAnimaRender('spine', releasedTextures.add);
+
+    await expectLater(
+      plugin.load('/models/synthetic.bundle'),
+      throwsA(
+        isA<NativeRenderException>().having(
+          (e) => e.code,
+          'code',
+          'invalid-texture',
+        ),
+      ),
+    );
+    expect(releasedTextures, isEmpty);
+    expect(calls.map((c) => c.method), <String>['load']);
+  });
+
   test('a missing native renderer fails loudly with a typed error', () async {
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);

@@ -239,6 +239,62 @@ mod tests {
         );
     }
 
+    // Contract: a rejected update batch must not partially overwrite an
+    // existing row when a later block in the same batch is invalid.
+    #[test]
+    fn stmm_upsert_failed_update_preserves_existing_row() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let handlers = verbs(&fixture);
+        let upsert = handlers.get("stmm.upsert").unwrap();
+
+        upsert(
+            "stmm.upsert",
+            &serde_json::json!({
+                "blocks": [{
+                    "id": "sum-1",
+                    "day": "2026-11-10",
+                    "content": "original",
+                    "sourceSessionIds": ["s1"],
+                    "tokenEstimate": 4,
+                    "createdAt": 10
+                }]
+            }),
+        )
+        .unwrap();
+
+        let err = upsert(
+            "stmm.upsert",
+            &serde_json::json!({
+                "blocks": [
+                    {
+                        "id": "sum-1",
+                        "day": "2026-11-11",
+                        "content": "must not land",
+                        "sourceSessionIds": ["s2"],
+                        "tokenEstimate": 9,
+                        "createdAt": 20
+                    },
+                    { "id": "bad", "day": "2026-11", "content": "bad day" },
+                ]
+            }),
+        )
+        .expect_err("late invalid block must reject the update batch");
+        assert!(err.contains("block 1"), "error must name the bad block: {err}");
+
+        let listed =
+            handlers.get("stmm.list").unwrap()("stmm.list", &serde_json::json!({ "limit": 10 }))
+                .unwrap();
+        let summaries = listed["summaries"].as_array().unwrap();
+        assert_eq!(summaries.len(), 1, "rejected batch must not add rows");
+        assert_eq!(summaries[0]["id"], "sum-1");
+        assert_eq!(summaries[0]["day"], "2026-11-10");
+        assert_eq!(summaries[0]["content"], "original");
+        assert_eq!(summaries[0]["source_session_ids"], serde_json::json!(["s1"]));
+        assert_eq!(summaries[0]["token_estimate"], 4);
+        assert_eq!(summaries[0]["created_at"], 10);
+    }
+
     #[test]
     fn stmm_delete_removes_a_block_durably() {
         let fixture = isolated_gateway();

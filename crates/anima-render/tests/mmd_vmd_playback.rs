@@ -333,6 +333,26 @@ fn vmd_bone_and_morph_keys_sample_at_known_timestamps() {
 }
 
 #[test]
+fn morph_weight_interpolates_and_clamps_past_last_morph_key() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) = load(dir.path());
+    // `頂点変形` is keyed 0 at frame 0 and 1 at frame 30 (delta +1 x on v0).
+    let midpoint = vertex0_at(&mut renderer, handle, 0.5);
+    assert!(
+        midpoint[0] > -1.0 && midpoint[0] < 0.0,
+        "x interpolates strictly between rest -1 and morph 1 at frame 15, got {midpoint:?}"
+    );
+    // Past frame 30 the morph has no later key: weight clamps at 1 even
+    // though the bone track keeps advancing to frame 60.
+    let past = vertex0_at(&mut renderer, handle, 3.0);
+    assert!(
+        (past[0] - 0.0).abs() < 1e-5,
+        "x = rest -1 + clamped morph 1 past last morph key, got {past:?}"
+    );
+    assert!((past[2] - 2.0).abs() < 1e-5, "z = bone +2, got {past:?}");
+}
+
+#[test]
 fn rewind_restores_interpolated_pose() {
     let dir = tempfile::tempdir().expect("temp dir");
     let (mut renderer, handle) = load(dir.path());

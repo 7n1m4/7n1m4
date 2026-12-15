@@ -100,6 +100,11 @@ class _SessionsGoldenPeer {
   /// Last session id the daemon accepted via `sessions.activate`.
   String? activeId;
 
+  /// Session id `sessions.fork` accepted as its source, and the new id it
+  /// returned.
+  String? forkSourceId;
+  String? forkedId;
+
   List<String> get actions => requests
       .where((frame) => frame['type'] == 'rpc')
       .map((frame) => frame['action'] as String)
@@ -156,6 +161,13 @@ class _SessionsGoldenPeer {
       case 'sessions.import':
         rows.add(_row(_importedId, 'Round v29 imported'));
         return importGolden;
+      case 'sessions.fork':
+        final forkId =
+            (payload as Map<String, dynamic>?)?['session_id'] as String? ?? '';
+        forkSourceId = forkId;
+        forkedId = 'sess-v29-fork';
+        rows.add(_row(forkedId!, 'Round v29 fork'));
+        return <String, dynamic>{'session_id': forkedId};
       case 'sessions.activate':
         final activateId =
             (payload as Map<String, dynamic>?)?['session_id'] as String? ??
@@ -460,6 +472,35 @@ void main() {
       }
 
       expect(peer.activeId, _seedId, reason: 'final switch wins');
+      // Fork: the row's `call_split` button emits `sessions.fork` for THAT
+      // row's id (no at_index for a whole-history fork), the screen reports
+      // the daemon-returned new id, and the refreshed list shows the fork.
+      Finder forkButton(String title) => find.descendant(
+        of: find.widgetWithText(ListTile, title),
+        matching: find.byTooltip('Fork session'),
+      );
+      await _tap(tester, forkButton('Round v29 second'));
+      await peer.drain(() => tester.pump());
+      await tester.pumpAndSettle();
+      await _scrollToTop(tester);
+      expect(
+        find.text('Forked session $secondId into sess-v29-fork'),
+        findsOneWidget,
+      );
+      expect(peer.forkSourceId, secondId);
+      final forkCall = peer.requests.lastWhere(
+        (frame) => frame['action'] == 'sessions.fork',
+        orElse: () => fail('sessions.fork was never emitted'),
+      );
+      expect(forkCall['payload'], <String, dynamic>{
+        'session_id': secondId,
+      });
+      await _scrollToList(tester);
+      expect(
+        find.widgetWithText(ListTile, 'Round v29 fork'),
+        findsOneWidget,
+        reason: 'the fork returned by the daemon appears after refresh',
+      );
       final activatePayloads = peer.requests
           .where((frame) => frame['action'] == 'sessions.activate')
           .map((frame) => frame['payload'])

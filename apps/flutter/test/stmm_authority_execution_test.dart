@@ -379,4 +379,61 @@ void main() {
         .toList();
     expect(stmmRequests, hasLength(2));
   });
+
+  testWidgets('failed stmm save shows error, no success status, keeps draft', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    client.onCall = (action, payload) {
+      if (action == 'stmm.upsert') {
+        throw const DaemonClientException(
+          kind: DaemonFailureKind.rpc,
+          code: 'stmm_rejected',
+          message: 'upsert rejected',
+        );
+      }
+      if (action == 'stmm.list') {
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{'summaries': <dynamic>[]},
+        );
+      }
+      return RpcReply(action: action, ok: true, data: <String, dynamic>{});
+    };
+    await tester.pumpWidget(
+      MaterialApp(home: Scaffold(body: MemoryScreen(client: client))),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('memory-summary-save')),
+      500.0,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('memory-summary-content')),
+      'Rejected draft',
+    );
+    await tester.enterText(
+      find.byKey(const Key('memory-summary-day')),
+      '2026-11-25',
+    );
+    final draftController = tester
+        .widget<TextField>(find.byKey(const Key('memory-summary-content')))
+        .controller!;
+    tester
+        .widget<FilledButton>(find.byKey(const Key('memory-summary-save')))
+        .onPressed!();
+    await tester.pumpAndSettle();
+    tester
+        .widget<Scrollable>(find.byType(Scrollable).first)
+        .controller!
+        .jumpTo(0);
+    await tester.pumpAndSettle();
+    expect(find.text('upsert rejected'), findsOneWidget);
+    expect(find.textContaining('Saved'), findsNothing);
+    expect(draftController.text, 'Rejected draft');
+  });
 }

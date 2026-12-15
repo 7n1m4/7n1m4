@@ -36,4 +36,48 @@ void main() {
         greaterThan(1.0));
     expect(find.textContaining('pet-1 · level 0.75 · seq 0'), findsOneWidget);
   });
+
+  testWidgets('wrong-actor and stale frames are ignored', (tester) async {
+    final controller = StreamController<LipSyncRmsData>();
+    addTearDown(controller.close);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: LipSyncRenderer(frames: controller.stream, actorId: 'pet-1'),
+      ),
+    ));
+    await tester.pump();
+
+    controller.add(const LipSyncRmsData(
+      actorId: 'other',
+      level: 0.9,
+      seq: 10,
+      tsMs: 1700000000100,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('No lip-sync frames'), findsOneWidget);
+    expect(tester.widget<AnimatedScale>(find.byKey(const Key('lip-sync-pet'))).scale, 1.0);
+
+    controller.add(const LipSyncRmsData(
+      actorId: 'pet-1',
+      level: 0.5,
+      seq: 5,
+      tsMs: 1700000000200,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pet-1 · level 0.50 · seq 5'), findsOneWidget);
+
+    for (final staleSeq in [5, 3]) {
+      controller.add(LipSyncRmsData(
+        actorId: 'pet-1',
+        level: 0.9,
+        seq: staleSeq,
+        tsMs: 1700000000300 + staleSeq,
+      ));
+    }
+    await tester.pumpAndSettle();
+    expect(find.textContaining('pet-1 · level 0.50 · seq 5'), findsOneWidget);
+    expect(tester.widget<AnimatedScale>(find.byKey(const Key('lip-sync-pet'))).scale,
+        closeTo(1.35, 1e-9));
+  });
 }

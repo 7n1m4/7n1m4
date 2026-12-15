@@ -344,6 +344,15 @@ fn material_mapping_ambient_used_or_fallback() {
 }
 
 #[test]
+fn material_partially_zero_ambient_does_not_trigger_fallback() {
+    let mut model = parse_fixture();
+    model.materials[1].ambient = [0.0, 0.0, 0.05];
+    let engine = RestPoseEngine::build(&model);
+    assert_eq!(engine.materials()[1].shade_color, [0.0, 0.0, 0.05, 0.9]);
+    assert_eq!(engine.ambient_fallback_count(), 0);
+}
+
+#[test]
 fn face_range_overrun_is_clamped_and_flagged() {
     // Both materials declare one triangle but the file carries two — the
     // first consumes it, the second clamps to zero faces and is skipped.

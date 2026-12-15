@@ -296,4 +296,31 @@ void main() {
       );
     },
   );
+
+  test('dart STMM list surfaces a daemon rpc error instead of an empty list',
+      () async {
+    final (client, transport) = await _connectedClient();
+    addTearDown(client.dispose);
+
+    final listed = client.stmmList();
+    final request = _lastRequest(transport);
+    final expectation = expectLater(
+      listed,
+      throwsA(isA<DaemonClientException>()
+          .having((e) => e.kind, 'kind', DaemonFailureKind.rpc)
+          .having((e) => e.code, 'code', 'rpc_journal_scope')
+          .having((e) => e.message, 'message', 'journal scope unavailable')),
+    );
+    transport.receive(jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'stmm.list',
+      'ok': false,
+      'error': <String, dynamic>{
+        'code': 'rpc_journal_scope',
+        'message': 'journal scope unavailable',
+      },
+      'id': request['id'],
+    }));
+    await expectation;
+  });
 }

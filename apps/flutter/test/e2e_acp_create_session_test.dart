@@ -155,4 +155,70 @@ void main() {
       ),
     );
   });
+
+  test(
+      'acpCreateSession recovers after a rejected call with no stale result',
+      () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final rejected = client.acpCreateSession(command: 'bad-agent');
+    await _pump();
+    final rejectedFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(rejectedFrame['action'], 'acp.create_session');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.create_session',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'spawn_failed',
+          'message': 'spawn failed',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(
+      rejected,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.code, 'code', 'spawn_failed'),
+      ),
+    );
+
+    final recovered = client.acpCreateSession(
+      command: 'opencode',
+      cwd: '/tmp/recovered',
+      permissionPolicy: 'ask-first',
+    );
+    await _pump();
+    final recoveredFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(recoveredFrame['action'], 'acp.create_session');
+    expect(recoveredFrame['id'], isNot(rejectedFrame['id']));
+    expect(recoveredFrame['payload'], <String, dynamic>{
+      'command': 'opencode',
+      'cwd': '/tmp/recovered',
+      'permission_policy': 'ask-first',
+    });
+
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.create_session',
+        'ok': true,
+        'data': <String, dynamic>{'sessionId': 'sess-recovered'},
+        'id': recoveredFrame['id'],
+      }),
+    );
+    final data = await recovered;
+    expect(data, <String, dynamic>{'sessionId': 'sess-recovered'});
+  });
 }

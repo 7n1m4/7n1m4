@@ -241,6 +241,38 @@ void main() {
       expect(find.text('No bot token configured.'), findsOneWidget);
     });
 
+    testWidgets('a queued event triggers a reload when PATCH returns false', (
+      tester,
+    ) async {
+      final view = _discordView();
+      final client = _GateableSaveClient()..gate = Completer<bool>();
+      addTearDown(client.dispose);
+      serveDiscord(client, view);
+
+      await tester.pumpWidget(editor(client));
+      await loadDiscord(tester);
+      final loadsBefore = client.settingsLoads;
+
+      await tester.tap(find.byKey(const Key('modules-discord-save')));
+      await tester.pump();
+
+      view
+        ..['chatMode'] = 'collect'
+        ..['hasToken'] = false;
+      client.emitEvent(_discordChanged());
+      await tester.pumpAndSettle();
+      expect(client.settingsLoads, loadsBefore, reason: 'still queued');
+
+      client.gate!.complete(false);
+      await tester.pumpAndSettle();
+
+      // The false (non-throwing) failure must still re-read the daemon's
+      // authoritative view rather than keeping the stale local choices.
+      expect(client.settingsLoads, loadsBefore + 1);
+      expect(find.text('collect'), findsOneWidget);
+      expect(find.text('No bot token configured.'), findsOneWidget);
+    });
+
     testWidgets('a stale in-flight load cannot overwrite a newer view', (
       tester,
     ) async {

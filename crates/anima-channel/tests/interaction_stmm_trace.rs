@@ -248,3 +248,21 @@ fn consecutive_upserts_keep_authoritative_rows() {
     assert_eq!(summary.created_at, 1_764_000_000_000_001);
     assert_eq!(serde_json::to_value(&summary).unwrap(), summaries[0]);
 }
+#[test]
+fn scoped_stmm_summary_round_trips_scope_ids() {
+    let scoped = json!({
+        "id": "summary-scoped",
+        "day": "2026-11-26",
+        "content": "Scoped summary",
+        "source_session_ids": ["s9"],
+        "token_estimate": 4,
+        "created_at": 1_764_000_000_000_002i64,
+        "character_id": "char-7",
+        "universe_id": "uni-3"
+    });
+    let summary: StmmSummary =
+        serde_json::from_value(scoped.clone()).expect("scoped row must deserialize");
+    assert_eq!(summary.character_id.as_deref(), Some("char-7"));
+    assert_eq!(summary.universe_id.as_deref(), Some("uni-3"));
+    assert_eq!(serde_json::to_value(&summary).unwrap(), scoped);
+}

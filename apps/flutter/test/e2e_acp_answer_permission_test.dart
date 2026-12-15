@@ -212,4 +212,70 @@ void main() {
       ),
     );
   });
+
+  test('acpAnswerPermission recovers after a rejected call with no stale result',
+      () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final rejected = client.acpAnswerPermission(
+      requestId: 'req-stale',
+      decision: 'deny',
+    );
+    await _pump();
+    final rejectedFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.answer_permission',
+        'ok': false,
+        'error': <String, dynamic>{
+          'code': 'rpc_error',
+          'message': 'no pending permission request with id req-stale',
+        },
+        'id': rejectedFrame['id'],
+      }),
+    );
+    await expectLater(rejected, throwsA(isA<DaemonClientException>()));
+
+    final recovered = client.acpAnswerPermission(
+      requestId: 'req-next',
+      decision: 'allow_session',
+    );
+    await _pump();
+    final recoveredFrame =
+        jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(recoveredFrame['action'], 'acp.answer_permission');
+    expect(recoveredFrame['payload'], <String, dynamic>{
+      'requestId': 'req-next',
+      'decision': 'allow_session',
+    });
+    expect(recoveredFrame['id'], isNot(rejectedFrame['id']));
+
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.answer_permission',
+        'ok': true,
+        'data': <String, dynamic>{
+          'ok': true,
+          'requestId': 'req-next',
+          'decision': 'allow_session',
+        },
+        'id': recoveredFrame['id'],
+      }),
+    );
+
+    final decoded = await recovered;
+    expect(decoded.ok, isTrue);
+    expect(decoded.requestId, 'req-next');
+    expect(decoded.decision, 'allow_session');
+  });
 }

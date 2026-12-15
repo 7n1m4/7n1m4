@@ -443,6 +443,23 @@ fn close_other_code_yields_closed_event() {
 }
 
 #[test]
+fn connect_rejects_non_hello_first_frame() {
+    let url = spawn_mock(|mut ws| {
+        send_frame(&mut ws, json!({ "op": 0, "t": "READY", "s": 1, "d": {} }));
+    });
+
+    match DiscordGatewayClient::connect(&url, TOKEN, DEFAULT_INTENTS) {
+        Err(DiscordError::Decode(msg)) => {
+            assert!(
+                msg.contains("expected HELLO (op 10), got op 0"),
+                "unexpected decode error: {msg}"
+            );
+        }
+        other => panic!("expected Decode for non-HELLO first frame, got {other:?}"),
+    }
+}
+
+#[test]
 fn url_without_query_gets_v10_encoding_appended() {
     let (base, rx) = spawn_mock_with_uri(|mut ws| {
         hello(&mut ws, 60_000);

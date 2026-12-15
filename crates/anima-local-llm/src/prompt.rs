@@ -120,6 +120,12 @@ mod tests {
     }
 
     #[test]
+    fn whitespace_only_system_param_emits_no_system_block() {
+        let out = fallback_prompt(Some("   \n\t "), &[msg(Role::User, "hello")]);
+        assert_eq!(out, "### User:\nhello\n\n### Assistant:\n");
+    }
+
+    #[test]
     fn system_messages_in_history_are_kept_in_place() {
         let out = fallback_prompt(
             None,

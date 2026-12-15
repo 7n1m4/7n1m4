@@ -172,6 +172,54 @@ void main() {
     expect(failed.isFailure, isTrue);
     expect(failed.error!.code, 'rpc_handler_error');
     expect(failed.error!.message, 'unsupported attachment MIME type');
+
+    // Typed chatSend on the same authenticated client must promote the
+    // same forbidden-MIME failure to a coded DaemonClientException.
+    final pendingTyped = client.chatSend(
+      sessionId: 'sess-abc',
+      content: 'bad type',
+      genUi: false,
+      attachments: <Map<String, dynamic>>[
+        <String, dynamic>{
+          'mimeType': 'image/svg+xml',
+          'data': 'aGVsbG8=',
+          'fileName': 'a.svg',
+        },
+      ],
+    );
+    final typedExpectation = expectLater(
+      pendingTyped,
+      throwsA(
+        isA<DaemonClientException>()
+            .having((e) => e.kind, 'kind', DaemonFailureKind.rpc)
+            .having((e) => e.code, 'code', 'rpc_handler_error')
+            .having(
+              (e) => e.message,
+              'message',
+              'unsupported attachment MIME type',
+            ),
+      ),
+    );
+    final typedRequest =
+        jsonDecode(transport.sent.last) as Map<String, dynamic>;
+    expect(typedRequest['action'], 'chat.send');
+    final typedPayload = typedRequest['payload'] as Map<String, dynamic>;
+    expect(
+      ((typedPayload['attachments'] as List).single
+          as Map<String, dynamic>)['mimeType'],
+      'image/svg+xml',
+    );
+    transport.receive(jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'chat.send',
+      'ok': false,
+      'id': typedRequest['id'],
+      'error': <String, dynamic>{
+        'code': 'rpc_handler_error',
+        'message': 'unsupported attachment MIME type',
+      },
+    }));
+    await typedExpectation;
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('multiple attachments retain reply correlation with ordered descriptors', () async {

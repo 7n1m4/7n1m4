@@ -157,6 +157,32 @@ void main() {
     expect(find.byKey(_detailKey), findsOneWidget);
   });
 
+  testWidgets('return to loading cancels the pending ready timers', (
+    tester,
+  ) async {
+    final clock = _ManualClock();
+    await tester.pumpWidget(_island(clock, ModelStageStatus.none));
+    await tester.pumpWidget(_island(clock, ModelStageStatus.loading));
+    await tester.pump();
+    await tester.pumpWidget(_island(clock, ModelStageStatus.ready));
+    await tester.pump();
+    expect(find.text('Ready!'), findsOneWidget);
+    final pendingReadyTimers = List.of(clock.timers);
+    await tester.pumpWidget(_island(clock, ModelStageStatus.loading));
+    await tester.pump();
+    expect(
+      pendingReadyTimers.every((timer) => timer.cancelled),
+      isTrue,
+      reason: 'stale ready timers must not hide the pill mid-load',
+    );
+    expect(find.text('Resources loading...'), findsOneWidget);
+    for (final timer in pendingReadyTimers) {
+      timer.fire();
+    }
+    await tester.pump();
+    expect(find.byKey(_pillKey), findsOneWidget);
+    expect(find.text('Resources loading...'), findsOneWidget);
+  });
   testWidgets('dispose cancels pending timers and leaks no callbacks', (
     tester,
   ) async {

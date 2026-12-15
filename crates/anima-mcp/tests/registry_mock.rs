@@ -173,3 +173,23 @@ fn registry_response_without_servers_array_surfaces_protocol_error() {
         other => panic!("expected McpError::Protocol, got {other:?}"),
     }
 }
+
+#[test]
+fn registry_invalid_json_body_surfaces_protocol_error() {
+    let mut server = mockito::Server::new();
+    server
+        .mock("GET", "/v0.1/servers")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("not json")
+        .expect(1)
+        .create();
+
+    match list_registry_servers(&format!("{}/v0.1/servers", server.url()), "", 10) {
+        Err(McpError::Protocol(message)) => {
+            assert!(message.contains("not valid JSON"), "unexpected message: {message}");
+        }
+        other => panic!("expected McpError::Protocol, got {other:?}"),
+    }
+}

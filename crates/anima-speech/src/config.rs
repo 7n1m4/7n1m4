@@ -198,6 +198,22 @@ fn blank_aivis_url_keeps_its_own_endpoint() {
     }
 }
 
+#[test]
+fn explicit_unsupported_kind_bypasses_unknown_id_lookup() {
+    let cfg = TtsProviderConfig {
+        id: "not-in-catalog".to_owned(),
+        kind: Some(TtsProviderKind::Unsupported),
+        ..Default::default()
+    };
+    match build_tts_client(cfg) {
+        Err(SpeechError::UnsupportedProvider(msg)) => {
+            assert!(msg.starts_with("not-in-catalog: "), "{msg}");
+        }
+        Err(other) => panic!("expected UnsupportedProvider, got {other:?}"),
+        Ok(_) => panic!("expected UnsupportedProvider, got Ok"),
+    }
+}
+
 fn merged_model(cfg: &TtsProviderConfig, def: Option<&'static TtsProviderDef>) -> Option<String> {
     cfg.model
         .clone()

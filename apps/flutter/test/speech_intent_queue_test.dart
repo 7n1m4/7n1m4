@@ -418,5 +418,36 @@ void main() {
       await _settle();
       expect(sink.texts, <String>['first']);
     });
+
+    test('cancelIntent on the running intent lets survivors run once silently',
+        () async {
+      final errors = <Object>[];
+      final sink = _RecordingSink()..gate = Completer<void>();
+      final queue = SpeechIntentQueue(
+        sink: sink.call,
+        onError: (error, intent) => errors.add(error),
+      );
+
+      final active = queue.openIntent(text: 'active');
+      final b = queue.openIntent(text: 'B');
+      final c = queue.openIntent(text: 'C');
+      expect(sink.texts, <String>['active']);
+
+      queue.cancelIntent(active.intentId);
+      expect(active.canceled, isTrue);
+      expect(active.abort.isAborted, isTrue);
+      expect(b.canceled, isFalse);
+      expect(c.canceled, isFalse);
+      expect(b.abort.isAborted, isFalse);
+      expect(c.abort.isAborted, isFalse);
+
+      final done = _waitForCalls(sink, 3);
+      sink.gate!.complete();
+      await done;
+      await _settle();
+
+      expect(sink.texts, <String>['active', 'B', 'C']);
+      expect(errors, isEmpty);
+    });
   });
 }

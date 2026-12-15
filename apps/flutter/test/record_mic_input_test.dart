@@ -92,6 +92,19 @@ void main() {
     },
   );
 
+  test('granted: empty raw chunks skipped, non-empty emitted', () async {
+    final recorder = _FakeRecorder();
+    final mic = RecordMicInput(recorder);
+    final pending = mic.start().toList();
+    recorder.raw.add(Uint8List(0));
+    final pcm = Uint8List.fromList(<int>[7, 0]);
+    recorder.raw.add(pcm);
+    await recorder.raw.close();
+    final chunks = await pending;
+    expect(chunks, hasLength(1));
+    expect(chunks.single.pcm16Bytes, pcm);
+  });
+
   test('second start is a no-op empty stream; stop is fail-soft', () async {
     final recorder = _FakeRecorder();
     final mic = RecordMicInput(recorder);

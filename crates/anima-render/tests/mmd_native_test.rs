@@ -586,6 +586,39 @@ fn mmd_native_rejects_a_model_without_vowel_morphs_loudly() {
     assert_eq!(harness.state().registered.load(Ordering::SeqCst), 0);
 }
 
+/// A vowel-bearing model carrying an unsupported (flip) morph must fail
+/// loudly at the `load` morph-type gate, before any texture is minted:
+/// silently ignoring the morph would render a model that differs from the
+/// authored one. A zero-offset flip morph parses cleanly, so only the
+/// renderer's own gate can reject it.
+#[test]
+fn mmd_native_rejects_unsupported_morph_type_loudly() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    write_body_png(dir.path());
+    let bytes = pmx_with_materials(&["body.png"], 0, |buf| {
+        w_u32(buf, 2);
+        w_vertex_morph(buf, "あ", "a");
+        w_str(buf, ENC, "flipmorph");
+        w_str(buf, ENC, "flipmorph");
+        w_u8(buf, 4); // panel: other
+        w_u8(buf, anima_mmd::morph_types::FLIP);
+        w_u32(buf, 0); // no offsets: parses, but the type is unsupported
+    });
+    let path = write_model(dir.path(), "flip.pmx", &bytes);
+
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    match renderer.load(&path) {
+        Err(MmdNativeError::UnsupportedDocument(msg)) => {
+            assert!(msg.contains("flipmorph"), "unexpected message {msg}");
+            assert!(msg.contains("unsupported morph type 9"), "unexpected message {msg}");
+        }
+        other => panic!("expected a loud UnsupportedDocument, got {other:?}"),
+    }
+    assert_eq!(harness.state().registered.load(Ordering::SeqCst), 0);
+    assert_eq!(renderer.model_count(), 0);
+}
+
 #[test]
 fn mmd_native_missing_and_corrupt_files_fail_loudly() {
     let dir = tempfile::tempdir().expect("temp dir");

@@ -219,6 +219,19 @@ void main() {
       expect(find.text('Hello world'), findsOneWidget);
       expect(assistantBubble, findsOneWidget, reason: 'no new bubble mid-turn');
 
+      // Mid-turn duplicate replay (reconnect resend of frame 2, seq 5/index 0
+      // after seq 6/index 1 landed) must be dropped by the monotonic gate,
+      // never doubling the visible text.
+      client.emitEvent(GatewayEventFrame.fromJson(frames[2]));
+      await tester.pump();
+      expect(find.text('Hello world'), findsOneWidget);
+      expect(find.text('Hello worldHello'), findsNothing);
+      // A live duplicate of the latest frame (same seq/index) is also stale.
+      client.emitEvent(GatewayEventFrame.fromJson(frames[3]));
+      await tester.pump();
+      expect(find.text('Hello world'), findsOneWidget);
+      expect(find.text('Hello world world'), findsNothing);
+
       // Frame 4 is the daemon's distinct EMPTY-delta final:true marker. It
       // finalizes the already-complete text; it does not append any text.
       expect(frames[4]['data']['delta'], isEmpty);

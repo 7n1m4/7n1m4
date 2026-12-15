@@ -92,6 +92,9 @@ class _ReplayPeer {
   /// Raw golden reply frame (correlation id is rebound per request).
   String captionsReply;
 
+  /// When true, captions reads fail instead of answering from [captionsReply].
+  bool captionsFails = false;
+
   int _handled = 0;
   final List<Map<String, dynamic>> settingsSets = <Map<String, dynamic>>[];
 
@@ -118,10 +121,20 @@ class _ReplayPeer {
           case 'settings.get':
             final section = (request['payload'] as Map?)?['section'];
             if (section == 'captions') {
-              final golden = jsonDecode(captionsReply) as Map<String, dynamic>;
-              // The trace uses symbolic ids; only the id changes on the wire.
-              final reply = jsonEncode(<String, dynamic>{...golden, 'id': id});
-              transport.receive(reply);
+              if (captionsFails) {
+                transport.receive(
+                  _replyFrame(action, id, null, ok: false),
+                );
+              } else {
+                final golden =
+                    jsonDecode(captionsReply) as Map<String, dynamic>;
+                // The trace uses symbolic ids; only the id changes on the wire.
+                final reply = jsonEncode(<String, dynamic>{
+                  ...golden,
+                  'id': id,
+                });
+                transport.receive(reply);
+              }
             } else {
               transport.receive(
                 _replyFrame(action, id, <String, dynamic>{
@@ -196,6 +209,7 @@ class _ReplayHarness {
 Future<_ReplayHarness> _bootReplay(
   WidgetTester tester, {
   required String captionsReply,
+  bool captionsFails = false,
 }) async {
   final transport = ScriptedTransport();
   final client = DaemonClient(
@@ -205,7 +219,8 @@ Future<_ReplayHarness> _bootReplay(
     heartbeatInterval: const Duration(hours: 1),
   );
   addTearDown(client.dispose);
-  final peer = _ReplayPeer(transport, captionsReply);
+  final peer = _ReplayPeer(transport, captionsReply)
+    ..captionsFails = captionsFails;
   // In testWidgets the whole body runs in FakeAsync: a Future.delayed timer
   // would never fire without a pump, so flush through the tester.
   Future<void> micro() => tester.pump();
@@ -504,6 +519,25 @@ void main() {
     expect(_fieldTextOf(tester, 'Font size (%)'), '150');
     expect(_dockingShownOf(tester), 'head');
     expect(_switchOf(tester, 'Show captions'), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  // A failed captions read leaves the section unavailable: Save must stay
+  // disabled so an empty draft never overwrites the daemon's captions blob.
+  testWidgets('failed captions load disables Save captions', (tester) async {
+    final frames = (_readJson(_traceFile)['frames'] as List)
+        .cast<Map<String, dynamic>>();
+    final harness = await _bootReplay(
+      tester,
+      captionsReply: jsonEncode(frames[1]),
+      captionsFails: true,
+    );
+    expect(harness.peer.captionsGets(), 1);
+    final save = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Save captions'),
+    );
+    expect(save.onPressed, isNull);
+    expect(harness.peer.settingsSets, isEmpty);
     expect(tester.takeException(), isNull);
   });
 }

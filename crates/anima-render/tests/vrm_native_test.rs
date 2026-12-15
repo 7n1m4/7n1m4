@@ -444,6 +444,31 @@ fn vrm_native_missing_or_corrupt_file_fails_loudly() {
     assert_eq!(harness.state().released.load(Ordering::SeqCst), 0);
 }
 
+#[test]
+fn vrm_native_load_rolls_back_page_when_output_registration_is_refused() {
+    // Distinct from missing/corrupt failures (which mint nothing): here the
+    // first page mints successfully, then the platform refuses the output
+    // surface. The load contract requires the minted page to be released
+    // on the error path and no model installed. Seeded `next` makes the
+    // second registration return u32::MAX (`register_texture` refusal).
+    let file = minimal_vrm::expression_fixture();
+    let mut state = RecordingRegistry::new();
+    state.next.store(u32::MAX - 1, Ordering::SeqCst);
+    let registry = TextureRegistry::new(
+        register,
+        release,
+        (&mut state as *mut RecordingRegistry).cast(),
+    );
+    let mut renderer = VrmNativeRenderer::create(registry);
+    let err = renderer
+        .load(file.path().to_str().unwrap())
+        .expect_err("platform refusal after the first page must fail loudly");
+    assert!(matches!(err, VrmNativeError::Load(_)), "unexpected error: {err}");
+    assert_eq!(state.registered.load(Ordering::SeqCst), 2);
+    assert_eq!(state.released.load(Ordering::SeqCst), 1);
+    assert_eq!(renderer.model_count(), 0);
+}
+
 #[ignore = "requires bundled VRM fixture (gitignored asset)"]
 #[test]
 fn vrm_native_texture_ids_come_only_from_the_platform_double() {

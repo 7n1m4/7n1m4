@@ -171,6 +171,29 @@ void main() {
       expect(patch.containsKey('token'), isFalse);
     });
 
+    test('buildDiscordPatch does not mutate the masked view or edits', () {
+      final view = <String, dynamic>{
+        'enabled': true,
+        'hasToken': true,
+        'token': 'MT-READ-ECHO-LEAK',
+        'executionMode': 'local',
+      };
+      final edits = <String, dynamic>{
+        'enabled': false,
+        'executionMode': 'magic',
+      };
+      final viewBefore = Map<String, dynamic>.from(view);
+      final editsBefore = Map<String, dynamic>.from(edits);
+      final patch = buildDiscordPatch(
+        view,
+        edits: edits,
+        typedToken: 'MT-FRESH-TOKEN',
+      );
+      patch['enabled'] = true;
+      expect(view, viewBefore);
+      expect(edits, editsBefore);
+    });
+
     test(
       'discord edits retain unrelated options: toggle enabled and edit '
       'ordinary field, nested custom option survives',

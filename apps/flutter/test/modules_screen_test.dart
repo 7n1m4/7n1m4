@@ -801,6 +801,56 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets('Discord flag-on rejection refreshes status without fake success', (
+    tester,
+  ) async {
+    final client = _DiscordLifecycleClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(screenWith(moduleSections(), client));
+    await tester.pumpAndSettle();
+
+    Finder statusLabel() => find.descendant(
+      of: find.byKey(const Key('modules-discord-status')),
+      matching: find.text('Flag off'),
+    );
+
+    await tester.tap(find.byKey(const Key('modules-discord-status')));
+    await tester.pumpAndSettle();
+    expect(statusLabel(), findsOneWidget);
+
+    final start = find.byKey(const Key('modules-discord-start'));
+    await tester.ensureVisible(start);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+
+    expect(client.startCalls, 1);
+    expect(
+      find.text('Discord lifecycle change was not applied.'),
+      findsOneWidget,
+    );
+    // Refreshed from discord.status, not assumed from the failed start.
+    expect(client.statusCalls, 2);
+    expect(statusLabel(), findsOneWidget);
+    expect(find.text('Discord flag on (not connected).'), findsNothing);
+  });
+}
+
+class _DiscordLifecycleClient extends FakeChatClient {
+  int startCalls = 0;
+  int statusCalls = 0;
+
+  @override
+  Future<DiscordStatus> discordStatus() async {
+    statusCalls++;
+    return const DiscordStatus(running: false, hasToken: false);
+  }
+
+  @override
+  Future<bool> discordStart() async {
+    startCalls++;
+    return false;
+  }
 }
 
 class _DelayedSetClient extends FakeChatClient {

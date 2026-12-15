@@ -700,6 +700,61 @@ fn vrm_c_abi_missing_or_corrupt_document_fails_loudly_without_textures() {
     assert!(instance.platform.state().sizes().is_empty());
 }
 
+/// A load whose later material image is undecodable must fail loudly
+/// before any texture is minted, and the same instance must still load a
+/// valid document afterwards.
+#[test]
+fn vrm_c_abi_undecodable_material_image_fails_before_texture_registration() {
+    // Reuse the expression_fixture GLB; append an undecodable image as a
+    // second material on the second primitive of mesh 0.
+    let good = expression_fixture();
+    let bytes = std::fs::read(good.path()).expect("read expression fixture");
+    let mut glb = gltf::binary::Glb::from_slice(&bytes).expect("parse expression fixture");
+    let mut bin = glb.bin.take().expect("fixture bin").into_owned();
+    let bad_offset = bin.len();
+    let bad_bytes = b"not a decodable image";
+    bin.extend_from_slice(bad_bytes);
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&glb.json).expect("fixture json");
+    json["buffers"][0]["byteLength"] = serde_json::json!(bin.len());
+    json["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({
+        "buffer":0,"byteOffset":bad_offset,"byteLength":bad_bytes.len()
+    }));
+    json["images"].as_array_mut().unwrap().push(serde_json::json!({
+        "bufferView":4,"mimeType":"image/png"
+    }));
+    json["textures"].as_array_mut().unwrap().push(serde_json::json!({"source":1}));
+    json["materials"].as_array_mut().unwrap().push(serde_json::json!({
+        "pbrMetallicRoughness":{"baseColorTexture":{"index":1}}
+    }));
+    json["meshes"][0]["primitives"][1]["material"] = serde_json::json!(1);
+    glb.json = serde_json::to_vec(&json).unwrap().into();
+    glb.bin = Some(bin.into());
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bad = dir.path().join("late-bad-material.vrm");
+    std::fs::write(&bad, glb.to_vec().unwrap()).unwrap();
+
+    let mut instance = Instance::create();
+    let err = instance
+        .load(bad.to_str().expect("utf-8 path"))
+        .expect_err("an undecodable later material must fail the load");
+    assert!(err.contains("Invalid PNG signature"), "error was: {err}");
+    assert_eq!(instance.platform.state().registered(), 0);
+    assert_eq!(instance.platform.state().released(), 0);
+    assert!(instance.platform.state().sizes().is_empty());
+
+    let file = expression_fixture();
+    let (id, _) = instance
+        .load(file.path().to_str().unwrap())
+        .expect("a valid load must still succeed after the rejection");
+    assert!(instance.platform.state().registered() > 0);
+    instance.dispose(id);
+    assert_eq!(
+        instance.platform.state().released(),
+        instance.platform.state().registered()
+    );
+}
+
 /// The C++ `airi_render_load` entry point on the same asset: the table-minted
 /// handle whose `texture_id` is a platform id.
 #[ignore = "requires bundled VRM fixture (gitignored asset)"]

@@ -65,6 +65,22 @@ mod golden_transcript {
     }
 
     #[test]
+    fn chat_cancel_request_accepts_snake_case_session_id_alias() {
+        // wire.rs documents `session_id` as a one-release alias for the
+        // shipped Flutter wrapper; it must decode, then re-serialize in
+        // canonical camelCase (with absent requestId as null, not dropped).
+        let decoded: ChatCancelRequest =
+            serde_json::from_value(serde_json::json!({"session_id": "sess-abc"})).unwrap();
+        assert_eq!(decoded.session_id, "sess-abc");
+        assert_eq!(decoded.request_id, None);
+        let re = serde_json::to_value(&decoded).unwrap();
+        assert_eq!(
+            re,
+            serde_json::json!({"sessionId": "sess-abc", "requestId": null})
+        );
+    }
+
+    #[test]
     fn chat_cancel_request_fixture_locks_camel_case_ids() {
         let value = load_json("chat.cancel.request");
         round_trip::<ChatCancelRequest>(&value);

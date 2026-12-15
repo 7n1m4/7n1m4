@@ -959,6 +959,41 @@ mod tests {
     use super::acquire_instance_lock;
     use super::forward_settings;
     use super::gateway_apply_audit_detail;
+    use super::{parse_args, Mode};
+
+    #[test]
+    fn parse_args_maps_flags_aliases_and_rejects_unknown_or_extra_args() {
+        // Consumer-visible contract: `main` dispatches on this (Run vs
+        // RunNoGateway controls gateway hosting), aliases exit 0 paths, and
+        // errors exit 2 with usage instead of silently running.
+        let args: Vec<String> = Vec::new();
+        assert_eq!(parse_args(&args), Ok(Mode::Run));
+        for (flag, want) in [
+            ("--foreground", Mode::Run),
+            ("--no-gateway", Mode::RunNoGateway),
+            ("--selftest", Mode::SelfTest),
+            ("--version", Mode::Version),
+            ("-V", Mode::Version),
+            ("-v", Mode::Version),
+            ("--help", Mode::Help),
+            ("-h", Mode::Help),
+            ("-?", Mode::Help),
+        ] {
+            assert_eq!(
+                parse_args(&[flag.to_owned()]),
+                Ok(want),
+                "flag {flag} must map to its dispatch mode"
+            );
+        }
+        assert_eq!(
+            parse_args(&["--bogus".to_owned()]),
+            Err("unknown argument '--bogus'".to_owned())
+        );
+        assert_eq!(
+            parse_args(&["--foreground".to_owned(), "--no-gateway".to_owned()]),
+            Err("unexpected arguments: --foreground --no-gateway".to_owned())
+        );
+    }
 
     #[test]
     fn settings_bridge_queues_writes_before_forwarding_starts() {

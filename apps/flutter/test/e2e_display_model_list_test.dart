@@ -28,37 +28,41 @@ final Map<String, dynamic> _healthyCore = <String, dynamic>{
   'messageCount': 12,
 };
 
+Future<(DaemonClient, ScriptedTransport)> _connectedClient() async {
+  final fake = ScriptedTransport();
+  final client = DaemonClient(
+    transportFactory: () => fake,
+    authTimeout: const Duration(seconds: 2),
+    rpcTimeout: const Duration(seconds: 2),
+  );
+  final connecting = client.connect(
+    const ConnectionSettings(authToken: 'tok'),
+  );
+  await _pump();
+  fake.receive('{"type":"auth","ok":true}');
+  await _pump();
+  final probe = jsonDecode(fake.sent[1]) as Map<String, dynamic>;
+  expect(probe['action'], 'core.status');
+  fake.receive(
+    jsonEncode(<String, dynamic>{
+      'type': 'rpc',
+      'action': 'core.status',
+      'ok': true,
+      'data': _healthyCore,
+      'id': probe['id'],
+    }),
+  );
+  await connecting;
+  expect(client.snapshot.state, DaemonConnectionState.connected);
+  return (client, fake);
+}
+
 void main() {
   test(
       'displayModelList emits display-model.list and decodes models reply',
       () async {
-    final fake = ScriptedTransport();
-    final client = DaemonClient(
-      transportFactory: () => fake,
-      authTimeout: const Duration(seconds: 2),
-      rpcTimeout: const Duration(seconds: 2),
-    );
+    final (client, fake) = await _connectedClient();
     addTearDown(client.dispose);
-
-    final connecting = client.connect(
-      const ConnectionSettings(authToken: 'tok'),
-    );
-    await _pump();
-    fake.receive('{"type":"auth","ok":true}');
-    await _pump();
-    final probe = jsonDecode(fake.sent[1]) as Map<String, dynamic>;
-    expect(probe['action'], 'core.status');
-    fake.receive(
-      jsonEncode(<String, dynamic>{
-        'type': 'rpc',
-        'action': 'core.status',
-        'ok': true,
-        'data': _healthyCore,
-        'id': probe['id'],
-      }),
-    );
-    await connecting;
-    expect(client.snapshot.state, DaemonConnectionState.connected);
 
     final listing = client.displayModelList();
     final request = jsonDecode(fake.sent.last) as Map<String, dynamic>;
@@ -118,5 +122,36 @@ void main() {
     expect(models[1].source, 'daemon');
     expect(models[1].file, 'beta.model3.json');
     expect(models[1].url, 'https://example.invalid/beta');
+  });
+
+  test(
+      'displayModelList fails closed when success reply omits models array',
+      () async {
+    final (client, fake) = await _connectedClient();
+    addTearDown(client.dispose);
+
+    final listing = client.displayModelList();
+    final request = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(request['action'], 'display-model.list');
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'display-model.list',
+        'ok': true,
+        'data': <String, dynamic>{},
+        'id': request['id'],
+      }),
+    );
+
+    await expectLater(
+      listing,
+      throwsA(
+        isA<DaemonClientException>().having(
+          (e) => e.kind,
+          'kind',
+          DaemonFailureKind.protocol,
+        ),
+      ),
+    );
   });
 }

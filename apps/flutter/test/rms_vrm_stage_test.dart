@@ -264,4 +264,40 @@ void main() {
     expect(backend.lipSyncWeights, weightsBeforeCue);
     expect(backend.lipSyncWeights, isNot(contains(0.0)));
   });
+
+  testWidgets(
+    'second real utterance continues the VRM aa channel, not dropped as stale',
+    (tester) async {
+      final controller = LipSyncController(
+        actorId: 'pet',
+        engine: _WavEngine(_wav16(
+          sampleRate: 100,
+          samples: <int>[
+            ..._sineWindow(amplitude: 0.95),
+            ...List<int>.filled(5, 0),
+          ],
+        )),
+      );
+      addTearDown(controller.dispose);
+
+      await pumpStage(tester, controller);
+      await controller.speak('first');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(backend.lipSyncWeights, hasLength(2));
+
+      // Seq continues across utterances (controller high-water mark), so the
+      // stage sinks accept the second utterance instead of dropping its
+      // frames as stale replays and leaving the mouth frozen on decay.
+      await controller.speak('second');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(backend.lipSyncWeights, hasLength(4));
+      final secondAttack = backend.lipSyncWeights[2];
+      expect(secondAttack, closeTo(0.6717, 0.02));
+      expect(secondAttack, greaterThan(backend.lipSyncWeights[1]));
+      expect(backend.lipSyncWeights[3], closeTo(0.3940, 0.02));
+    },
+  );
 }

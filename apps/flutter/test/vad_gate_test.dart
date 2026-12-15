@@ -138,6 +138,25 @@ void main() {
       expect(out, hasLength(21));
     });
 
+    test('after hangover expiry the withheld chunk is pre-roll, tail not replayed', () {
+      final gate = _gate();
+      expect(gate.filter(_frame(8000, tag: 10)).map((c) => c.pcm16Bytes[0]),
+          <int>[10]);
+      // 20 hangover frames (400 ms) are forwarded; record their tags.
+      final tail = _run(gate, <MicChunk>[
+        for (var i = 11; i <= 30; i++) _frame(0, tag: i),
+      ]);
+      expect(tail.map((c) => c.pcm16Bytes[0]),
+          <int>[for (var i = 11; i <= 30; i++) i]);
+      // 21st silent frame exceeds hangover: withheld, becomes first pre-roll.
+      expect(gate.filter(_frame(0, tag: 31)), isEmpty);
+      expect(gate.filter(_frame(0, tag: 32)), isEmpty);
+      expect(gate.filter(_frame(0, tag: 33)), isEmpty);
+      // Restart speech: flushed exactly once (31-33) ahead of speech, no tail.
+      final out = gate.filter(_frame(8000, tag: 34));
+      expect(out.map((c) => c.pcm16Bytes[0]), <int>[31, 32, 33, 34]);
+    });
+
     test('a below-exit frame during speech still counts toward hangover',
         () {
       final gate = _gate();

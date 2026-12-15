@@ -13,6 +13,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/connection/connection_settings.dart';
 import 'package:anima_control/daemon_client/daemon_client.dart';
+import 'package:anima_control/features/stage/model_asset_resolver.dart';
+import 'package:anima_control/features/stage/model_backend.dart';
 import 'package:anima_control/features/stage/native_model_surface.dart';
 import 'package:anima_control/ui/model_stage.dart';
 
@@ -242,4 +244,85 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 60)),
   );
+
+  testWidgets(
+    'swapping the golden descriptor asset reloads the surface and disposes '
+    'the previous native handle',
+    (tester) async {
+      final fixture = _read('trace.display.model.resolve.json');
+      final descriptor = _body(_frame(fixture, 5), 'data');
+      final kind = ModelKind.fromWireName(descriptor['format'] as String);
+      expect(kind, isNot(ModelKind.none));
+
+      const pathA = 'synthetic/a.model';
+      const pathB = 'synthetic/b.model';
+
+      DisplayModel modelFor(String value) => DisplayModel(
+        kind: kind,
+        asset: ModelAssetRef(
+          kind: kind,
+          source: descriptor['source'] as String?,
+          value: value,
+        ),
+      );
+
+      final backend = RecordingModelBackend(kind);
+      addTearDown(backend.progressController.close);
+      final paths = <String, String>{
+        descriptor['file'] as String: pathA,
+        'swapped-asset.model': pathB,
+      };
+      final resolver = _InMemoryResolver(paths);
+      final harness = await _connect(tester);
+
+      Widget surfaceFor(DisplayModel model) => MaterialApp(
+        home: Scaffold(
+          body: NativeModelSurface(
+            client: harness.client,
+            model: model,
+            backends: ModelBackendRegistry(<ModelKind, ModelBackend>{
+              kind: backend,
+            }),
+            resolver: resolver,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(surfaceFor(modelFor(descriptor['file'] as String)));
+      await tester.pump();
+      expect(find.bySemanticsLabel(RegExp('Native model ready')), findsOneWidget);
+      expect(backend.loaded.single.originalValue, descriptor['file']);
+      expect(backend.loaded.single.path, pathA);
+      expect(backend.disposed, isEmpty);
+
+      // didUpdateWidget: changed asset value must trigger a fresh load.
+      await tester.pumpWidget(surfaceFor(modelFor('swapped-asset.model')));
+      await tester.pump();
+      expect(backend.loaded, hasLength(2));
+      expect(backend.loaded.last.originalValue, 'swapped-asset.model');
+      expect(backend.loaded.last.path, pathB);
+      expect(backend.disposed, hasLength(1),
+          reason: 'previous handle disposed on reload');
+      expect(find.bySemanticsLabel(RegExp('Native model ready')), findsOneWidget);
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+}
+
+class _InMemoryResolver extends ModelAssetResolver {
+  _InMemoryResolver(this.paths) : super(cacheDirectory: Directory.systemTemp);
+  final Map<String, String> paths;
+  @override
+  Future<ResolvedModelAsset> resolve(DisplayModel model) async {
+    final value = model.asset!.value!;
+    final path = paths[value];
+    if (path == null) throw StateError('no synthetic asset for $value');
+    return ResolvedModelAsset(
+      path: path,
+      source: 'file',
+      originalValue: value,
+      fingerprint: 'synthetic-$value',
+      byteLength: 1,
+    );
+  }
 }

@@ -71,6 +71,30 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_unknown_group_is_inert_and_vm_recovers() {
+        let rec = RecorderHost::new(0.0);
+        let mut vm = vm_with(flandre_groups(), &rec);
+        assert!(
+            vm.dispatch("NoSuchGroup#9").is_none(),
+            "unknown group resolves to None"
+        );
+        assert!(
+            rec.motions.lock().expect("motions mutex").is_empty(),
+            "no motion emitted"
+        );
+        assert!(
+            rec.texts.lock().expect("texts mutex").is_empty(),
+            "no text emitted"
+        );
+        assert_eq!(rec.intimacy(), 0.0, "no intimacy write-back");
+        assert!(
+            vm.dispatch("Taphead").is_some(),
+            "VM still dispatches after miss"
+        );
+        assert_eq!(rec.intimacy(), 1.0, "recovery dispatch applies bonus");
+    }
+
+    #[test]
     fn h02_h08_taphead_resolves_bonus_and_chain() {
         // H02 L168 Taphead resolves an entry at intimacy 0.
         let rec = RecorderHost::new(0.0);

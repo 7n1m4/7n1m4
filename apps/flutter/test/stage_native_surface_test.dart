@@ -298,4 +298,21 @@ void main() {
     expect(backend.loaded, isNotEmpty);
     expect(backend.ambientPhases, isEmpty);
   });
+
+  test('setPaused zeroes the mid-cycle idle phase and resume restores it', () {
+    final state = StageRenderState(
+      idle: const StageIdleMotion(period: Duration(seconds: 6)),
+    );
+    addTearDown(state.dispose);
+    // 1.5s of the explicit 6s period is mid-cycle: phase 0.5.
+    state.tickAmbient(const Duration(milliseconds: 1500));
+    expect(state.idlePhase, closeTo(0.5, 1e-9));
+    state.setPaused(true);
+    expect(state.paused, isTrue);
+    expect(state.idlePhase, 0);
+    expect(state.ambientElapsed, const Duration(milliseconds: 1500));
+    state.setPaused(false);
+    expect(state.paused, isFalse);
+    expect(state.idlePhase, closeTo(0.5, 1e-9));
+  });
 }
