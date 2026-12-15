@@ -24,8 +24,10 @@ FakeChatClient _client(
   client.emitStatus(DaemonConnectionState.connected);
   client.onCall = (action, payload) {
     if (action == 'settings.get') {
+      // Suggest disabled: send-mode tests pin send behavior alone; the
+      // suggest-first ordering is covered in chat_producer_test.dart.
       final settings = payload?['section'] == 'chat'
-          ? <String, dynamic>{'sendMode': mode}
+          ? <String, dynamic>{'sendMode': mode, 'suggestMode': 'disabled'}
           : <String, dynamic>{};
       return RpcReply(
         action: action,
@@ -242,7 +244,7 @@ void main() {
     client.onCall = (action, payload) {
       if (action == 'settings.get') {
         final settings = payload?['section'] == 'chat'
-            ? <String, dynamic>{'sendMode': mode}
+            ? <String, dynamic>{'sendMode': mode, 'suggestMode': 'disabled'}
             : <String, dynamic>{};
         return RpcReply(
           action: action,

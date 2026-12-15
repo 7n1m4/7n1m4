@@ -216,6 +216,27 @@ class ChatComposerController extends ChangeNotifier {
         : defaultSendMode;
   }
 
+  /// Valid values for the daemon-owned `settings/chat/suggest-mode` verb.
+  static const String defaultSuggestMode = 'double-enter';
+  static const Set<String> validSuggestModes = <String>{
+    'enter',
+    'ctrl-enter',
+    'double-enter',
+    'disabled',
+  };
+
+  /// Suggest trigger selected on the daemon (`settings.get('chat')`).
+  ///
+  /// Read-only mirror mirroring [sendMode]: missing or unknown values fall
+  /// back to 'double-enter' (the daemon serde default in `chat_values.dart`)
+  /// so the composer cannot be locked out of the safe path.
+  String get suggestMode {
+    final value = _contextSettings['suggestMode'];
+    return value is String && validSuggestModes.contains(value)
+        ? value
+        : defaultSuggestMode;
+  }
+
   // Mirrors the daemon `chat.send` attachment bounds in
   // `crates/anima-daemon/src/gateway.rs` (`CHAT_ATTACHMENT_*`): oversized
   // picks are refused locally with the same user-facing error surface,

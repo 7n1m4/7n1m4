@@ -59,6 +59,12 @@ Wire types: `crates/anima-channel/src/wire.rs`. Gateway handlers:
 - Structured mode (`json` or `schema`): appends one-object instruction,
   parses via `parse_json_object`; failure errors without leaking raw text.
   Timeout: `llm.complete: completion timed out after {timeout:?}`.
+- First feature caller: Producer v1 suggestions
+  (`apps/flutter/lib/features/chat/producer_suggestions.dart`) — plain-mode
+  system+user messages, structured `options[{title,message}]` schema,
+  `responseFormat: 'json'`, 30 s timeout, and no `providerId`/`model` hints
+  (daemon `chat-provider` settings resolve the pair). Chat UI owns trigger
+  state; see [chatbox composer](../airi-desktop-chatbox/references/composer.md).
 
 ## Provider clients
 

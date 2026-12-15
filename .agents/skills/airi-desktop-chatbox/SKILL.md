@@ -29,6 +29,11 @@ Read only the reference matching the change:
   (`ChatComposerController`, `ChatComposerAttachment`);
   drafts in `apps/flutter/lib/features/chat/composer_draft_store.dart`
   (`ComposerDraftStore`).
+- Producer v1 suggestions:
+  `apps/flutter/lib/features/chat/producer_suggestions.dart`
+  (`ProducerChoice`, `compileProducerPrompt`, `buildProducerMessages`,
+  `parseProducerChoices`, `generateProducerSuggestions`); panel state and
+  triggers live in `ChatScreenState` (`_producer*`, `_handleComposerKey`).
 - Display cleanup: `apps/flutter/lib/features/chat/chat_message_display.dart`
   (`stripMarkers`); archetype bubble style from `chat_archetype_style.dart`.
 - Navigation shell: `apps/flutter/lib/navigation/navigation_shell.dart`
@@ -71,6 +76,12 @@ Read only the reference matching the change:
   `chat_fence_balancer.dart` / markdown extension set.
 - Draft in wrong session: `composer_draft_store.dart` keying.
 - Stale tab content: `navigation_shell.dart` activation handler.
+- Suggestion offered on a plain Enter that should have sent (or vice versa):
+  suggest is checked before send in `_handleComposerKey`; the send and
+  suggest double-Enter timestamps reset each other on trigger/send.
+- Stale suggestion panel after send/session switch: `_producerGeneration`
+  must be bumped by `_clearProducerPanel` on both paths; a late completion
+  is dropped by generation + session-id guard.
 
 ## Verification
 
@@ -78,6 +89,7 @@ From `apps/flutter`:
 
 ```bash
 flutter test test/chat_reconnect_stream_test.dart test/chat_markdown_test.dart
+flutter test test/producer_suggestions_test.dart test/chat_producer_test.dart test/chat_send_mode_test.dart test/chat_composer_context_test.dart
 ```
 
 Expected: all pass. Reconnect behavior pinned there: a lost final delta

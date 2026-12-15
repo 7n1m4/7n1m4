@@ -34,8 +34,52 @@
 - Attachments: `_buildAttachmentPayload()` refuses (no truncation, draft intact) non-image/no-bytes, non-allowlisted MIME, >4 files, >128KiB each, >384KiB total, filename >256 UTF-8 bytes, URL >2048 UTF-8 bytes. Matches daemon bounds in `crates/anima-daemon/src/gateway.rs` (`CHAT_ATTACHMENT_MAX_COUNT`=4, `CHAT_ATTACHMENT_MAX_BYTES`=128KiB, `CHAT_ATTACHMENT_MAX_TOTAL_BYTES`=3x, `CHAT_ATTACHMENT_MAX_FILE_NAME_BYTES`=256, `CHAT_ATTACHMENT_MAX_URL_BYTES`=2048, `validate_chat_attachments`). Composer always sends `url` (non-null `ChatComposerAttachment.url`); gateway treats `url`/`fileName` as optional (`is_some_and` length checks), so a missing URL passes daemon validation but is not producible from the composer. `fileName` is omitted from the payload when null.
 - Stop: `stopGeneration()` calls `chat.cancel` on `_activeSendSessionId` (pinned, survives session switch); during `_preparing` it just invalidates the send. Serial check after the await prevents a late cancel ack unlocking a newer turn. `finishTurn({turnId})` only releases the lock for the owning turn.
 
+## Producer v1 suggestions (plain mode)
+
+- Generator: `producer_suggestions.dart`. System template is the verbatim Vue
+  `DEFAULT_SYSTEM_PROMPT_TEMPLATE`; `compileProducerPrompt` substitutes
+  `{count}`/`{characterName}`/`{guidance}`/`{lengthRule}` in Vue order.
+  History sanitize order is exact: `<|ACT:[^>]*|>` → space, `<|[^>]+|>` →
+  space, `[...]` → space, `\r` → space, collapse `\s+`, trim. Plain build is
+  system + one user message over the last 6 user/assistant entries
+  (`User` / character-name speakers). Defaults are constants: count=2,
+  contextDepth=6, shortReplies=true. No settings section, no cache-aligned
+  mode.
+- Wire: `DaemonClient.llmComplete` with structured schema (required
+  `options[{title,message}]`), `responseFormat: 'json'`, `timeoutMs: 30000`.
+  Flutter sends no `providerId`/`model` hints and never pre-blocks on the
+  `activeProvider`/`activeModel` mirror — the daemon resolves from its own
+  `chat-provider` settings; failures show the fixed safe error and keep the
+  draft. Character name resolves best-effort from
+  `settingsGet('cards')` (`activeCardId`/`active_card_id`) + `cardsGet(id)`
+  (top-level `name` or `data.name`), falling back to `Companion`.
+- Response: structured `json` map preferred, `jsonDecode(text)` fallback only
+  when `json` is null/non-map; invalid/blank options skipped, trimmed, capped
+  at count; empty result throws the fixed `ProducerException`.
+- Triggers (manual only): `ChatComposerController.suggestMode` mirrors
+  `sendMode` (valid `enter|ctrl-enter|double-enter|disabled`, default
+  `double-enter`). `_handleComposerKey` checks suggest before send: Shift+Enter
+  is always newline, IME-composing Enter and `KeyRepeatEvent` are ignored;
+  `enter` consumes plain Enter, `ctrl-enter` consumes Ctrl/Meta+Enter,
+  `double-enter` consumes the second plain Enter within 350 ms (first Enter
+  records the suggest timestamp and falls through to send handling).
+  Keyboard suggest with an empty draft is a consumed no-op. The wand button
+  (`chat-producer-button`, `Icons.auto_awesome`) toggles: panel visible →
+  dismiss; otherwise generate (empty draft generates without guidance).
+- Panel state (`ChatScreenState._producer*`): loading/choices/error above the
+  composer; choice tap fills the draft (never auto-sends) and the panel stays
+  until send/dismiss. The draft is untouched while generating and cleared on
+  success only when it was the non-empty guidance source and still matches
+  the request snapshot. Retry reuses the last guidance with fresh
+  transcript/name. `_producerGeneration` + session-id guard drop late
+  completions; send start and session switch (`_resetTranscript`) clear the
+  panel and invalidate in-flight requests. A suggest trigger resets the send
+  double-Enter timestamp; a send start resets the suggest timestamp.
+  Deferred by design: cache-aligned mode, guidance modal, TTS, auto-suggest,
+  auto-send, per-card template editor.
+
 ## Verification
 
-From `apps/flutter`: `flutter test test/chat_composer_context_test.dart` passes, covering context-settings load, persona cache/selection flip, image attachment wire within bounds, and audio/oversized refusal with draft intact.
+From `apps/flutter`: `flutter test test/chat_composer_context_test.dart` passes, covering context-settings load, persona cache/selection flip, image attachment wire within bounds, and audio/oversized refusal with draft intact. Producer coverage: `flutter test test/producer_suggestions_test.dart test/chat_producer_test.dart` (prompt compile, sanitize, message build, parse/cap, character fallback; keyboard modes at 349/351 ms, wand payload without provider hints, draft preservation, retry/dismiss/send/session clearing).
 
 Manual invariants: type draft, switch session and back (draft per session); toggle provider/card then send (persona on the `chat.send` payload reflects the new card; provider/model are daemon-resolved, never sent by the composer); image-only send (expect daemon `"empty content"` rejection and draft restore); fail a send (text restored under original session); Stop during preparation and during streaming, then resend (no stale lock, no duplicated bubble).

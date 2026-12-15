@@ -30,6 +30,7 @@ import 'chat_message_display.dart';
 import 'chat_provider_nudge.dart';
 import 'chat_terminal_frame.dart';
 import 'genui_surface_controller.dart';
+import 'producer_suggestions.dart';
 
 /// Injectable mic-dictation surface for the chat composer, mirroring the
 /// playground's `SttSessionPorts`. Production wraps a
@@ -206,6 +207,126 @@ class ChatScreenState extends State<ChatScreen> {
   // Wall-clock of the first plain Enter in double-enter mode. Reset on send so
   // a later single Enter cannot inherit the previous turn's timestamp.
   int _lastComposerEnterMs = 0;
+
+  // Producer v1 suggestion panel state. `_producerGeneration` invalidates
+  // in-flight requests on dismiss/send/session switch so a late completion
+  // can never resurrect a cleared panel. The suggest double-Enter timestamp
+  // mirrors the Vue `lastSuggestEnterAt` and is reset whenever a send starts.
+  int _producerGeneration = 0;
+  int _lastSuggestEnterMs = 0;
+  List<ProducerChoice> _producerChoices = const <ProducerChoice>[];
+  bool _producerLoading = false;
+  String? _producerError;
+  String? _producerLastGuidance;
+
+  bool get _producerPanelVisible =>
+      _producerLoading || _producerError != null || _producerChoices.isNotEmpty;
+
+  /// Clear the panel and invalidate any in-flight request. Callers that
+  /// already hold a `setState` mutate the fields directly instead.
+  void _clearProducerPanel() {
+    _producerGeneration++;
+    _producerChoices = const <ProducerChoice>[];
+    _producerLoading = false;
+    _producerError = null;
+    _producerLastGuidance = null;
+  }
+
+  void _dismissProducer() {
+    if (!mounted) return;
+    setState(_clearProducerPanel);
+  }
+
+  /// Oldest-first user/assistant transcript entries for the producer plain
+  /// prompt. The open streaming assistant bubble is included like any other
+  /// assistant turn; generation is disabled while sending, so it cannot
+  /// break a request in flight.
+  List<ProducerHistoryEntry> _producerHistory() => _messages
+      .map(
+        (message) => ProducerHistoryEntry(
+          role: message.isUser ? 'user' : 'assistant',
+          text: message.text,
+        ),
+      )
+      .toList(growable: false);
+
+  /// Start (or retry) a producer generation.
+  ///
+  /// [guidance] is the draft snapshot used as the "suggestions that feel
+  /// like" guidance; when null the draft is used as-is. The draft is left
+  /// untouched while the request is in flight and cleared on success only
+  /// when it was the non-empty guidance source and still matches the
+  /// snapshot. Duplicate triggers while loading are ignored.
+  Future<void> _generateProducerSuggestions({String? guidance}) async {
+    if (!mounted || _producerLoading || _composer.isComposing) return;
+    final effectiveGuidance = guidance ?? _composer.input.text;
+    final generation = ++_producerGeneration;
+    final sessionAtStart = _composer.sessionId;
+    setState(() {
+      _producerLoading = true;
+      _producerError = null;
+      _producerChoices = const <ProducerChoice>[];
+      _producerLastGuidance = effectiveGuidance;
+    });
+    try {
+      final choices = await generateProducerSuggestions(
+        client: widget.client,
+        history: _producerHistory(),
+        guidance: effectiveGuidance.trim().isEmpty ? null : effectiveGuidance,
+      );
+      if (!mounted ||
+          generation != _producerGeneration ||
+          _composer.sessionId != sessionAtStart) {
+        return;
+      }
+      setState(() {
+        _producerLoading = false;
+        _producerError = null;
+        _producerChoices = choices;
+      });
+      // Clear the draft only when it still holds the exact guidance that
+      // was sent. A retry reuses the last guidance, so an edited draft
+      // (which no longer equals that guidance) must survive; typed-over
+      // text during the request likewise no longer matches.
+      if (effectiveGuidance.trim().isNotEmpty &&
+          _composer.input.text == effectiveGuidance) {
+        _composer.input.clear();
+      }
+    } on Object {
+      if (!mounted ||
+          generation != _producerGeneration ||
+          _composer.sessionId != sessionAtStart) {
+        return;
+      }
+      setState(() {
+        _producerLoading = false;
+        _producerError = producerErrorMessage;
+        _producerChoices = const <ProducerChoice>[];
+      });
+    }
+  }
+
+  /// Wand button: dismiss a visible panel (invalidating any in-flight
+  /// request), otherwise start generation from the current draft (empty
+  /// draft generates without guidance). Blocked while a turn is composing;
+  /// while loading the panel's Dismiss button and this button both dismiss.
+  void _onProducerButton() {
+    if (_producerPanelVisible) {
+      _dismissProducer();
+      return;
+    }
+    if (_composer.isComposing) return;
+    unawaited(_generateProducerSuggestions());
+  }
+
+  /// Tap a suggestion: load it into the composer draft. Never auto-sends;
+  /// the panel stays up so the user can switch choices until send/dismiss.
+  void _applyProducerChoice(ProducerChoice choice) {
+    _composer.input.value = TextEditingValue(
+      text: choice.message,
+      selection: TextSelection.collapsed(offset: choice.message.length),
+    );
+  }
 
   // Mic dictation (toggle button, `WhisperComposerBar` semantics): interim
   // transcripts preview inside the draft, finals commit into the draft, and
@@ -1142,6 +1263,17 @@ class ChatScreenState extends State<ChatScreen> {
     // Any send (button, keyboard or a failed retry) clears a pending
     // double-Enter window so a later single Enter cannot commit a turn.
     _lastComposerEnterMs = 0;
+    _lastSuggestEnterMs = 0;
+    // A real send clears the producer panel and invalidates any in-flight
+    // suggestion request; a Stop press just cancels the turn (suggestions
+    // were already cleared when that turn's send started).
+    if (!_composer.canStop) {
+      if (_producerPanelVisible) {
+        setState(_clearProducerPanel);
+      } else {
+        _producerGeneration++;
+      }
+    }
     if (_composer.canStop) {
       unawaited(_stop());
       return;
@@ -1220,8 +1352,39 @@ class ChatScreenState extends State<ChatScreen> {
     final hasPrimaryModifier =
         keyboard.isControlPressed || keyboard.isMetaPressed;
     final isPlainEnter = !hasPrimaryModifier;
+    final isCtrlEnter = hasPrimaryModifier;
     final mode = _composer.sendMode;
+    final suggestMode = _composer.suggestMode;
     final now = widget.now().millisecondsSinceEpoch;
+
+    // --- Producer suggest (checked before send, like the Vue composer) ---
+    // A loading panel consumes the trigger without re-issuing a request;
+    // an empty/whitespace draft is a consumed no-op from the keyboard.
+    bool triggerSuggest() {
+      // A successful trigger must not leave a stale double-Enter window
+      // that a later plain Enter could interpret as a send.
+      _lastComposerEnterMs = 0;
+      if (_producerLoading || _composer.isComposing) return true;
+      if (_composer.input.text.trim().isEmpty) return true;
+      unawaited(_generateProducerSuggestions());
+      return true;
+    }
+
+    if (suggestMode != 'disabled') {
+      if (suggestMode == 'enter' && isPlainEnter) {
+        return triggerSuggest();
+      }
+      if (suggestMode == 'ctrl-enter' && isCtrlEnter) {
+        return triggerSuggest();
+      }
+      if (suggestMode == 'double-enter' && isPlainEnter) {
+        if (now - _lastSuggestEnterMs <= 350 && _lastSuggestEnterMs != 0) {
+          _lastSuggestEnterMs = 0;
+          return triggerSuggest();
+        }
+        _lastSuggestEnterMs = now;
+      }
+    }
 
     if (mode == ChatComposerController.defaultSendMode && isPlainEnter) {
       _onSubmit();
@@ -1232,7 +1395,7 @@ class ChatScreenState extends State<ChatScreen> {
       return true;
     }
     if (mode == 'double-enter' && isPlainEnter) {
-      if (now - _lastComposerEnterMs <= 350) {
+      if (now - _lastComposerEnterMs <= 350 && _lastComposerEnterMs != 0) {
         _lastComposerEnterMs = 0;
         _onSubmit();
         return true;
@@ -1503,6 +1666,8 @@ class ChatScreenState extends State<ChatScreen> {
     ++_historyReadGeneration;
     _historyCursor = null;
     _lastComposerEnterMs = 0;
+    _lastSuggestEnterMs = 0;
+    _clearProducerPanel();
     _messages.clear();
     _deltaBuffer.clear();
     _activeMessageId = null;
@@ -2097,6 +2262,96 @@ class ChatScreenState extends State<ChatScreen> {
               padding: EdgeInsets.symmetric(horizontal: 12),
               child: Text('Listening… tap the mic again to stop.'),
             ),
+          if (_producerPanelVisible)
+            Padding(
+              key: const Key('chat-producer-panel'),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (_producerLoading)
+                    const Row(
+                      key: Key('chat-producer-loading'),
+                      children: <Widget>[
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                        SizedBox(width: 8),
+                        Expanded(child: Text('Generating suggestions…')),
+                      ],
+                    ),
+                  if (_producerError != null)
+                    Row(
+                      key: const Key('chat-producer-error-row'),
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            _producerError!,
+                            key: const Key('chat-producer-error'),
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('chat-producer-retry'),
+                          onPressed: _producerLoading
+                              ? null
+                              : () => unawaited(
+                                  _generateProducerSuggestions(
+                                    guidance: _producerLastGuidance,
+                                  ),
+                                ),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  for (var i = 0; i < _producerChoices.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: InkWell(
+                        key: Key('chat-producer-choice-$i'),
+                        onTap: _producerLoading
+                            ? null
+                            : () => _applyProducerChoice(_producerChoices[i]),
+                        child: Card(
+                          margin: EdgeInsets.zero,
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(
+                                  _producerChoices[i].title,
+                                  key: Key('chat-producer-choice-title-$i'),
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  _producerChoices[i].message,
+                                  key: Key('chat-producer-choice-message-$i'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      key: const Key('chat-producer-dismiss'),
+                      onPressed: _dismissProducer,
+                      child: const Text('Dismiss'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.all(12),
@@ -2144,6 +2399,19 @@ class ChatScreenState extends State<ChatScreen> {
                     onPressed: sending ? null : () => unawaited(_onPickImage()),
                     icon: const Icon(Icons.attach_file),
                     tooltip: 'Attach image',
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    key: const Key('chat-producer-button'),
+                    // Enabled while a panel is up (tap dismisses, including
+                    // during loading) and otherwise only when not sending.
+                    onPressed: (_producerPanelVisible || !sending)
+                        ? _onProducerButton
+                        : null,
+                    icon: const Icon(Icons.auto_awesome),
+                    tooltip: _producerPanelVisible
+                        ? 'Dismiss suggestions'
+                        : 'Suggest replies',
                   ),
                   const SizedBox(width: 4),
                   IconButton(
