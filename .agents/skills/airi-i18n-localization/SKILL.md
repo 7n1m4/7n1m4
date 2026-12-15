@@ -13,7 +13,7 @@ Rust owns state; Flutter is the sole renderer. This skill covers Flutter copy on
 - `apps/flutter/lib/l10n/app_en.arb` — only ARB template; flat camelCase keys (`navChat`, `connectionToken`), `"@@locale": "en"`.
 - `apps/flutter/l10n.yaml` — `arb-dir: lib/l10n`, `template-arb-file: app_en.arb`, `output-localization-file: app_localizations.dart`; paths relative to `apps/flutter`.
 - `apps/flutter/pubspec.yaml` — `generate: true`, `flutter_localizations` (sdk), `intl` constraint.
-- `apps/flutter/lib/l10n/app_localizations.dart` + `app_localizations_en.dart` — generated `AppLocalizations` (`of`, `delegate`, `localizationsDelegates`, `supportedLocales=[Locale('en')]`) and `AppLocalizationsEn`. Never hand-edit.
+- `apps/flutter/lib/l10n/app_localizations.dart` + `app_localizations_en.dart` — generated `AppLocalizations` (`of`, `delegate`, `localizationsDelegates`, `supportedLocales=[Locale('en')]`) and `AppLocalizationsEn`. Never hand-edit — sole exception: after regeneration, re-apply the `material_ui`/`cupertino_ui` imports (see `apps/flutter/README.md`).
 - `apps/flutter/lib/features/onboarding/onboarding_strings.dart` / `onboarding_strings.g.dart` — library + checked-in part: `final class OnboardingStrings`, `static const OnboardingStrings.instance`. No surviving generator found; edit getters directly, sync call sites.
 
 ## ARB strings
@@ -40,7 +40,7 @@ Rust owns state; Flutter is the sole renderer. This skill covers Flutter copy on
 
 ## Verification
 
-- ARB: from `apps/flutter`, run `flutter gen-l10n`, then `flutter test test/navigation_tab_activation_refresh_test.dart`. Regenerated files gain the getter and the test passes.
+- ARB: from `apps/flutter`, run `flutter gen-l10n`, re-apply the `material_ui`/`cupertino_ui` imports if the template restored `flutter_localizations` ones, run `flutter analyze`, then `flutter test test/navigation_tab_activation_refresh_test.dart`. Regenerated files gain the getter and the test passes.
 - Onboarding: the `AnimaApp(firstRunDecision: onboard)` render check shows new copy (`app_theme_test.dart` drives `AnimaApp` but asserts theme only).
 
 ## Boundaries

@@ -15,6 +15,11 @@ invent client-side defaults or hardcode a competing palette.
 
 ## Theme pipeline
 
+- Import Material types from `package:material_ui/material_ui.dart` (and
+  Cupertino types from `package:cupertino_ui/cupertino_ui.dart` where
+  needed), not the deprecated `package:flutter/material.dart` /
+  `package:flutter/cupertino.dart`. `flutter_localizations` is retained only
+  for `GlobalWidgetsLocalizations` (see `apps/flutter/lib/app.dart`).
 - `apps/flutter/lib/theme/app_theme.dart`: `AppTheme.fromSettings(map)` →
   `AppThemeSettings.fromSettings` → `AppTheme.fromParsed` → Material 3
   `ThemeData(useMaterial3: true, colorScheme: ColorScheme.fromSeed(...))`.

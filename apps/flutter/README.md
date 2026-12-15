@@ -66,6 +66,14 @@ there, run `flutter gen-l10n` from `apps/flutter`, and consume them via
 `AppLocalizations.of(context)!.<key>`. Generated files are
 `lib/l10n/app_localizations.dart` and `lib/l10n/app_localizations_en.dart`.
 
+> **After `flutter gen-l10n`:** re-check the imports at the top of
+> `lib/l10n/app_localizations.dart` — the Flutter SDK template can restore
+> deprecated `flutter_localizations` imports for
+> `GlobalMaterialLocalizations`/`GlobalCupertinoLocalizations`. Restore
+> `package:material_ui/material_ui.dart` and
+> `package:cupertino_ui/cupertino_ui.dart`, keep `flutter_localizations`
+> narrowed to `show GlobalWidgetsLocalizations`, then run `flutter analyze`.
+
 Desktop/mobile host scaffolding (`linux/`, `macos/`, `windows/`, `android/`,
 `ios/`) is checked in. CI job `flutter-desktop-hosts` in
 `.github/workflows/ci.yml` runs `flutter pub get`, `flutter analyze`, and
