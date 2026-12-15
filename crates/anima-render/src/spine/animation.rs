@@ -14,8 +14,6 @@
 pub const IDLE_TRACK: usize = 0;
 /// Track reserved for one-shot emotion animations layered over the idle.
 pub const EMOTION_TRACK: usize = 1;
-/// Default mix duration in seconds (Vue `defaultMixDuration` / `defaultMix`).
-pub const DEFAULT_MIX_SECONDS: f32 = 0.2;
 
 /// Resolve a preferred animation name against the available names.
 ///

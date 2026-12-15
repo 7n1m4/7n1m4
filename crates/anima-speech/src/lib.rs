@@ -100,7 +100,7 @@ mod synth;
 mod types;
 mod wav;
 
-pub use client_kokoro::{KokoroConfig, KokoroSynthesizer, DEFAULT_VOICE, SAMPLE_RATE};
+pub use client_kokoro::{KokoroConfig, KokoroSynthesizer};
 pub use config::{
     build_tts_client, build_tts_client_with_voice, find_tts_provider, tts_provider_ids,
     tts_provider_map, TtsProviderConfig, TtsProviderDef, TtsProviderKind, TtsStatus,

@@ -2,11 +2,10 @@
 
 /// One output frame of the client-local amplitude tap.
 ///
-/// Mirrors the two `SpeechEvent` variants emitted by
-/// `crates/anima-speech/src/tap.rs`: `Amplitude { level }` and `Done {}`.
-/// A tap stream emits any number of [AmplitudeLevel] frames followed by
-/// exactly one [AmplitudeDone] frame on natural completion (no Done when
-/// aborted).
+/// The Flutter-side tap (`AmplitudeTap` in `amplitude_tap.dart`) emits
+/// this sealed frame type over a PCM source. A tap stream emits any
+/// number of [AmplitudeLevel] frames followed by exactly one
+/// [AmplitudeDone] frame on natural completion (no Done when aborted).
 sealed class AmplitudeFrame {
   const AmplitudeFrame();
 }

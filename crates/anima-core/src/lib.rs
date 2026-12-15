@@ -50,8 +50,6 @@ pub mod dating_sim;
 pub mod dating_sim_choices;
 pub mod event_log;
 pub mod grounding;
-/// Live2D DSL: manifest capture, instruction parsing, and VM execution.
-pub mod live2d_dsl;
 pub mod memory;
 pub mod onboarding_rules;
 pub mod pacing;
