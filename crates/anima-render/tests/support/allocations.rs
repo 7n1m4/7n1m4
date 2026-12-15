@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Count allocations only on the measuring test's thread.
 
 use std::alloc::{GlobalAlloc, Layout, System};

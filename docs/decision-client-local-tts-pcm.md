@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Client-local TTS/PCM engine for Flutter
 
 - **Status:** accepted (2026-11-24, user-ratified; bead `airi-4ab`)

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The Flutter surface for one loaded native model. It owns only client-local
 // render state: the DaemonClient supplies `cards.get` and the `emotion.tag`

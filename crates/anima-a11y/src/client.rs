@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Live AT-SPI2 client: a11y bus connection, focus match rules, and the
 //! on-demand focused-subtree walk.
 //!

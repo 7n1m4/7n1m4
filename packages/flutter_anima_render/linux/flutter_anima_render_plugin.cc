@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 #include "include/flutter_anima_render/flutter_anima_render_plugin.h"
 

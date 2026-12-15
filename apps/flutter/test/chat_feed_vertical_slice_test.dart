@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // UI-owned vertical slice over already-decoded frames. Nothing here builds,
 // parses or mints a wire envelope; the quarantined chat_transport seam is not

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Composer parity: chat context settings load through the typed settings.get
 // wrapper, image attachments cross on chat.send within the daemon bounds,

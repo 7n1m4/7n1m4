@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Parity coverage for the stage's non-renderer surfaces: caption overlay,
 // background layers, control-strip host and idle/cue state. Everything is

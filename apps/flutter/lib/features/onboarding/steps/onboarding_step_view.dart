@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The one generic V3 first-run step widget.
 //
 // Every step is the same shape in the shared locale: a label, a subtitle, a

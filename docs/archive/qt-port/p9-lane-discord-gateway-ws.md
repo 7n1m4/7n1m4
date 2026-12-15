@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I6 — `airi-discord`: blocking Gateway WebSocket client (the unblocked half)
 
 Wave ⑧ lane I6. Scope: `apps/airi-qt/crates/airi-discord/**` only. The user approved adding `tungstenite` (2026-11-11) specifically to unblock the Discord gateway; this lane delivers it. `tungstenite 0.24` (with the `rustls-tls-webpki-roots` feature) was already added to the workspace and to this crate's `Cargo.toml` (that edit was pre-existing, not this lane's). No new external crates were added. REST (wave ⑦, lane I5) is untouched and its 14 tests still pass.

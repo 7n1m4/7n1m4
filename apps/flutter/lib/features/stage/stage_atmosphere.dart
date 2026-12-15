@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local atmosphere particle presets, ported from the deleted Vue
 // reference (`packages/stage-ui/src/constants/atmosphere.ts`, web-death C3

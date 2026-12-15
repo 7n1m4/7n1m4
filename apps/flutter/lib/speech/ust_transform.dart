@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Vendor-neutral Universal Speech Transformations (UST) applied before TTS.
 //

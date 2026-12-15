@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Integration test for the channel server. Spins the real server on an
 //! ephemeral port (or `CHANNEL_TEST_PORT` if set) and drives it with a

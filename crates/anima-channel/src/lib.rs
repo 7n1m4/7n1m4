@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! `airi-channel` — the AIRI gateway channel server for the desktop app.

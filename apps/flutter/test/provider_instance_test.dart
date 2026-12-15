@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure Dart mirror of the provider-instance helper half of
 // packages/stage-ui/src/stores/providers/runtime/instance-store.ts

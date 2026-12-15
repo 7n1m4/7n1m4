@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! airi-daemon — AIRI user-session awareness daemon.
 //!
 //! Owns `org.moeru.airi.Daemon1` on the session bus, watches six T0 sources

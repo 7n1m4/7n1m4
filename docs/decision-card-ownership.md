@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Character/card ownership in the daemon world
 
 - **Status:** accepted (2026-11-25)

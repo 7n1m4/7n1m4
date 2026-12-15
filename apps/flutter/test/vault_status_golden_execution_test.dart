@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v30 real-execution Dart leg for the vault.status golden. Boots a REAL
 // DaemonClient over a ScriptedTransport, replays the UNCHANGED golden payload

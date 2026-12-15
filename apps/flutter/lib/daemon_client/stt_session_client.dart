@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Flutter client leg of the daemon streaming-STT relay (STT Slice 4b).
 // Wire shapes are SttSessionConnect/Send/Close + SttSessionFrameData in

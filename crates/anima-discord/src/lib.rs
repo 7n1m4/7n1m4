@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! `airi-discord` — Discord bot for the Slint build: a blocking REST slice

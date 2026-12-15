@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused coverage for PNG/JSON card-file import on the Flutter cards screen.
 // The tests drive the production screen and DaemonClient wrapper; only the
@@ -223,6 +223,47 @@ void main() {
       <String, dynamic>{'pngBase64': 'aGk='},
     ]);
   });
+
+  testWidgets(
+    'a UTF-8 JSON card envelope unwraps to the exact inner card',
+    (tester) async {
+      final client = _RecordingCardsClient();
+      addTearDown(client.dispose);
+      final inner = <String, dynamic>{
+        'name': 'Émilia — 桜 "quoted" \\',
+        'spec': 'chara_card_v3',
+        'data': <String, dynamic>{
+          'vendor_flags': <dynamic>[
+            true,
+            false,
+            null,
+            <String, dynamic>{
+              'nested': <dynamic>['café', 42, null],
+            },
+          ],
+          'empty': null,
+        },
+      };
+      final envelope = <String, dynamic>{
+        'unrelated_outer': 'must-not-leak',
+        'card': inner,
+      };
+      await _pumpWithFile(
+        tester,
+        client,
+        pickFile: () async => CardFileSelection(
+          name: 'wrapped.json',
+          bytes: utf8.encode(jsonEncode(envelope)),
+        ),
+      );
+
+      await _tapImportFile(tester);
+
+      expect(client.importPayloads, <Map<String, dynamic>?>[
+        <String, dynamic>{'card': inner},
+      ]);
+    },
+  );
 
   testWidgets('a malformed JSON file surfaces an error without an RPC', (
     tester,

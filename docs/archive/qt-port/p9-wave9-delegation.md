@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ⑨ batch — P10 M1, Discord receive, cutover groundwork (user decision 2026-11-11: "1 2 3 go")
 
 Approved: (1) P10 MMD M1, (2) Discord gateway receive lane, (3) cutover groundwork.

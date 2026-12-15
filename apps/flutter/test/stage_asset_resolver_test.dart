@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Hermetic coverage for the model asset seam. No network, no committed model:
 // local files are synthetic temp files and remote bytes come from an injected
@@ -95,6 +95,33 @@ void main() {
     expect(File(first.path).existsSync(), isTrue);
     expect(second.byteLength, 3);
   });
+
+  test(
+    'persisted remote bytes are exact and reused by a new resolver',
+    () async {
+      const expected = <int>[0x00, 0xfe, 0x81, 0xc3, 0x28, 0x7f, 0x00, 0x99];
+      const uri = 'https://example.invalid/models/bytes.vrm';
+      final firstResolver = ModelAssetResolver(
+        cacheDirectory: temp,
+        downloader: (parsed) async {
+          expect(parsed.toString(), uri);
+          return expected;
+        },
+      );
+
+      final first = await firstResolver.resolve(_model('url', uri));
+      expect(await File(first.path).readAsBytes(), orderedEquals(expected));
+
+      final secondResolver = ModelAssetResolver(
+        cacheDirectory: temp,
+        downloader: (_) async => throw StateError('download must not run'),
+      );
+      final second = await secondResolver.resolve(_model('url', uri));
+
+      expect(second.path, first.path);
+      expect(await File(second.path).readAsBytes(), orderedEquals(expected));
+    },
+  );
 
   test('a download failure is typed and leaves no cache entry', () async {
     final resolver = ModelAssetResolver(

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// Immutable, already-typed description of a gateway peer as shown in the UI.
 /// No I/O and no wire decoding: callers build these from their own state.

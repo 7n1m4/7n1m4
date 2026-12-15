@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Real TLS handshake tests for the daemon CA trust path. A self-signed cert is
 // generated once per run and used as both the server cert and the client's

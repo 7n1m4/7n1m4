@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused, hermetic coverage of the control-strip host state and widget.
 // Taps report intent through `onAction`; nothing here contacts a daemon.

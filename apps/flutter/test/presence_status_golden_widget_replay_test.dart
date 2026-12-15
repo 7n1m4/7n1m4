@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v28 real-execution leg of the presence/status golden path. The SAME
 // unchanged Rust golden `presence.changed` / `status.changed` bytes are fed

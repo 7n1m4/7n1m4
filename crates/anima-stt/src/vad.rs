@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Silero VAD (v5) via ONNX Runtime, plus a pure hysteresis state machine.
 //!
 //! Two layers:

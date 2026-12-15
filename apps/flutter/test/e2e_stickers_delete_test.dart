@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // stickers.delete roundtrip: the typed wrapper emits the `stickers.delete`
 // verb with the sticker id and decodes the daemon's `deleted` flag. A

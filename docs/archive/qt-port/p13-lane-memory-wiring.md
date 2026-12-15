@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P13 Lane R — Memory wiring: journal writer, retrieval injection, memory-page backfill (wave ⑬)
 
 Lane R of the wave ⑬ delegation. Scope: `crates/airi-qt/src/bridges/chat.rs`

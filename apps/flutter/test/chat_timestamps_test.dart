@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // History bubbles carry the daemon's createdAt (ms epoch) as a subtle,
 // localized hour/minute label. Live/streamed bubbles stay timestamp-free.

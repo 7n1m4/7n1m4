@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! End-to-end round-trip test of [`McpStdioClient`] against a mock MCP stdio

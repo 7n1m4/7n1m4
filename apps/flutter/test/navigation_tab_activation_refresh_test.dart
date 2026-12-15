@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Tab activation and settings.changed are refresh triggers, not state writers:
 // the daemon stays authoritative. These tests observe the reads behind the

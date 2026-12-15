@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P14 Wave P1 — user-session awareness daemon + Qt surface (user direction 2026-11-13: "word" for the P1 milestone)
 
 Per the approved research posture (`p12-system-embedding-research.md`): P1 = user-session daemon +

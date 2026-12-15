@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Live2D side of the frozen render/texture contract — reserved, unbacked.
 //
 // The kind stays reserved on the wire (`AIRI_RENDER_KIND_LIVE2D`) and behind

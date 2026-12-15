@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! DSL entry dispatcher / state engine, ported from
 //! `packages/live2d-runtime/src/dsl/interpreter.ts` (spec S0 §5).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local mirror of the daemon-published presence/status event lane.
 // The daemon is the sole owner of these values: this holder starts empty and

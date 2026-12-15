@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Control interface `org.moeru.airi.Daemon1` (session bus, object path
 //! `/org/moeru/airi/Daemon1`).
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Contract coverage for the generic scale/tint sink that consumes real,
 // client-stamped LipSyncRmsData frames. Existing renderer coverage is in

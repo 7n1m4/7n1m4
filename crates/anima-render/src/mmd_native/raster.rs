@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Self-contained MMD toon rasteriser for the native MMD driver.
 //!
 //! The frozen render contract carries triangles, draw ranges and texture pages

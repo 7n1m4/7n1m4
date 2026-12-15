@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Real event frames feed the typed daemon hooks and the client-local state.
 // No fabricated payloads: every assertion comes from a decoded wire frame.

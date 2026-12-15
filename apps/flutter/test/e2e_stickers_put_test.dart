@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // stickers.put roundtrip: the typed wrapper emits the `stickers.put` verb
 // with {id, name, dataB64} and decodes the daemon's nested `sticker` row

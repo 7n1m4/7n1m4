@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // View-local ArrowUp/ArrowDown recall of sent composer text. No RPC, no
 // persisted key: the history lives in ChatComposerController and is cleared on

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P15 Wave P2 — AT-SPI screen awareness, opt-in, local-only (user direction 2026-11-13: "ok")
 
 P2 from `p12-system-embedding-research.md`: the "eyes" rung. Strictly opt-in;

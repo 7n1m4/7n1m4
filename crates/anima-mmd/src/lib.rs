@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! `airi-mmd` — MMD model parsers for the P10 renderer.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused, hermetic coverage of background selection, resolution and the
 // background layer widget. Uses a temporary directory for the one local image;

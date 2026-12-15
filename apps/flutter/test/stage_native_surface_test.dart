@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // End-to-end coverage of the canonical stage seam: StageScreen supplies native
 // backends, ModelStage routes the card descriptor, and NativeModelSurface

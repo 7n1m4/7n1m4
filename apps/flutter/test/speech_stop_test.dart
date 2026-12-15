@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-32xj: a cancelled/error terminal token.delta stops the client-local
 // speech queue, including non-final terminals from the daemon publisher.

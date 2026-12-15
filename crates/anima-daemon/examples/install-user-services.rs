@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> Result<(), &'static str> {

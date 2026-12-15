@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! End-to-end test of the frozen render/texture contract (C ABI + Rust wrapper).
 //!
 //! Builds a synthetic spine bundle fully in memory, registers a platform

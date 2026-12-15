@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ④/⑤ delegation batch 2 — ACP agents, channel server, Cloud Sync, Plugin Host + MCP bridge wiring
 
 Third delegated batch (4 lanes), plus the MCP bridge wired by the main agent. All work is in the working tree on `wip/airi-qt-rewrite` as of this note.

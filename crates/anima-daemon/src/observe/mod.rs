@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! One module per T0 source plus the registry (match-rule table).
 //!
 //! Every parser takes a raw `dbus::Message` and returns a metadata verb.

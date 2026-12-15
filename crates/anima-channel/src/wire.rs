@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Rust owns the wire schema for the `anima-channel` gateway protocol (D2).
 //!

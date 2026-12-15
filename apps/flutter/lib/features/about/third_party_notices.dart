@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Static licensing policy for the mobile client. No telemetry, no update
 // checks, no daemon state: the facts below are properties of the shipped
@@ -18,12 +18,12 @@ const String thirdPartyNoticesAssetPath =
 /// Bundled directory of verbatim license texts.
 const String licenseTextsAssetDirectory = 'assets/notices/LICENSES';
 
-/// Verbatim text of one entry of `LICENSES/`, e.g. `GPL-3.0-or-later.txt`.
+/// Verbatim text of one entry of `LICENSES/`, e.g. `MIT.txt`.
 String licenseTextAssetPath(String fileName) =>
     '$licenseTextsAssetDirectory/$fileName';
 
-/// The license that governs this client and the combined work.
-const String projectLicenseSummary = 'GPL-3.0-or-later';
+/// The license for Anima's own source code.
+const String projectLicenseSummary = 'MIT';
 
 /// One bundled license text, as shown in the in-app notice list.
 class BundledLicenseNotice {
@@ -41,12 +41,8 @@ class BundledLicenseNotice {
 /// The texts a recipient of an AAB/IPA may need, in reading order.
 const List<BundledLicenseNotice> bundledLicenseNotices = <BundledLicenseNotice>[
   BundledLicenseNotice(
-    fileName: 'GPL-3.0-or-later.txt',
-    covers: 'This client, the anima-daemon it talks to, and the combined work.',
-  ),
-  BundledLicenseNotice(
     fileName: 'MIT.txt',
-    covers: 'Repository-level TypeScript/JavaScript packages and plugins.',
+    covers: 'Anima (Rust workspace, Flutter client and native rendering plugin).',
   ),
   BundledLicenseNotice(
     fileName: 'BSD-3-Clause.txt',
@@ -55,6 +51,10 @@ const List<BundledLicenseNotice> bundledLicenseNotices = <BundledLicenseNotice>[
   BundledLicenseNotice(
     fileName: 'Apache-2.0.txt',
     covers: 'Apache-2.0 components, including a2ui_core.',
+  ),
+  BundledLicenseNotice(
+    fileName: 'MPL-2.0.txt',
+    covers: 'The dbus package for Flutter.',
   ),
   BundledLicenseNotice(
     fileName: 'ISC.txt',
@@ -72,6 +72,10 @@ const List<BundledLicenseNotice> bundledLicenseNotices = <BundledLicenseNotice>[
   BundledLicenseNotice(
     fileName: 'Spine-Runtimes-License-Agreement-2019-05-01.txt',
     covers: 'Spine Runtimes 4.0/4.1 lines (Copyright 2013-2019, Esoteric Software LLC).',
+  ),
+  BundledLicenseNotice(
+    fileName: 'GPL-3.0-or-later.txt',
+    covers: 'Alternative to MIT for JSZip in the former web client.',
   ),
 ];
 

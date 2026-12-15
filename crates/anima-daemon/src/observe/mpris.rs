@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 1 — MPRIS playback state via `org.mpris.MediaPlayer2.Player`
 //! property changes. Metadata verb only (`media: Playing|Paused|Stopped`);
 //! track/artist/title are deliberately never read (spec §B2: PlaybackStatus

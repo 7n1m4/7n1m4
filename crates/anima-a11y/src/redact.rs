@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Hand-rolled credential redactor. Applied to every digest line before it
 //! leaves memory (and by the daemon before anything reaches its audit log).
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Option C (audio-file playback + PCM reader) deterministic harness from
 // docs/decision-client-local-tts-pcm.md. Reads the RIFF/WAVE data chunk into

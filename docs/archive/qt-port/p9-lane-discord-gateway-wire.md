@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane B — Discord gateway bridge: opt-in, in-memory MESSAGE_CREATE receive path wired into the app
 
 Wave ⑨ lane B. Scope (owned exclusively):

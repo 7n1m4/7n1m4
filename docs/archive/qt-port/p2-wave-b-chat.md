@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 # P2 Wave B — Chat workspace (lane ②)
 
 ## What shipped

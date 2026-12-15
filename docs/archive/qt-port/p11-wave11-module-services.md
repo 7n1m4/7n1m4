@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P11 Wave ⑪ — module services (user direction 2026-11-12: "continue porting other features from electron")
 
 Five lanes in parallel (exclusive scopes), integrated centrally 2026-11-12.

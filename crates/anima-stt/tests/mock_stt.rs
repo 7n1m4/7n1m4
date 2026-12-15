@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! End-to-end test of the OpenAI-compatible transcription path against a
 //! mock TCP server, plus VAD-capture-independent client behavior.

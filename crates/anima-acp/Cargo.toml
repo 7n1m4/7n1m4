@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 [package]
 name = "anima-acp"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "ACP (Agent Client Protocol) agent client for Anima — stdio NDJSON JSON-RPC (wave ④ lane)"
 
 [dependencies]

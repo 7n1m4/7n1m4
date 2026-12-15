@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Android and iOS distribution routes, code signing, and packaging lanes
 
 - **Status:** accepted (2026-11-21, ponytail)

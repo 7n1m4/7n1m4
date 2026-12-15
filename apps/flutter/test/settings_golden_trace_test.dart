@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Dart leg of the shared settings bridge trace (v24b). Reads the SAME seven
 // frames as crates/anima-channel/tests/interaction_settings_trace.rs and

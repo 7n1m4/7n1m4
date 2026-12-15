@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I3 — Gateway channel RPC dispatch (Rust crate, Qt port)
 
 Crate: `apps/airi-qt/crates/airi-channel` (`airi-channel`, workspace member). This lane replaces the old `rpc` payload-echo **placeholder** with a typed RPC dispatch registry — a real, testable slice of the AIRI gateway protocol — while keeping the wire envelope the channel server has always spoken. Nothing outside `crates/airi-channel/**` was touched (plus this note).

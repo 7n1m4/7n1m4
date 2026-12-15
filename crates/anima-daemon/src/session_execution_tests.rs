@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Round v29 real-execution proof of the sessions verbs against the unchanged
 //! channel golden fixtures `sessions.import.reply.json` and
 //! `sessions.delete.reply.json`.

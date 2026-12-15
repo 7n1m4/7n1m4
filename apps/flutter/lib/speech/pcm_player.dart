@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Real audio OUTPUT for client-local speech. The TTS engines
 // (`TtsEngine`/`WavPcmSource`, see pcm_source.dart and wav_pcm_source.dart)

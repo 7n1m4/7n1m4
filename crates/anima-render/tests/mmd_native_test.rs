@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Proves the MMD native renderer drives the frozen contract end to end:
 //!
 //!   * a synthetic PMX (built byte-by-byte, no committed binary) loads and

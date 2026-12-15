@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Provider selection parity: the screen reads and writes the daemon-owned
 // `settings/chat-provider` section through settings.get/settings.set. The

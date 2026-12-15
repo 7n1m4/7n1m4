@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Proves the frozen contract's per-frame counters dispatch to the VRM driver.
 //!
 //! `airi_render_frame_counts` used to look only at the Spine model table, so a

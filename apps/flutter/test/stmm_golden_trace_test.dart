@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Dart leg of the shared STMM authority trace (v24b). The same eight-frame
 // JSON envelope is locked by crates/anima-channel/tests/interaction_stmm_trace.rs.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local TTS/PCM seam (airi-xpy). See
 // docs/decision-client-local-tts-pcm.md for the ratified Option B primary

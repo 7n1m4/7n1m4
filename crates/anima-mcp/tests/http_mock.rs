@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! End-to-end round-trip tests of [`McpHttpClient`] against a [`mockito`]

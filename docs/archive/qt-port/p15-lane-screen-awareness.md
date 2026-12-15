@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P15 lane — Screen awareness (AT-SPI) for `airi-daemon` — lane P2a
 
 Status: **implemented + verified on this machine (2026-11-12)**. Local

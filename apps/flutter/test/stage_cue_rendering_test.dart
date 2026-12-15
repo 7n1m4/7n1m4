@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused, hermetic coverage of cue parsing, cue-channel routing and the cue
 // readout widget. Only plain event maps and local render state are involved;

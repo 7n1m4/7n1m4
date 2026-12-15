@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Hermetic coverage for the About screen's official links and build-info card.
 // The launcher and build-define lookup are injected, so no browser, platform

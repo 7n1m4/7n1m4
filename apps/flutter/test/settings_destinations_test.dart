@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Deterministic source check plus widget taps: every catalog node the user
 // can see must reach a real destination; hidden tiles must not be routed.

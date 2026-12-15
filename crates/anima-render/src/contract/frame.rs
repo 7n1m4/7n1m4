@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The renderer-agnostic frame shape every backend produces.
 //!
 //! A frame is the complete, fully-resolved geometry for one render tick: the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The speech pipeline: text → synth (or cache) → decode → lip-sync tap → sink.
 //!

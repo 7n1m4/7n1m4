@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Daemon-owned `airi-core` service.
 //!
@@ -4772,6 +4772,64 @@ mod tests {
         let doc = svc.card_get(&second.id).unwrap().unwrap();
         assert_eq!(doc["data"]["name"], "Lain (2)");
         assert_eq!(doc["data"]["description"], "wired");
+    }
+
+    #[test]
+    fn card_import_collision_preserves_distinct_opaque_documents() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let first_doc = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Lain",
+                "description": "first",
+                "x_vendor_probe": {
+                    "name": "not the card name",
+                    "nothing": null,
+                    "items": [1, "two", {"nested_name": "first"}]
+                }
+            }
+        });
+        let second_doc = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Lain",
+                "description": "second",
+                "x_vendor_probe": {
+                    "name": "also not the card name",
+                    "nothing": null,
+                    "items": [true, 2.5, [{"deep": "second"}]]
+                }
+            }
+        });
+        let first = svc
+            .card_import(&anima_channel::wire::CardImportRequest {
+                card: Some(first_doc.clone()),
+                png_base64: None,
+            })
+            .unwrap();
+        let second = svc
+            .card_import(&anima_channel::wire::CardImportRequest {
+                card: Some(second_doc.clone()),
+                png_base64: None,
+            })
+            .unwrap();
+        assert_eq!(first.name, "Lain");
+        assert!(!first.renamed);
+        assert_eq!(second.name, "Lain (2)");
+        assert!(second.renamed);
+        assert_ne!(first.id, second.id);
+
+        let first_exported: serde_json::Value =
+            serde_json::from_str(&svc.card_export(&first.id).unwrap()).unwrap();
+        assert_eq!(first_exported, first_doc);
+        let mut expected_second = second_doc;
+        expected_second["data"]["name"] = serde_json::json!("Lain (2)");
+        let second_exported: serde_json::Value =
+            serde_json::from_str(&svc.card_export(&second.id).unwrap()).unwrap();
+        assert_eq!(second_exported, expected_second);
+        // Re-reading the first card after the collision catches an overwrite.
+        assert_eq!(svc.card_get(&first.id).unwrap().unwrap(), first_doc);
     }
 
     #[test]

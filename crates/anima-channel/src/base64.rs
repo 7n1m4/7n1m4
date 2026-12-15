@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Minimal standard-alphabet Base64 encoder (RFC 4648, `A–Za–z0–9+/`, `=`
 //! padding). Decoding is not implemented: the WebSocket handshake only needs

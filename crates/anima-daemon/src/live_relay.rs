@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Daemon Gemini Live Bidi relay (`live_session.*`, leg-1).
 //!

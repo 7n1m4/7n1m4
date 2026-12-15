@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v27 real-execution leg of the ACT-marker golden path. Unlike the
 // codec-only tests, this boots a REAL DaemonClient over a ScriptedTransport,

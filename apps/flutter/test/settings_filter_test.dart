@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Contract tests for the pure settings result filter. No widgets, no I/O:
 // filtering is a deterministic function of its arguments alone.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Round v32 real-execution proof of `display-model.resolve` against the new
 //! additive trace golden `trace.display.model.resolve.json`.
 //!

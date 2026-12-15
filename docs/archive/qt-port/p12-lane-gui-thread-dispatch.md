@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P12 Lane G — GUI-thread gateway dispatch (wave ⑫)
 
 Lane: GUI-thread dispatch for `--gateway` channel clients acting on the user's session. Exclusively typed, allowlisted, **opt-in, off by default** verbs — the first sanctioned path for gateway RPC to touch the GUI thread, replacing the hard read-only posture of `renderer.*`.

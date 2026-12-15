@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Host for the V3 first-run flow: the header with the 5-item sliding window
 // stepper, the active step, and the footer actions.
 //

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // End-to-end handshake tests with an in-memory fake transport. No socket, no
 // daemon, no Flutter binding required.

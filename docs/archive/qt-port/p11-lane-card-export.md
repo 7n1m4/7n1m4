@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P11 Lane — Card export: download-a-card-file flow for the Qt library page
 
 Wave ⑪ lane. Scope (owned exclusively):

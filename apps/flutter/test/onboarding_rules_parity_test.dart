@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Parity tests for the frozen quick-start rules. References:
 //   Rust: crates/anima-core/src/onboarding_rules.rs:44-190

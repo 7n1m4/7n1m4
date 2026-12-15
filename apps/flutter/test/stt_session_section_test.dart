@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Speech playground "Live transcribe" section widget tests with fake ports:
 // start to connected with mic chunks forwarded, interim/final rendering,

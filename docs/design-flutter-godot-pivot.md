@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 
 > **Status banner (2026-11-25, user decision):** this document's *filename* is historical. Its accepted content is the **Flutter-first client/daemon contract**: the Rust daemon is the single source of truth and **Flutter (`apps/flutter`) is the primary and sole active renderer on desktop and mobile**, at full Vue stage-UI parity including native character/model rendering. The **Godot renderer is purged** from the active architecture — every Godot row, wave, plugin boundary and open question below is retained as the historical decision record only and must not be read as current work. The Electrobun/Vue desktop app and the Vue web UI were deleted 2026-12-13 (web-death C1–C3); git history is now the sole behaviour reference.
 

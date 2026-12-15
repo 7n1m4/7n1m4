@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Static runtime capabilities for every display-model kind. This module owns
 // the licensing/support policy so the stage never silently pretends a backend

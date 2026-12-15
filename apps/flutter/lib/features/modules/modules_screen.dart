@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Companion Connectors settings surface. Every card here maps 1:1 to a
 // section registered in `settings_section()` in the daemon core; reads and

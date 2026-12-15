@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The stage's failure contract: a card naming an asset this thin client cannot
 // resolve must produce a visible, loud error with a typed code. No placeholder

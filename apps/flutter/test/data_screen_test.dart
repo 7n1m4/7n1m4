@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // DataScreen covers vault.status, per-session JSONL import/export, full-vault
 // archive export/import and media scrub. No action is reported as successful

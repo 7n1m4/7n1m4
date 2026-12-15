@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The first real Spine 4.2 renderer behind the frozen render contract.
 //!
 //! This module is the per-format driver the platform binds to the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Secret-free remote asset catalog manifest and download metadata wire DTOs.
 //!

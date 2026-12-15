@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Round v31 real-execution proof of `retrieval.status`, `journal.append` and
 //! `journal.search` against the additive channel golden
 //! `trace.journal.retrieval.json`.

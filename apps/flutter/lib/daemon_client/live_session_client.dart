@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Flutter client leg of the daemon Gemini Live Bidi relay (T-final T3-6,
 // leg-3). Protocol reference (deleted web-death C3, `f40c2d277`):

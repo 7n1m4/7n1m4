@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-w17j: client-local speech intent queue. Mirrors the ordering, priority
 // and cancellation half of packages/pipelines-audio/src/speech-pipeline.ts.

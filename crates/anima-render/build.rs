@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Compiles the vendored spine-cpp line into the crate.
 //!
 //! spine-cpp exports its symbols under the single `spine` C++ namespace and

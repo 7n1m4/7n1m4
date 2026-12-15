@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Memory UI breadth: journal search must call the real daemon verb, kind
 // filtering is presentation-only over the returned entries, and the

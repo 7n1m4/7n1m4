@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round-trip coverage for the model customizer screen
 // (lib/features/models/model_customizer_screen.dart). The screen reads the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // VRM side of the frozen render/texture contract.
 //
 // The Rust `anima_render::vrm_native` driver owns the whole VRM pipeline:

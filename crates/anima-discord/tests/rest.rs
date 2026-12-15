@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Integration tests for `airi-discord` — all against a local mockito
 //! server. No live network, no real Discord.

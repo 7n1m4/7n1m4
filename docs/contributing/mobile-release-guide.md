@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Mobile release guide (Flutter renderer, desktop + mobile)
 
 Scope: `apps/flutter` mobile targets only. Desktop release is `release-linux-desktop.yml`.

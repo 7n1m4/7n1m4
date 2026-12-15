@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Provider resolution from the environment and the providers table.
 //!
 //! Shared by the chat pipeline (through the slint bridge today, the daemon

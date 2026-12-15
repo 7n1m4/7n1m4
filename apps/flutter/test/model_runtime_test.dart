@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The Live2D legal gate (`docs/design-live2d-legal-gate.md`) as executable
 // policy: the kind stays loud and unavailable, and no other kind is blocked by

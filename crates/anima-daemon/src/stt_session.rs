@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Daemon streaming-STT sessions (`stt_session.*`), mirroring the
 //! `live_session.*` relay (`live_relay.rs`).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Detection of the Spine editor version a skeleton was exported with.
 //!
 //! Mirrors the deleted `packages/stage-ui-spine/src/utils/spine-version.ts`

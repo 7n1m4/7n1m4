@@ -1,4 +1,4 @@
-# Bundled distribution notices (GPL-3.0-or-later)
+# Bundled distribution notices for Anima (MIT)
 
 `THIRD_PARTY_NOTICES.md` and `LICENSES/*.txt` are byte-identical copies of the
 repository-root notice set (`/THIRD_PARTY_NOTICES.md`, `/LICENSES/`). They are

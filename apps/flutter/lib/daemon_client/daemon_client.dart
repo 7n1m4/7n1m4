@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Thin orchestration layer. The daemon is the ONLY owner of core state; this
 // client holds view state (connection status, last health snapshot) and nothing

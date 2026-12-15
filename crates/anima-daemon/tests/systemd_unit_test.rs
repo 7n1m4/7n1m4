@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The packaged user unit must keep both legacy and current data dirs writable
 //! under ProtectHome=read-only.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// One ephemeral sticker instance on the stage (deleted Vue
 /// `StickerPlacement` in `packages/stage-ui/src/stores/stickers.ts`,

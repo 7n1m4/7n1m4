@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Morph-target computation on top of a parsed [`super::VrmDocument`].
 //!

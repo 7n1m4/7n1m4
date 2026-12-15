@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure Dart port of the deleted packages/stage-ui/src/stores/modules/speech.ts
 // (web-death C3, `f40c2d277`):

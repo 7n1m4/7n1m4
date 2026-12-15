@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Widget tests for the providers engine spine UI (V-01..V-04, V-08):
 // per-instance detail shows only the secret-redacted config keys, validate

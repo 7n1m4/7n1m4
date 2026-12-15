@@ -70,6 +70,6 @@ One spec table drives all four adapters, derived from `docs/research-emotion-map
 - **Live2D legal gate**: the maintainer owns legal/release approval and the Cubism user-fetch consent flow; Live2D stays hard-blocked until review; 3D ships before Live2D.
 - **Spine runtime line shipped**: single default runtime 4.2, with explicit rebuild/error handling for older lines.
 - **MMD scope**: first MMD renderer covers PMX rest pose/morphs plus VMD playback and vowel lip-sync; physics/IK and CP932 are deferred, and no full-parity claim is made.
-- **Third-party licence notices**: ship the Spine runtime notice/copyright plus the user editor-license notice, user-supplied asset notices, and plugin/GPL notices; Live2D notices remain gated.
+- **Third-party licence notices**: ship the Spine runtime notice/copyright plus the user editor-license notice, user-supplied asset notices, and MIT notices for Anima and its plugin. Live2D notices remain gated.
 - **Implementation order**: keep Spine → VRM → MMD, with 3D-first meaning 3D ships before Live2D.
 - **Ownership**: airi-kxku owns the gates; airi-8dgb is umbrella integration/acceptance; airi-hxz1 is the accepted plan artifact / superseded plan bead. Exact verb/schema, notice files, host schedule, Spine migration policy, and MMD deferred-item beads are implementation details for the unblocked child beads.

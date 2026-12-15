@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Remote-client trust for an internet-exposed daemon gateway
 
 - **Status:** proposed (design only; implementation tracked separately; not ratified)

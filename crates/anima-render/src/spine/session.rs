@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Safe Rust wrapper over the C ABI shell (`cpp/spine_shell.{h,cpp}`).
 //!
 //! spine-cpp exports everything under one C++ namespace and carries no

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The stage destination must receive a card id loaded from the daemon and
 // refresh that choice when the user returns to the tab. No native renderer is

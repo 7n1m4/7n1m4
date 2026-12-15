@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Dev probe: print per-frame speech probabilities for synthetic signals.
 //! Not a test; run with `cargo run -p airi-stt --example vad_probe`.

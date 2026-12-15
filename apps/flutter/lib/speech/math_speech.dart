@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure-Dart port of a BOUNDED SUBSET of the TS math/chemistry speech
 // transformers. Sources:

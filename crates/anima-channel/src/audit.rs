@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Shared audit-log contract for the awareness daemon.
 //!
 //! The daemon appends; thin clients (the Slint shell today) tail-read and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // C++ side of the frozen render/texture contract: VRM page reads and the
 // airi_vrm_* dispatch. The Rust `anima_render::vrm_native` driver owns the
 // whole VRM pipeline (skinning, morph blending, spring bones, gaze/lip-sync,

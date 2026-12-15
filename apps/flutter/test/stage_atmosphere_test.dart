@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local atmosphere parity coverage: the Vue preset catalog is copied
 // verbatim, particle geometry is a pure function of preset/index/elapsed, and

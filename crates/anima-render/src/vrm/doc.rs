@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! VRM extension extraction (0.x `VRM` + 1.0 `VRMC_*`).
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused regression: the home status card must never render a raw daemon
 // error. RPC handler messages may carry URLs, config paths or credentials.

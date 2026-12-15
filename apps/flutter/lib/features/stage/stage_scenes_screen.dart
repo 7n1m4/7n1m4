@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Minimal scene manager: add a tint or a local image, activate one backdrop,
 // remove entries. Every mutation goes through [StageSceneStore], which is the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Chat character context parity: the context bar exposes the daemon-owned
 // liked/bookmarked metadata for the selected card through the real

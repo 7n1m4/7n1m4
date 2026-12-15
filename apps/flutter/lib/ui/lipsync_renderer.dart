@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Flutter avatar renderer's local lip-sync sink for client-generated
 // `lip_sync.rms` frames. The frames originate in LipSyncGenerator (local PCM

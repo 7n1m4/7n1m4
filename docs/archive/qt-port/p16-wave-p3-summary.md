@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P16 Wave P3 (slice 1) — portal screenshot (user direction 2026-11-13: "continue")
 
 P3 from the research doc (portals & PipeWire) begins with the Wayland capture

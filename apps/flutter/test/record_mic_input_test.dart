@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // RecordMicInput over a fake MicRecorder: 16 kHz PCM16 config, permission
 // denial and plugin errors are fail-soft (reason + empty stream, no throw).

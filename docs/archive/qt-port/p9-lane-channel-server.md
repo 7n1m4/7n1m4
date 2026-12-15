@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane G2 — Gateway channel server (Rust crate, Qt port)
 
 Crate: `apps/airi-qt/crates/airi-channel` (`airi-channel`, workspace member). A minimal but real port of the AIRI gateway channel server (`:6121`): a local WebSocket server speaking the auth-token handshake contract from `.agents/skills/airi-gateway-websocket-protocol/SKILL.md`. **The Qt desktop app does not start it yet** — this lane delivers the crate, its tests, and this note. Nothing else in the workspace was touched.

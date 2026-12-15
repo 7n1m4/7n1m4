@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local render state for the stage's parity surfaces: caption overlay,
 // background layers, control-strip host state, idle/ambient motion and

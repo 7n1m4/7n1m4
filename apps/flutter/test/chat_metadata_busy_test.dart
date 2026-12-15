@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Busy-state ownership: a metadata *read* finishing while a metadata *write*
 // is still in flight must not re-enable the toggles or drop the spinner. The

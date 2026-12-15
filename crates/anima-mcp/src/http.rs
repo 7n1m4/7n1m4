@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The streamable-HTTP MCP client: single HTTP POST endpoint, JSON-RPC 2.0
 //! bodies, responses either `application/json` or `text/event-stream`.

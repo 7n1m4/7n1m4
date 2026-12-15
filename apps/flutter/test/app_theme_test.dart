@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // ROOT CAUSE:
 // AnimaApp used AppTheme.dark() unconditionally, so a daemon theme section

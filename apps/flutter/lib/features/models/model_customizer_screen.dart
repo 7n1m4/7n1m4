@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Flutter parity for the deleted Vue ModelCustomizer
 // (`packages/stage-ui/src/components/scenarios/settings/model-settings/

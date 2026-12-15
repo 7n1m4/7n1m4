@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Read-only Linux D-Bus discovery: everything is driven through an injected
 // Process.run seam, so no daemon, bus, or busctl binary is needed.

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P11 Lane D4 — Modules overview page (`/settings/modules` landing, Qt port)
 
 **Lane:** D4 of wave ⑪ (module services). **Owner files (exclusive):**

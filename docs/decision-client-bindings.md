@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision D5: How Dart (Flutter) obtains the daemon wire types
 
 - **Status:** accepted (user, 2026-11-21). Bead `airi-wxp.10` is **CLOSED (ratified)**; this document is the accepted ADR, not a recommendation.

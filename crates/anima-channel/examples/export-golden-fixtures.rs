@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Export golden JSON wire fixtures for every EventPayload variant and core
 //! DTO, so Dart, C#, and any other client can round-trip-test their codecs

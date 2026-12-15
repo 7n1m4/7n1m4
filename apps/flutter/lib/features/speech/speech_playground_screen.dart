@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Speech playground: the feature caller for the daemon's `speech.synthesize`
 // and `stt.transcribe` verbs. Text + voice go in, returned audio plays back;

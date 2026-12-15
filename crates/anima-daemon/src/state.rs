@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The pause / arm / lockdown state machine (pure logic, no bus).
 //!
 //! Model: three independent switches, evaluated in one place.

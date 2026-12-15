@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane H2 — Screen Capture (Qt), first slice of vision
 
 Grab the primary screen to a PNG under the captures directory, list saved captures with thumbnails, open them in the system viewer, and clear them behind a destructive confirm. The capture path is real end-to-end (QML button → `CaptureController` bridge → C++ `QScreen::grabWindow(0)` → PNG on disk); there is no screenshot stub anywhere on this path.

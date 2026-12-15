@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Sessions UI breadth: filtering is local presentation over the daemon's
 // sessions.list result, and the new-chat action opens a fresh ChatScreen

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Static catalog of every speech provider id in the AIRI port manifest
 //! (`docs/port-manifest/speech.md`) plus the builder that turns a

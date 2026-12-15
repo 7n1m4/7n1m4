@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // MCP integration surface. Every row comes from a daemon verb: the configured
 // servers and their masked config from `mcp.config.get` / `mcp.status`, the

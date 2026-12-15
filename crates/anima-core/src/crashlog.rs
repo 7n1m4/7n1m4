@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Crash log capture for Rust panics.
 //!
 //! [`install_panic_hook`] registers a process-wide panic hook that appends a

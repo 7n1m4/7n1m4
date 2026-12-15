@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Dart leg of the shared lip-sync smoothing conformance fixture
 // (airi-2z6). The same JSON envelope is locked by

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Stage readout of the daemon-published presence/status lane. The widget owns
 // a [PresenceEventStateBinding] and renders only payloads the daemon actually

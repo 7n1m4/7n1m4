@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane D2 — MCP settings page (QML scaffold)
 
 Direct port of the *layout* of `packages/stage-pages/src/pages/settings/modules/mcp.vue` (+ `components/McpConnectionTestPanel.vue`) into the Qt app. **No MCP client exists in the Qt build** — the Rust side (`airi-mcp` lane) is landing separately and there is no cxx-qt bridge, no `mcp.json` access from Qt, no registry client, no probe and no tool dispatch. The page is UI-complete and honest about that: every mutating control is disabled with an explanatory hover tooltip, the page carries a persistent "not wired" banner, and the only server listed is the documented Electron default, labelled as documentation.

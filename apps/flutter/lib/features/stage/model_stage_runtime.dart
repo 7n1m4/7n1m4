@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local orchestration for one display model: resolve once, load once,
 // route lip-sync and emotion sinks, dispose on model change. The daemon is the

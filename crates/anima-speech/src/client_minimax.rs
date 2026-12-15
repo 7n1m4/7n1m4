@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! MiniMax Speech (`POST {base}/v1/t2a_v2`).
 //!

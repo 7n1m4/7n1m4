@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Live relay controller: owns one [LiveSessionRelayClient] lifecycle, routes
 // decoded PCM chunks to the queue-mode [PcmPlayer], parses transcript/

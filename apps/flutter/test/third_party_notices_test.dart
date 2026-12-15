@@ -1,21 +1,42 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
-// Hermetic coverage for the bundled third-party notice screen.
-//
-// The screen is a thin reader over assets declared in
-// `apps/flutter/pubspec.yaml`. This test proves the real `rootBundle` path is
-// what feeds the reader: it opens `GPL-3.0-or-later.txt` through the tile and
-// asserts verbatim license text reaches the screen. No network, no daemon
-// client, no platform channel and no filesystem reads by the test itself; the
-// only bytes involved are the ones `flutter test` serves from the declared
-// asset bundle.
+// Open the license tiles against the real assets bundled by Flutter.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anima_control/features/about/about_screen.dart';
 
 void main() {
-  testWidgets('opens the bundled GPL notice text from rootBundle', (
+  testWidgets('Anima opens the MIT terms and copyright attribution', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: ThirdPartyNoticesScreen()),
+    );
+
+    final Finder mit = find.text('MIT.txt');
+    await tester.scrollUntilVisible(mit, 200);
+    expect(
+      find.descendant(
+        of: find.widgetWithText(ListTile, 'MIT.txt'),
+        matching: find.textContaining('Anima'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(mit);
+    await tester.pumpAndSettle();
+
+    final String? terms = tester
+        .widget<SelectableText>(find.byType(SelectableText))
+        .data;
+    expect(terms, contains('MIT License'));
+    expect(terms, contains('Copyright (c) 2024-PRESENT Neko Ayaka'));
+    expect(terms, contains('Permission is hereby granted, free of charge'));
+    expect(terms, contains('copies or substantial portions of the Software.'));
+    expect(terms, contains('THE SOFTWARE IS PROVIDED "AS IS"'));
+  });
+
+  testWidgets('opens the historical JSZip GPL alternative from rootBundle', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -30,7 +51,10 @@ void main() {
       findsWidgets,
     );
 
-    await tester.tap(find.text('GPL-3.0-or-later.txt'));
+    final Finder gpl = find.text('GPL-3.0-or-later.txt');
+    await tester.scrollUntilVisible(gpl, 200);
+    expect(find.textContaining('JSZip'), findsOneWidget);
+    await tester.tap(gpl);
     await tester.pumpAndSettle();
 
     // Verbatim opening of the bundled license text. A tautology or a stubbed

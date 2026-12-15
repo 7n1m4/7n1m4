@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// One textured triangle with independent horizontal smile and vertical mouth deltas.
 pub fn expression_fixture() -> tempfile::NamedTempFile {

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I7 — Renderer handler registry for the channel RPC dispatch (Rust crate, Qt port)
 
 Crate: `apps/airi-qt/crates/airi-channel` (`airi-channel`, workspace member). This lane turns `renderer.*` from a fixed refusal into an **embedder-registered handler registry**: external gateway clients can now reach registered read-only app state through `renderer.<method>`. Qt-free, std + workspace deps only, no git writes. Builds directly on `p9-lane-channel-rpc.md`.

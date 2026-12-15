@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Scene management is client-local: the daemon has no background verb. These
 // tests drive the real background store and the real picker surface against a

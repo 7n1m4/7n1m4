@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Dart leg of the shared chat streaming trace fixture. The same JSON envelope
 // is locked by crates/anima-channel/tests/interaction_chat_trace.rs, so the

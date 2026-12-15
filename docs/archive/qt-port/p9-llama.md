@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 lane ① — Native llama.cpp chat (`airi-local-llm`)
 
 Native in-process GGUF inference behind the `airi-llm` `ChatProvider` trait.

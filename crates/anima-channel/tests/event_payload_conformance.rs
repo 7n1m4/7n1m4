@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Wire conformance for the typed event payloads consumed by non-Rust clients.
 //! Every Rust-canonical event fixture must decode to the variant selected by its

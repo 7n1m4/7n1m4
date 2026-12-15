@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Minimal 44-byte WAV (RIFF/PCM s16le) writer used by providers that return raw PCM
 //! (Gemini native and OpenRouter audio both emit 24 kHz mono s16 PCM). Port of the

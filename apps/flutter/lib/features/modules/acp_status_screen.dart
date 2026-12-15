@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // ACP (Agent Client Protocol) status surface. `acp.list_agents` reads the
 // daemon's persistent agent registry (acp.json); a missing registry reads as

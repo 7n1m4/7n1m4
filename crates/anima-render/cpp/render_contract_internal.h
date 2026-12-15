@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Private model table shared by the frozen contract and the VRM backend.
 //
 // `render_contract.h` is frozen: `airi_render_backend` stays opaque to callers.

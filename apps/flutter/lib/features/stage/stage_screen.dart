@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Stage destination: one card's display-model surface plus the parity
 // surfaces that need no native renderer — caption/subtitle overlay, background

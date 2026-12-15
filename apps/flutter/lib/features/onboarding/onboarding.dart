@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // V3 first-run wizard: the draft store, the first-run gate, the 18 step
 // widgets, the sliding stepper host, and the atomic starter-card commit.

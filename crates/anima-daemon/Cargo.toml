@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 [package]
 name = "anima-daemon"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Anima user-session awareness daemon (owns org.moeru.airi.Daemon1 on the session bus)"
 
 [lib]

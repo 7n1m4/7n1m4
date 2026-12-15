@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I9 — Discord page: send-only REST slice wired to `DiscordController`
 
 Wave ⑧ lane I9. Scope (owned exclusively):

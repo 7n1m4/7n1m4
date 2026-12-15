@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Daemon-side façade over the `anima-channel` Wave 0 event bus.
 //!

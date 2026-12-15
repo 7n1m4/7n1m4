@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P11 Lane D2 — Speech settings surface: one Qt page for TTS provider, voice & sample synthesis
 
 Wave ⑪ lane D2. Scope (owned exclusively):

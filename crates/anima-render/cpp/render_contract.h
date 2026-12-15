@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Frozen C ABI for the native render/texture contract.
 //
 // This is the single cross-language boundary the per-OS GPU backends expose to

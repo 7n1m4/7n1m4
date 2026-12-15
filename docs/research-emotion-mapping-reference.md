@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Research: Emotion / Expression Mapping Reference (bead `airi-wxp.4.8`)
 
 > **Historical research for the retired Godot renderer; retained for mapping knowledge now to be applied in Flutter; no Godot implementation work authorized.**

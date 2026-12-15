@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Dev probe: list cpal input devices and their supported configs.
 //! `cargo run -p airi-stt --example capture_probe`

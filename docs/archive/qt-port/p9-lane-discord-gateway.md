@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I5 — `airi-discord`: blocking Discord REST client (gateway blocked)
 
 Wave ⑦ lane I5. Scope: `apps/airi-qt/crates/airi-discord/**` only. The Qt Discord settings page was a read-only scaffold (see `p9-lane-discord.md`); this lane delivers the first honest half of a backend behind it: a **blocking REST client** with bot-token auth. The live-message half (Discord **Gateway WebSocket**) is **not** delivered — it is blocked on a user dependency decision, written up below as the explicit blocker.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused coverage of Companion Connectors settings: every card must edit a
 // daemon-registered section, preserve unrelated keys, reject invalid numbers

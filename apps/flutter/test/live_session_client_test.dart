@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Live-session relay client tests over the in-memory ScriptedTransport.
 // Same handshake discipline as daemon_client_test.dart: auth first, then

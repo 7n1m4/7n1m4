@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The frozen native render/texture contract.
 //!
 //! This module is the single cross-platform seam every per-OS GPU backend

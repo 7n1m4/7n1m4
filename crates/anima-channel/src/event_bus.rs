@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Bounded, thread-safe fan-out for the Wave 0 server→client event lane.
 //!

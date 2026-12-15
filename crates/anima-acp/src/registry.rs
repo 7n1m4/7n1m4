@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Daemon-held ACP client registry: agents are spawned **once** and reused
 //! across prompts/cancels instead of being respawned (initialize +

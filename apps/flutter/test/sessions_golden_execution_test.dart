@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v29 real-execution leg of the sessions golden fixtures. The Rust leg
 // (crates/anima-daemon/src/session_execution_tests.rs) drives the REAL daemon

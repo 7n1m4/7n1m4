@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Streaming-STT session client tests over FakeChatClient (support/fakes).
 // Wire shapes mirror crates/anima-channel/src/wire.rs SttSession* (landed

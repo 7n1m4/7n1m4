@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Speech playground live-relay (text) section widget test with fake ports:
 // start to connected, send, stop to closed, unavailable reason shown.

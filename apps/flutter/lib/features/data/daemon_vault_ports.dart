@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Ports around the native file picker. The DataScreen injects these so widget
 // tests can exercise the whole flow without opening real OS dialogs.

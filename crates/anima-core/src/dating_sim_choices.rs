@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pure parsing/evaluation of LLM-generated dating-sim payloads, ported from
 //! the deleted Vue reference

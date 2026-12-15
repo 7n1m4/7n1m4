@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ① lane ③ — Kokoro-82M TTS (`airi-speech`)
 
 In-process neural TTS: ONNX Runtime inference of `hexgrad/Kokoro-82M` (Apache-2.0, 82M params), plus a real espeak-ng G2P. No HTTP service, no server, no WASM — one forward pass per sentence, 24 kHz mono s16 PCM out.

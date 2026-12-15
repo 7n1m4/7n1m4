@@ -25,7 +25,7 @@ Research first, port deliberately. `crates/anima-daemon` owns state/business log
 ## Local sources — read first
 
 - `ARCHITECTURE.md` — normative: one state owner, Flutter-only renderer, licensing
-  (upstream MIT preserved; new `crates/**`/`apps/flutter/**` GPL-3.0-or-later),
+  (MIT for Anima code, original terms for upstream code),
   gateway trust gates, wire invariants. Code wins over a conflicting doc.
 - `docs/README.md` — architecture map and `docs/` organization.
 - `docs/feature-parity-checklist.md` — sole live parity ledger (Flutter column).
@@ -58,9 +58,9 @@ Research first, port deliberately. `crates/anima-daemon` owns state/business log
 3. **Classify fit** against the daemon+Flutter shape (single state owner in Rust,
    Flutter sole renderer, gateway trust gates kept). State conflicts and tradeoffs
    plainly as findings for the user to decide; port narrowly, no bundled refactor.
-4. **Licensing on any port:** preserve MIT upstream headers/attribution
-   (`LICENSE`, `LICENSES/`); new pivot code carries
-   `SPDX-License-Identifier: GPL-3.0-or-later`; never relicense or strip notices.
+4. **Licensing on any port.** Preserve upstream licenses, headers and attribution
+   (`LICENSE`, `LICENSES/`). Use `SPDX-License-Identifier: MIT` for new Anima
+   code. Never relicense upstream code or strip notices.
 5. **Wire changes** (only if implementation follows): regenerate fixtures with
    `cargo run -p anima-channel --example export-golden-fixtures --locked` (repo root),
    commit fixtures with the wire change, never hand-edit them.

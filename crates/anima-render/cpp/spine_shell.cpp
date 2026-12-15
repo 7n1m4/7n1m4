@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // C ABI shell over the vendored spine-cpp runtime. See spine_shell.h.
 
 #include "spine_shell.h"

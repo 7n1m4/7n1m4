@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // LiveSessionController: payload builders, transcript/turnComplete parsing,
 // pcm routing, turnComplete queue-clear interrupt, fail-soft stops. Uses a

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Regression target for the persisted `settings/captions` shape
 // (crates/anima-core/src/settings.rs:807-861). The editor must fail closed on

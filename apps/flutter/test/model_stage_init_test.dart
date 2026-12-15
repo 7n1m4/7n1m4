@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Contract coverage for the existing pure client-local lip-sync seam.
 // A future model stage must consume these same stamped frames; it must not

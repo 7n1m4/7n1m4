@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Option B (ratified primary path): on-device Piper-class TTS exposing raw
 // PCM. sherpa-onnx 2.0.3 ships a Flutter FFI binding whose `OfflineTts`

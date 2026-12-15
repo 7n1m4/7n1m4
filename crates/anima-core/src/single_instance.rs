@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Single-instance guard backed by a named lock file.
 //!
 //! The lock lives at `<dir>/airi-slint.lock` and contains the owning process id.

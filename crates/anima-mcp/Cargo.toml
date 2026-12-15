@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 [package]
 name = "anima-mcp"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "MCP (Model Context Protocol) client for Anima — stdio and streamable-HTTP JSON-RPC transports"
 
 [dependencies]

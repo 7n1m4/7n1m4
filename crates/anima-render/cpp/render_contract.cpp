@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Implementation of the frozen render/texture C ABI (render_contract.h).
 //
 // This file is the per-OS-agnostic part of the contract: it owns the backend

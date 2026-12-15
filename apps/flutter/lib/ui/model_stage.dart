@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The stage's canonical routing seam, copied from the deleted Vue reference
 // (`packages/stage-ui/src/components/scenes/RendererStage.vue`, web-death C3,

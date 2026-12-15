@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P12 — System embedding research: daemonizing AIRI and deepening OS integration
 
 Status: **research / decision substrate**. Nothing in this document authorizes a code change,

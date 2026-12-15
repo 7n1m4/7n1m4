@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Vault status, per-session JSONL import/export, full-vault archive
 // export/import and history media scrub. Every action goes through a typed

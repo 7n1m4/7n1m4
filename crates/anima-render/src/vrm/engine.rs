@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! CPU-side VRM engine: rest-pose math, skinning, morph blending, and the
 //! idle / gaze / blink / lip-sync / expression / spring-bone controllers.

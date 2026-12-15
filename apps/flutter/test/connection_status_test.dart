@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Narrow regression tests for DirectWebSocketTransport's `isConnected` flag.
 // A local HTTP server stands in for the gateway: the upgrade can be held back

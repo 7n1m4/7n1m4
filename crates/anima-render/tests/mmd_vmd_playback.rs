@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Deterministic, no-GPU proof of MMD playback at known timestamps.
 //!
 //! A synthetic PMX (built byte-by-byte, no committed binaries) carries a

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The seam between the client-local stage runtime and each native renderer.
 // A backend owns one loaded model and translates the small runtime vocabulary

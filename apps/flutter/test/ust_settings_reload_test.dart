@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // UST options are daemon-owned: a `settings.changed` event for the `speech`
 // section must re-read the active profile and change subsequent spoken text,

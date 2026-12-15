@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ⑦ batch — remaining backends (write-safe lanes) + devtools waiver (user decision)
 
 Six lanes, exclusive write scopes, central integration with the workspace gate after

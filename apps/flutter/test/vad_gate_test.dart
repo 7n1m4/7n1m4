@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Client-local VAD gate (T3-5b :62-B): synthetic PCM16 frames through the
 // pure filter, plus one controller-level check that silent frames never

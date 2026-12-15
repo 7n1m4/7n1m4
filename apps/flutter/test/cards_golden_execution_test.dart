@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v28 real-execution leg of the cards golden CRUD fixtures. The Rust leg
 // (stmm_upsert_tests.rs::cards_golden_execution_replays_through_real_handlers)

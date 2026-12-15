@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Parity port of the Vue resource-status island: a pill that appears on the
 // first loading transition, delays *later* transitions by 5s (detail 10s),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `speech-noop` synthesizer ("None"). Emits a valid empty WAV instead of touching
 //! the network, mirroring the Vue provider's "no speech output" semantics.

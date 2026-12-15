@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane B — Data settings page + vault/scrub dialogs (QML port)
 
 > **Superseded for the export/import/scrub flows** — as of `p9-lane-data-backend.md` those are wired to the real Rust vault backend (export archive, import chats+memory, media scrub). Destructive resets and Cloud Sync remain UI-only no-ops by design. This note remains accurate for everything it describes about the lane's original scope and for the vault backend shape it proposed (implemented).

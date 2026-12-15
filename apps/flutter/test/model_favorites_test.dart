@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Model favorites parity: the providers screen loads/saves/deletes entries in
 // the daemon-owned `settings/model-favorites` section through

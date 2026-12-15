@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Gateway hosting: the `airi-channel` WebSocket gateway, served from the
 //! always-on daemon instead of the desktop app.

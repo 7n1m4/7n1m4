@@ -1,15 +1,14 @@
 # Third-party notices
 
-Status: shipped notice set, 2026-11-25 (bead `airi-7nzd`). This file is the
-distribution notice set for AIRI binaries and packages. Verbatim license texts
-live in [`LICENSES/`](LICENSES/); this file says which text applies to which
-part of the product and records the notices that must travel with a build.
+This file lists the notices that travel with Anima binaries and packages.
+Verbatim license texts live in [`LICENSES/`](LICENSES/). The original AIRI
+notice set dates to 2026-11-25 (bead `airi-7nzd`).
 
 ## 1. Scope, and what is deliberately absent
 
 Covered here: the Spine Runtimes (vendored C++ runtime and former npm
-runtimes), user-supplied model/asset notices, plugin notices, GPL notices for
-the Rust workspace and the Flutter client, and bundled font notices.
+runtimes), user-supplied model/asset notices, the MIT license for Anima's
+Rust workspace, Flutter client and rendering plugin, and bundled font notices.
 
 **Live2D / Cubism notices are deliberately NOT shipped.** Live2D is hard-blocked
 in this client until the maintainer records the legal/release review as
@@ -22,12 +21,16 @@ Section 7 records the pointer only.
 
 ## 2. Project licensing
 
+The [MIT License](LICENSES/MIT.txt) covers Anima's own code and documentation.
+For earlier releases, consult the notices shipped with each version.
+
 | Part of the product | License | Text |
 | --- | --- | --- |
-| Rust workspace (`crates/anima-*`, `Cargo.toml`) | GPL-3.0-or-later | `LICENSES/GPL-3.0-or-later.txt` |
-| Flutter client (`apps/flutter/lib/**`, `apps/flutter/android`, `apps/flutter/ios`) | GPL-3.0-or-later | `LICENSES/GPL-3.0-or-later.txt` |
-| Flutter plugin `packages/flutter_anima_render` | GPL-3.0-or-later (links the GPL crates) | `packages/flutter_anima_render/LICENSE` |
-| Repository root and former TypeScript/JavaScript packages (`packages/**`, `apps/stage-*`, `apps/server`, `plugins/**`) | MIT, Copyright (c) 2024-PRESENT Neko Ayaka | `LICENSES/MIT.txt` |
+| Rust workspace (`crates/anima-*`, `Cargo.toml`) | MIT | `LICENSES/MIT.txt` |
+| Flutter client (`apps/flutter`) | MIT | `LICENSES/MIT.txt` |
+| Flutter plugin `packages/flutter_anima_render` | MIT | `packages/flutter_anima_render/LICENSE` |
+| Repository root and former TypeScript/JavaScript packages carrying this notice (`packages/**`, `apps/stage-*`, `apps/server`, `plugins/**`) | MIT, Copyright (c) 2024-PRESENT Neko Ayaka | `LICENSES/MIT.txt` |
+| Character card schema in `crates/anima-core/src/cards.rs` from the former `packages/ccc` package | MIT, Copyright (c) 2024 Moeru AI | `LICENSES/MIT.txt` |
 | Bundled fonts | SIL Open Font License 1.1 | `LICENSES/OFL-1.1.txt` (per-font copyright in §6) |
 
 ## 3. Spine Runtimes
@@ -81,12 +84,17 @@ code, Spine Runtimes excluded).
 Links: <https://esotericsoftware.com/spine-runtimes-license>,
 <https://esotericsoftware.com/spine-editor-license>.
 
-## 4. User-supplied assets
+## 4. User-supplied assets and test fixtures
 
-No character model is committed to or downloaded by this repository. VRM,
-PMX/PMD, VMD and Spine skeleton/atlas/texture sets are supplied by the user, and
-the user is responsible for the license of every asset they load. The client
-never redistributes them and never guesses a license for them.
+Anima ships without character models. Users supply their own VRM, PMX/PMD,
+VMD and Spine skeleton/atlas/texture sets and are responsible for the license
+of every asset they load. The client never redistributes them and never
+guesses a license for them.
+
+The repository includes `apps/flutter/test/fixtures/AvatarSample_A.vrm` for
+renderer tests only. Its embedded VRM metadata names VRoid Project as the
+author, lists the license as `Other` and links to the
+[VRoid terms for this model](https://hub.vroid.com/license?allowed_to_use_user=everyone&characterization_allowed_user=everyone&corporate_commercial_use=allow&credit=unnecessary&modification=allow&personal_commercial_use=profit&redistribution=allow&sexual_expression=allow&version=1&violent_expression=allow).
 
 - MMD models are usually redistribution-restricted; this is stated at the parser
   boundary in `crates/anima-mmd/src/lib.rs:57-59` ("No model is committed or
@@ -111,7 +119,7 @@ this repository; the names are recorded here so no reader mistakes them for
 bundled models. The Spine fixture `assets/test-models/synthetic/` is likewise
 synthetic and in-tree.
 
-## 5. Plugin, GPL and dependency notices
+## 5. Plugin and dependency notices
 
 `Cargo.lock` and `apps/flutter/pubspec.lock` pin current versions. The former
 web workspace used `pnpm-lock.yaml`. The list below names the components and
@@ -187,11 +195,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-Rust dependencies are the usual GPL-3.0-or-later-compatible set (`anyhow`,
-`serde`, `tokio`, `rusqlite` with bundled SQLite, `reqwest`/`rustls`, `gltf`,
-`image`, `zip`, `sha2`, `rodio`, `ort`, `tokenizers`, `tungstenite`,
-`notify-rust`, `tempfile`, …); see `Cargo.lock`. The GPL-3.0-or-later
-text is `LICENSES/GPL-3.0-or-later.txt` and covers the combined work.
+Rust dependencies keep their respective licenses. `Cargo.lock` lists the
+versions of `anyhow`, `serde`, `tokio`, `rusqlite` with bundled SQLite,
+`reqwest`/`rustls`, `gltf`, `image`, `zip`, `sha2`, `rodio`, `ort`,
+`tokenizers`, `tungstenite`, `notify-rust`, `tempfile` and other dependencies.
 
 ## 6. Fonts
 
@@ -229,18 +236,22 @@ as resolved.
 
 ## 8. Verification and follow-ups
 
-Verified when this set landed:
+`LICENSES/MIT.txt`, `packaging/LICENSE.txt` and `packages/flutter_anima_render/LICENSE`
+match the root `LICENSE` byte for byte. The bundled GPL text records the
+alternative license for JSZip in the former web client.
+
+The following checks describe the original notice set when it shipped.
 
 - `LICENSES/GPL-3.0-or-later.txt`, `MIT.txt`, `OFL-1.1.txt`,
   `Spine-Runtimes-License-Agreement-2025-04-05.txt` and
-  `Spine-Runtimes-License-Agreement-2019-05-01.txt` are byte-identical to their
-  sources (`packaging/LICENSE.txt`, root `LICENSE`,
+  `Spine-Runtimes-License-Agreement-2019-05-01.txt` were byte-identical to their
+  sources (the original `packaging/LICENSE.txt`, root `LICENSE`,
   `packages/font-cjkfonts-allseto/license.txt` from line 7,
   `third-party/spine-runtimes/4.2/LICENSE`, `third-party/spine-runtimes/4.0.64/LICENSE`).
 - `LICENSES/Spine-Runtimes-License-Agreement-2019-05-01.txt` is also identical
   to `third-party/spine-runtimes/4.1.00/LICENSE` and to the npm
   `@esotericsoftware/spine-core@4.0.31` text.
-- `packages/flutter_anima_render/LICENSE` is byte-identical to
+- `packages/flutter_anima_render/LICENSE` was byte-identical to
   `packaging/LICENSE.txt`.
 - No file under `third-party/spine-runtimes/**` was modified; the vendored
   license texts are read-only inputs to this set.

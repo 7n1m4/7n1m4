@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The dating screen is a narrative consumer only: get renders daemon state,
 // a choice tap sends one bounded-context generate_narrative and persists the

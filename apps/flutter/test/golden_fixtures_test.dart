@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Conformance test: Dart codec leg of the three-job wire-fixture
 // conformance CI (airi-wxp.2.8).

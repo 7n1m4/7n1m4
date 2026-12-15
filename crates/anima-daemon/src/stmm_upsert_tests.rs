@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Contract tests for the gated `stmm.upsert` verb.
 //!
@@ -789,5 +789,51 @@ mod tests {
         assert!(reply.get("skipped").is_some());
         assert!(reply.get("pruned").is_some());
         assert!(reply["created"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn card_metadata_flags_do_not_leak_into_exported_document() {
+        let fixture = isolated_gateway();
+        enable_actions(&fixture);
+        let handlers = verbs(&fixture);
+        let document = serde_json::json!({
+            "name": "Opaque Vendor Card",
+            "data": {
+                "name": "Opaque Vendor Card",
+                "description": "kept verbatim",
+                "extensions": {
+                    "vendor": { "opaque": [1, "two", { "nested": true }], "liked": "vendor-value" }
+                }
+            },
+            "vendor_top_level": { "nested": [true, 42, "x"] }
+        });
+        let created = handlers.get("cards.create").unwrap()(
+            "cards.create",
+            &serde_json::json!({ "name": "Opaque Vendor Card", "document": document }),
+        )
+        .unwrap();
+        let id = created["id"].as_str().expect("minted id").to_string();
+        let set = handlers.get("cards.metadata.set").unwrap()(
+            "cards.metadata.set",
+            &serde_json::json!({ "id": id, "liked": true, "bookmarked": true }),
+        )
+        .unwrap();
+        assert_eq!(set, serde_json::json!({ "id": id, "liked": true, "bookmarked": true }));
+        let metadata = handlers.get("cards.metadata").unwrap()(
+            "cards.metadata",
+            &serde_json::json!({ "id": id }),
+        )
+        .unwrap();
+        assert_eq!(metadata, serde_json::json!({ "id": id, "liked": true, "bookmarked": true }));
+        let exported = handlers.get("cards.export").unwrap()(
+            "cards.export",
+            &serde_json::json!({ "id": id }),
+        )
+        .unwrap();
+        assert_eq!(exported["card"], document, "export must equal the created document");
+        let decoded: serde_json::Value =
+            serde_json::from_str(exported["json"].as_str().expect("export json")).unwrap();
+        assert_eq!(decoded, document, "decoded export json must equal the original");
+        assert_eq!(decoded.pointer("/data/extensions/vendor/liked"), Some(&serde_json::json!("vendor-value")));
     }
 }

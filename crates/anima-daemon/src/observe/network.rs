@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 4 — NetworkManager state via its `PropertiesChanged` on the
 //! system bus. `State` (u32): 70 = NM_STATE_CONNECTED_GLOBAL → online;
 //! anything else is reported numerically (`network: state <n>`) — honest

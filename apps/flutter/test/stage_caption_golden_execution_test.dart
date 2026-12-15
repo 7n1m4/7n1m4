@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v35 real-execution leg of the chat `token.delta` golden. The Rust
 // handler test and chat_golden_trace_test.dart (codec + ChatScreen) already bind

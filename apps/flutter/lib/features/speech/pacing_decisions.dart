@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// Pure conversational-pacing decision rules, mirrored from
 /// `crates/anima-core/src/pacing.rs`.

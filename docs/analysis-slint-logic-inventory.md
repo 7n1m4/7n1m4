@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Analysis: Slint business-logic inventory for the big-bang cutover
 
 **Status:** survey (historical — the Slint cutover shipped) · **Date:** 2026-11-21 · **Scope:** `crates/anima-slint/src/**` at HEAD `bad8fc69`

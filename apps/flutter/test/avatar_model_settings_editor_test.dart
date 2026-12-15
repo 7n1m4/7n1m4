@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round-trip coverage for the companion-avatar editor
 // (lib/features/settings/avatar_model_settings_editor.dart). Each of the six

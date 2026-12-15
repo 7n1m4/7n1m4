@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 [package]
 name = "anima-mmd"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "MMD (MikuMikuDance) model runtime for Anima — PMX/PMD/VMD parsers (P10 M0 lane)"
 
 [dependencies]

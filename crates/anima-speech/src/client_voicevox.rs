@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! VOICEVOX-family localhost engines: VOICEVOX (:50021) and AivisSpeech (:10101).
 //!

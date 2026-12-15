@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ④ (vault backend) — Data export/import/scrub, real and local
 
 Implements the vault backend that Lane B specced in `p9-laneB-data.md`, and wires the four `qml/pages/settings/data/` surfaces to it. UI shows real results; nothing fakes success anywhere.

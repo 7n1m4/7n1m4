@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local speech intent queue (airi-w17j). Port of the priority,
 // ordering and cancellation half of

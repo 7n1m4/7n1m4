@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Protocol session: a pure, testable state machine for the connection
 //! lifecycle after the WebSocket upgrade completes.

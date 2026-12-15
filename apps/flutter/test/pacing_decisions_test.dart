@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Parity tests for the pure TTFT/filler decision core. Reference:
 //   crates/anima-core/src/pacing.rs (including its #[cfg(test)] module)

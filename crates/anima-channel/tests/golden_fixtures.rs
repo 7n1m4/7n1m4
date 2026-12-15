@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Rust conformance test: every golden fixture under
 //! `fixtures/golden/` must deserialize into its wire type and

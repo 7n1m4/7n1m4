@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-ikp: observable Flutter renderer for client-stamped lip_sync.rms frames.
 // Frames originate in LipSyncGenerator (real PCM through AmplitudeTap), never

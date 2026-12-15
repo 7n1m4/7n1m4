@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Widget-level coverage of the stage's daemon-presence readout. Real wire
 // frames are decoded by the client's event lane and delivered to the binding

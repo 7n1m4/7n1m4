@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // P0 coverage for the Discord masked-view → PATCH boundary. The daemon returns
 // a token-free view with a `hasToken` boolean; a thin client must be able to

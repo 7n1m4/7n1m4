@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Command-chain parser, ported from
 //! `packages/live2d-runtime/src/dsl/command-parser.ts` (wave49 spec

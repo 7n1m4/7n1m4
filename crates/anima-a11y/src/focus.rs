@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Focus-event plumbing: match rules, parsing, and the `lastFocus` cache.
 //!
 //! Match rules installed on the a11y bus (no `arg0` — we filter on the body,

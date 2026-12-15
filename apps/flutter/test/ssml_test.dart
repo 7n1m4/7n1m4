@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Parity tests for the pure Dart port of the TS speech store helpers:
 // toSignedPercent (speech.test.ts:12-21) and generateSSML. Escaping

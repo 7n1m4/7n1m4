@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Token-safe bridge from the daemon's masked `settings.get('discord')` view to
 // a write PATCH. The daemon stores the bot token write-only: a read returns

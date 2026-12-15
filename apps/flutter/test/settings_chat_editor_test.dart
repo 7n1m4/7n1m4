@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Regression target for the persisted `settings/chat` shape
 // (crates/anima-core/src/settings.rs:241-272). The editor must round-trip all

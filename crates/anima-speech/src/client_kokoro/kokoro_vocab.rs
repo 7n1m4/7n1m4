@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Kokoro-82M phoneme→id vocab.
 //!
 //! Exact 177-entry table copied from `onnx-community/Kokoro-82M-v1.0-ONNX`'s

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // bridges local PCM tap to LipSyncRmsData and feeds the Flutter renderer's
 // local lip-sync sink; frames are client-stamped and never daemon-published.

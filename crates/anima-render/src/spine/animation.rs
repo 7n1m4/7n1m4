@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Animation-track conventions and name resolution for spine models.
 //!
 //! Direct port of the semantics in the deleted

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 # P14 — Lane awareness page (P1b: the Qt face of the awareness daemon)
 
 **Status:** implemented, verified in a scratch copy; not committed; central

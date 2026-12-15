@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ④ delegation batch — MCP client/page, Discord page, MMD M0 + integration
 
 Five delegated lanes, integrated centrally. All under `apps/airi-qt/`; nothing committed as of this note.

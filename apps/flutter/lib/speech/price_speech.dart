@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure-Dart port of the price-verbalization helpers from the deleted
 // `packages/stage-ui/src/stores/modules/speech.ts:35-103` (web-death C3,

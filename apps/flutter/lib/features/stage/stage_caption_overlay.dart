@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Caption/subtitle overlay for the Flutter stage. Behavior ported from the
 // deleted Vue reference (`packages/stage-ui/src/components/scenes/CaptionPanel.vue`,

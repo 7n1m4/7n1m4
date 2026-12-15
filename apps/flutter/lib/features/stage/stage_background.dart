@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local stage background state. Ported from the deleted Vue
 // background store (`packages/stage-ui/src/stores/background.ts`, web-death

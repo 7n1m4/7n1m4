@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -47,7 +47,7 @@ class AboutScreen extends StatelessWidget {
         ),
         ListTile(
           title: Text('License'),
-          subtitle: Text('$projectLicenseSummary · texts bundled with this build'),
+          subtitle: Text('$projectLicenseSummary · Anima source code'),
         ),
         AboutBuildInfoCard(),
         AboutLinksSection(),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // display-model.list roundtrip: the typed wrapper emits the
 // `display-model.list` verb and decodes the daemon's `models` catalog into

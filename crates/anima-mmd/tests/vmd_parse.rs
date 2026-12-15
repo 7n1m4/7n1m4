@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Constructed-fixture tests for the VMD (Vocaloid Motion Data) parser.
 //!

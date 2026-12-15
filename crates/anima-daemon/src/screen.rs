@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The `screen` source — AT-SPI2 eyes, strictly opt-in, metadata-only.
 //!
 //! Design notes (spec §C/§F, lane P2):

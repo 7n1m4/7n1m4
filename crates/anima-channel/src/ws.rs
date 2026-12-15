@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! WebSocket framing (RFC 6455) and the HTTP `Upgrade` handshake.
 //!

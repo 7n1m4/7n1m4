@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Local CA + server certificate management for the gateway (mkcert-style,
 //! self-contained).

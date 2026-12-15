@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Pure Amagami dating-sim state and tick core, ported from the deleted
 //! Vue reference

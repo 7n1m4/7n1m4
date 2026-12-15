@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local cue mapping for the native stage. Mirrors the semantics of
 // crates/anima-render/src/vrm/lipsync.rs and expression.rs: fast attack,

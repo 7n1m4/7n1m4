@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Routing coverage for the stage shell's model-kind seam. Every test drives the
 // production ModelStage through the production DaemonClient wrapper with the

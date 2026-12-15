@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Expectations are pinned from the LIVE TypeScript oracle, not from Dart,
 // except the two spellFormula raw-core rows whose provenance is noted in place:

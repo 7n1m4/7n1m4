@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Typed PMX 2.0 document model produced by [`crate::from_bytes`].
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused coverage for selective per-domain vault archive export. The screen
 // must offer only the gateway allowlist, default to all of it, and hand exactly
@@ -77,6 +77,34 @@ class _SelectionClient extends FakeChatClient {
     return VaultArchive(
       archive: base64.encode(utf8.encode('zip')),
       bytes: 3,
+      domains: domains,
+    );
+  }
+}
+
+class _BinaryZipPorts extends _ZipPorts {
+  Uint8List? savedBytes;
+
+  @override
+  Future<Uri?> saveZip(String fileName, Uint8List bytes) async {
+    saveCalls++;
+    savedBytes = Uint8List.fromList(bytes);
+    return saveResult;
+  }
+}
+
+class _BinaryClient extends _SelectionClient {
+  _BinaryClient(this.archiveBytes);
+
+  final List<int> archiveBytes;
+
+  @override
+  Future<VaultArchive> vaultArchiveCollect(List<String> domains) async {
+    collectCalls++;
+    lastCollectedDomains = List<String>.of(domains);
+    return VaultArchive(
+      archive: base64.encode(archiveBytes),
+      bytes: archiveBytes.length,
       domains: domains,
     );
   }
@@ -187,6 +215,27 @@ void main() {
 
     expect(client.collectCalls, 1);
     expect(client.lastCollectedDomains, <String>['chats', 'memory']);
+  });
+
+  testWidgets('selected subset saves exact decoded archive bytes to saveZip',
+      (tester) async {
+    const expectedBytes = <int>[
+      0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x80, 0x0d, 0x0a,
+    ];
+    final binaryPorts = _BinaryZipPorts();
+    final binaryClient = _BinaryClient(expectedBytes);
+    vaultFilePorts = binaryPorts;
+    addTearDown(binaryClient.dispose);
+
+    await _pump(tester, binaryClient);
+    await _tap(tester, _domain('characters'));
+    await _tap(tester, _domain('backgrounds'));
+    await _tap(tester, _key('data-export-vault'));
+
+    expect(binaryClient.collectCalls, 1);
+    expect(binaryClient.lastCollectedDomains, <String>['chats', 'memory']);
+    expect(binaryPorts.saveCalls, 1);
+    expect(binaryPorts.savedBytes, orderedEquals(expectedBytes));
   });
 
   testWidgets('never offers or sends a domain outside the gateway allowlist',

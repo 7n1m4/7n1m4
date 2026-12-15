@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Vendor-neutral UST subset ported from
 // packages/stage-ui/src/stores/modules/speech.ts:147-434. Cases mirror

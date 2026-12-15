@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `VarFloats` reactive heap, ported from
 //! `packages/live2d-runtime/src/dsl/var-store.ts` (wave49 spec

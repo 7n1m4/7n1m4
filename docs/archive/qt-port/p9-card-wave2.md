@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ② — Character cards: library, editor, models/explore
 
 Direct-port of the card-facing settings surfaces into the Qt app, scoped to the slice the user approved: **card library page**, **card editor page with save-back**, **models/explore page**. Everything else in the Vue card suite is explicitly deferred (see "Deferred" below).

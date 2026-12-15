@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ① lane ④ — Laya ModernBERT decision model (`airi-laya`)
 
 Native in-process port of AIRI's System-1 Laya gate: question preparation, span-marker prompt assembly, ONNX inference, and per-type answer decoding, faithful to the reference implementation (`packages/stage-ui/src/workers/laya/worker.ts` + `prep.ts`, Laya family). No Python, no web server, no WASM — `ort` (ONNX Runtime 2.0 rc.15) + the `tokenizers` crate on CPU.

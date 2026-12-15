@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! airi-a11y — AT-SPI2 (a11y bus) awareness for AIRI.
 //!
 //! Two layers, strictly on demand:

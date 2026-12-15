@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 3 — logind `PrepareForSleep(b)` on the system bus.
 //! true → suspend request (drives lockdown); false → wake.
 //! Read-only; no action is ever taken — actuation is T2/polkit territory.

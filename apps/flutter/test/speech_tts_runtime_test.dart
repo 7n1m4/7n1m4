@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Runtime Option B proof for Flutter: text -> real on-device TTS PCM -> RMS
 // envelopes -> the client's available sink (LipSyncRmsData wire frames;

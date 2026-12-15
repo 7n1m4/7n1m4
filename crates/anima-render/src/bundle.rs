@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Generic model-bundle loader for AIRI model packages (Spine `.zip` today,
 //! VRM bundles later).
 //!

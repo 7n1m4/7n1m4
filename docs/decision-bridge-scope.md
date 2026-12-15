@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Bridge scope — speech/hearing/MCP/ACP/Discord (daemon RPC vs client-local vs unsupported)
 
 - **Status:** accepted (2026-11-21, ponytail)

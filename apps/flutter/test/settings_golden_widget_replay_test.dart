@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Real-execution leg of the settings bridge golden trace. Unlike
 // settings_golden_trace_test.dart (codec + FakeChatClient), this test boots a

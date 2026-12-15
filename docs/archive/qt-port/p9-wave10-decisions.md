@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ⑩ — v1 waivers, cutover decisions, dev-release groundwork
 
 User direction 2026-11-12 ("next move 1…5"). No push; dev release for now;

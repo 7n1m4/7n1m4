@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P8 lane ① — Tray, global hotkeys, autostart, notifications
 
 Bridge: `crates/airi-qt/src/bridges/desktop.rs` (`DesktopController`). Tray menu

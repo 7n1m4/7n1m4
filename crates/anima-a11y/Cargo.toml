@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 [package]
 name = "anima-a11y"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "AT-SPI2 (a11y bus) client for the Anima daemon: discovery, focus tracking, capped focused-subtree digests. Opt-in eyes via the screen-reader channel."
 
 [dependencies]

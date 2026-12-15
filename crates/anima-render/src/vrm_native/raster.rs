@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Self-contained MToon rasteriser for the VRM native driver.
 //!
 //! The frozen render contract carries triangles, draw ranges and texture pages

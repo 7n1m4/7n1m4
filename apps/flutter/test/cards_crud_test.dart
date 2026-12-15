@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Card CRUD on the real cards screen: create, import (JSON and pngBase64),
 // update and delete all go through the production DaemonClient wrappers, so
@@ -381,6 +381,48 @@ void main() {
     ]);
     await _scrollToTop(tester, find.text('Saved "Card One" (card-1)'));
     expect(find.text('Saved "Card One" (card-1)'), findsOneWidget);
+  });
+
+  testWidgets('editing first greeting retains later greetings and vendor data', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 4000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = await _pump(tester);
+    client.cards.single.addAll(<String, dynamic>{
+      'data': <String, dynamic>{
+        'name': 'Card One',
+        'greetings': <String>['old first', 'second greeting', 'third greeting'],
+        'extensions': <String, dynamic>{
+          'vendor': <String, dynamic>{
+            'origin': 'upstream-tool',
+            'nested': <String, dynamic>{'flags': <String>['keep', 'exact']},
+          },
+        },
+      },
+    });
+    await _openCard(tester);
+    final greetingsField = find.widgetWithText(TextField, 'greetings');
+    await _scrollTo(tester, greetingsField);
+    await tester.enterText(greetingsField, 'new first greeting');
+    await _scrollTo(tester, find.widgetWithText(FilledButton, 'Save'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    final update = client.payloadsFor('cards.update').single!;
+    final document = update['document'] as Map<String, dynamic>;
+    final data = document['data'] as Map<String, dynamic>;
+    expect(data['greetings'], <String>[
+      'new first greeting',
+      'second greeting',
+      'third greeting',
+    ]);
+    expect(data['extensions'], <String, dynamic>{
+      'vendor': <String, dynamic>{
+        'origin': 'upstream-tool',
+        'nested': <String, dynamic>{'flags': <String>['keep', 'exact']},
+      },
+    });
   });
 
   testWidgets('edit survives refresh with selection intact', (tester) async {

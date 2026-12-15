@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Minimal typed view over a Spine `.json` skeleton.
 //!
 //! Only the fields AIRI consumes are modeled; everything else is tolerated

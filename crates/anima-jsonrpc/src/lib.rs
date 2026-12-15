@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! Shared JSON-RPC 2.0 envelope helpers for Anima's newline-delimited stdio

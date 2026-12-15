@@ -1,10 +1,10 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 
 [package]
 name = "anima-discord"
 version = "0.1.0"
 edition = "2021"
-license = "GPL-3.0-or-later"
+license = "MIT"
 description = "Anima Discord bot (blocking REST + Gateway WebSocket slice) for the Slint build (wave ⑧ lane)"
 
 [dependencies]

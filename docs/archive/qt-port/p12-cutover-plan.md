@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P12 — Qt cutover groundwork (decision document; nothing here is executed)
 
 Status: **groundwork only**. Every item below is either (a) already done,

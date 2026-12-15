@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! MCP-specific result parsing. The shared JSON-RPC 2.0 envelope
 //! (requests, notifications, `encode_line`, `normalize_response_id`,

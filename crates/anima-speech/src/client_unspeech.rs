@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Unspeech proxy client (Azure/Microsoft, Deepgram, Alibaba, Volcengine).
 //!

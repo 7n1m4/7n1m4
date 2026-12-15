@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ③ (delegated) — Onboarding / Notices / Widgets / Data vault shells
 
 Three delegated lanes (background subagents, isolated directories), main-agent

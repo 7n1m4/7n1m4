@@ -162,6 +162,9 @@ third checks the Dart codec.
 
 ## Licensing
 
-The [root license](./LICENSE) contains the MIT License. The
-[daemon manifest](./crates/anima-daemon/Cargo.toml) declares `GPL-3.0-or-later`.
-Check the license notices for the components you use or redistribute.
+Anima's Rust workspace, Flutter client and native rendering plugin are licensed
+under the [MIT License](./LICENSE). Include the copyright and permission notices
+with copies or substantial portions of the software.
+
+Third-party dependencies, fonts and assets have their own terms. Review the
+[distribution notices](./THIRD_PARTY_NOTICES.md) before redistributing a build.

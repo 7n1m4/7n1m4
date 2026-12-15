@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane G3 — Cloud Sync module settings page (QML port)
 
 UI-complete **scaffold** of the Cloud Sync module settings page into the Qt app. **No Rust sync engine exists in the Qt build.** No S3/local-FS client, no IndexedDB snapshot pipeline, no conflict contraction guard, no selective-sync manifest, no libp2p mesh node. The upstream page is a thin Vue wrapper around `useSyncEngineStore` (`packages/stage-ui/src/stores/sync-engine.ts`, ~3700 lines, ~460 kB with deps) plus `useLibp2pStore` and `useDisplayModelsStore`; none of that exists here, so the store was read for **field semantics only**, not ported. Every action is rendered but disabled with an explanatory tooltip, and the page says so persistently in the banner up top. Nothing here is persisted, and **no runtime status is fabricated** — the only honest states shown are "Not wired" and "never" (last sync, mirroring the upstream `formattedLastSync` → `'Never'` fallback and the `DataSettingsPage` "Never" precedent).

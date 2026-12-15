@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Research: Godot 4 renderer spike (E4-T1 / E4-T2)
 
 **Status:** retired 2026-11-25 (research retained as historical backend-license context, not an implementation plan) · **Date:** 2026-11-21 · **Scope:** `godot/**` scaffold plus backend/plugin research for Wave 4 of the authoritative [Flutter control surface + on-demand Godot pet design](./design-flutter-godot-pivot.md).

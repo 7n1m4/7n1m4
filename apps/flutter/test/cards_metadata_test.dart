@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Card metadata (liked/bookmarked) and CRUD are now wired in Flutter. These
 // tests drive the production cards screen and the real DaemonClient wrappers

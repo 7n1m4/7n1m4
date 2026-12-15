@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Round v29 real-execution leg for providers.models. The Rust leg
 // (gateway_contract_tests.rs::providers_models_golden_execution_replays_through_real_handler)

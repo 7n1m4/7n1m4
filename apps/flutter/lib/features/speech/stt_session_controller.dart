@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Live-transcribe controller for the playground: owns one
 // [SttSessionClient] lifecycle, forwards microphone chunks (16 kHz PCM16)

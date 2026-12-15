@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Chat view state is a cache of daemon-owned sessions/cards/settings. These
 // tests pin the refresh triggers: tab activation via ChatScreen.reload(), and

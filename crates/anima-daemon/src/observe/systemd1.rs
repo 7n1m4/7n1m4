@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 7 — systemd1 `JobRemoved` on the **system** bus (read-only).
 //!
 //! `JobRemoved(id: u32, unit: s, jobType: s, result: s)` is emitted for

@@ -41,8 +41,8 @@ change (`docs/README.md`). `ARCHITECTURE.md` is normative and says so itself.
 - Security wording is factual: secrets, tokens, and credentials are masked
   in read projections (`ARCHITECTURE.md` §4). Never write that one is
   logged or echoed, and never reproduce a real token in a doc.
-- Licensing is fact, not style: new `crates/**` and `apps/flutter/**` code
-  is GPL-3.0-or-later (`ARCHITECTURE.md` §1). Link there and to `LICENSES/`
+- Anima's own code uses MIT (`ARCHITECTURE.md` §1). Preserve third-party
+  terms and attribution. Link to `LICENSE`, `ARCHITECTURE.md` and `LICENSES/`
   instead of paraphrasing obligations.
 
 ## Boundaries

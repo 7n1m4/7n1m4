@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Editor for the six daemon-backed companion-avatar settings sections that
 // previously had no Flutter surface (blocking deletion of the Vue stage-model,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! End-to-end test of the vendored spine-cpp runtime through the C ABI shell.
 //!
 //! Builds a synthetic skeleton fully in memory (no disk assets, no GL), loads

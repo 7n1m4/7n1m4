@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Lip-sync conformance for the MMD vowel mixer.
 //!
 //! The Vue stage (`packages/stage-ui-mmd/src/composables/mmd/lip-sync.ts` and

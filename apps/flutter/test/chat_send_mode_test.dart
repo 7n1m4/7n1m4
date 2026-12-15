@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Send-mode parity with `basic-text-area.vue`: which Enter keystroke commits a
 // turn is daemon-owned. Flutter reads settings/chat/send-mode and never writes

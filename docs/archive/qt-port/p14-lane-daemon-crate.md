@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P14 Lane Daemon — user-session awareness daemon crate (wave P1, part 1 of 2)
 
 Lane P1a of wave P1. Scope (exclusive): `crates/airi-daemon/**` (new crate),

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! In-memory awareness ring. Cap 200 (spec §F rail: memory-only metadata
 //! verbs), oldest evicted first. Never persisted; lockdown purges via
 //! `Ring::clear`.

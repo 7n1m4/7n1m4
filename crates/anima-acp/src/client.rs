@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The stdio ACP client: spawns the agent, speaks newline-delimited
 //! JSON-RPC 2.0, routes responses to their requests by id, and fans out

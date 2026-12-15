@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Minimal, dependency-free SHA-1 (FIPS 180-1) implementation.
 //!

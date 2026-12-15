@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! VM output ports, ported from `packages/live2d-runtime/src/ports.ts`.
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-4h51 / wave v59 L4: pure-Dart zero-IO core of the speech provider
 // registry. Mirrors packages/stage-ui/src/stores/modules/speech.ts:475-526

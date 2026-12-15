@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: BYOS identity/auth contract for the daemon world
 
 - **Status:** accepted (2026-11-24, user-ratified; bead `airi-79o`)

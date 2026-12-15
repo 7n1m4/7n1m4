@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Dart mirror of `crates/anima-speech/src/tap.rs`: a non-overlapping RMS tap
 // over interleaved PCM samples at the source's own sample rate.

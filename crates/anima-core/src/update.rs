@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Check-only updater against GitHub Releases.
 //!
 //! Stage gate (P8): **check + notify only** — there is deliberately no

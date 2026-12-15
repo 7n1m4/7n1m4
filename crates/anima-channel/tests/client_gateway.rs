@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Integration test for the blocking gateway client. Spins the real server
 //! on an ephemeral port and checks the Rust client can authenticate, call

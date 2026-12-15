@@ -1,6 +1,6 @@
 > **RETIRED 2026-12-14 (wave58):** `apps/server` was deleted with the web tree (web-death C1) and the JS toolchain clean-up (waves 55–58). The body below is retained as the historical endpoint inventory and retirement rationale; it describes no live surface. The daemon gateway (`crates/anima-channel`) is the sole live API.
 
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 
 # Decision: Fate of remaining `apps/server` TypeScript endpoints
 

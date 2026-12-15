@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane G4 — Plugin Host devtools page (QML scaffold)
 
 Direct port of the *layout* of `packages/stage-pages/src/pages/devtools/plugin-host.vue` into the Qt app, following the MCP/Discord scaffold idiom (persistent "not wired" banner + disabled controls + `ATooltip` on wrapper hover). **No plugin host exists in the Qt build** — no manifest discovery on disk, no enablement store, no `@proj-airi/plugin-sdk` bridge, no sessions, no capability bus. The page is honest about that everywhere: a persistent amber banner, "Not wired"/"Unknown / not wired" states only (never "Running"), and every mutating control disabled with an explanatory tooltip. Nothing is persisted.

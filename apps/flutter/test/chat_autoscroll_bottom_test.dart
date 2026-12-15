@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Sticky-bottom autoscroll: an appended message or a finished turn follows the
 // viewport to the bottom only when the user was pinned there when it began.

@@ -11,11 +11,11 @@
 
 | Scope | License | Required action |
 | --- | --- | --- |
-| Upstream-derived and other third-party code | Its existing MIT/upstream license | Preserve upstream headers and attribution. Root [`LICENSE`](./LICENSE) is MIT. Third-party texts are in [`LICENSES/`](./LICENSES). Never relicense upstream code or strip its notices. |
-| All new code written for this pivot — `crates/**` and the Flutter client in `apps/flutter/**` | **GPL-3.0-or-later** | Put `// SPDX-License-Identifier: GPL-3.0-or-later` at the top of every new source file; keep the crate manifests' `license = "GPL-3.0-or-later"` in sync. |
+| Anima code and documentation, including `crates/**`, `apps/flutter/**` and `packages/flutter_anima_render/**` | [MIT](./LICENSE) | Start new source files with `// SPDX-License-Identifier: MIT` using the language's comment syntax. Set `license = "MIT"` in each crate manifest. |
+| Upstream-derived and other third-party code | Its original license | Preserve upstream headers and attribution. Never relicense upstream code or strip its notices. See [`LICENSES/`](./LICENSES) for license texts. |
 | Golden JSON fixtures | Same license as their source | Regenerate fixtures with the source change and commit them together. Never edit fixtures by hand. |
 
-Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstream code, but upstream MIT trees must not absorb GPL-only implementation without an explicit licensing decision.
+Keep `packaging/LICENSE.txt` and `packages/flutter_anima_render/LICENSE` identical to the root [`LICENSE`](./LICENSE). Keep the Flutter copies of [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md) and `LICENSES/` in sync with the originals.
 
 ### Zero-lag startup (hard requirement)
 
@@ -30,9 +30,9 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 /
 ├── Cargo.toml                  # Workspace root
 ├── ARCHITECTURE.md             # This blueprint
-├── LICENSE                     # MIT (upstream/client surface)
-├── LICENSES/                   # Third-party license texts
-├── crates/                     # GPL-3.0-or-later — the Rust runtime core
+├── LICENSE                     # MIT license for Anima
+├── LICENSES/                   # Project and third-party license texts
+├── crates/                     # MIT — the Rust runtime core
 │   ├── anima-channel/          # WS/wss :6121, auth handshake, wire DTOs + events (no heavy deps)
 │   ├── anima-core/             # AppCore: settings, chat, cards, memory, grounding (state owner)
 │   ├── anima-store/            # SQLite repositories and transactions
@@ -45,8 +45,8 @@ Mixing direction is one-way: GPL-3.0-or-later new code may reference MIT upstrea
 │   ├── anima-i18n/ anima-mmd/
 │   └── anima-daemon/           # Session daemon: gateway host, D-Bus control, privileged integrations
 ├── apps/
-│   └── flutter/                # GPL-3.0-or-later — sole active renderer (desktop + mobile)
-├── packages/                   # flutter_anima_render (native render plugin)
+│   └── flutter/                # MIT — sole active renderer (desktop + mobile)
+├── packages/                   # MIT — flutter_anima_render (native render plugin)
 └── docs/                       # Canonical design, parity ledger, ADRs
 ```
 

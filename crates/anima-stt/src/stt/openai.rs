@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! OpenAI-compatible whole-blob transcription:
 //! `POST {base_url}/audio/transcriptions` (multipart/form-data).

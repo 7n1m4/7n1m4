@@ -67,7 +67,7 @@
 | :--- | :--- | :---: | :---: | :---: | :--- |
 | **AITuberKit** | VRM 0.0/1.0, Live2D, MotionPNGTuber | ❌ | ❌ | ❌ | Next.js Web / Custom Source-Available (v2.0+) |
 | **Amica** | 3D VRM (0.0 / 1.0) | ❌ | ❌ | ❌ | MIT Open Source · Web / Tauri |
-| **dasilva333/airi** (This Fork) | VRM 0.0/1.0, Live2D, Spine 2D, MMD | ✅ (`<\|ACTOR\|>` tokens) | ✅ Text-to-VRMA Diffusion | ✅ V-HACK Avatar Studio (Mesh & AI Textures) | GPL-3.0-or-later (new Rust/Flutter code) · Rust daemon (`crates/anima-daemon`) + Flutter desktop/mobile |
+| **Anima** (this fork of `dasilva333/airi`) | VRM 0.0/1.0, Live2D, Spine 2D, MMD | ✅ (`<\|ACTOR\|>` tokens) | ✅ Text-to-VRMA Diffusion | ✅ V-HACK Avatar Studio (Mesh & AI Textures) | MIT (Anima code) · Rust daemon (`crates/anima-daemon`) + Flutter desktop/mobile |
 | **Komorebi** | Live2D Cubism | ❌ | ❌ | ❌ | Open Source · Tauri 2 / Rust Desktop |
 | **NekoGPT** | Live2D Cubism | ❌ | ❌ | ❌ | Commercial Steam Product (`Shinobu`) |
 | **Open-LLM-VTuber** | Live2D, VRM | ❌ | ❌ | ❌ | MIT Open Source · Python Backend + Web/Desktop Client |

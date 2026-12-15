@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Live chat-turn wiring for the pure pacing core in `pacing_decisions.dart`.
 // Mirrors the deleted TS observable contract in

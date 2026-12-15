@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Archetype bubble styling is exposed here for the bubble-rendering call site.
 // The style key is passed in explicitly by the session/persona; it is never

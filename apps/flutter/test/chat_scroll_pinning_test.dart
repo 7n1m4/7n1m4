@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Prepending older history grows the content above the viewport. The chat
 // transcript must compensate the scroll offset by exactly that growth so the

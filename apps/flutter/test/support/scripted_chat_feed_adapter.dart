@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Test/dev-only producer for the UI-owned chat feed seam. Every frame below is
 // already decoded; this adapter never builds, parses or mints a wire envelope,

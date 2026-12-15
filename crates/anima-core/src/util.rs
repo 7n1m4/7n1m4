@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Small shared helpers used across native surfaces.
 
 use std::path::PathBuf;

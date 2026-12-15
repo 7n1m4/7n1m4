@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Widget tests for the provider model browser: the screen calls the live
 // `providers.models` daemon RPC with the selected provider id, renders only

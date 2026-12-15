@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Round v27 real-execution proof of the ACT-marker → `emotion.tag` path.
 //!
 //! The unchanged channel golden fixture

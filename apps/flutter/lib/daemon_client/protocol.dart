@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Low-level JSON frame codec for the protocol spoken by anima-channel.
 // Shapes are hand-written from crates/anima-channel/src/wire.rs and kept in

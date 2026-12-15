@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Widget tests for the providers form: save/delete must go through the
 // daemon RPCs, validate required fields before any call, render only daemon

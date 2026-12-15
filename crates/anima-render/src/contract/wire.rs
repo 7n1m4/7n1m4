@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The frozen method-channel contract, expressed as data.
 //!
 //! The Dart half of the stage is already frozen (`model_runtime.dart`,

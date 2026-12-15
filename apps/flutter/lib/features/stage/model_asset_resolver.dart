@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Turns a card's model descriptor into a local file the native renderer can
 // open. No model bytes are committed: local files are used in place, remote

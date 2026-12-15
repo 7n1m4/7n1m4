@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
 //! `airi-acp` — native Rust ACP (Agent Client Protocol) agent client for AIRI.

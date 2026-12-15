@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Concrete platform-channel adapter for each native model renderer. The Dart
 // side owns lifecycle and sink semantics; the platform side owns decoding,

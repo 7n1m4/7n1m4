@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Focused-subtree digest: caps, exclusions, redaction, formatting.
 //!
 //! `digest_from_tree` is pure and is what the unit tests exercise against

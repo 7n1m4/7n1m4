@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Regression target for the persisted `settings/user-profile` shape
 // (crates/anima-core/src/settings.rs:1154-1189). The editor must round-trip all

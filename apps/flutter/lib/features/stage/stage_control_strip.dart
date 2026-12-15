@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The stage's control strip (Vue `ControlStrip.vue` in `mode="mobile"`): a
 // compact pill of stage actions docked to one edge. This build surfaces the

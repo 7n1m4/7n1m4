@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Focused, hermetic coverage of the caption overlay and its accumulator.
 // No daemon client, sockets, assets or platform channels are involved: the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Skinning metadata (joint list + inverse bind matrices) + skeleton
 //! descriptor consumed by Slint's `Skin { joints, inverseBindPoses }`.

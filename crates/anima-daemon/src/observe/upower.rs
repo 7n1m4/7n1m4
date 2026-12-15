@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 5 — UPower `OnBattery` via `PropertiesChanged` on the system bus.
 //! No lid handling: there is no portable lid signal, and we do not fake one.
 

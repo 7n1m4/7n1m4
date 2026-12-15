@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Hand-written for the small, stable auth/rpc subset ONLY. Event topics are
 // decoded into the typed `EventTopic` enum in protocol.dart; event *payloads*

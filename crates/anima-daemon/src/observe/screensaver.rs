@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Source 2 — screen-lock via DE screensaver `ActiveChanged(b)`.
 //!
 //! Both the freedesktop rule (KDE) and the GNOME rule are installed when the

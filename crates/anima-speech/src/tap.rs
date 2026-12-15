@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Amplitude tap: wraps a decoded sample source, computes RMS over fixed windows
 //! (~50 ms at the source's own sample rate) and broadcasts `SpeechEvent::Amplitude`.

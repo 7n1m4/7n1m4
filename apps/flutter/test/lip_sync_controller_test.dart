@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Regression coverage for the per-utterance seq reset: LipSyncController
 // creates a fresh LipSyncGenerator per utterance, but downstream sinks

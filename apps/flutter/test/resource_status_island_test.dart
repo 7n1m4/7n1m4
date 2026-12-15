@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Deterministic coverage of the delayed resource-status pill. Timers are
 // injected and fired by hand: no real sleeps and no Flutter fake-async pump

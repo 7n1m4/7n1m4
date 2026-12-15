@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 # AIRI awareness daemon — user session, Type=dbus.
 # Type=dbus + BusName means: zero startup cost at login, D-Bus activation
 # (see ../dbus/org.moeru.airi.Daemon1.service) starts it on first use, and

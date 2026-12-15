@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Kokoro-82M (v1.0) — the first on-device / local engine in this crate.
 //!

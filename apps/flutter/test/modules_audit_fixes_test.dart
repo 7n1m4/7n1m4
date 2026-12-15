@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Code-grounded regression coverage for two audit findings in Companion
 // Connectors:

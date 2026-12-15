@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane C1 — MCP streamable-HTTP: static bearer `Authorization` support
 
 Wave ⑨ lane C1. Scope: `apps/airi-qt/crates/airi-mcp/**`,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Blocking Discord **Gateway** (WebSocket) client for the v10 gateway.
 //!

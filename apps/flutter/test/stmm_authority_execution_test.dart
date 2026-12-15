@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Flutter leg of the STMM authority execution round (v27). Pumps the REAL
 // MemoryScreen and drives stmm replies from the eight-frame golden trace via

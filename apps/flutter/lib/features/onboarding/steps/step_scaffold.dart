@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Shared plumbing for the V3 first-run steps: the step contract plus the small
 // primitives (page frame, heading, section card, toggle row, choice chip, text
 // field, dropdown, footer) the generic step view composes.

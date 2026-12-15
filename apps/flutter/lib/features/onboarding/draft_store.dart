@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 /// In-flight first-run wizard draft, persisted in the daemon's
 /// `settings/onboarding` section under `onboarding/v3-draft`.

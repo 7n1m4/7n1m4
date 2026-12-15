@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // In-process algorithmic mirror of packages/stage-ui/src/services/speech/
 // audio-cache.ts: only the deterministic key normalization and the bounded

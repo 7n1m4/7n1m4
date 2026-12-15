@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local state of the stage's control strip (deleted Vue
 // `packages/stage-ui/src/stores/settings/control-strip.ts`, web-death C3

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure-Dart core of the speech provider registry. Ports the zero-IO subset of
 // the deleted `packages/stage-ui/src/stores/modules/speech.ts` (web-death C3,

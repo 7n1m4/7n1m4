@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 # P15 — Lane awareness screen (P2b: the Qt face of AT-SPI screen awareness)
 
 **Status:** implemented in the real tree; verified for `-p airi-qt`

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Session-bus discovery of the AT-SPI accessibility bus.
 //!
 //! The real a11y tree traffic does not happen on the session bus. The session

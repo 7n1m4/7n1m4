@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Pure-Dart contract for LatestOperation<T>: only the newest generation may
 // publish a result or an error, concurrent requests are single-flight, and

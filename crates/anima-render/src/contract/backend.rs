@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The backend seam every per-OS GPU backend implements.
 //!
 //! This trait is the in-process, renderer-agnostic surface the Flutter plugin

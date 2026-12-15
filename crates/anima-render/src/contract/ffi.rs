@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Safe Rust wrapper over the frozen render/texture C ABI (`cpp/render_contract.*`).
 //!
 //! This is the in-process entry point the Flutter plugin binds against. It

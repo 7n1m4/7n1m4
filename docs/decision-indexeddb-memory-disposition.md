@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Disposition of IndexedDB-only memory and adjacent domains
 
 - **Status:** accepted 2026-11-26 — architecture/retention decision only; this ADR authorizes **no code deletion and no daemon port**.

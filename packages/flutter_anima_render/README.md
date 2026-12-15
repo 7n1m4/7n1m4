@@ -104,5 +104,5 @@ and the byte-stability test in `src/contract/contract.rs`.
 
 ## License
 
-GPL-3.0-or-later. See `LICENSE`. Third-party Spine runtime notices are shipped
+MIT. See [LICENSE](LICENSE). Third-party Spine runtime notices are shipped
 separately.

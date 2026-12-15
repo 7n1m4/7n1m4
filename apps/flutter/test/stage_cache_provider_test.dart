@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // The model cache must live in the application cache directory, never in
 // Directory.systemTemp. The directory provider is injected so these tests

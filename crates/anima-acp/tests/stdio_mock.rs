@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The test executable doubles as a newline-delimited JSON-RPC mock ACP agent.
 

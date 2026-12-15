@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Shared CPU rasterisation core for the CPU-shaded drivers (VRM and MMD).
 //!
 //! Both drivers z-buffer posed triangles into an RGBA8 output page with the

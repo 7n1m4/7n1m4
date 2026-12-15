@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // UI-owned, immutable value objects for the chat feed. They describe already
 // decoded frames and derived render state; nothing here builds, parses or

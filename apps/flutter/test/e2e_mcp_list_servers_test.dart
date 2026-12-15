@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Frontend-backend mcp.list_servers roundtrip with the real DaemonClient
 // over an in-memory ScriptedTransport. No socket, no daemon, no device.

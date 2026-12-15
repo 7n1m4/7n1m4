@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Shared in-memory doubles for the focused daemon-client / screen tests.
 // No socket and no daemon: every frame and status is delivered explicitly.

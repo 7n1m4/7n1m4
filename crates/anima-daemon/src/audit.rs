@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Append-only audit JSONL at `<data_dir>/airi-slint/audit/awareness-audit.jsonl`.
 //!
 //! - every arm/disarm/observed event is one line;

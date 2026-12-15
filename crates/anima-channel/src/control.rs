@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! D-Bus control-plane DTOs for the daemon's gateway surface
 //! (`org.moeru.airi.Daemon1`: `GetGatewayConfig` / `ApplyGatewayConfig` /

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Golden-style conformance for the client-local cue mapping ported from
 // crates/anima-render: fast attack, 120 ms linear decay, and strict parsing of

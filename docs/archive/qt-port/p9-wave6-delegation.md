@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ⑥ batch — ACP human-in-the-loop, channel gateway wiring, screen capture (vision slice)
 
 Fourth delegated batch (2 lanes + main-agent wiring), per the recommended wave-⑥ order:

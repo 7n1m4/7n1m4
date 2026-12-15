@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P17 Wave P4a — system-bus reads + wake briefing (user direction 2026-11-13: "ok continue")
 
 P4a from the research doc (`p12-system-embedding-research.md`): expose the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Live2D DSL manifest types, ported from
 //! `packages/live2d-runtime/src/dsl/types.ts` (wave49 spec

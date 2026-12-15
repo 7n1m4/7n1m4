@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 # P3 lane ② — Stage settings page + captions overlay + pet geometry persistence
 
 ## What shipped

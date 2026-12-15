@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Capture DSL entries from a raw Live2D manifest (`FileReferences.Motions`)
 //! as headless motion groups.

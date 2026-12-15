@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local mirror of `LipSyncRmsData` in
 // crates/anima-channel/src/wire.rs. Wire keys are intentionally identical so a

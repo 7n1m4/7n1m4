@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Plugin-level coverage of the frozen native render/texture contract: the
 // platform mints a texture id on `load` and releases it on `dispose`, and Dart

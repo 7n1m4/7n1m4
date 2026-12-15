@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! End-to-end gate for VRM rendering in the desktop-client shape.
 //!
 //! `vrm_native_test.rs` drives the Rust driver directly. This file drives the

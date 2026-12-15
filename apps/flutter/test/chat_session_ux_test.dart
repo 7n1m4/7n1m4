@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Chat session/character parity: the chat surface lists persisted sessions,
 // starts a new (client-view-only) chat, opens a session through chat.history,

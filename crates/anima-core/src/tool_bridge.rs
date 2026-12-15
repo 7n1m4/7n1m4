@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Pure parsing seams ported from the TypeScript `tool-bridge` module.
 //!
 //! Deliberately no tool registry, daemon verb, wire type, IPC, SSE, or

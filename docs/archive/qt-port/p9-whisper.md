@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ① lane ② — Local whisper STT via whisper-rs (`airi-stt`)
 
 Native on-device transcription behind the existing whole-blob `SttClient` trait (`id() = "whisper-local"`). No server, no HTTP, no network at inference time — `whisper-rs` 0.16 (whisper.cpp bindings) runs `ggml` / `gguf` models in-process on CPU.

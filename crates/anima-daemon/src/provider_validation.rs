@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Daemon-owned provider validation state.
 //!
 //! Mirrors the Vue runtime's validation cache (`validation.ts`): one entry per

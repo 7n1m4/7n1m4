@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Decision: Flutter control UI and Godot pet coexistence on one mobile screen (retired historical record)
 
 - **Status:** **superseded / retired 2026-11-25** — the question no longer exists. No implementation authorized.

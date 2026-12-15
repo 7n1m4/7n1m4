@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Composer drafts are client-local: one file-backed KV store keyed by session.
 // These tests drive the real store against a temp directory — no platform

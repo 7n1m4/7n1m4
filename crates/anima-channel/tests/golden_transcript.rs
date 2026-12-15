@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Rust conformance test: replay a deterministic golden chat transcript
 //! (prompt -> ack -> streamed deltas -> terminal marker) and the

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Logging setup for anima-daemon.
 //!
 //! Structured JSON logs to stderr/journal only (systemd `StandardOutput=journal`), level

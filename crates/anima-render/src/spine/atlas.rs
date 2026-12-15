@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Parser for Spine texture atlases (`.atlas` / `.atlas.txt`).
 //!
 //! Format (whitespace tolerant, lines trimmed):

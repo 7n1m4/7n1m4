@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Sessions import must surface all four SessionImportReply statuses honestly:
 // only `applied` is a success and triggers a sessions.list refresh;

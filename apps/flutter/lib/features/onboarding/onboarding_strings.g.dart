@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // GENERATED from `packages/i18n/src/locales/en/onboarding.yaml`, the shared
 // locale file the Vue reference consumes. Flutter has no YAML runtime

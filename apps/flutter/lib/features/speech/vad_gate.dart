@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Client-local voice-activity gate for the dictation path: drops silence
 // frames before they are streamed to the daemon STT session, so silence

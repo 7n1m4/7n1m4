@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Proves the Spine 4.2 renderer drives all four frozen sinks through a
 //! recording platform double, and that texture registration / release happen
 //! exclusively through the platform-injected closures (never fabricated).

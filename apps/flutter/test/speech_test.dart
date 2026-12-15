@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-xpy Flutter half: mirror of crates/anima-speech/src/tap.rs plus the
 // Option C WAVE reader harness and the client-stamped LipSyncRmsData shape.

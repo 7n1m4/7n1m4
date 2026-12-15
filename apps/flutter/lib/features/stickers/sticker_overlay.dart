@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Stage sticker overlay: the Flutter port of the deleted Vue sticker stack
 // (`components/scenarios/stickers/sticker-stack.vue` + `sticker-widget.vue`

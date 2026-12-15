@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Microphone INPUT seam for client-local STT. The daemon-side counterpart is
 // `crates/anima-stt`: audio captured here is streamed to the daemon for

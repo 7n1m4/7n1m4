@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Microphone capture via `cpal`: 16 kHz mono f32 → s16 PCM.
 //!

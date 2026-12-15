@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Rust mirrors of the TS harness/vitest asserts that exercise the VM
 //! end-to-end (wave49 spec `/tmp/wave49-spec-harness.md`: H01–H65 over

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Runtime lifecycle and sink semantics with fully synthetic assets and a
 // recording backend: no GPU, no daemon, no model bytes on disk.

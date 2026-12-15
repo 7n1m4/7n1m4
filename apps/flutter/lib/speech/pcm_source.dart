@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Seam for client-local TTS PCM sources (airi-xpy). The primary path is an
 // on-device Piper-class synth behind `TtsEngine`/`SherpaTtsEngine`; Option C

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Golden chat conformance at daemon level: persisted user turn and
 //! cancellation honesty.

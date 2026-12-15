@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # Guide: client-local TTS runtime setup (Flutter only)
 >
 > **RETIRED 2026-11-25 / historical record.** This guide's Godot/C# content is not current, active, sidecar, or planned. Godot/C# TTS runtime is historical/retired and no longer actively configured. Only the Flutter seam described here is current.

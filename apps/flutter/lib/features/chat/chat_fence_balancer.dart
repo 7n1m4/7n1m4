@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Display-only balancing of unterminated Markdown code fences in chat bubbles.
 // Pure and stateless: no Flutter imports, no widget or clock dependencies.

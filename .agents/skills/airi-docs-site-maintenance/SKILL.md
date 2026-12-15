@@ -36,7 +36,7 @@ description: >-
 
 ## About notices (bundled separately from docs)
 
-- `apps/flutter/lib/features/about/third_party_notices.dart`: `thirdPartyNoticesAssetPath` (`assets/notices/THIRD_PARTY_NOTICES.md`), `licenseTextsAssetDirectory` (`assets/notices/LICENSES`), `bundledLicenseNotices` (reading order), `distributionNoticeFacts`, `projectLicenseSummary` = `GPL-3.0-or-later`.
+- `apps/flutter/lib/features/about/third_party_notices.dart`: `thirdPartyNoticesAssetPath` (`assets/notices/THIRD_PARTY_NOTICES.md`), `licenseTextsAssetDirectory` (`assets/notices/LICENSES`), `bundledLicenseNotices` (reading order), `distributionNoticeFacts`, `projectLicenseSummary` = `MIT`.
 - `apps/flutter/assets/notices/README.md` rule: `THIRD_PARTY_NOTICES.md` + `LICENSES/*.txt` there are byte-identical copies of repo-root `/THIRD_PARTY_NOTICES.md` + `/LICENSES/`, declared in `apps/flutter/pubspec.yaml` and read via `rootBundle` (`ThirdPartyNoticesScreen`, `_NoticesTile`, `_openText` in `about_screen.dart`). Never edit the copy — change root files and re-copy, or app text and repo text disagree.
 - Notices are shipped-artifact facts in the client, not daemon settings: no daemon verb, no wire change. Adding a licence: add verbatim text to root `LICENSES/`, copy into `apps/flutter/assets/notices/LICENSES/`, add a `BundledLicenseNotice` row, update root `THIRD_PARTY_NOTICES.md` (+ copy), record facts in `distributionNoticeFacts` (e.g. Spine Editor licence held by user; Live2D/Cubism deliberately absent per `docs/design-live2d-legal-gate.md`).
 
@@ -50,4 +50,4 @@ description: >-
 
 - From repo root: relative links in edited docs resolve to existing files.
 - From `apps/flutter`: `flutter test test/about_screen_test.dart` — `AboutScreen` renders links, injections show exact canonical URLs launched.
-- From `apps/flutter`: `flutter test test/third_party_notices_test.dart` — `ThirdPartyNoticesScreen` shows "Third-party notices" and `assets/notices/LICENSES`; tapping `GPL-3.0-or-later.txt` opens verbatim text containing `GNU GENERAL PUBLIC LICENSE` and `Version 3, 29 June 2007` via real `rootBundle`.
+- From `apps/flutter`: `flutter test test/third_party_notices_test.dart` — `ThirdPartyNoticesScreen` opens the bundled `MIT.txt` with Anima's license terms and Neko Ayaka attribution. The historical JSZip alternative opens `GPL-3.0-or-later.txt` through the same `rootBundle` path.

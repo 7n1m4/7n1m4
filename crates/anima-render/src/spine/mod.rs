@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Spine runtime binding and parsers.
 //!
 //! * [`atlas`] — pure-Rust texture atlas parser.

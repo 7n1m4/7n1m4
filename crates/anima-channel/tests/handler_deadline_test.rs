@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! A renderer handler that never returns must not block the connection
 //! reader: heartbeats on the same socket still get answered, and the hung

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane E — Discord messaging module settings page (QML port)
 
 UI-complete **scaffold** of the Discord module settings page into the Qt app. **No Rust Discord gateway exists in the Qt build.** No bot connection, no token store, no websocket lifecycle, no guild/channel fetch, no event log, no ACL/routing engine. Every action is rendered but disabled with an explanatory tooltip, and the page says so persistently in its banner. The upstream Vue page was used for **structure only** — its store (`useDiscordStore`, `packages/stage-ui/src/stores/modules/discord.ts`) is a pinia wrapper over Electron `eventa` invokes/events that do not exist here, so nothing was ported line-by-line and the stage-tamagotchi main-process service was **not** read in depth.

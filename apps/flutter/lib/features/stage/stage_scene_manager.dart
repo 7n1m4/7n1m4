@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local background library, ported in behavior from the deleted
 // Vue `useBackgroundStore` (packages/stage-ui/src/stores/background.ts,

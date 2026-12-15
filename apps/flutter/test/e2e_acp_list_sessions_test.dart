@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // acp.list_sessions roundtrip: the typed wrapper emits the
 // `acp.list_sessions` verb with {command, args, env} and decodes the

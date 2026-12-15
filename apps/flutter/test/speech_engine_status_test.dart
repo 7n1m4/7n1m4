@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Unit tests for the speech engine-status projection: a client-side engine
 // answer (loaded:false) must never read as a daemon-loaded/playing state,

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Regression tests for three code-grounded audit findings:
 // F5 legacy snake_case caption size, F7 per-field numeric debounce, and

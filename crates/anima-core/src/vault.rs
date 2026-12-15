@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Data vault (P9 wave ④): export/import of local user data as a plain,
 //! human-readable ZIP archive, plus the chat-history "session media scrub".
@@ -1409,6 +1409,56 @@ mod tests {
             .list_recent(10)
             .expect("runs after second pass");
         assert_eq!(runs.len(), 2);
+    }
+
+    #[test]
+    fn scrub_extracts_two_images_in_order_preserving_surrounding_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = fresh_db(&dir);
+        let session = SessionRepo::new(db.clone())
+            .create("s-multi", "multi image")
+            .expect("create session");
+        let first: Vec<u8> = (0..200u32).map(|i| ((i * 37 + 11) % 251) as u8).collect();
+        let second: Vec<u8> = (0..210u32).map(|i| ((i * 91 + 7) % 253) as u8).collect();
+        let enc = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let content = format!(
+            "alpha-before data:image/png;base64,{} middle-distinctive-text data:image/jpeg;base64,{} omega-after",
+            enc(&first),
+            enc(&second)
+        );
+        MessageRepo::new(db.clone())
+            .insert(&anima_store::StoredMessage {
+                id: "m-multi".into(),
+                session_id: session.id.clone(),
+                role: "user".into(),
+                content,
+                created_at: 1000,
+                metadata: serde_json::json!({}),
+            })
+            .expect("insert message");
+        let bg = dir.path().join("backgrounds");
+        let report = scrub_session_media(&db, &bg, &[], false).expect("scrub");
+        assert_eq!(report.images_found, 2);
+        assert_eq!(report.bytes_extracted, (first.len() + second.len()) as u64);
+        let messages = MessageRepo::new(db.clone()).list_all().expect("list");
+        let text = &messages[0].content;
+        let files: Vec<&str> = text
+            .split("airi-asset://")
+            .skip(1)
+            .map(|part| part.split(')').next().expect("pointer file"))
+            .collect();
+        assert_eq!(files.len(), 2, "{text}");
+        assert_ne!(files[0], files[1]);
+        assert_eq!(
+            text,
+            &format!(
+                "alpha-before ![image](airi-asset://{}) middle-distinctive-text ![image](airi-asset://{}) omega-after",
+                files[0], files[1]
+            )
+        );
+        let scrub_dir = bg.join("scrubbed");
+        assert_eq!(std::fs::read(scrub_dir.join(files[0])).expect("first file"), first);
+        assert_eq!(std::fs::read(scrub_dir.join(files[1])).expect("second file"), second);
     }
 
     #[test]

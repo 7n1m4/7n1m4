@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Round v30 real-execution proof of `vault.status` against the unchanged
 //! channel golden `vault_status.reply.json`.
 //!

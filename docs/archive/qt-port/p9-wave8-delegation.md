@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Wave ⑧ batch — wiring wave (backends → Qt UI), per user decision 2026-11-11
 
 User decisions applied: `tokio-tungstenite` approved (Discord gateway WebSocket); MMD

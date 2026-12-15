@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Sessions delete: the screen confirms before deleting, reports both the
 // "deleted" and the idempotent "already gone" outcomes, and refreshes the list

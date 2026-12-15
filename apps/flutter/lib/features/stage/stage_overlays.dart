@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Stage parity overlays that need no native renderer: the caption/subtitle
 // bar, the background layer, and the emotion/motion cue badge. All three are

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Hand-rolled credential redactor. Applied to every `event` and `detail`
 //! string before it reaches the audit log (and nowhere else — the ring buffer
 //! stays unredacted in memory only; see the lane note).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! OpenAI-compatible `POST {base}/audio/speech` client.
 //!

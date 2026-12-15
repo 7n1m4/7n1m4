@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // Real microphone capture through the `record` plugin (16 kHz PCM16 mono
 // stream). Fail-soft: permission denial or any plugin error surfaces as

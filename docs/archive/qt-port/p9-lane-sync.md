@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I4 — `airi-sync`: local-FS snapshot transport (Rust)
 
 Wave ⑦ lane. This is the **first honest slice of AIRI's sync story for the Qt

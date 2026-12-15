@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // App-level bridge from client-local TTS PCM to the observable renderer.
 // A frame only exists when a real TtsEngine produced PCM and AmplitudeTap

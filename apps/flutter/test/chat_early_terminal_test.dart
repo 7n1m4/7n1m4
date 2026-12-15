@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Early-terminal retention: a terminal that beats its chat.send ack is held
 // until the owning ack binds its message id. These tests observe behavior only

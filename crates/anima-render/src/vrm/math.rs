@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Minimal 3D math for the CPU skinning path (no external dependencies).
 //!

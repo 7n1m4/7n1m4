@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Option B (ratified primary path): on-device Piper TTS via a locally
 // installed `piper` executable. The CLI reads the spoken text from stdin and

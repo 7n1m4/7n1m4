@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //
 // PcmPlayer queue mode: sequential chaining with no stop-between chunks,
 // and stopQueue generation guard. Driven through the injected queuedPlay

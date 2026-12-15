@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The stdio MCP client: spawns the server, speaks newline-delimited
 //! JSON-RPC 2.0, routes responses to their requests by id.

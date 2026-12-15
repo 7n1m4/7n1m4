@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // In-process algorithmic mirror of the deleted
 // packages/stage-ui/src/services/speech/audio-cache.ts (web-death C3,

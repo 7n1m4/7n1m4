@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- SPDX-License-Identifier: MIT -->
 # P9 Lane I8 — Cloud Sync page wired to the real local-FS `SyncController` (Qt)
 
 Wave ⑧ lane. This is the **UI half of the local-folder sync slice**: the

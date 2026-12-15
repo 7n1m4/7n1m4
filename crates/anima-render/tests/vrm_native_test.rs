@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Proves the VRM native renderer drives the frozen contract end to end:
 //!
 //!   * the bundled `AvatarSample_A.vrm` loads and produces non-empty geometry

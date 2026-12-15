@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! The first real VRM 0.x / 1.0 renderer behind the frozen render contract.
 //!
 //! This module is the per-format driver the platform binds to. It drives the

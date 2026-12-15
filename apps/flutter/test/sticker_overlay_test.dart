@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Sticker stage overlay coverage: spawn defaults and the 2s expiry sweep
 // mirror the Vue store (`packages/stage-ui/src/stores/stickers.ts`), drags

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 //! Wake/suspend facts for the morning briefing (pure logic, no bus).
 //!
 //! Semantics (deliberately simple and honest):

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // Client-local render state for one display model. The daemon owns card state;
 // this machine owns only what happens on this device after `cards.get`:

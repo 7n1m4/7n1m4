@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 // airi-n5vd: the VRM `aa` mouth channel must follow REAL RMS frames produced
 // by the speech/TTS sink (`LipSyncController` → `LipSyncGenerator` →
