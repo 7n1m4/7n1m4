@@ -57,7 +57,7 @@
 //!     voice: None,
 //!     extra: Default::default(),
 //! })?;
-//! # Ok::<(), anima_speech::SpeechError>(())
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! For Polly, `api_key` is the Access Key ID and `extra.secret_access_key` /
@@ -102,11 +102,7 @@ mod wav;
 
 pub use client_kokoro::{KokoroConfig, KokoroSynthesizer};
 pub use config::{
-    build_tts_client, build_tts_client_with_voice, find_tts_provider, tts_provider_ids,
-    tts_provider_map, TtsProviderConfig, TtsProviderDef, TtsProviderKind, TtsStatus,
-    TTS_PROVIDER_DEFS,
+    build_tts_client, find_tts_provider, tts_provider_ids, tts_provider_map, TtsProviderConfig,
+    TtsProviderKind, TTS_PROVIDER_DEFS,
 };
-pub use error::SpeechError;
-pub use synth::SpeechSynthesizer;
-pub use types::{AudioFormat, AudioStream, SynthesizeOptions};
-pub use wav::wav_from_pcm16;
+pub use types::{AudioFormat, SynthesizeOptions};
