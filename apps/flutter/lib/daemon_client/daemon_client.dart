@@ -1098,12 +1098,12 @@ class DaemonClient {
     );
   }
 
-  static bool _requiredBool(RpcReply reply, String key) {
+  static bool _requiredBool(RpcReply reply, String key, {String? message}) {
     final v = _field(reply, key);
     if (v is! bool) {
       throw DaemonClientException(
         kind: DaemonFailureKind.protocol,
-        message: 'Invalid $key in ${reply.action} reply.',
+        message: message ?? 'Invalid $key in ${reply.action} reply.',
       );
     }
     return v;
@@ -1337,14 +1337,11 @@ class DaemonClient {
       'providers.delete',
       payload: payload,
     );
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['deleted'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid providers.delete reply.',
-      );
-    }
-    return data['deleted'] as bool;
+    return _requiredBool(
+      reply,
+      'deleted',
+      message: 'Invalid providers.delete reply.',
+    );
   }
 
   /// Resolve a display-model descriptor by id (`display-model.resolve`).
@@ -1501,14 +1498,11 @@ class DaemonClient {
         'state_json': stateJson,
       },
     );
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['ok'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid dating_sim.set reply.',
-      );
-    }
-    return data['ok'] as bool;
+    return _requiredBool(
+      reply,
+      'ok',
+      message: 'Invalid dating_sim.set reply.',
+    );
   }
 
   /// Evaluate dating-sim input (`dating_sim.evaluate`).
@@ -1575,14 +1569,11 @@ class DaemonClient {
       'stmm.delete',
       payload: <String, dynamic>{'id': id},
     );
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['deleted'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid stmm.delete reply.',
-      );
-    }
-    return data['deleted'] as bool;
+    return _requiredBool(
+      reply,
+      'deleted',
+      message: 'Invalid stmm.delete reply.',
+    );
   }
 
   /// Prune/rebuild short-term memory (`stmm.rebuild`).
@@ -1638,14 +1629,11 @@ class DaemonClient {
       'stmm.ensure_yesterday',
       payload: const <String, dynamic>{},
     );
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['created'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid stmm.ensure_yesterday reply.',
-      );
-    }
-    return data['created'] as bool;
+    return _requiredBool(
+      reply,
+      'created',
+      message: 'Invalid stmm.ensure_yesterday reply.',
+    );
   }
 
   /// Maximum blocks accepted by one daemon `stmm.upsert` call.
@@ -1809,14 +1797,11 @@ class DaemonClient {
       'journal.delete',
       payload: <String, dynamic>{'id': id},
     );
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['deleted'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid journal.delete reply.',
-      );
-    }
-    return data['deleted'] as bool;
+    return _requiredBool(
+      reply,
+      'deleted',
+      message: 'Invalid journal.delete reply.',
+    );
   }
 
   /// Append a system event (`event_log.append`).
@@ -1874,14 +1859,11 @@ class DaemonClient {
   /// Clear the event log (`event_log.clear`).
   Future<bool> eventLogClear() async {
     final reply = await _callOk('event_log.clear');
-    final data = reply.data;
-    if (data is! Map<String, dynamic> || data['ok'] is! bool) {
-      throw const DaemonClientException(
-        kind: DaemonFailureKind.protocol,
-        message: 'Invalid event_log.clear reply.',
-      );
-    }
-    return data['ok'] as bool;
+    return _requiredBool(
+      reply,
+      'ok',
+      message: 'Invalid event_log.clear reply.',
+    );
   }
 
   /// Search the long-term journal (`journal.search`).

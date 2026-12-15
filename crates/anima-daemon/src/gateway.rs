@@ -1056,6 +1056,13 @@ impl Gateway {
             })
         }
 
+        fn decode_request<T>(value: &serde_json::Value) -> Result<T, String>
+        where
+            T: for<'de> serde::Deserialize<'de>,
+        {
+            T::deserialize(value).map_err(|_| "invalid request".to_string())
+        }
+
         // Shared decode + dispatch for `providers.models`. Every path
         // (saved row and unsaved-config probe alike) may issue an outbound
         // discovery call, so the verb is gated unconditionally (H1).
@@ -3380,9 +3387,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::CardImportRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
+                        let req: anima_channel::wire::CardImportRequest = decode_request(value)?;
                         let reply = core.card_import(&req)?;
                         serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
@@ -3397,9 +3402,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::CardCreateRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
+                        let req: anima_channel::wire::CardCreateRequest = decode_request(value)?;
                         let reply = core.card_create(&req)?;
                         serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
@@ -3414,9 +3417,7 @@ impl Gateway {
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let req: anima_channel::wire::CardUpdateRequest =
-                            serde_json::from_value(value.clone())
-                                .map_err(|_| "invalid request".to_string())?;
+                        let req: anima_channel::wire::CardUpdateRequest = decode_request(value)?;
                         let reply = core.card_update(&req)?;
                         serde_json::to_value(reply).map_err(|e| e.to_string())
                     },
@@ -7102,7 +7103,10 @@ mod tests {
                 let first_turn = !self.gate.is_closed();
                 self.arrived.send(()).expect("test is waiting for the turn");
                 if first_turn {
-                    self.gate.acquire().await.expect_err("gate closed after cancellation");
+                    self.gate
+                        .acquire()
+                        .await
+                        .expect_err("gate closed after cancellation");
                     Ok(Box::pin(futures_util::stream::iter(vec![
                         Ok(anima_llm::ChatChunk::text("A-LEAK")),
                         Ok(anima_llm::ChatChunk::finish("stop")),
@@ -9398,9 +9402,11 @@ mod tests {
         assert!(empty_jsonl.contains("empty-body"));
         assert!(!empty_jsonl.contains("padded-body"));
 
-        let padded =
-            export("sessions.export", &serde_json::json!({ "session_id": " padded " }))
-                .expect("padded session_id");
+        let padded = export(
+            "sessions.export",
+            &serde_json::json!({ "session_id": " padded " }),
+        )
+        .expect("padded session_id");
         let padded_jsonl = padded["jsonl"].as_str().expect("jsonl payload");
         let padded_header: serde_json::Value =
             serde_json::from_str(padded_jsonl.lines().next().unwrap()).unwrap();
@@ -9430,7 +9436,7 @@ mod tests {
     ];
 
     fn run_acp_agent(mode: &str) {
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
         use std::io::{BufRead, Write};
 
         fn send(frame: Value) {

@@ -107,6 +107,40 @@ void main() {
       expect(player.queuedCount, 0);
     });
 
+    test('A late playback failure leaves the fresh queue serialized', () async {
+      final rec = _Recorder()..gated = true;
+      final player = PcmPlayer(queuedPlay: rec.play);
+
+      player.enqueue(_pcm(10));
+      player.enqueue(_pcm(20));
+      await player.stopQueue();
+      player.enqueue(_pcm(30));
+      player.enqueue(_pcm(40));
+      await _pump();
+
+      rec.gates[0].completeError(StateError('late failure'));
+      await _pump();
+
+      expect(rec.played.length, 2);
+      expect(rec.played[0].sublist(44), _pcm(10));
+      expect(rec.played[1].sublist(44), _pcm(30));
+      expect(player.queuedCount, 1);
+      expect(player.isQueuePlaying, isTrue);
+
+      rec.gates[1].complete();
+      await _pump();
+
+      expect(rec.played.length, 3);
+      expect(rec.played[2].sublist(44), _pcm(40));
+
+      rec.gates[2].complete();
+      await _pump();
+
+      expect(player.queuedCount, 0);
+      expect(player.isQueuePlaying, isFalse);
+      await player.dispose();
+    });
+
     test('empty or invalid chunks are dropped, never thrown', () async {
       final rec = _Recorder();
       final player = PcmPlayer(queuedPlay: rec.play);

@@ -2470,15 +2470,13 @@ impl CoreService {
             .or_else(|| value.get("providerId"))
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .filter(|s| !s.is_empty());
         let hint_model = value
             .get("model")
             .and_then(|v| v.as_str())
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let cloud = match hint.as_deref() {
+            .filter(|s| !s.is_empty());
+        let cloud = match hint {
             None | Some("whisper-local") => None,
             Some(h) => {
                 let (def_id, instance_id) = split_instance_key(h, None);
@@ -2502,24 +2500,17 @@ impl CoreService {
                         .and_then(|v| v.as_str())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .map(str::to_string)
                 };
                 let registry_base = TRANSCRIPTION_REGISTRY
                     .iter()
                     .find(|(id, _, _)| *id == def_id)
-                    .and_then(|(_, _, b)| *b)
-                    .map(str::to_string);
+                    .and_then(|(_, _, b)| *b);
                 let base_url = cfg_str(&["base_url", "baseUrl"])
                     .or(registry_base)
                     .unwrap_or_default();
                 let row_key = cfg_str(&["api_key", "apiKey"]);
-                let row_model = hint_model.clone().or_else(|| cfg_str(&["model"]));
-                Some(stt_cloud_selection(
-                    &def_id,
-                    &base_url,
-                    row_key.as_deref(),
-                    row_model.as_deref(),
-                )?)
+                let row_model = hint_model.or_else(|| cfg_str(&["model"]));
+                Some(stt_cloud_selection(&def_id, base_url, row_key, row_model)?)
             }
         };
         let bytes = if let Some(path) = value.get("path").and_then(|v| v.as_str()) {
@@ -2571,6 +2562,13 @@ impl CoreService {
             .get("language")
             .and_then(|v| v.as_str())
             .map(String::from);
+        let req = anima_stt::SttRequest {
+            pcm_s16le: pcm,
+            sample_rate: sr,
+            language,
+            model: None,
+            prompt: None,
+        };
         match cloud {
             Some((base_url, api_key, model)) => {
                 let client = match model {
@@ -2578,13 +2576,6 @@ impl CoreService {
                         anima_stt::OpenAiTranscribeClient::new(base_url, api_key).with_model(m)
                     }
                     _ => anima_stt::OpenAiTranscribeClient::new(base_url, api_key),
-                };
-                let req = anima_stt::SttRequest {
-                    pcm_s16le: pcm,
-                    sample_rate: sr,
-                    language,
-                    model: None,
-                    prompt: None,
                 };
                 chat_runtime().block_on(async {
                     anima_stt::SttClient::transcribe_pcm(&client, req)
@@ -2594,13 +2585,6 @@ impl CoreService {
             }
             None => {
                 let client = anima_stt::WhisperLocalClient::new(None);
-                let req = anima_stt::SttRequest {
-                    pcm_s16le: pcm,
-                    sample_rate: sr,
-                    language,
-                    model: None,
-                    prompt: None,
-                };
                 chat_runtime().block_on(async {
                     anima_stt::SttClient::transcribe_pcm(&client, req)
                         .await
@@ -3879,9 +3863,11 @@ mod tests {
         // Reload: a fresh CoreService over the same profile directory.
         let reloaded = CoreService::open(Some(dir.path().to_path_buf()));
         let favorites_reply = reloaded.settings_get("model-favorites").unwrap();
-        let favorites: serde_json::Value =
-            serde_json::from_str(&favorites_reply.settings).unwrap();
-        assert_eq!(favorites["deletedKeys"], serde_json::json!(["old::gone", "old2::gone"]));
+        let favorites: serde_json::Value = serde_json::from_str(&favorites_reply.settings).unwrap();
+        assert_eq!(
+            favorites["deletedKeys"],
+            serde_json::json!(["old::gone", "old2::gone"])
+        );
         assert_eq!(favorites["favorites"][0]["model"], "gpt-4o");
         let voices_reply = reloaded.settings_get("voices").unwrap();
         let voices: serde_json::Value = serde_json::from_str(&voices_reply.settings).unwrap();

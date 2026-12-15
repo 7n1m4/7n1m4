@@ -191,16 +191,19 @@ class SttSessionClient {
           if (language != null && language.isNotEmpty) 'language': language,
         },
       );
+      // Parse the minted id once for a successful reply; the superseded
+      // branch below releases it in isolation, the current-generation
+      // branch adopts it. No await intervenes before the gen check.
+      final data = reply.data;
+      final mintedId = data is Map<String, dynamic> ? data['sessionId'] : null;
+      final mintedSessionId = reply.ok && mintedId is String && mintedId.isNotEmpty
+          ? mintedId
+          : null;
       if (gen != _generation) {
         // Superseded while connecting: release any minted daemon session
         // without touching the replacement's state, session id, or listener.
-        if (reply.ok) {
-          final data = reply.data;
-          final mintedId =
-              data is Map<String, dynamic> ? data['sessionId'] : null;
-          if (mintedId is String && mintedId.isNotEmpty) {
-            await _releaseSession(mintedId);
-          }
+        if (mintedSessionId != null) {
+          await _releaseSession(mintedSessionId);
         }
         return _state;
       }
@@ -211,15 +214,13 @@ class SttSessionClient {
         );
       }
 
-      final data = reply.data;
-      final mintedId = data is Map<String, dynamic> ? data['sessionId'] : null;
-      if (mintedId is! String || mintedId.isEmpty) {
+      if (mintedSessionId == null) {
         return _markUnavailable(
           'stt_session.connect reply missing sessionId.',
           gen,
         );
       }
-      _sessionId = mintedId;
+      _sessionId = mintedSessionId;
       if (data is Map<String, dynamic>) {
         final resolvedProvider = data['providerId'];
         if (resolvedProvider is String && resolvedProvider.isNotEmpty) {
@@ -299,7 +300,9 @@ class SttSessionClient {
     // the generation owner when it finishes.
     final gen = ++_generation;
     final id = _sessionId;
+    var hasSession = false;
     if (id != null && _state != SttSessionState.closed) {
+      hasSession = true;
       _closingSessionId = id;
       await _releaseSession(id);
       if (gen != _generation) return;
@@ -314,16 +317,16 @@ class SttSessionClient {
         // A dead socket cannot unsubscribe; local detach is authoritative.
       }
       if (gen != _generation) return;
-      _detach();
-      if (_sessionId == id) _sessionId = null;
-      _closingSessionId = null;
-      _seenCloseFinals.clear();
-    } else {
-      _detach();
-      _sessionId = null;
-      _closingSessionId = null;
-      _seenCloseFinals.clear();
     }
+    // One generation-checked cleanup: reached synchronously when there
+    // is no session to close (unchanged timing), or after the remote
+    // close + unsubscribe when there is. The id guard preserves the
+    // remote-close branch's replacement protection; the no-session
+    // branch cleared unconditionally.
+    _detach();
+    if (!hasSession || _sessionId == id) _sessionId = null;
+    _closingSessionId = null;
+    _seenCloseFinals.clear();
     if (gen != _generation) return;
     _transition(SttSessionState.closed);
   }

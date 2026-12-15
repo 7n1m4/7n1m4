@@ -11,6 +11,7 @@
 // commits a Cubism Core.
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_anima_render/flutter_anima_render.dart';
 
 import '../../ui/model_stage.dart';
 
@@ -56,13 +57,13 @@ class ModelRuntimeInfo {
 const List<ModelRuntimeInfo> kModelRuntimes = <ModelRuntimeInfo>[
   ModelRuntimeInfo(
     kind: ModelKind.vrm,
-    channelName: 'org.moeru.airi/anima/model/vrm',
+    channelName: '${kAnimaRenderChannelPrefix}vrm',
     licenseNote: 'VRM assets are user-supplied; no model is bundled.',
     blocker: null,
   ),
   ModelRuntimeInfo(
     kind: ModelKind.spine,
-    channelName: 'org.moeru.airi/anima/model/spine',
+    channelName: '${kAnimaRenderChannelPrefix}spine',
     licenseNote:
         'Spine Runtimes License applies to the native runtime; '
         'export version must match the editor export.',
@@ -70,7 +71,7 @@ const List<ModelRuntimeInfo> kModelRuntimes = <ModelRuntimeInfo>[
   ),
   ModelRuntimeInfo(
     kind: ModelKind.mmd,
-    channelName: 'org.moeru.airi/anima/model/mmd',
+    channelName: '${kAnimaRenderChannelPrefix}mmd',
     licenseNote:
         'PMX/VMD models are usually redistribution-restricted; '
         'assets are user-supplied.',
@@ -78,7 +79,7 @@ const List<ModelRuntimeInfo> kModelRuntimes = <ModelRuntimeInfo>[
   ),
   ModelRuntimeInfo(
     kind: ModelKind.live2d,
-    channelName: 'org.moeru.airi/anima/model/live2d',
+    channelName: '${kAnimaRenderChannelPrefix}live2d',
     licenseNote:
         'Live2D needs a user-fetched Cubism Core accepted under the '
         'Live2D terms; the core is never committed.',

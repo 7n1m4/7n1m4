@@ -242,13 +242,13 @@ fn publish(publisher: &EventPublisher, session_id: &str, event: SttEvent) {
         SttEvent::Interim { text } => publisher.stt_session_frame(
             session_id,
             anima_channel::wire::SttSessionFrameKind::Interim,
-            cap_text(&text),
+            cap_text_owned(text),
             None,
         ),
         SttEvent::Final { text } => publisher.stt_session_frame(
             session_id,
             anima_channel::wire::SttSessionFrameKind::Final,
-            cap_text(&text),
+            cap_text_owned(text),
             None,
         ),
         SttEvent::Error { message } => publisher.stt_session_frame(
@@ -262,14 +262,19 @@ fn publish(publisher: &EventPublisher, session_id: &str, event: SttEvent) {
 
 /// Truncate `text` to [`MAX_TEXT_BYTES`] on a char boundary.
 fn cap_text(text: &str) -> String {
+    cap_text_owned(text.to_string())
+}
+
+fn cap_text_owned(mut text: String) -> String {
     if text.len() <= MAX_TEXT_BYTES {
-        return text.to_string();
+        return text;
     }
     let mut end = MAX_TEXT_BYTES;
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
     }
-    text[..end].to_string()
+    text.truncate(end);
+    text
 }
 
 /// Scrub a provider/transport error for the wire.

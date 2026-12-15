@@ -369,4 +369,47 @@ void main() {
       op.dispose();
     },
   );
+
+  test('A current failure can request a retry from onError', () async {
+    final op = LatestOperation<String>();
+    final first = Completer<String>();
+    final retry = Completer<String>();
+    final results = <String>[];
+    final errors = <Object>[];
+    var retryStarts = 0;
+    late final Future<void> retryFuture;
+
+    final firstFuture = op.request(
+      () => first.future,
+      onResult: (value, gen) => results.add(value),
+      onError: (error, stack, gen) {
+        errors.add(error);
+        retryFuture = op.request(
+          () {
+            retryStarts++;
+            return retry.future;
+          },
+          onResult: (value, gen) => results.add(value),
+          onError: (error, stack, gen) => errors.add(error),
+        );
+      },
+    );
+
+    first.completeError(StateError('offline'));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(errors, hasLength(1));
+    expect(errors.single.toString(), contains('offline'));
+    expect(retryStarts, 1);
+    expect(op.isBusy, isTrue);
+    expect(results, isEmpty);
+
+    retry.complete('fresh');
+    await firstFuture;
+    await retryFuture;
+    expect(results, <String>['fresh']);
+    expect(errors, hasLength(1));
+    expect(op.isBusy, isFalse);
+    op.dispose();
+  });
 }

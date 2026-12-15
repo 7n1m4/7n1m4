@@ -71,7 +71,9 @@ fn legacy_and_scoped_filters_apply_before_limit() {
     let db = Database::open(&path).expect("open db");
     let repo = JournalRepo::new(db);
 
-    let legacy_id = repo.append("note", "legacy row", None).expect("append legacy");
+    let legacy_id = repo
+        .append("note", "legacy row", None)
+        .expect("append legacy");
     let scope_a = JournalScope {
         character_id: Some("char-1".to_string()),
         universe_id: Some("uni-1".to_string()),
@@ -246,4 +248,99 @@ fn stored_journal_entry_constructible() {
         character_id: None,
         universe_id: None,
     };
+}
+
+#[test]
+fn journal_partial_scopes_match_independently() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("partial-scopes.sqlite");
+    let db = Database::open(&path).expect("open db");
+    let repo = JournalRepo::new(db);
+
+    let scope_a_u = JournalScope {
+        character_id: Some("A".to_string()),
+        universe_id: Some("U".to_string()),
+    };
+    let scope_b_u = JournalScope {
+        character_id: Some("B".to_string()),
+        universe_id: Some("U".to_string()),
+    };
+    let scope_a_v = JournalScope {
+        character_id: Some("A".to_string()),
+        universe_id: Some("V".to_string()),
+    };
+    let scope_none_u = JournalScope {
+        character_id: None,
+        universe_id: Some("U".to_string()),
+    };
+    let scope_a_none = JournalScope {
+        character_id: Some("A".to_string()),
+        universe_id: None,
+    };
+    let scope_none_none = JournalScope {
+        character_id: None,
+        universe_id: None,
+    };
+
+    let id1 = repo
+        .append_scoped("note", "note 1", None, &scope_a_u)
+        .expect("append 1");
+    let id2 = repo
+        .append_scoped("note", "note 2", None, &scope_b_u)
+        .expect("append 2");
+    let id3 = repo
+        .append_scoped("note", "note 3", None, &scope_a_v)
+        .expect("append 3");
+    let id4 = repo
+        .append_scoped("note", "note 4", None, &scope_none_u)
+        .expect("append 4");
+    let id5 = repo
+        .append_scoped("note", "note 5", None, &scope_a_none)
+        .expect("append 5");
+    let id6 = repo
+        .append_scoped("note", "note 6", None, &scope_none_none)
+        .expect("append 6");
+
+    let ids_of = |rows: &[StoredJournalEntry]| {
+        rows.iter()
+            .map(|row| row.id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    let scope_universe_u = JournalScope {
+        character_id: None,
+        universe_id: Some("U".to_string()),
+    };
+    let rows_u = repo
+        .search_scoped(&scope_universe_u, 10)
+        .expect("search universe U");
+    assert_eq!(
+        ids_of(&rows_u),
+        std::collections::BTreeSet::from([id1.clone(), id2.clone(), id4.clone()])
+    );
+
+    let scope_character_a = JournalScope {
+        character_id: Some("A".to_string()),
+        universe_id: None,
+    };
+    let rows_a = repo
+        .search_scoped(&scope_character_a, 10)
+        .expect("search character A");
+    assert_eq!(
+        ids_of(&rows_a),
+        std::collections::BTreeSet::from([id1.clone(), id3.clone(), id5.clone()])
+    );
+
+    let rows_both = repo
+        .search_scoped(&scope_a_u, 10)
+        .expect("search character A and universe U");
+    assert_eq!(
+        ids_of(&rows_both),
+        std::collections::BTreeSet::from([id1.clone()])
+    );
+
+    // id6 (none, none) matches no partial or paired filter above.
+    assert!(!ids_of(&rows_u).contains(&id6));
+    assert!(!ids_of(&rows_a).contains(&id6));
+    assert!(!ids_of(&rows_both).contains(&id6));
 }

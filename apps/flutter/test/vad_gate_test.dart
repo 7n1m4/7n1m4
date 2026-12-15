@@ -156,6 +156,29 @@ void main() {
       final out = gate.filter(_frame(8000, tag: 34));
       expect(out.map((c) => c.pcm16Bytes[0]), <int>[31, 32, 33, 34]);
     });
+    test('Quiet speech renews the full hangover', () {
+      final gate = _gate();
+      expect(gate.filter(_frame(8000, tag: 10)).map((c) => c.pcm16Bytes[0]),
+          <int>[10]);
+      // 20 silent frames exhaust the 400 ms hangover exactly.
+      final tail = _run(gate, <MicChunk>[
+        for (var i = 11; i <= 30; i++) _frame(0, tag: i),
+      ]);
+      expect(tail.map((c) => c.pcm16Bytes[0]),
+          <int>[for (var i = 11; i <= 30; i++) i]);
+      // Amplitude 1000 (~0.031 RMS) is below entry 0.05 but at/above exit
+      // 0.02, so it passes and resets the silence clock.
+      final middle = gate.filter(_frame(1000, tag: 31));
+      expect(middle.map((c) => c.pcm16Bytes[0]), <int>[31]);
+      // The renewed hangover forwards the next 20 silent frames exactly
+      // once in order; the 21st is withheld.
+      final renewed = _run(gate, <MicChunk>[
+        for (var i = 32; i <= 51; i++) _frame(0, tag: i),
+      ]);
+      expect(renewed.map((c) => c.pcm16Bytes[0]),
+          <int>[for (var i = 32; i <= 51; i++) i]);
+      expect(gate.filter(_frame(0, tag: 52)), isEmpty);
+    });
 
     test('a below-exit frame during speech still counts toward hangover',
         () {

@@ -153,6 +153,17 @@ void main() {
       const disabled = PacingPolicy(enabled: false, maxFillersPerTurn: 3);
       expect(calculateInitialDeadline(disabled, slow).isDisabled, isTrue);
     });
+
+    test('The twentieth sample applies the p10 filler deadline floor', () {
+      final policy = cardPolicy(2);
+      final ring = window(<double>[for (var i = 0; i < 18; i++) 2000, 1000]);
+      final first = TurnPacing(policy, ring, 1000);
+      expect(ring.push(1000), isTrue);
+      final second = TurnPacing(policy, ring, 1000);
+      expect(first.initialOpportunityDue(2999), isTrue);
+      expect(second.initialOpportunityDue(2999), isFalse);
+      expect(second.initialOpportunityDue(3000), isTrue);
+    });
   });
 
   group('classifier', () {

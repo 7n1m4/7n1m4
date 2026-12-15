@@ -64,6 +64,40 @@ async fn transcribe_pcm_roundtrip_against_mock_server() {
 }
 
 #[tokio::test]
+async fn multipart_preserves_request_rate_and_signed_pcm() {
+    let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
+    let client = OpenAiTranscribeClient::new(&base_url, None);
+    let mut request = SttRequest::from_pcm(vec![-32768, -1, 0, 32767]);
+    request.sample_rate = 8000;
+    let text = client
+        .transcribe_pcm(request)
+        .await
+        .expect("transcription must succeed");
+    assert_eq!(text, "ok");
+
+    let captured = captured
+        .recv_timeout(Duration::from_secs(10))
+        .expect("mock server must receive the request");
+    let riff_start = captured
+        .body
+        .windows(4)
+        .position(|window| window == b"RIFF")
+        .expect("multipart body must contain the file part RIFF header");
+    let wav = &captured.body[riff_start..];
+    assert!(wav.len() >= 52, "WAV must contain header and 4 samples");
+    let sample_rate = u32::from_le_bytes(wav[24..28].try_into().expect("sample rate bytes"));
+    let byte_rate = u32::from_le_bytes(wav[28..32].try_into().expect("byte rate bytes"));
+    let data_len = u32::from_le_bytes(wav[40..44].try_into().expect("data length bytes"));
+    assert_eq!(sample_rate, 8000);
+    assert_eq!(byte_rate, 16000);
+    assert_eq!(data_len, 8);
+    assert_eq!(
+        &wav[44..52],
+        [0x00, 0x80, 0xff, 0xff, 0x00, 0x00, 0xff, 0x7f]
+    );
+}
+
+#[tokio::test]
 async fn model_override_is_forwarded() {
     let (base_url, captured) = serve_once(r#"{"text":"ok"}"#);
     let client = OpenAiTranscribeClient::new(&base_url, None).with_model("whisper-large-v3-turbo");

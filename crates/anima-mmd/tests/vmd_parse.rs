@@ -416,10 +416,7 @@ fn inflated_section_counts_rejected_as_invalid_data() {
     ];
     for (i, bytes) in cases.iter().enumerate() {
         assert!(
-            matches!(
-                VmdMotion::parse(bytes),
-                Err(MmdError::InvalidData(_))
-            ),
+            matches!(VmdMotion::parse(bytes), Err(MmdError::InvalidData(_))),
             "case {i}: expected InvalidData for over-limit count"
         );
     }
@@ -463,6 +460,38 @@ fn truncated_input_reports_typed_error() {
     let cut = bytes.len() - 1;
     let motion = VmdMotion::parse(&bytes[..cut]).expect("opaque tail must not fail");
     assert_eq!(motion.trailing_bytes, 8);
+}
+
+#[test]
+fn vmd_optional_sections_begin_at_eight_bytes() {
+    let mut bones = Vec::new();
+    w_bone_key(&mut bones, "Bone", 17, [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    let mut bytes = build_vmd(
+        SIGNATURE_0002,
+        "m",
+        &Sections {
+            bones: (&bones, 1),
+            ..Sections::empty()
+        },
+    );
+    // The final eight bytes are the zero light and shadow counts; cutting
+    // them leaves the buffer ending right after the camera count.
+    bytes.truncate(bytes.len() - 8);
+    bytes.extend_from_slice(&[0xff; 7]);
+
+    let motion = VmdMotion::parse(&bytes).expect("seven-byte tail must parse");
+    assert_eq!(motion.bone_frame_range(), Some((17, 17)));
+    assert_eq!(motion.light_count, 0);
+    assert_eq!(motion.shadow_count, 0);
+    assert_eq!(motion.trailing_bytes, 7);
+
+    // At eight trailing bytes the parser enters the light section, where
+    // 0xffff_ffff exceeds the light-key limit.
+    bytes.push(0xff);
+    assert!(
+        matches!(VmdMotion::parse(&bytes), Err(MmdError::InvalidData(_))),
+        "expected InvalidData for oversized light count at eight trailing bytes"
+    );
 }
 
 #[test]
