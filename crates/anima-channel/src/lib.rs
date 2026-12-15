@@ -105,7 +105,7 @@ pub use certs::{
     ca_cert_pem, certs_exist, get_or_create_certs, san_domains, server_config as tls_server_config,
     CertBundle, CertsError,
 };
-pub use config::{default_config_path, load_or_heal, ChannelConfig, ConfigError, DEFAULT_HOSTNAME};
+pub use config::{load_or_heal, ChannelConfig, ConfigError, DEFAULT_HOSTNAME};
 pub use control::{GatewayControlApply, GatewayControlStatus};
 pub use dispatch::{
     RendererHandler, RendererHandlers, RpcContext, RpcError, RpcRegistry, APP_NAME, PROTOCOL,

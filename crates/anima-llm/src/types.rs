@@ -99,17 +99,6 @@ impl ChatMessage {
     pub fn has_images(&self) -> bool {
         !self.images.is_empty()
     }
-
-    /// Content parts in wire order: the text part first (when non-empty),
-    /// then one part per image.
-    pub fn content_parts(&self) -> Vec<ContentPart> {
-        let mut parts = Vec::with_capacity(self.images.len() + 1);
-        if !self.content.is_empty() {
-            parts.push(ContentPart::Text(self.content.clone()));
-        }
-        parts.extend(self.images.iter().cloned().map(ContentPart::Image));
-        parts
-    }
 }
 
 /// A tool the model may call, described by a serialized JSON Schema.

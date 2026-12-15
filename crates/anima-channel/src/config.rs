@@ -25,7 +25,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -84,19 +84,6 @@ pub enum ConfigError {
     /// Filesystem failure while reading or writing the config.
     #[error("config I/O error: {0}")]
     Io(#[from] io::Error),
-}
-
-/// Default config path: `<data-dir>/airi-slint/server-channel/config.json`.
-///
-/// Data dir resolution: `dirs::data_dir()` (Linux: `$XDG_DATA_HOME` or
-/// `~/.local/share`; macOS: `~/Library/Application Support`; Windows:
-/// `%APPDATA%`). Returns `None` when no data dir can be determined.
-pub fn default_config_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| {
-        d.join("airi-slint")
-            .join("server-channel")
-            .join("config.json")
-    })
 }
 
 /// Load the config at `path`, healing it if missing or invalid.

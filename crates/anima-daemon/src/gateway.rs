@@ -695,14 +695,6 @@ impl Gateway {
         gateway
     }
 
-    /// Create a non-binding gateway that reports `bound: false` with `reason`
-    /// on every D-Bus query. Used by `--no-gateway`; keeps the control
-    /// interface honest while the desktop app (still) hosts the server.
-    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_disabled_with_core`
-    pub fn start_disabled(reason: &str) -> Self {
-        Self::start_disabled_with_core(reason, CoreService::open(None))
-    }
-
     pub fn start_disabled_with_core(reason: &str, core: CoreService) -> Self {
         Self::disabled(port_from_env(), reason, core)
     }

@@ -248,11 +248,6 @@ impl ChannelServer {
         self.listener.local_addr()
     }
 
-    /// The bound port.
-    pub fn local_port(&self) -> io::Result<u16> {
-        Ok(self.listener.local_addr()?.port())
-    }
-
     /// Serve forever (blocking). Used by the desktop app once it decides to
     /// start the channel server.
     pub fn run(self) -> io::Result<()> {

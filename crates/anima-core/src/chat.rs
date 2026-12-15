@@ -15,7 +15,8 @@
 //! Flow is one-way: core → broadcast → the UI pump. Events carry the session and
 //! message ids so subscribers can correlate deltas to a rendered bubble.
 //!
-//! Tool calling is opt-in per turn ([`TurnOptions::tools_enabled`], default
+//! Tool calling is opt-in per turn (the `tools_enabled` argument of
+//! [`ChatService::send_message_with_attachments`], default
 //! `false`). When enabled, the turn advertises the tools of the daemon's
 //! enabled MCP servers ([`crate::settings::McpSettings`]) and runs a bounded
 //! loop: a model tool call is executed through `anima-mcp`, the result is
@@ -137,25 +138,6 @@ pub struct StreamOutcome {
     pub content: String,
     /// Whether the generation was cancelled via [`ChatService::stop`].
     pub stopped: bool,
-}
-
-/// Per-turn controls for the assistant-id-capable send methods.
-///
-/// Bundles the identity of the assistant row with its cooperative stop flag so
-/// a caller can pre-arm cancellation before the background turn starts.
-pub struct TurnOptions<'a> {
-    /// Use this id for the assistant row instead of minting a fresh one.
-    pub assistant_message_id: Option<&'a str>,
-    /// Checked between stream polls; a pre-armed flag stops the turn at once.
-    pub cancel: Arc<AtomicBool>,
-    /// Advertise the daemon's enabled MCP server tools and run the tool-call
-    /// loop for this turn. Every call site that does not set it keeps the
-    /// default `false`, so tool calling stays opt-in.
-    pub tools_enabled: bool,
-    /// Whether the resolved favorite for this turn's provider+model saved
-    /// `serverWebSearch: true` (daemon-resolved, no wire field). Gateway
-    /// passes this; core still gates on OpenRouter + card ACL.
-    pub server_web_search: bool,
 }
 
 /// How often a running stream checks its stop flag while idle.
@@ -701,120 +683,11 @@ impl ChatService {
         }
     }
 
-    /// Append `text` as a user message and stream the assistant reply.
-    ///
-    /// `session_id` may be `None`, an empty string, or an unknown id — a new
-    /// session is created in that case (titled from the message text). The
-    /// returned outcome reports the effective session id.
-    pub async fn send_message(
-        &self,
-        session_id: Option<&str>,
-        provider_id: &str,
-        config: ProviderConfig,
-        model: &str,
-        text: &str,
-    ) -> Result<StreamOutcome> {
-        self.send_message_with_options(session_id, provider_id, config, model, text, false)
-            .await
-    }
-
-    /// Like [`Self::send_message`] but lets the caller opt the turn into the
-    /// daemon's bounded tool-call loop. `tools_enabled` mirrors the
-    /// `chat.send` request flag; `false` (the default-off path) keeps the
-    /// plain text-only turn every existing caller relies on.
-    pub async fn send_message_with_options(
-        &self,
-        session_id: Option<&str>,
-        provider_id: &str,
-        config: ProviderConfig,
-        model: &str,
-        text: &str,
-        tools_enabled: bool,
-    ) -> Result<StreamOutcome> {
-        self.send_message_with_assistant_id(
-            session_id,
-            provider_id,
-            config,
-            model,
-            text,
-            TurnOptions {
-                assistant_message_id: None,
-                cancel: Arc::new(AtomicBool::new(false)),
-                tools_enabled,
-                server_web_search: false,
-            },
-        )
-        .await
-    }
-
-    /// Like [`Self::send_message`] but lets the caller supply a pre-minted
-    /// assistant message id (used by the daemon so the ack's `message_id`
-    /// matches the deltas and persisted row). `None` mints one internally.
-    pub async fn send_message_with_assistant_id(
-        &self,
-        session_id: Option<&str>,
-        provider_id: &str,
-        config: ProviderConfig,
-        model: &str,
-        text: &str,
-        turn: TurnOptions<'_>,
-    ) -> Result<StreamOutcome> {
-        self.send_message_inner(
-            session_id,
-            provider_id,
-            config,
-            model,
-            text,
-            "",
-            turn.assistant_message_id,
-            turn.cancel,
-            false,
-            turn.tools_enabled,
-            turn.server_web_search,
-            &[],
-            false,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// Like [`Self::send_message_with_assistant_id`], but adds the A2UI system
-    /// instruction for clients that can render GenUI surfaces.
-    pub async fn send_message_with_a2ui(
-        &self,
-        session_id: Option<&str>,
-        provider_id: &str,
-        config: ProviderConfig,
-        model: &str,
-        text: &str,
-        turn: TurnOptions<'_>,
-    ) -> Result<StreamOutcome> {
-        self.send_message_inner(
-            session_id,
-            provider_id,
-            config,
-            model,
-            text,
-            "",
-            turn.assistant_message_id,
-            turn.cancel,
-            true,
-            turn.tools_enabled,
-            turn.server_web_search,
-            &[],
-            false,
-            None,
-            None,
-        )
-        .await
-    }
-
-    /// Like [`Self::send_message_with_assistant_id`], but persists bounded
+    /// Persists bounded
     /// attachment descriptors in the user message's `attachments` metadata.
     /// `persona` is the client-supplied joined persona prompt; it precedes the
     /// daemon-owned A2UI and grounding suffixes. `a2ui` opts into the same GenUI
-    /// system instruction as [`Self::send_message_with_a2ui`]. Image
+    /// system instruction as the `a2ui` argument of [`Self::send_message_with_attachments`]. Image
     /// attachments are described by the turn's provider before the primary
     /// completion and injected as a turn-scoped `[IMAGE ANALYSIS]` grounding
     /// block, mirroring the TS forward hop (`chat.ts`): the persisted user
@@ -1405,10 +1278,10 @@ impl ChatService {
 
     /// Stream a completion over an explicit message list.
     ///
-    /// Unlike [`ChatService::send_message`], this does **not** persist any
+    /// Unlike [`ChatService::send_message_with_attachments`], this does **not** persist any
     /// user message; the caller owns the history. The session is created on
     /// demand when `session` is empty or unknown. The assistant reply is
-    /// persisted and events are broadcast exactly as in `send_message`.
+    /// persisted and events are broadcast exactly as in `send_message_with_attachments`.
     pub async fn stream(
         &self,
         session: String,
@@ -1521,7 +1394,7 @@ impl ChatService {
     ///
     /// Call this before spawning a background turn so a cancel arriving right
     /// after the send ack already reaches the generation. The same `Arc` must
-    /// be passed into `send_message_with_assistant_id` / `stream`.
+    /// be passed into `send_message_with_attachments` / `stream`.
     pub fn register_cancel(&self, session_id: &str, cancel: &Arc<AtomicBool>) {
         self.cancels
             .lock()
@@ -3180,12 +3053,21 @@ mod tests {
         );
 
         let outcome = service
-            .send_message(
+            .send_message_with_attachments(
                 None,
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "hi there",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -3251,7 +3133,22 @@ mod tests {
         service.register_client("mock", Arc::new(MockChatClient::scripted(&["new"])));
 
         let outcome = service
-            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
             .await
             .unwrap();
 
@@ -3301,7 +3198,22 @@ mod tests {
         service.register_client("mock", Arc::new(MockChatClient::scripted(&["hel", "lo"])));
 
         let outcome = service
-            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
             .await
             .unwrap();
 
@@ -3334,30 +3246,42 @@ mod tests {
         let session = service.new_session_with_title("Custom title").unwrap();
         // An ordinary turn must not receive the widget instruction.
         let plain = service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "ordinary question",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
         assert_eq!(plain.content, "plain reply");
 
         let outcome = service
-            .send_message_with_a2ui(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "hi there",
-                TurnOptions {
-                    assistant_message_id: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    tools_enabled: false,
-                    server_web_search: false,
-                },
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                true,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -3482,28 +3406,40 @@ mod tests {
         // A custom title avoids an auto-title request in the recording.
         let session = service.new_session_with_title("Custom title").unwrap();
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "plain continuity check",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
         service
-            .send_message_with_a2ui(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "widget continuity check",
-                TurnOptions {
-                    assistant_message_id: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    tools_enabled: false,
-                    server_web_search: false,
-                },
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                true,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -3960,12 +3896,21 @@ mod tests {
         service.register_client("mock", Arc::new(client));
         let session = service.new_session_with_title("Custom title").unwrap();
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "turn survives a broken summary store",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .expect("the user turn must still be accepted");
@@ -4409,12 +4354,21 @@ mod tests {
         let session = service.new_session_with_title("Custom title").unwrap();
 
         let outcome = service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "totally unrelated qqq",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .expect("embedding failure must not abort the turn");
@@ -4449,28 +4403,40 @@ mod tests {
 
         let session = service.new_session_with_title("Custom title").unwrap();
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "plain no memory",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
         service
-            .send_message_with_a2ui(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "widget no memory",
-                TurnOptions {
-                    assistant_message_id: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                    tools_enabled: false,
-                    server_web_search: false,
-                },
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                true,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -4522,8 +4488,23 @@ mod tests {
 
         let svc = service.clone();
         let handle = tokio::spawn(async move {
-            svc.send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
-                .await
+            svc.send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
         });
 
         // Wait until the generation registered its stop flag.
@@ -4583,18 +4564,21 @@ mod tests {
 
         assert!(service.stop(session.id.clone()).await.unwrap());
         let outcome = service
-            .send_message_with_assistant_id(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "stop me",
-                TurnOptions {
-                    assistant_message_id: None,
-                    cancel,
-                    tools_enabled: false,
-                    server_web_search: false,
-                },
+                "",
+                None,
+                cancel,
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -4671,12 +4655,21 @@ mod tests {
         service.register_client("mock", Arc::new(client));
         let session = service.new_session_with_title("Trigger only").unwrap();
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "seed turn",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -4904,7 +4897,22 @@ mod tests {
         service.register_client("mock", Arc::new(MockChatClient::failing()));
 
         let err = service
-            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("mock provider boom"));
@@ -4931,12 +4939,21 @@ mod tests {
         let (_dir, db) = test_db();
         let service = ChatService::new(db);
         let err = service
-            .send_message(
+            .send_message_with_attachments(
                 None,
                 "no-such-provider",
                 ProviderConfig::default(),
                 "m",
                 "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap_err();
@@ -4950,7 +4967,22 @@ mod tests {
         service.register_client("mock", Arc::new(MockChatClient::scripted(&["done"])));
 
         let outcome = service
-            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
             .await
             .unwrap();
 
@@ -5001,12 +5033,21 @@ mod tests {
         let session = service.new_session().unwrap();
         assert_eq!(session.title, "New chat");
         let outcome = service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "hello",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -5030,12 +5071,21 @@ mod tests {
 
         let session = service.new_session_with_title("My custom title").unwrap();
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "hello",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -5465,12 +5515,21 @@ mod tests {
         assert_eq!(repo.list(&session.id).unwrap().len(), 20);
 
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "final question",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -5570,12 +5629,21 @@ mod tests {
         // and far above the 9 000 winnow target.
         let current_turn = format!("final question: {}", "z".repeat(50_000));
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 &current_turn,
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -5627,12 +5695,21 @@ mod tests {
         }
 
         service
-            .send_message(
+            .send_message_with_attachments(
                 Some(&session.id),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
                 "final question",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
             .await
             .unwrap();
@@ -5702,12 +5779,21 @@ mod tests {
             .unwrap(),
         );
         let send = || {
-            service.send_message(
+            service.send_message_with_attachments(
                 Some(&session.id),
                 "caller",
                 ProviderConfig::default(),
                 "base",
                 "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
             )
         };
         send().await.unwrap();
@@ -5762,7 +5848,22 @@ mod tests {
         service.register_client("mock", Arc::new(client));
 
         service
-            .send_message(None, "mock", ProviderConfig::default(), "mock-model", "hi")
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
             .await
             .unwrap();
 

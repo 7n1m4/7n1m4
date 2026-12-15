@@ -3117,20 +3117,6 @@ impl CoreService {
         ))
     }
 
-    /// Daemon-owned memory indexer bound to the supplied embedder.
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn memory_indexer(
-        &self,
-        embedder: std::sync::Arc<dyn anima_core::memory::embedding::Embedder>,
-    ) -> Option<anima_core::memory::retrieval::MemoryIndexer> {
-        let guard = self.inner.lock().ok()?;
-        let core = guard.core.as_ref()?;
-        Some(anima_core::memory::retrieval::MemoryIndexer::new(
-            core.db.clone(),
-            embedder,
-        ))
-    }
-
     /// Daemon-owned database handle (single writer).
     pub fn db(&self) -> Option<anima_store::Database> {
         let guard = self.inner.lock().ok()?;
@@ -3290,12 +3276,6 @@ impl CoreService {
                 .clone()
         };
         anima_core::sessions::export_jsonl(&db, session_id).map_err(|e| e.to_string())
-    }
-
-    /// Alias for [`Self::session_export_jsonl`].
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn session_export(&self, session_id: &str) -> Result<String, String> {
-        self.session_export_jsonl(session_id)
     }
 
     /// Export a session bounded by [`anima_core::sessions::EXPORT_MAX_BYTES`],
