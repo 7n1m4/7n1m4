@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anima_control/connection/connection_settings.dart';
@@ -175,7 +174,7 @@ void main() {
       final announced = find.semantics.byLabel(errorText).evaluate();
       expect(announced, hasLength(1),
           reason: 'the error banner must be announced once');
-      expect(announced.single.hasFlag(SemanticsFlag.isLiveRegion), isTrue);
+      expect(announced.single.flagsCollection.isLiveRegion, isTrue);
       expect(
         tester
             .widget<OutlinedButton>(

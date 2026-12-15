@@ -8,7 +8,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -222,7 +221,7 @@ void main() {
     void expectAnnounced(String label) {
       final nodes = find.semantics.byLabel(label).evaluate();
       expect(nodes, hasLength(1), reason: 'expected one announced node for "$label"');
-      expect(nodes.single.hasFlag(SemanticsFlag.isLiveRegion), isTrue);
+      expect(nodes.single.flagsCollection.isLiveRegion, isTrue);
     }
 
     try {
@@ -277,7 +276,7 @@ void main() {
       expect(find.text('Connected'), findsOneWidget);
       final nodes = find.semantics.byLabel('Connection Connected').evaluate();
       expect(nodes, hasLength(1));
-      expect(nodes.single.hasFlag(SemanticsFlag.isLiveRegion), isTrue);
+      expect(nodes.single.flagsCollection.isLiveRegion, isTrue);
     } finally {
       semanticsHandle.dispose();
     }

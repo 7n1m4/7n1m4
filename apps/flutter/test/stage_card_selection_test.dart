@@ -382,7 +382,7 @@ void main() {
     final stageContext = tester.element(
       find.byType(StageScreen, skipOffstage: false),
     );
-    expect(TickerMode.of(stageContext), isFalse);
+    expect(TickerMode.valuesOf(stageContext).enabled, isFalse);
   });
 
   testWidgets('the stage uses the active scene for the selected card', (
