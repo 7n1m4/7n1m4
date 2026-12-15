@@ -5,7 +5,7 @@ name = "anima-stt"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) for the Anima Slint rewrite"
+description = "STT clients (OpenAI-compatible, Deepgram, Aliyun NLS) and local whisper transcription for Anima"
 
 [dependencies]
 serde_json = { workspace = true }

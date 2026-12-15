@@ -22,7 +22,7 @@
 //! | Method             | Result `data` shape                                                              | Notes |
 //! |--------------------|----------------------------------------------------------------------------------|-------|
 //! | `runtime.ping`     | `{ "pong": true, "time": <unix secs>, "uptimeSeconds": <secs> }`                 | Liveness probe |
-//! | `runtime.status`   | `{ "app": "airi-slint", "version": <CARGO_PKG_VERSION>, "pid": <u32>, … }`           | Build/process info |
+//! | `runtime.status`   | `{ "app": "anima-daemon", "version": <CARGO_PKG_VERSION>, "pid": <u32>, … }`        | Build/process info |
 //! | `gateway.config`   | `{ "hostname": <str>, "port": <number> }`                                        | **Never** includes `authToken` |
 //! | `gateway.auth`     | `{ "authenticated": true, "sessionStartedMs": <ms> }`                            | Relies on the prior handshake |
 //! | `event.subscribe`  | `{ "topics": ["lip_sync.rms", …] }` (resulting topic set)                         | Opt in to server-initiated event frames |
@@ -86,7 +86,7 @@ use crate::wire::{
 pub const PROTOCOL: &str = "airi-channel/1";
 
 /// Application name reported by `runtime.status`.
-pub const APP_NAME: &str = "airi-slint";
+pub const APP_NAME: &str = "anima-daemon";
 
 /// RPC action that adds topics to the session's event-lane subscription.
 pub const EVENT_SUBSCRIBE: &str = "event.subscribe";
@@ -760,7 +760,7 @@ mod tests {
     #[test]
     fn runtime_status_shape() {
         let out = dispatch_no_renderers(&ctx(), "runtime.status", &json!({})).unwrap();
-        assert_eq!(out["app"], json!("airi-slint"));
+        assert_eq!(out["app"], json!("anima-daemon"));
         assert_eq!(out["version"], json!(env!("CARGO_PKG_VERSION")));
         assert!(out["pid"].as_u64().unwrap() > 0);
         assert!(out["uptimeSeconds"].as_u64().is_some());

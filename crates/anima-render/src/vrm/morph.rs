@@ -108,28 +108,6 @@ fn read_targets(
     }
 }
 
-/// Decode a `VEC3` f32 accessor from the document blob.
-#[allow(dead_code)]
-fn read_vec3_accessor(
-    doc: &VrmDocument,
-    accessor: gltf::accessor::Accessor<'_>,
-) -> anyhow::Result<Vec<[f32; 3]>> {
-    let view = accessor
-        .view()
-        .ok_or_else(|| anyhow::anyhow!("accessor has no view"))?;
-    let data = &doc.blob[view.offset()..];
-    let mut out = Vec::with_capacity(accessor.count());
-    for chunk in data.as_chunks::<12>().0 {
-        out.push([
-            f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-            f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]),
-            f32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]),
-        ]);
-    }
-    out.truncate(accessor.count());
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

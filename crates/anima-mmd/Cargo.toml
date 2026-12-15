@@ -5,7 +5,7 @@ name = "anima-mmd"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "MMD (MikuMikuDance) model runtime for Anima — PMX/PMD/VMD parsers (P10 M0 lane)"
+description = "MMD (MikuMikuDance) model runtime for Anima — PMX/PMD/VMD parsers consumed by anima-render"
 
 [dependencies]
 thiserror = { workspace = true }

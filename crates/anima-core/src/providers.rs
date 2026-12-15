@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Provider resolution from the environment and the providers table.
 //!
-//! Shared by the chat pipeline (through the slint bridge today, the daemon
-//! later) so every surface picks the same provider when it must answer
-//! "which provider would a send go through".
+//! Shared by the daemon chat pipeline so every surface picks the same
+//! provider when it must answer "which provider would a send go through".
+//! The `AIRI_SLINT_*` env names below are legacy names kept for
+//! compatibility with existing deployments.
 
 use anima_llm::ProviderConfig;
 use anima_store::StoredProvider;
@@ -225,8 +226,7 @@ impl ProviderResolution {
 /// `std::env::var`-shaped function so tests never touch the process env.
 ///
 /// Returns `None` when nothing is configured — callers decide what "nothing
-/// configured" means for them (the slint bridge falls back to a default
-/// `openai` id; the memory wiring shows "not configured").
+/// configured" means for them (e.g. surface a not-configured error).
 pub fn resolve_provider(
     env: impl Fn(&str) -> Option<String>,
     rows: &[StoredProvider],

@@ -146,7 +146,7 @@ mod golden_fixtures {
     fn runtime_status_reply_fixture() {
         let value = load_json("runtime_status.reply");
         round_trip::<RuntimeStatusReply>("runtime_status.reply", &value);
-        assert_eq!(value["app"], "airi-slint");
+        assert_eq!(value["app"], "anima-daemon");
     }
 
     #[test]

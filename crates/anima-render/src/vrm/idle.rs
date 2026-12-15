@@ -7,8 +7,6 @@
 //! for expressive idle, but v1 here is purely procedural (deterministic,
 //! `dt`-integrated, no allocations in `tick`).
 
-use std::collections::HashMap;
-
 /// Idle engine state.
 #[derive(Debug)]
 pub struct IdleController {
@@ -22,9 +20,6 @@ pub struct IdleController {
     blink_phase: BlinkPhase,
     /// Phase accumulator for breathing.
     breath_phase: f32,
-    /// Per-bone map (bone name → weight/role).
-    #[allow(dead_code)]
-    bones: HashMap<String, f32>,
 }
 
 /// Blink state-machine phase.
@@ -48,7 +43,6 @@ impl Default for IdleController {
             blink_weight: 0.0,
             blink_phase: BlinkPhase::Open,
             breath_phase: 0.0,
-            bones: HashMap::new(),
         }
     }
 }

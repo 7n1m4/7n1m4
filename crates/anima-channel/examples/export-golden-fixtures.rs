@@ -253,7 +253,7 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
         (
             "runtime_status.reply",
             serde_json::to_value(RuntimeStatusReply {
-                app: "airi-slint".into(),
+                app: "anima-daemon".into(),
                 version: "0.1.0".into(),
                 pid: 1234,
                 uptime_seconds: 3600,

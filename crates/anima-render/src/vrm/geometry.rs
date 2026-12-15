@@ -5,15 +5,15 @@
 //! Emits per-primitive interleaved vertices (POSITION/NORMAL/TEXCOORD_0/
 //! JOINTS_0/WEIGHTS_0 + u32 index) plus morph-target deltas as flat byte
 //! vectors. The Rust-side [`PrimitiveGeometry`] decouples the `gltf` blob
-//! layout from the Slint side: the C++/bridge layer consumes this
-//! verbatim via `QQuick3DGeometry::setVertexData`/`setIndexData` +
-//! `addTargetAttribute`/`setTargetData`.
+//! layout from the runtime consumer: `super::engine::Engine` builds it
+//! at load, and the native backend (via [`crate::contract::ffi`]) uploads
+//! the resulting buffers to the platform renderer.
 
 use super::morph::MorphTarget;
 use super::VrmDocument;
 use gltf::accessor::DataType;
 
-/// One mesh primitive's buffers, ready for QQuick3DGeometry.
+/// One mesh primitive's buffers, ready for upload to the native renderer backend.
 #[derive(Debug, Clone)]
 pub struct PrimitiveGeometry {
     /// Mesh index.
@@ -34,7 +34,7 @@ pub struct PrimitiveGeometry {
     pub morphs: Vec<MorphSlot>,
 }
 
-/// One Slint morph slot on a primitive.
+/// One morph slot on a primitive.
 #[derive(Debug, Clone)]
 pub struct MorphSlot {
     /// Expression/preset name.
@@ -107,7 +107,7 @@ fn build_primitive(
         let j = joints.get(i).copied().unwrap_or([0, 0, 0, 0]);
         let w = weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
         vertices.extend_from_slice(&[p[0], p[1], p[2], n[0], n[1], n[2], u[0], u[1]]);
-        // JOINTS_0 is expected as 4× u32 on the Slint side; store bit-patterns.
+        // JOINTS_0 is expected as 4× u32 on the renderer side; store bit-patterns.
         vertices.extend_from_slice(&[j[0] as f32, j[1] as f32, j[2] as f32, j[3] as f32]);
         vertices.extend_from_slice(&w);
     }

@@ -239,12 +239,6 @@ impl EventPublisher {
         &self.bus
     }
 
-    /// Coarse count of live subscriber lanes (no per-topic query exists).
-    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
-    pub fn subscriber_count(&self) -> usize {
-        self.bus.subscriber_count()
-    }
-
     fn publish(&self, topic: EventTopic, data: EventPayload, id: Option<Value>) {
         let event = GatewayEvent::new(topic, data);
         let event = match id {
@@ -434,21 +428,6 @@ impl EventPublisher {
         );
     }
 
-    /// Publish one lip-sync RMS sample for an actor.
-    #[allow(dead_code)] // probe/test-only lib API, unused by daemon bin
-    pub fn lip_sync_rms(&self, actor_id: impl Into<String>, level: f32, id: Option<Value>) {
-        self.publish(
-            EventTopic::LipSyncRms,
-            EventPayload::LipSyncRms(anima_channel::LipSyncRmsData {
-                actor_id: actor_id.into(),
-                level,
-                seq: 0,
-                ts_ms: 0,
-            }),
-            id,
-        );
-    }
-
     /// Publish one verbatim `live_session.*` relay frame (daemon→client).
     ///
     /// The payload is one upstream Gemini Bidi message, forwarded
@@ -617,7 +596,7 @@ mod tests {
     fn status_changed_maps_fields_bus_stamps_seq_ts_and_has_no_secrets() {
         let (publisher, lane) = subscribed_publisher();
         assert!(publisher.status_changed(true, true, "ok", None));
-        assert_eq!(publisher.subscriber_count(), 1);
+        assert_eq!(publisher.bus().subscriber_count(), 1);
 
         let drained = lane.drain();
         assert_eq!(drained.len(), 1);
@@ -692,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn token_delta_emotion_tag_and_lip_sync_rms_map_to_their_topics() {
+    fn token_delta_emotion_tag_map_to_their_topics() {
         let (publisher, lane) = subscribed_publisher();
         publisher.token_delta("session", "message", "hi", 2, true, None, None);
         publisher.emotion_tag(
@@ -704,10 +683,9 @@ mod tests {
             Some(120),
             None,
         );
-        publisher.lip_sync_rms("actor", 0.25, None);
 
         let drained = lane.drain();
-        assert_eq!(drained.len(), 3);
+        assert_eq!(drained.len(), 2);
         assert_eq!(drained[0].topic, EventTopic::TokenDelta);
         let EventPayload::TokenDelta(token) = &drained[0].data else {
             panic!("expected TokenDelta");
@@ -730,13 +708,6 @@ mod tests {
         assert_eq!(tag.intensity, 0.5);
         assert_eq!(tag.duration_ms, Some(120));
         assert!(tag.session_id.is_none());
-
-        assert_eq!(drained[2].topic, EventTopic::LipSyncRms);
-        let EventPayload::LipSyncRms(rms) = &drained[2].data else {
-            panic!("expected LipSyncRms");
-        };
-        assert_eq!(rms.actor_id, "actor");
-        assert_eq!(rms.level, 0.25);
 
         for (i, event) in drained.iter().enumerate() {
             assert_eq!(event.data.topic(), event.topic);

@@ -5,7 +5,7 @@ name = "anima-acp"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "ACP (Agent Client Protocol) agent client for Anima — stdio NDJSON JSON-RPC (wave ④ lane)"
+description = "ACP (Agent Client Protocol) agent client for Anima — stdio NDJSON JSON-RPC"
 
 [dependencies]
 serde = { workspace = true }

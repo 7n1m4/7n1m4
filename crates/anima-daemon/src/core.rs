@@ -3095,12 +3095,6 @@ impl CoreService {
         guard.core.as_ref().map(|c| c.db.clone())
     }
 
-    /// Alias for [`Self::db`].
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn store(&self) -> Option<anima_store::Database> {
-        self.db()
-    }
-
     /// Read the daemon-owned local metadata for one card.
     pub fn card_metadata(
         &self,

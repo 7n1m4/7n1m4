@@ -5,7 +5,7 @@ name = "anima-speech"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Anima text-to-speech providers and playback pipeline (P5 lane)"
+description = "Anima text-to-speech synthesis providers (synthesis only; playback is Flutter-side)"
 
 [dependencies]
 anima-llm = { path = "../anima-llm" }

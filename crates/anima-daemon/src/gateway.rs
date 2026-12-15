@@ -552,20 +552,6 @@ pub struct Gateway {
 }
 
 impl Gateway {
-    /// Start the gateway, adopting/healing config as documented. Never
-    /// panics: every failure is captured into `bound: false` + `last_error`
-    /// and reported via `GetGatewayConfig`.
-    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_with_core`
-    pub fn start() -> Self {
-        Self::start_with(port_from_env(), None)
-    }
-
-    /// Same as [`Gateway::start`] with an explicit port (tests use `Some(0)`).
-    #[allow(dead_code)] // lib/test constructor; daemon bin uses `start_with_core`
-    pub fn start_with(port_override: Option<u16>, adopt_from: Option<PathBuf>) -> Self {
-        Self::start_with_core(port_override, adopt_from, CoreService::open(None))
-    }
-
     pub fn start_with_core(
         port_override: Option<u16>,
         adopt_from: Option<PathBuf>,
@@ -6426,10 +6412,13 @@ fn resolve_active_session(core: &CoreService) -> Result<String, String> {
         .ok_or_else(|| "no sessions available".to_string())
 }
 
-/// Domains accepted from clients for a vault archive. `providers` is
-/// deliberately excluded: its rows carry API credentials that must not cross
-/// the gateway wire (the read-only `vault.status` only reports byte counts).
-const VAULT_ARCHIVE_DOMAINS: [&str; 4] = ["characters", "chats", "memory", "backgrounds"];
+/// Domains accepted from clients for a vault archive. `backgrounds` is
+/// deliberately excluded: backgrounds are Flutter client-local state with no
+/// daemon store, so accepting the domain could only produce a silently empty
+/// archive. `providers` is also excluded: its rows carry API credentials
+/// that must not cross the gateway wire (the read-only `vault.status` only
+/// reports byte counts).
+const VAULT_ARCHIVE_DOMAINS: [&str; 3] = ["characters", "chats", "memory"];
 /// Upper bound on a vault archive's base64 text, including the RPC envelope.
 /// Both directions share the channel's single-frame limit: a larger reply
 /// cannot be written to the socket, so the daemon must reject the request
@@ -6604,6 +6593,20 @@ fn find_adoptable() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_archive_selection_rejects_backgrounds_explicitly() {
+        let err = vault_archive_selection(&["backgrounds".to_string()])
+            .expect_err("backgrounds must be rejected, not silently archived empty");
+        assert_eq!(err, "unsupported vault archive domain: backgrounds");
+        // Mixed selections are rejected too: never drop the domain silently.
+        let err = vault_archive_selection(&["chats".to_string(), "backgrounds".to_string()])
+            .expect_err("mixed selection with backgrounds must be rejected");
+        assert_eq!(err, "unsupported vault archive domain: backgrounds");
+        let ok = vault_archive_selection(&["chats".to_string(), "memory".to_string()])
+            .expect("supported domains parse");
+        assert!(ok.chats && ok.memory && !ok.characters && !ok.providers);
+    }
 
     /// Replay persisted messages via the live paged read (the `chat.history`
     /// handler surface), uncapped so assertions see the whole session.

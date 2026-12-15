@@ -47,8 +47,10 @@ is complete. Evidence:
 - The deletions were staged under bead `airi-wxp.1.7` ("Delete crates/airi-slint
   from workspace/CI/docs/packaging") — packaging cleanup was part of the gated
   cutover, not an early removal.
-- `packaging/systemd/airi-daemon.service` was retargeted from `anima-slint` data
-  paths to `anima-daemon` in the same commit.
+- `packaging/systemd/airi-daemon.service` was updated in the same commit; it
+  intentionally allow-lists both the legacy `airi-slint` data dir (still
+  holding `airi.sqlite` and related daemon state) and the newer
+  `anima-daemon` dir as writable under its read-only home hardening.
 
 The files were therefore **not restored**. Remaining mentions of them live only
 under `docs/archive/qt-port/`; the ADR explicitly preserves audit archives

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
-//! `airi-mmd` — MMD model parsers for the P10 renderer.
+//! `airi-mmd` — MMD model parsers for the `anima-render` renderer.
 //!
-//! This crate is the P10 **M0 (parser)** milestone for AIRI's Slint stage. It
-//! decodes PMX 2.0 binary models and VMD motions into typed Rust structures.
-//! It does **not** render, load textures, simulate physics, evaluate IK, or
-//! animate; those land in later P10 milestones.
+//! This crate decodes PMX 2.0 binary models and VMD motions into typed
+//! Rust structures for its live consumer, `anima-render`. It does **not**
+//! render, load textures, simulate physics, evaluate IK, or animate;
+//! the consumer owns playback.
 //!
 //! What parses today:
 //!
@@ -40,7 +40,7 @@
 //! - **Physics / IK evaluation** — IK data is decoded and stored, never run.
 //! - **QDEF** deform type — reported as [`MmdError::UnsupportedDeformType`].
 //!
-//! ## Rest-pose engine (P10 M1)
+//! ## Rest-pose engine
 //!
 //! [`RestPoseEngine`] assembles an interleaved 64-byte vertex buffer (the
 //! VRM layout) + per-material primitive index buffers from a parsed model,

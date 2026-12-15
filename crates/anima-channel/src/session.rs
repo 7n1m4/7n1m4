@@ -18,7 +18,8 @@
 //!
 //! 1. Simple: `{"type": "auth", "authToken": "<token>"}` → replies
 //!    `{"type": "auth", "ok": true}`.
-//! 2. Server-runtime mirror (`packages/server-runtime`):
+//! 2. Former server-runtime mirror shape (`packages/server-runtime`,
+//!    deleted; the shape and behavior are still live here):
 //!    `{"type": "module:authenticate", "data": {"token": "<token>"}}` → replies
 //!    `{"type": "module:authenticated", "data": {"authenticated": true}}`.
 //!
@@ -30,10 +31,10 @@
 //!
 //! - `{"type": "ping"}` → `{"type": "pong"}`.
 //! - `{"type": "transport:connection:heartbeat", "data": {"kind": "ping", …}}`
-//!   → mirrors the server-runtime:
+//!   → mirrors the former server-runtime (deleted package; behavior live here):
 //!   `{"type": "transport:connection:heartbeat", "data": {"kind": "pong", "message": "💛", "at": <ms>}}`.
 //!   A heartbeat with a non-`ping` kind is acknowledged silently (as in the
-//!   server-runtime, only pings get pongs).
+//!   former server-runtime, only pings get pongs; that behavior is live here).
 //! - `{"type": "rpc", "action": "…", "payload": …, "id": "<optional>"}` →
 //!   dispatched through the typed [`crate::dispatch`] registry. Success
 //!   replies: `{"type":"rpc","action":"…","ok":true,"data":…}`; failure
@@ -390,7 +391,7 @@ impl Session {
                     };
                     SessionOutcome::replies_only(vec![encode_frame(&pong)])
                 } else {
-                    // Mirror the server-runtime: only ping heartbeats get pongs.
+                    // Mirror the former server-runtime (deleted): only ping heartbeats get pongs.
                     SessionOutcome::replies_only(Vec::new())
                 }
             }
@@ -809,7 +810,7 @@ mod tests {
         let out = s.handle_text(r#"{"type":"rpc","action":"runtime.status"}"#);
         let replies = outcome_replies(&out);
         assert_eq!(replies[0]["ok"], true);
-        assert_eq!(replies[0]["data"]["app"], "airi-slint");
+        assert_eq!(replies[0]["data"]["app"], "anima-daemon");
         assert_eq!(replies[0]["data"]["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(replies[0]["data"]["protocol"], "airi-channel/1");
     }

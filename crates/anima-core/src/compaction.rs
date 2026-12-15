@@ -14,7 +14,11 @@
 /// keep 75% of the budget so later turns still have headroom.
 pub const WINNOW_TARGET_BUDGET_RATIO: f64 = 0.75;
 
-/// Estimate the token cost of a piece of text.
+/// Estimate the token cost of a piece of text (CJK/char-aware heuristic).
+///
+/// Deliberately distinct from `memory::short_term::estimate_tokens_by_words`
+/// (words × 1.33, empty = 0): this counter prices CJK code points at one
+/// token each and charges blank text one token.
 ///
 /// This is the Rust stand-in for `estimateTokens` from the deleted
 /// `@proj-anima/stage-shared` (web-death C3), which the TS store imported as a

@@ -3,19 +3,22 @@
 //! Data vault (P9 wave ④): export/import of local user data as a plain,
 //! human-readable ZIP archive, plus the chat-history "session media scrub".
 //!
-//! The the Slint app stores user data as:
+//! The daemon stores user data as:
 //!
 //! - **chats** — `sessions` / `messages` (SQLite),
 //! - **memory** — `summaries` / `journal_entries` / `memory_embeddings` (SQLite),
 //! - **providers** — `providers` (SQLite; **contains API keys**, see manifest),
-//! - **characters** — CCv2/CCv3 card files under `<profile>/cards` (not SQLite),
-//! - **backgrounds** — not implemented in this build (the Vue background gallery
-//!   has no toolkit counterpart yet), reported as an empty domain.
+//! - **characters** — CCv2/CCv3 card files under `<profile>/cards` (not SQLite).
+//!
+//! Backgrounds are Flutter client-local state (`scenes.json` in the app
+//! support directory, written by the former Vue background gallery's
+//! successor); the daemon keeps no background store, so `backgrounds` is not
+//! an exportable vault domain and is rejected rather than silently omitted.
 //!
 //! The archive format is a *stored* (uncompressed) ZIP with human-readable
-//! JSON documents, matching the Vue app's "selective, human-readable ZIP
-//! archives" promise. No Compression is used because the consumers here are
-//! in-process: the format stays byte-simple and debuggable by hand.
+//! JSON documents, matching the deleted Vue app's "selective, human-readable
+//! ZIP archives" promise. No compression is used because the consumers here
+//! are in-process: the format stays byte-simple and debuggable by hand.
 //!
 //! Restore semantics ([`commit_archive`]) are deliberately narrow: sessions,
 //! messages, summaries and journal entries are inserted with
@@ -318,32 +321,32 @@ pub struct VaultSelection {
     pub memory: bool,
     /// AI provider configuration, **including credentials** (SQLite).
     pub providers: bool,
-    /// Background gallery (not implemented in this build).
-    pub backgrounds: bool,
 }
 
 impl VaultSelection {
-    /// Everything, or only the given ids (`characters|chats|memory|providers|backgrounds`).
+    /// Everything, or only the given ids (`characters|chats|memory|providers`).
+    /// Unknown ids (including the unsupported `backgrounds`) are ignored here;
+    /// the gateway validates domain ids before parsing so an unsupported
+    /// selection is an explicit error, never a silently empty archive.
     pub fn parse(ids: &[&str]) -> Self {
         Self {
             characters: ids.contains(&"characters"),
             chats: ids.contains(&"chats"),
             memory: ids.contains(&"memory"),
             providers: ids.contains(&"providers"),
-            backgrounds: ids.contains(&"backgrounds"),
         }
     }
 
     /// All domains enabled.
     pub fn all() -> Self {
-        Self::parse(&["characters", "chats", "memory", "providers", "backgrounds"])
+        Self::parse(&["characters", "chats", "memory", "providers"])
     }
 }
 
 /// Per-domain statistics for the Data page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DomainStats {
-    /// Domain id (`characters` / `chats` / `memory` / `providers` / `backgrounds`).
+    /// Domain id (`characters` / `chats` / `memory` / `providers`).
     pub id: String,
     /// Logical entry count (sessions for chats, files for characters, …).
     pub count: u64,
@@ -489,11 +492,6 @@ pub fn stats_with_counts(
             id: "characters".into(),
             count: card_count,
             bytes: card_bytes,
-        },
-        DomainStats {
-            id: "backgrounds".into(),
-            count: 0,
-            bytes: 0,
         },
     ];
     let total_bytes = domains.iter().map(|d| d.bytes).sum();
@@ -719,15 +717,6 @@ pub fn collect_archive(
         ));
     }
 
-    if selection.backgrounds {
-        // Not implemented in this build; recorded as present-but-empty so the
-        // archive advertises the domain honestly.
-        files.push((
-            "backgrounds/.unsupported".into(),
-            b"backgrounds are not implemented in this build\n".to_vec(),
-        ));
-    }
-
     let mut domain_ids: Vec<String> = Vec::new();
     if selection.chats {
         domain_ids.push("chats".into());
@@ -740,9 +729,6 @@ pub fn collect_archive(
     }
     if selection.characters {
         domain_ids.push("characters".into());
-    }
-    if selection.backgrounds {
-        domain_ids.push("backgrounds".into());
     }
 
     let manifest = Manifest {
@@ -1337,7 +1323,7 @@ mod tests {
         assert!(by_id("memory").count == 0);
         assert_eq!(by_id("characters").count, 1);
         assert_eq!(by_id("providers").count, 0);
-        assert_eq!(by_id("backgrounds").count, 0);
+        assert!(stats.domains.iter().all(|d| d.id != "backgrounds"));
     }
 
     #[test]
@@ -1386,6 +1372,17 @@ mod tests {
         assert_eq!(second.sessions_skipped, 1);
         assert_eq!(second.messages_inserted, 0);
         assert_eq!(second.messages_skipped, 1);
+    }
+
+    #[test]
+    fn selection_parses_only_known_domains() {
+        let selection = VaultSelection::parse(&["chats", "backgrounds", "bogus"]);
+        assert!(selection.chats);
+        assert!(!selection.characters);
+        assert!(!selection.memory);
+        assert!(!selection.providers);
+        assert!(VaultSelection::all().characters);
+        assert!(VaultSelection::all().providers);
     }
 
     #[test]

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #![deny(missing_docs)]
 
-//! AIRI's Slint renderer crate.
-//!
-//! P0: seeded from `apps/stage-qt/src/vrm/**`.
+//! AIRI's renderer crate: VRM/Spine/MMD parsing and native backends
+//! behind the frozen C ABI in [`contract::ffi`], consumed by the
+//! Flutter app's native plugin.
 
 pub mod bundle;
 pub mod contract;

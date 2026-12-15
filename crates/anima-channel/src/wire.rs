@@ -18,7 +18,7 @@
 //!
 //! ## Field naming
 //!
-//! Wire names match the existing Electron/Bun gateway exactly (e.g.
+//! Wire names match the retired Electron/Bun gateway exactly (e.g.
 //! `authToken`, `uptimeSeconds`, `sessionStartedMs`). Optional fields use
 //! `skip_serializing_if = "Option::is_none"` so `None` omits the key rather
 //! than emitting `null`, matching the hand-built frames this module
@@ -40,8 +40,8 @@
 //!   daemon→client (design contract invariant 3).
 //! - **Subscription & correlation.** Clients opt in with the `event.subscribe`
 //!   / `event.unsubscribe` RPC actions, payload `{"topics":["…","…"]}`. The
-//!   default is NO subscriptions, so existing Vue/Electrobun clients see no
-//!   new frames. The reply carries the resulting topic set. Per-event `id`
+//!   default is NO subscriptions, so the retired Vue/Electrobun clients saw
+//!   no new frames. The reply carries the resulting topic set. Per-event `id`
 //!   correlates an event to a producer-side request (e.g. a chat turn); the
 //!   gateway never invents one.
 //! - **Ordering.** Each connection lane is FIFO in bus-publication order; the
@@ -144,7 +144,7 @@ pub struct RuntimePingReply {
 /// `data` payload of a `runtime.status` reply.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeStatusReply {
-    /// Application name (e.g. `airi-slint`).
+    /// Application name (e.g. `anima-daemon`, matching `core.status`).
     pub app: String,
     /// Crate version the gateway was built from.
     pub version: String,
@@ -557,7 +557,10 @@ pub struct VaultStatusReply {
 
 /// Request payload for `vault.archive.collect`.
 ///
-/// `domains` accepts `characters`, `chats`, `memory` and `backgrounds`.
+/// `domains` accepts `characters`, `chats` and `memory`.
+/// `backgrounds` is rejected: backgrounds are Flutter client-local state
+/// (`scenes.json`) with no daemon store, so the daemon vault export refuses
+/// the domain rather than silently producing an empty archive section.
 /// `providers` is rejected: provider configuration contains API credentials
 /// and must never cross the gateway wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -578,7 +581,7 @@ pub struct VaultArchiveReply {
     pub archive: String,
     /// Decoded archive byte size.
     pub bytes: u64,
-    /// Data domains actually included (`characters|chats|memory|backgrounds`).
+    /// Data domains actually included (`characters|chats|memory`).
     pub domains: Vec<String>,
 }
 
@@ -2691,14 +2694,14 @@ mod tests {
         );
         assert_eq!(
             serde_json::to_value(RuntimeStatusReply {
-                app: "airi-slint".to_string(),
+                app: "anima-daemon".to_string(),
                 version: "0.1.0".to_string(),
                 pid: 99,
                 uptime_seconds: 7,
                 protocol: "airi-channel/1".to_string(),
             })
             .unwrap(),
-            json!({ "app": "airi-slint", "version": "0.1.0", "pid": 99, "uptimeSeconds": 7, "protocol": "airi-channel/1" })
+            json!({ "app": "anima-daemon", "version": "0.1.0", "pid": 99, "uptimeSeconds": 7, "protocol": "airi-channel/1" })
         );
         assert_eq!(
             serde_json::to_value(GatewayConfigReply {

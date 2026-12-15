@@ -69,10 +69,6 @@ pub enum CertsError {
     Io(io::Error),
     /// rcgen failed to construct or sign a certificate.
     Mint(rcgen::Error),
-    /// The sidecar file existed but held unparseable content. Treated as a
-    /// stale sidecar (re-mint), not an error — kept for future diagnostics.
-    #[allow(dead_code)]
-    BadSidecar(String),
 }
 
 impl fmt::Display for CertsError {
@@ -80,7 +76,6 @@ impl fmt::Display for CertsError {
         match self {
             Self::Io(e) => write!(f, "cert store I/O: {e}"),
             Self::Mint(e) => write!(f, "certificate minting: {e}"),
-            Self::BadSidecar(s) => write!(f, "cert-domains.json unreadable: {s}"),
         }
     }
 }
@@ -90,7 +85,6 @@ impl std::error::Error for CertsError {
         match self {
             Self::Io(e) => Some(e),
             Self::Mint(e) => Some(e),
-            Self::BadSidecar(_) => None,
         }
     }
 }

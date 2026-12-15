@@ -70,12 +70,13 @@ impl Default for ShortTermMemoryConfig {
     }
 }
 
-/// Rough token estimate: whitespace-split words × 1.33, rounded up.
+/// Rough word-based token estimate: whitespace-split words × 1.33, rounded up.
 ///
-/// The Electron side uses a CJK-aware counter (`estimateTokens`); this keeps
-/// the simpler plan-specified approximation. Non-empty text estimates at
-/// least 1 token; empty text estimates 0.
-pub fn estimate_tokens(text: &str) -> u64 {
+/// This is deliberately distinct from `crate::compaction::estimate_tokens`
+/// (the CJK/char-aware counter): that one prices CJK code points at one
+/// token each and charges blank text one token, while this word heuristic
+/// charges empty text zero. Non-empty text estimates at least 1 token.
+pub fn estimate_tokens_by_words(text: &str) -> u64 {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return 0;
@@ -91,7 +92,7 @@ fn sanitize_summary(raw: &str, token_budget: u64) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    if estimate_tokens(trimmed) <= token_budget {
+    if estimate_tokens_by_words(trimmed) <= token_budget {
         return trimmed.to_string();
     }
     let word_budget = ((token_budget as f64) / 1.33).floor().max(1.0) as usize;
@@ -470,7 +471,7 @@ impl ShortTermMemoryService {
             bail!("provider returned an empty summary for day {day}");
         }
 
-        let estimate = estimate_tokens(&summary);
+        let estimate = estimate_tokens_by_words(&summary);
         let record = StoredSummary {
             id: new_id(),
             day: day.to_string(),
@@ -512,7 +513,7 @@ impl ShortTermMemoryService {
         for &i in &order {
             for summary in &rows_by_day[i] {
                 let block = format!("Date: {}\n{}", summary.day, summary.content);
-                let cost = estimate_tokens(&block);
+                let cost = estimate_tokens_by_words(&block);
                 if cost > budget {
                     continue;
                 }
@@ -775,18 +776,18 @@ mod tests {
     }
 
     #[test]
-    fn estimate_tokens_counts_words() {
-        assert_eq!(estimate_tokens(""), 0);
-        assert_eq!(estimate_tokens("   "), 0);
-        assert_eq!(estimate_tokens("hello"), 2); // 1 * 1.33 -> 2
-        assert_eq!(estimate_tokens("one two three four"), 6); // 4 * 1.33 -> 6
+    fn estimate_tokens_by_words_counts_words() {
+        assert_eq!(estimate_tokens_by_words(""), 0);
+        assert_eq!(estimate_tokens_by_words("   "), 0);
+        assert_eq!(estimate_tokens_by_words("hello"), 2); // 1 * 1.33 -> 2
+        assert_eq!(estimate_tokens_by_words("one two three four"), 6); // 4 * 1.33 -> 6
     }
 
     #[test]
     fn sanitize_summary_truncates_to_budget() {
         let raw = "word ".repeat(500);
         let out = sanitize_summary(&raw, 10);
-        assert!(estimate_tokens(&out) <= 10);
+        assert!(estimate_tokens_by_words(&out) <= 10);
         assert!(out.ends_with('…'));
         assert_eq!(sanitize_summary("short text", 100), "short text");
         assert_eq!(sanitize_summary("   ", 100), "");
@@ -794,7 +795,7 @@ mod tests {
 
     #[test]
     fn sanitize_summary_exact_budget_boundary_is_not_truncated() {
-        // `estimate_tokens` for 4 words is 6; at the exact per-day budget
+        // `estimate_tokens_by_words` for 4 words is 6; at the exact per-day budget
         // the summary is kept verbatim (no ellipsis), just below it truncates.
         assert_eq!(
             sanitize_summary("one two three four", 6),
