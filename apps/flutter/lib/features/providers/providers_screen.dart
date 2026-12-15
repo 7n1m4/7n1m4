@@ -606,7 +606,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         <String, dynamic>{'activeProvider': providerId, 'activeModel': model},
       );
       if (ok) {
-        // TS `provider-model-browser.vue:90-107` also stamps the selection
+        // Deleted TS `provider-model-browser.vue:90-107` also stamped the selection
         // onto the active card (`extensions.airi.modules.consciousness`).
         await _writeActiveCardConsciousness(providerId, model);
         // Favorites are saved explicitly via "Save current selection as
@@ -649,7 +649,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   }
 
   /// Upsert `{provider, model}` into the daemon `model-favorites` section,
-  /// mirroring `provider-model-browser.vue:74-88`: an existing pair keeps its
+  /// mirroring the deleted TS `provider-model-browser.vue:74-88`: an existing pair keeps its
   /// id and opaque fields, only the display name refreshes; a new pair gets
   /// `{id, name: "<Provider> (<model>)"}` and its tombstones are dropped.
   /// Returns whether the daemon write landed. The read leg is fail-soft
@@ -736,7 +736,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   /// Delete one favorite row. Removes the record and appends both tombstone
   /// forms (`provider::model` and legacy `provider:model`), deduped, mirroring
-  /// `BrainModelPicker.vue:145-157`. Fail-soft on the daemon leg: if the write
+  /// the deleted TS `BrainModelPicker.vue:145-157`. Fail-soft on the daemon leg: if the write
   /// throws, the row stays listed and an error is surfaced.
   Future<void> _deleteFavorite(_ModelFavorite favorite) async {
     if (_favoritesSaving) return;
@@ -801,7 +801,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   /// Stamp `extensions.airi.modules.consciousness` on the active card
   /// (`settings/cards.activeCardId`), mirroring
-  /// `provider-model-browser.vue:92-106`. Whole-document spread: sibling
+  /// the deleted TS `provider-model-browser.vue:92-106`. Whole-document spread: sibling
   /// keys survive, both root and nested `data` mirrors are updated (the
   /// `withCardActiveField` / starter-card convention). Fail-soft: the
   /// settings save already landed, so any failure here is swallowed and

@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 
 /// Bubble tokens for one archetype key, ported verbatim from
-/// `assistant-item.vue` `MOOD_ARCHETYPE_COLORS` (lines 449-457).
+/// the deleted Vue `assistant-item.vue` `MOOD_ARCHETYPE_COLORS` (lines 449-457).
 ///
 /// The values stay as CSS `#RRGGBBAA` strings so the exact ported hexes are
 /// asserted in tests and converted to Flutter colors in exactly one place.

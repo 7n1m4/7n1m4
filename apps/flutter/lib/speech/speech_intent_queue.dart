@@ -2,7 +2,7 @@
 
 // Client-local speech intent queue (airi-w17j). Port of the priority,
 // ordering and cancellation half of
-// packages/pipelines-audio/src/speech-pipeline.ts + priority.ts. Flutter is a
+// the deleted packages/pipelines-audio/src/speech-pipeline.ts + priority.ts. Flutter is a
 // single process: there is no BroadcastChannel bus and no daemon state here,
 // only one serialized local TTS sink.
 

@@ -3,7 +3,7 @@
 
 //! Append-only text journal.
 //!
-//! Thin facade over [`JournalRepo`] (`airi-store`), ported from the Electron
+//! Thin facade over [`JournalRepo`] (`airi-store`), ported from the deleted Electron-era
 //! store `packages/stage-ui/src/stores/memory-text-journal.ts`. Entries are
 //! immutable once written: this module deliberately exposes no update or
 //! delete operations.

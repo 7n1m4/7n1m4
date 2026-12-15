@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::events::EventPublisher;
 
-/// Gemini Live Bidi endpoint (the TS client's `GEMINI_LIVE_WS_BASE`,
+/// Gemini Live Bidi endpoint (the deleted TS client's `GEMINI_LIVE_WS_BASE`,
 /// `packages/stage-ui/src/stores/modules/gemini-live-seams.ts:6`).
 pub const LIVE_WS_BASE: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent";
 

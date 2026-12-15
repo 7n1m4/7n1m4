@@ -5,7 +5,7 @@
 //!
 //! Ports the shapes from the repository's card packages:
 //!
-//! - `packages/ccc/src/define/card.ts`, `packages/ccc/src/export/types/*` —
+//! - `packages/ccc/src/define/card.ts`, `packages/ccc/src/export/types/*` (deleted with JS toolchain) —
 //!   CC v2 (`spec: "chara_card_v2"`) and v3 (`spec: "chara_card_v3"`) data.
 //!   Both share one flat [`CardData`] object (as the TS `DataV1 & DataV2 &
 //!   DataV3` intersection does), serialized snake_case.

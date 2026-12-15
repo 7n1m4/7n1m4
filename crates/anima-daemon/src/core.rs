@@ -448,7 +448,7 @@ impl anima_core::settings::SettingsSection for VoiceDesignsSettings {
 }
 /// Chat-model favorites persisted by the `model-favorites` settings section.
 ///
-/// TS keeps favorites in `localStorage` (`BrainModelPicker.vue` /
+/// The deleted TS client kept favorites in `localStorage` (`BrainModelPicker.vue` /
 /// `provider-model-browser.vue`): `{id,name,provider,model,serverWebSearch?,
 /// options?}` records plus a tombstone list of deleted `provider::model` (and
 /// legacy `provider:model`) keys so auto-seeding never resurrects them. The
