@@ -3389,6 +3389,22 @@ impl Gateway {
         {
             let core = core.clone();
             m.insert(
+                "onboarding.commit_starter".to_string(),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, value: &serde_json::Value| {
+                        let req: anima_channel::wire::OnboardingCommitStarterRequest =
+                            decode_request(value)?;
+                        let reply = core.onboarding_commit_starter(&req)?;
+                        serde_json::to_value(reply).map_err(|e| e.to_string())
+                    },
+                ),
+            );
+        }
+        {
+            let core = core.clone();
+            m.insert(
                 "cards.update".to_string(),
                 gated(
                     config_path,
@@ -10460,6 +10476,7 @@ mod tests {
             "cards.delete",
             "cards.import",
             "cards.outfits.set",
+            "onboarding.commit_starter",
         ] {
             let h = handlers
                 .get(*verb)
@@ -10467,6 +10484,100 @@ mod tests {
             let err = h(verb, &serde_json::json!({})).expect_err("gated verb must deny");
             assert!(err.starts_with(ACTIONS_DISABLED_PREFIX), "{verb}: {err}");
         }
+    }
+
+    #[test]
+    fn onboarding_commit_starter_gateway_creates_card_and_flags_atomically() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let set = handlers.get("settings.set").unwrap();
+        set(
+            "settings.set",
+            &serde_json::json!({
+                "section": "onboarding",
+                "settings": {
+                    "onboarding/v3-draft": { "userName": "Ada", "modules": { "speech": false } }
+                }
+            }),
+        )
+        .unwrap();
+
+        let commit = handlers
+            .get("onboarding.commit_starter")
+            .expect("onboarding.commit_starter registered");
+        let doc = serde_json::json!({
+            "spec": "chara_card_v3",
+            "data": { "name": "Aria" }
+        });
+        let created = commit(
+            "onboarding.commit_starter",
+            &serde_json::json!({ "name": "Aria", "document": doc }),
+        )
+        .unwrap();
+        assert_eq!(created["name"], "Aria");
+        let id = created["id"].as_str().unwrap();
+
+        let get = handlers.get("cards.get").unwrap();
+        let got = get("cards.get", &serde_json::json!({ "id": id })).unwrap();
+        assert_eq!(got["card"]["data"]["name"], "Aria");
+
+        let settings_get = handlers.get("settings.get").unwrap();
+        let reply = settings_get(
+            "settings.get",
+            &serde_json::json!({ "section": "onboarding" }),
+        )
+        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(reply["settings"].as_str().unwrap()).unwrap();
+        assert_eq!(settings["onboarding/v3-completed"], true);
+        assert_eq!(settings["onboarding/v3-skipped"], false);
+        assert_eq!(settings["onboarding/v3-draft"]["userName"], "Ada");
+        assert_eq!(settings["onboarding/v3-draft"]["modules"]["speech"], false);
+    }
+
+    #[test]
+    fn onboarding_commit_starter_gateway_validation_leaves_store_unchanged() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let commit = handlers
+            .get("onboarding.commit_starter")
+            .expect("onboarding.commit_starter registered");
+        let doc = serde_json::json!({ "spec": "chara_card_v3", "data": { "name": "Aria" } });
+
+        // Blank name and malformed payloads are boundary/core errors: no card
+        // row and no completion flag may appear.
+        let blank = commit(
+            "onboarding.commit_starter",
+            &serde_json::json!({ "name": "   ", "document": doc }),
+        )
+        .unwrap_err();
+        assert_eq!(blank, "missing name");
+        let malformed = commit(
+            "onboarding.commit_starter",
+            &serde_json::json!({ "name": "Aria" }),
+        )
+        .unwrap_err();
+        assert_eq!(malformed, "invalid request");
+
+        let list = handlers.get("cards.list").unwrap();
+        let listed = list("cards.list", &serde_json::json!({})).unwrap();
+        assert_eq!(
+            listed["cards"].as_array().unwrap().len(),
+            0,
+            "failed commits must not create cards"
+        );
+        let settings_get = handlers.get("settings.get").unwrap();
+        let reply = settings_get(
+            "settings.get",
+            &serde_json::json!({ "section": "onboarding" }),
+        )
+        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(reply["settings"].as_str().unwrap()).unwrap();
+        assert_eq!(settings["onboarding/v3-completed"], false);
+        assert_eq!(settings["onboarding/v3-skipped"], false);
     }
 
     #[test]

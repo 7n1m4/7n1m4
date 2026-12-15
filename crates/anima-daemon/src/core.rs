@@ -3354,6 +3354,60 @@ impl CoreService {
         })
     }
 
+    /// Atomically create the onboarding starter card and mark onboarding
+    /// completed (`onboarding.commit_starter`).
+    ///
+    /// The `settings/onboarding` blob is produced by the same
+    /// [`merged_section`] + typed-validation path as `settings.set` with a
+    /// flags-only PATCH, preserving the draft, module toggles and stored
+    /// unknown keys. Both writes then land in one SQLite transaction on the
+    /// store's single connection: any failure rolls back the card insert
+    /// too, so a failed commit never leaves an orphan card or a completion
+    /// flag without its card. The `settings.changed` core event is emitted
+    /// only after the transaction commits, via
+    /// [`SettingsStore::notify_changed`](anima_core::settings::SettingsStore::notify_changed)
+    /// — no second settings write.
+    pub fn onboarding_commit_starter(
+        &self,
+        req: &anima_channel::wire::OnboardingCommitStarterRequest,
+    ) -> Result<anima_channel::wire::OnboardingCommitStarterReply, String> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err("missing name".to_string());
+        }
+        let document =
+            serde_json::to_string(&req.document).map_err(|_| "serialize failed".to_string())?;
+        let (db, store) = {
+            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+            let core = guard
+                .core
+                .as_ref()
+                .ok_or_else(|| "store unavailable".to_string())?;
+            (core.db.clone(), core.settings())
+        };
+        let patch = serde_json::json!({
+            "onboarding/v3-completed": true,
+            "onboarding/v3-skipped": false,
+        });
+        let merged = merged_section::<anima_core::settings::OnboardingSettings>(&store, patch)?;
+        let setting_value =
+            serde_json::to_string(&merged).map_err(|_| "serialize failed".to_string())?;
+        let card = db
+            .create_card_and_set_setting(
+                &anima_core::new_card_id(),
+                &document,
+                name,
+                anima_core::settings::OnboardingSettings::KEY,
+                &setting_value,
+            )
+            .map_err(|_| "store write failed".to_string())?;
+        store.notify_changed(anima_core::settings::OnboardingSettings::KEY);
+        Ok(anima_channel::wire::OnboardingCommitStarterReply {
+            id: card.id,
+            name: card.name,
+        })
+    }
+
     /// Import a card from a JSON document or a base64-encoded PNG.
     ///
     /// Exactly one source is required. A name collision is resolved with the
@@ -4686,6 +4740,151 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err, "missing name");
+    }
+
+    #[test]
+    fn onboarding_commit_starter_creates_card_and_flags_together_preserving_draft() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "onboarding",
+            serde_json::json!({
+                "onboarding/v3-draft": {
+                    "userName": "Ada",
+                    "experienceArchetype": "copilot",
+                    "modules": { "speech": false, "hearing": true }
+                },
+                "onboarding/v3-skipped": true
+            }),
+        )
+        .unwrap();
+        // Seed an undeclared stored key directly: incoming unknown keys are
+        // dropped by the typed merge, stored ones must survive it.
+        anima_store::SettingsRepo::new(svc.db().unwrap())
+            .set(
+                "settings/onboarding",
+                &serde_json::json!({
+                    "onboarding/v3-draft": serde_json::from_str::<serde_json::Value>(
+                        &svc.settings_get("onboarding").unwrap().settings
+                    )
+                    .unwrap()["onboarding/v3-draft"],
+                    "onboarding/v3-skipped": true,
+                    "customUnknownKey": "keep-me"
+                }),
+            )
+            .unwrap();
+
+        let mut rx = svc.subscribe_core_events().unwrap();
+        let created = svc
+            .onboarding_commit_starter(&anima_channel::wire::OnboardingCommitStarterRequest {
+                name: "  Aria  ".to_string(),
+                document: card_document(),
+            })
+            .unwrap();
+        assert_eq!(created.name, "Aria");
+        assert_eq!(
+            svc.card_get(&created.id).unwrap().unwrap(),
+            card_document(),
+            "starter card is stored verbatim in the same commit"
+        );
+
+        let reply = svc.settings_get("onboarding").unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        assert_eq!(stored["onboarding/v3-completed"], true);
+        assert_eq!(stored["onboarding/v3-skipped"], false);
+        let draft = &stored["onboarding/v3-draft"];
+        assert_eq!(draft["userName"], "Ada", "draft survives the atomic commit");
+        assert_eq!(draft["experienceArchetype"], "copilot");
+        assert_eq!(draft["modules"]["speech"], false);
+        assert_eq!(draft["modules"]["hearing"], true);
+        // `settings.get` is a typed load, so undeclared keys only surface in
+        // the raw stored blob — assert there, like the onboarding PATCH test.
+        let raw: serde_json::Value = anima_store::SettingsRepo::new(svc.db().unwrap())
+            .get::<serde_json::Value>(anima_core::settings::OnboardingSettings::KEY)
+            .unwrap()
+            .expect("onboarding blob persisted");
+        assert_eq!(
+            raw["customUnknownKey"], "keep-me",
+            "stored unknown onboarding keys survive the typed round-trip"
+        );
+        let (_, single_tx_ts) = anima_store::SettingsRepo::new(svc.db().unwrap())
+            .get_with_updated_at::<serde_json::Value>(anima_core::settings::OnboardingSettings::KEY)
+            .unwrap()
+            .expect("onboarding blob persisted");
+
+        match rx
+            .try_recv()
+            .expect("settings.changed core event after commit")
+        {
+            anima_core::CoreEvent::SettingsChanged { key } => {
+                assert_eq!(key, anima_core::settings::OnboardingSettings::KEY)
+            }
+            other => panic!("expected SettingsChanged for onboarding, got {other:?}"),
+        }
+        // Exactly one event (the channel would hold a second save's event),
+        // and the stored stamp is still the transaction's — no re-save
+        // after the commit may bump it.
+        assert!(
+            rx.try_recv().is_err(),
+            "commit must emit exactly one SettingsChanged, not one per write"
+        );
+        let (_, after_event_ts) = anima_store::SettingsRepo::new(svc.db().unwrap())
+            .get_with_updated_at::<serde_json::Value>(anima_core::settings::OnboardingSettings::KEY)
+            .unwrap()
+            .expect("onboarding blob persisted");
+        assert_eq!(
+            after_event_ts, single_tx_ts,
+            "event emission must not perform a second settings write"
+        );
+    }
+
+    #[test]
+    fn onboarding_commit_starter_rejects_blank_name_without_writes() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let err = svc
+            .onboarding_commit_starter(&anima_channel::wire::OnboardingCommitStarterRequest {
+                name: "   ".to_string(),
+                document: card_document(),
+            })
+            .unwrap_err();
+        assert_eq!(err, "missing name");
+        let db = svc.db().unwrap();
+        assert!(cards_recent(&db, 50).unwrap().is_empty(), "no card written");
+        let reply = svc.settings_get("onboarding").unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
+        assert_eq!(stored["onboarding/v3-completed"], false);
+        assert_eq!(stored["onboarding/v3-skipped"], false);
+    }
+
+    #[test]
+    fn onboarding_commit_starter_rolls_back_card_when_settings_write_aborts() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.db()
+            .unwrap()
+            .with_connection(|conn| {
+                conn.execute_batch(
+                    "create trigger onboarding_abort before insert on settings
+                     when new.key = 'settings/onboarding'
+                     begin select raise(abort, 'forced onboarding failure'); end",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = svc
+            .onboarding_commit_starter(&anima_channel::wire::OnboardingCommitStarterRequest {
+                name: "Aria".to_string(),
+                document: card_document(),
+            })
+            .unwrap_err();
+        assert_eq!(err, "store write failed");
+        let db = svc.db().unwrap();
+        assert!(
+            cards_recent(&db, 50).unwrap().is_empty(),
+            "aborted commit must not leave an orphan starter card"
+        );
     }
 
     #[test]

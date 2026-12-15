@@ -6,7 +6,7 @@ description: >-
 
 # AIRI Onboarding V3
 
-Rust daemon owns persistence; Flutter is the sole UI and the sole home of the quick-start rules. Keep step order and commit ordering in the Dart wizard.
+Rust daemon owns persistence; Flutter is the sole UI and the sole home of the quick-start rules. Keep step order in the Dart wizard; the starter commit is a single atomic daemon verb (see below), not a client-sequenced pair of writes.
 
 ## Owners
 
@@ -15,7 +15,7 @@ Rust daemon owns persistence; Flutter is the sole UI and the sole home of the qu
 - `apps/flutter/lib/features/onboarding/step_defs.dart`: `OnboardingStepId`, `onboardingStepDefs`, `activeOnboardingSteps`. Canonical order: `welcome, triage, appearance, experience, profile, vessel, consciousness, persona, hearing, speech, thinking, emotions, vision, screen, proactivity, artistry, memory, tools, finale` (19 ids).
 - `apps/flutter/lib/features/onboarding/draft_store.dart`: `OnboardingDraft`, `OnboardingDraftStore`, `onboardingModulePreset`, `onboardingModuleKeys`.
 - `apps/flutter/lib/features/onboarding/onboarding_flow.dart` and `first_run_gate.dart`: wizard shell and whether first-run still shows.
-- `apps/flutter/lib/features/onboarding/use_starter_card_commit.dart`: `StarterCardCommit`, `buildDocument`, `commit`.
+- `apps/flutter/lib/features/onboarding/use_starter_card_commit.dart`: `StarterCardCommit`, `buildDocument`, `commit` (calls only the gated daemon verb `onboarding.commit_starter`).
 - `apps/flutter/lib/features/onboarding/starter_cards.dart`: starter catalog and `buildStarterCardDocument`, built on `onboarding_rules.dart` above.
 - `apps/flutter/lib/features/onboarding/steps/onboarding_step_view.dart`: step rendering.
 
@@ -32,22 +32,22 @@ Rust daemon owns persistence; Flutter is the sole UI and the sole home of the qu
 ## Draft vs committed state
 
 - The draft is a persisted settings blob: `OnboardingDraftStore.save` PATCHes `onboarding/v3-draft` inside the daemon `onboarding` settings section (`crates/anima-daemon/src/core.rs` recursive merge), sending only the draft key so sibling flags survive. Treat it as wizard input data; do not infer committed card/session state from its presence.
-- `OnboardingDraftStore.load` returns a factory `OnboardingDraft` when `settingsGet` throws (unreachable/unreadable section) and writes nothing back; `save`/`markCompleted` propagate RPC errors to the caller.
+- `OnboardingDraftStore.load` returns a factory `OnboardingDraft` when `settingsGet` throws (unreachable/unreadable section) and writes nothing back; `save` and `markSkipped` propagate RPC errors to the caller. There is no `markCompleted`: completion is written only by the daemon's `onboarding.commit_starter` verb.
 
-## Starter card commit (sequential, not transactional)
+## Starter card commit (atomic daemon verb)
 
-`StarterCardCommit.commit()` is the invariant, in this order:
+`StarterCardCommit.commit()` is the invariant:
 
 1. Resolve `starter` (catalog fallback) and `companionName` (trimmed draft name, else starter name).
 2. `buildDocument()` calls `buildStarterCardDocument` with draft `llmProvider ?? 'openai'` and `llmModel ?? 'default'`.
-3. `DaemonClient.cardsCreate` (`cards.create`) creates the persona, vessel binding, and Turn 0 greeting document first.
-4. Only on success, `OnboardingDraftStore.markCompleted()` writes `onboarding/v3-completed` (and `onboarding/v3-skipped: false`) in a second, flags-only `settings.set`.
+3. `commit()` calls `DaemonClient.onboardingCommitStarter` — the gated daemon verb `onboarding.commit_starter` — with only the companion name and that document. It is the sole daemon write of the commit: no `cards.create`, no `settings.set` fallback.
+4. Daemon-side, `CoreService::onboarding_commit_starter` (`crates/anima-daemon/src/core.rs`) merges a flags-only PATCH (`onboarding/v3-completed: true`, `onboarding/v3-skipped: false`) through the same `merged_section` + typed-validation path as `settings.set`, preserving the draft, module toggles and stored unknown keys. The store then lands the card insert and the settings upsert in one SQLite transaction (`create_card_and_set_setting` in `crates/anima-store/src/lib.rs`), and `settings.changed` is emitted only after that transaction commits.
 
-There is no transaction or rollback across the two RPCs. If `cards.create` fails, no completion flag is written and the wizard reopens next launch. If `cards.create` succeeds but the second `settings.set` in `markCompleted` fails, the real created card stays in the daemon while `onboarding/v3-completed` remains unset — the wizard reopens over an already-created companion, and a retry creates another card. `onboarding/v3-skipped` is the explicit setup-later dismissal and is not completion. Card document/format bugs belong to [`airi-card-schema`](../airi-card-schema/SKILL.md) (`.agents/skills/airi-card-schema/SKILL.md`); library/import UI belongs to [`airi-card-manager-hub`](../airi-card-manager-hub/SKILL.md) (`.agents/skills/airi-card-manager-hub/SKILL.md`).
+Any failure before or inside that transaction rolls back both writes: no orphan card and no completion flag without its card, so a failed commit simply reopens the wizard next launch and a retry is safe. The former client-sequenced pair (`cards.create`, then `OnboardingDraftStore.markCompleted()` in a second flags-only `settings.set`) is retired, and `markCompleted` is removed. `onboarding/v3-skipped` written by `OnboardingDraftStore.markSkipped()` remains the explicit setup-later dismissal and is not completion. Card document/format bugs belong to [`airi-card-schema`](../airi-card-schema/SKILL.md) (`.agents/skills/airi-card-schema/SKILL.md`); library/import UI belongs to [`airi-card-manager-hub`](../airi-card-manager-hub/SKILL.md) (`.agents/skills/airi-card-manager-hub/SKILL.md`).
 
 ## Symptom map
 
-- Wizard reopens after finishing: check which RPC failed — `cards.create` failure leaves flags untouched (no card); `markCompleted` `settings.set` failure after a successful `cards.create` leaves the created card behind with completion unset (no rollback; retry duplicates). Also confirm `save` did not overwrite flags: it sends only `onboarding/v3-draft`.
+- Wizard reopens after finishing: the single `onboarding.commit_starter` call failed (validation, transport, or store) — the transaction rolled back, so neither the card nor the completion flag exists and a retry cannot duplicate an orphan. Also confirm `save` did not overwrite flags: it sends only `onboarding/v3-draft`.
 - A step appears/disappears unexpectedly: compare `OnboardingStepDef.moduleKey`, the archetype preset, and any persisted `modules` overlay; check `hasNoVessel` for `vessel`.
 - Wrong voice after engine switch: normalization order or the Moss-to-Pocket fallback was bypassed.
 - Wrong initial provider: precedence above was reordered, or an empty `available_providers[0]` was treated as a provider id / skipped to a later entry instead of falling back to `openai`.
@@ -55,5 +55,5 @@ There is no transaction or rollback across the two RPCs. If `cards.create` fails
 
 ## Verify
 
-From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` pins the Dart rules for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. The former Rust `onboarding_rules` mirror tests retired with the Rust copy in w7409. These are pure-rule tests: they do not prove daemon commit ordering or wizard rendering.
+From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` pins the Dart rules for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. The former Rust `onboarding_rules` mirror tests retired with the Rust copy in w7409. These are pure-rule tests: they do not prove the starter commit or wizard rendering — `flutter test test/onboarding_starter_commit_test.dart` covers the Dart side (exactly one `onboarding.commit_starter` write, and a failed commit makes no second write attempt), and daemon atomicity is pinned by the `onboarding_commit_starter_*` tests in `crates/anima-daemon/src/core.rs` and `crates/anima-daemon/src/gateway.rs` (card + flags together, draft preserved, rollback on failure).
 

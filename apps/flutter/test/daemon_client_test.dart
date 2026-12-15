@@ -1229,6 +1229,22 @@ void main() {
     expect(created.name, 'One');
     expect(created.updated, isFalse);
 
+    // onboardingCommitStarter sends {name, document} to the atomic verb.
+    final committing = client.onboardingCommitStarter(
+      name: 'One',
+      document: document,
+    );
+    final commitRequest = lastRequest(fake);
+    expect(commitRequest['action'], 'onboarding.commit_starter');
+    expect(commitRequest['payload'], <String, dynamic>{
+      'name': 'One',
+      'document': document,
+    });
+    reply(fake, commitRequest, <String, dynamic>{'id': 'c2', 'name': 'One'});
+    final committed = await committing;
+    expect(committed.id, 'c2');
+    expect(committed.name, 'One');
+
     // cards.update sends {id, name, document} and requires updated:true.
     final updating = client.cardsUpdate(
       id: 'c1',

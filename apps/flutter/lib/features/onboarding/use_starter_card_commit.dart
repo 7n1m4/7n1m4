@@ -2,11 +2,11 @@
 
 /// Atomic starter-card commit for the V3 first-run flow.
 ///
-/// Ordering is the invariant: the daemon creates the character card first, and
-/// only a successful `cards.create` is followed by
-/// `onboarding/v3-completed`. A failed card write leaves the first-run flags
-/// untouched, so the next launch reopens the wizard instead of dropping the
-/// user onto a stage with no companion.
+/// One daemon verb (`onboarding.commit_starter`) creates the card and writes
+/// `onboarding/v3-completed` in a single transaction. A failure anywhere in
+/// that commit rolls back both writes, so the next launch reopens the wizard
+/// instead of dropping the user onto a stage with no companion or stranding
+/// an orphan card beside an unset completion flag.
 library;
 
 import '../../daemon_client/daemon_client.dart';
@@ -45,7 +45,7 @@ final class StarterCardCommit {
     return starter.name;
   }
 
-  /// Build the CCv3 document for `cards.create`.
+  /// Build the CCv3 document for `onboarding.commit_starter`.
   ///
   /// [buildStarterCardDocument] owns the persona substance; this method only
   /// fills the provider/model selection the wizard captured.
@@ -61,18 +61,13 @@ final class StarterCardCommit {
     );
   }
 
-  /// Create the card, then mark onboarding completed.
-  ///
-  /// The completion flag is written through a second `settings.set` that
-  /// carries only the flags, so the daemon's recursive merge keeps the draft.
+  /// Create the starter card and mark onboarding completed atomically.
   Future<StarterCardCommitResult> commit() async {
     final name = companionName;
-    final created = await _client.cardsCreate(
+    final created = await _client.onboardingCommitStarter(
       name: name,
       document: buildDocument(),
     );
-    final draftStore = OnboardingDraftStore(_client);
-    await draftStore.markCompleted();
     return StarterCardCommitResult(cardId: created.id, name: created.name);
   }
 }

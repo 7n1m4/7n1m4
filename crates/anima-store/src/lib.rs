@@ -491,6 +491,49 @@ impl Database {
         let conn = self.conn.lock().expect("database mutex poisoned");
         f(&conn)
     }
+
+    /// Insert a card and upsert one settings row in a single transaction.
+    ///
+    /// Either both writes commit or neither does: a failure of the settings
+    /// upsert (including a stale `updated_at` guard) rolls back the card
+    /// insert, so callers cannot strand an orphan card beside a missing
+    /// settings flag. `setting_value` is the already-serialized JSON blob.
+    pub fn create_card_and_set_setting(
+        &self,
+        card_id: &str,
+        document: &str,
+        name: &str,
+        setting_key: &str,
+        setting_value: &str,
+    ) -> Result<StoredCard> {
+        let ts = now_ms();
+        let card = StoredCard {
+            id: card_id.to_string(),
+            name: name.to_string(),
+            document: document.to_string(),
+            created_at: ts,
+            updated_at: ts,
+        };
+        self.with_connection(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "insert into cards (id, name, document, created_at, updated_at) values (?1, ?2, ?3, ?4, ?5)",
+                params![card.id, card.name, card.document, card.created_at, card.updated_at],
+            )?;
+            let affected = tx.execute(
+                "insert into settings (key, value, updated_at) values (?1, ?2, ?3)
+                 on conflict(key) do update set value = excluded.value, updated_at = excluded.updated_at
+                 where excluded.updated_at >= settings.updated_at",
+                params![setting_key, setting_value, ts],
+            )?;
+            anyhow::ensure!(
+                affected > 0,
+                "setting `{setting_key}` was not written: a newer value already exists"
+            );
+            tx.commit()?;
+            Ok(card)
+        })
+    }
 }
 
 /// Artifact rows moved by [`retag_universe`], per table.
@@ -3547,6 +3590,64 @@ mod tests {
             .with_connection(|conn| retag_universe(conn, "u-new", "u-new"))
             .unwrap();
         assert_eq!(same, RetaggedArtifacts::default());
+    }
+
+    #[test]
+    fn create_card_and_set_setting_commits_both_rows_together() {
+        let db = test_db();
+        let card = db
+            .create_card_and_set_setting(
+                "starter-1",
+                r#"{"spec":"chara_card_v2","data":{"name":"Aria"}}"#,
+                "Aria",
+                "settings/onboarding",
+                r#"{"onboarding/v3-completed":true}"#,
+            )
+            .unwrap();
+        assert_eq!(card.id, "starter-1");
+        assert_eq!(card.name, "Aria");
+        let stored = CardRepo::new(db.clone())
+            .get("starter-1")
+            .unwrap()
+            .expect("card row persisted");
+        assert_eq!(stored.name, "Aria");
+        let setting: serde_json::Value = SettingsRepo::new(db)
+            .get("settings/onboarding")
+            .unwrap()
+            .expect("settings row persisted");
+        assert_eq!(setting["onboarding/v3-completed"], true);
+    }
+
+    #[test]
+    fn create_card_and_set_setting_rolls_back_card_when_settings_write_aborts() {
+        let db = test_db();
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "create trigger onboarding_abort before insert on settings
+                 when new.key = 'settings/onboarding'
+                 begin select raise(abort, 'forced onboarding failure'); end",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let result = db.create_card_and_set_setting(
+            "starter-orphan",
+            r#"{"spec":"chara_card_v2"}"#,
+            "Aria",
+            "settings/onboarding",
+            r#"{"onboarding/v3-completed":true}"#,
+        );
+        assert!(result.is_err(), "aborted settings write must fail the pair");
+        assert!(
+            CardRepo::new(db.clone())
+                .get("starter-orphan")
+                .unwrap()
+                .is_none(),
+            "card insert must roll back with the aborted settings write"
+        );
+        let setting: Option<serde_json::Value> =
+            SettingsRepo::new(db).get("settings/onboarding").unwrap();
+        assert!(setting.is_none(), "aborted settings row must not persist");
     }
 
     // Contract (v13): a pre-v13 echo_chips table (no universe_id column)

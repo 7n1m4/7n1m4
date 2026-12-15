@@ -66,10 +66,19 @@ impl SettingsStore {
     /// Save a typed value under `key` and emit [`CoreEvent::SettingsChanged`].
     pub fn save<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
         self.repo.set(key, value)?;
+        self.notify_changed(key);
+        Ok(())
+    }
+
+    /// Emit [`CoreEvent::SettingsChanged`] for `key` without writing.
+    ///
+    /// For callers that already persisted the section inside their own
+    /// transaction (e.g. `onboarding.commit_starter`): re-saving here would
+    /// be a redundant second write, so only the event is published.
+    pub fn notify_changed(&self, key: &str) {
         let _ = self.bus.send(CoreEvent::SettingsChanged {
             key: key.to_string(),
         });
-        Ok(())
     }
 
     /// Load a typed section using its [`SettingsSection::KEY`].

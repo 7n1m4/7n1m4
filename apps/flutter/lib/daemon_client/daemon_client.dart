@@ -2291,6 +2291,19 @@ class DaemonClient {
     return _cardWriteResult(reply, fallbackName: name);
   }
 
+  /// Atomically create the onboarding starter card and mark onboarding
+  /// completed (`onboarding.commit_starter`).
+  Future<CardWriteResult> onboardingCommitStarter({
+    required String name,
+    required Map<String, dynamic> document,
+  }) async {
+    final reply = await _callOk(
+      'onboarding.commit_starter',
+      payload: <String, dynamic>{'name': name, 'document': document},
+    );
+    return _cardWriteResult(reply, fallbackName: name);
+  }
+
   /// Update a character card (`cards.update`).
   Future<CardWriteResult> cardsUpdate({
     required String id,

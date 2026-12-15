@@ -20,10 +20,11 @@ mod golden_fixtures {
         CardGetReply, CardImportReply, CardImportRequest, CardListReply, CardMetadataReply,
         CardMetadataSetRequest, CardUpdateReply, CardUpdateRequest, ChatSendRequest,
         CoreStatusReply, DiscordStatusReply, EventSubscriptionReply, GatewayAuthReply,
-        GatewayConfigReply, GatewayServerFrame, HeartbeatData, PersonaPrompt, ProvidersListReply,
-        ProvidersModelsReply, RpcErrorObject, RuntimePingReply, RuntimeStatusReply,
-        SessionDeleteReply, SessionDeleteRequest, SessionImportReply, SettingsGetReply,
-        SettingsSetReply, VaultStatusReply,
+        GatewayConfigReply, GatewayServerFrame, HeartbeatData, OnboardingCommitStarterReply,
+        OnboardingCommitStarterRequest, PersonaPrompt, ProvidersListReply, ProvidersModelsReply,
+        RpcErrorObject, RuntimePingReply, RuntimeStatusReply, SessionDeleteReply,
+        SessionDeleteRequest, SessionImportReply, SettingsGetReply, SettingsSetReply,
+        VaultStatusReply,
     };
     use serde::de::DeserializeOwned;
     use serde::Serialize;
@@ -288,6 +289,14 @@ mod golden_fixtures {
         round_trip::<CardCreateRequest>("cards.create.request", &request);
         let reply = load_json("cards.create.reply");
         round_trip::<CardCreateReply>("cards.create.reply", &reply);
+    }
+
+    #[test]
+    fn onboarding_commit_starter_request_reply_fixtures() {
+        let request = load_json("onboarding.commit_starter.request");
+        round_trip::<OnboardingCommitStarterRequest>("onboarding.commit_starter.request", &request);
+        let reply = load_json("onboarding.commit_starter.reply");
+        round_trip::<OnboardingCommitStarterReply>("onboarding.commit_starter.reply", &reply);
     }
 
     #[test]

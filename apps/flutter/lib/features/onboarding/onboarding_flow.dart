@@ -4,8 +4,8 @@
 //
 // The host owns the draft, the visible-step list and the commit. Steps never
 // write the daemon; the host persists the draft on every advance and, on the
-// finale, runs [StarterCardCommit] which creates the card before it writes
-// `onboarding/v3-completed`.
+// finale, runs [StarterCardCommit], which atomically creates the card and
+// writes `onboarding/v3-completed` through `onboarding.commit_starter`.
 
 import 'dart:async';
 
@@ -208,8 +208,8 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
       _error = null;
     });
     try {
-      // The card is created first; only then is `onboarding/v3-completed`
-      // written, so a failed write never strands the user past the gate.
+      // The daemon commits card + completion flag in one transaction, so a
+      // failed write never strands the user past the gate or orphans a card.
       await StarterCardCommit(widget.client, draft: draft).commit();
       if (!mounted) return;
       widget.onFinish();

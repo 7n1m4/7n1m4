@@ -23,11 +23,12 @@ use anima_channel::wire::{
     CardUpdateReply, CardUpdateRequest, CharacterStatsData, ChatSendRequest, CoreStatusReply,
     DiscordStatusReply, DomainStatsData, EmotionTagData, EventPayload, EventSubscriptionReply,
     EventTopic, GatewayAuthReply, GatewayConfigReply, GatewayEvent, GatewayServerFrame,
-    HeartbeatData, HeartbeatKind, LipSyncRmsData, MemoryStatsData, PersonaPrompt, ProviderInfo,
-    ProviderModelInfo, ProviderStatsData, ProvidersListReply, ProvidersModelsReply, RpcErrorObject,
-    RuntimePingReply, RuntimeStatusReply, SessionDeleteReply, SessionDeleteRequest,
-    SessionImportReply, SessionImportStatus, SettingsChangedData, SettingsGetReply,
-    SettingsSetReply, StatusChangedData, TokenDeltaData, VaultStatsData, VaultStatusReply,
+    HeartbeatData, HeartbeatKind, LipSyncRmsData, MemoryStatsData, OnboardingCommitStarterReply,
+    OnboardingCommitStarterRequest, PersonaPrompt, ProviderInfo, ProviderModelInfo,
+    ProviderStatsData, ProvidersListReply, ProvidersModelsReply, RpcErrorObject, RuntimePingReply,
+    RuntimeStatusReply, SessionDeleteReply, SessionDeleteRequest, SessionImportReply,
+    SessionImportStatus, SettingsChangedData, SettingsGetReply, SettingsSetReply,
+    StatusChangedData, TokenDeltaData, VaultStatsData, VaultStatusReply,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -433,6 +434,20 @@ fn build_fixtures() -> Result<Vec<Fixture>, Box<dyn std::error::Error>> {
         (
             "cards.create.reply",
             serde_json::to_value(CardCreateReply {
+                id: "card-7".into(),
+                name: "Aria".into(),
+            })?,
+        ),
+        (
+            "onboarding.commit_starter.request",
+            serde_json::to_value(OnboardingCommitStarterRequest {
+                name: "Aria".into(),
+                document: serde_json::json!({ "spec": "chara_card_v2", "data": { "name": "Aria" } }),
+            })?,
+        ),
+        (
+            "onboarding.commit_starter.reply",
+            serde_json::to_value(OnboardingCommitStarterReply {
                 id: "card-7".into(),
                 name: "Aria".into(),
             })?,

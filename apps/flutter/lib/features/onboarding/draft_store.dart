@@ -321,16 +321,11 @@ final class OnboardingDraftStore {
   ///
   /// Sibling fields of the section — including `onboarding/v3-completed` and
   /// `onboarding/v3-skipped` — are never sent, so the daemon's recursive merge
-  /// keeps them. A `null` completion flag would delete the key, which is why
-  /// the flags are written through [markCompleted] / [markSkipped] instead.
+  /// keeps them. Completion is written atomically with the starter card by
+  /// the daemon's `onboarding.commit_starter` verb; the dismissal flag is
+  /// written through [markSkipped].
   Future<void> save(OnboardingDraft draft) =>
       _patch(<String, dynamic>{onboardingDraftKey: draft.values});
-
-  /// Set the explicit completion flag.
-  Future<void> markCompleted() => _patch(<String, dynamic>{
-    onboardingCompletedKey: true,
-    onboardingSkippedKey: false,
-  });
 
   /// Set the explicit dismissal flag.
   Future<void> markSkipped() =>

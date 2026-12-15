@@ -1243,6 +1243,25 @@ pub struct CardUpdateReply {
     pub updated: bool,
 }
 
+/// Request of `onboarding.commit_starter`: create the starter card and mark
+/// onboarding completed in one daemon transaction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnboardingCommitStarterRequest {
+    /// Starter card name.
+    pub name: String,
+    /// Card document.
+    pub document: Value,
+}
+
+/// Reply of `onboarding.commit_starter`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnboardingCommitStarterReply {
+    /// Created card id.
+    pub id: String,
+    /// Created card name.
+    pub name: String,
+}
+
 /// Request of `cards.delete`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
