@@ -12,8 +12,7 @@
 //! - [`build_tts_client`]: config → `Arc<dyn SpeechSynthesizer>`; [`TTS_PROVIDER_DEFS`]
 //!   is the full registry catalog (26 ids) with per-provider port status.
 //!
-//! Layering: no toolkit, no `airi-core`. The stage bridge (airi-slint) consumes `SpeechEvent`s
-//! on its own thread — wire-up is a later integration step, not this crate's concern.
+//! Layering: no toolkit, no `airi-core`.
 //!
 //! # Provider support
 //!
@@ -68,12 +67,7 @@
 //!
 //! # Known gaps
 //!
-//! - No streaming-into-playback: every client collects bytes, then decodes. Lip-sync
-//!   amplitude events fire from the decoded sample stream, so they track audible output
-//!   regardless.
-//! - `Amplitude` events fire in sample-aligned windows, not on wall-clock pacing; with a
-//!   real rodio sink the mixer pulls at playback rate, so they are wall-clock-aligned in
-//!   practice.
+//! - No streaming-into-playback: every client collects bytes, then decodes.
 //! - The AWS Polly signature is unverified against the live service, and
 //!   VOICEVOX/AivisSpeech/Player2 have no sandbox here — their ports are byte-faithful
 //!   from the Vue/xsai sources but not desk-verified against live engines.
@@ -114,5 +108,5 @@ pub use config::{
 };
 pub use error::SpeechError;
 pub use synth::SpeechSynthesizer;
-pub use types::{AudioFormat, AudioStream, SentenceId, SpeechEvent, SynthesizeOptions};
+pub use types::{AudioFormat, AudioStream, SynthesizeOptions};
 pub use wav::wav_from_pcm16;

@@ -99,36 +99,3 @@ pub struct SynthesizeOptions {
 /// only reliably known once the body is in hand, and the lip-sync tap needs the
 /// decoded samples anyway). A 64 MiB cap guards against abusive providers.
 pub type AudioStream = Pin<Box<dyn Stream<Item = Result<Bytes, SpeechError>> + Send>>;
-
-/// Correlation id for one synthesized+played sentence.
-pub type SentenceId = String;
-
-/// Events emitted on a speech playback broadcast bus.
-///
-/// Mirrors `airi-core`'s `ChatEvent` pattern: one-way `tokio::sync::broadcast`,
-/// Slint (or any consumer) pumps these on its own thread.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "kebab-case")]
-pub enum SpeechEvent {
-    /// A sentence started playing (or would have, on the null/capture sink).
-    Started {
-        /// Caller-visible sentence id (also returned by `SpeechPipeline::speak`).
-        sentence_id: SentenceId,
-    },
-    /// RMS amplitude of the last ~50 ms window, `0.0..=1.0`. Fires at ~15-40 Hz
-    /// depending on sample rate (sample-aligned windows, not wall-clock).
-    Amplitude {
-        /// Clamped normalized level.
-        level: f32,
-    },
-    /// Playback of the sentence finished naturally.
-    Done {},
-    /// The sentence was aborted (by `cancel_current` or a
-    /// fresh `speak`, per AIRI barge-in semantics).
-    Aborted {},
-    /// Synthesis or playback failed. `sentence_id` is attached when known.
-    Error {
-        /// Failure message (provider body truncated to 512 chars where applicable).
-        message: String,
-    },
-}

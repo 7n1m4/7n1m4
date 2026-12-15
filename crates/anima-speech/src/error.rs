@@ -17,12 +17,6 @@ pub enum SpeechError {
     /// The provider returned a non-success status or an undecodable payload.
     #[error("provider error: {0}")]
     Provider(String),
-    /// Decoding the returned audio bytes failed.
-    #[error("decode error: {0}")]
-    Decode(String),
-    /// Audio playback (output device) failed.
-    #[error("playback error: {0}")]
-    Playback(String),
     /// Local espeak-ng binary could not be spawned / exited non-zero (Kokoro G2P).
     #[error("espeak error: {0}")]
     Espeak(String),
