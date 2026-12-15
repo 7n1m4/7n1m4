@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //
 // Seam for client-local TTS PCM sources (airi-xpy). The primary path is an
-// on-device Piper-class synth behind `TtsEngine`/`SherpaTtsEngine`; Option C
+// on-device Piper-class synth behind `TtsEngine`; Option C
 // audio-file playback with a PCM reader is the deterministic test harness
 // (`WavPcmSource`). Everything downstream (AmplitudeTap) only depends on
 // `PcmSource`, so swapping the source is a one-line change.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 /// Cancellation handle shared between a producer and the amplitude tap.
 ///
@@ -50,4 +51,44 @@ class MemoryPcmSource implements PcmSource {
 
   @override
   Stream<double> open() => Stream<double>.fromIterable(_samples);
+}
+
+/// Thrown when a local TTS engine is unavailable: native library not loaded,
+/// or model files missing. Never substitute synthetic PCM.
+class TtsEngineUnavailable implements Exception {
+  const TtsEngineUnavailable(this.reason);
+
+  final String reason;
+
+  @override
+  String toString() => 'TtsEngineUnavailable: $reason';
+}
+
+/// An on-device synthesizer that returns raw PCM for one sentence.
+abstract class TtsEngine {
+  /// Stable vendor/engine identifier, e.g. `piper`.
+  String get id;
+
+  /// Sample rate of [synthesize] output (may be model-dependent). Zero until
+  /// the engine is initialized or the first synthesis succeeds.
+  int get sampleRate;
+
+  /// Synthesize [text] into interleaved f32 samples in `[-1, 1]`.
+  /// Implementations must not return fabricated audio.
+  Future<Float32List> synthesize(String text);
+
+  /// Synthesize [text] as a one-shot [PcmSource] for the RMS tap.
+  ///
+  /// Default wraps the real samples from [synthesize]; engines that already
+  /// hold a decoded WAVE buffer may override this to stream it directly.
+  Future<PcmSource> synthesizeToSource(String text) async {
+    final samples = await synthesize(text);
+    return MemoryPcmSource(
+      sampleRate: sampleRate,
+      channels: 1,
+      samples: samples,
+    );
+  }
+
+  void dispose();
 }

@@ -235,19 +235,4 @@ void main() {
           containsAll(<String>['actor_id', 'level', 'seq', 'ts_ms']));
     });
   });
-
-  group('Option B engine dependency gap', () {
-    test('missing adapter is reported, not substituted with fake PCM',
-        () async {
-      final engine = SherpaTtsEngine(
-        config:
-            const SherpaTtsConfig(model: '/tmp/no.onnx', tokens: '/tmp/no.txt'),
-      );
-      await expectLater(
-          engine.initialize(), throwsA(isA<TtsEngineUnavailable>()));
-      await expectLater(
-          engine.synthesize('hello'), throwsA(isA<TtsEngineUnavailable>()));
-      engine.dispose();
-    });
-  });
 }

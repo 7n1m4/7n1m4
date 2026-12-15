@@ -139,7 +139,6 @@ const List<_ModuleSection> _sections = <_ModuleSection>[
       _ModuleField('enabled', 'Speech enabled', kind: _FieldKind.boolean),
       _ModuleField('pitch', 'Pitch', kind: _FieldKind.number),
       _ModuleField('rate', 'Rate', kind: _FieldKind.number),
-      _ModuleField('ssmlEnabled', 'SSML enabled', kind: _FieldKind.boolean),
       _ModuleField('language', 'Language', kind: _FieldKind.text),
       _ModuleField(
         'voiceProfiles',

@@ -1461,6 +1461,7 @@ pub struct SpeechSettings {
     #[serde(default = "default_speech_rate")]
     pub rate: f64,
     /// Allow SSML markup in spoken text.
+    /// Persisted/dormant with zero consumers; retained for settings contract.
     #[serde(default)]
     pub ssml_enabled: bool,
     /// BCP-47 language tag used for speech synthesis.

@@ -12,8 +12,7 @@ No proprietary binaries, TTS executables, ONNX models, voice assets, or generate
 
 | Client | Engine seam | What actually produces PCM | Status of runtime wiring |
 | --- | --- | --- | --- |
-| Flutter | `PiperTtsEngine` (`apps/flutter/lib/speech/piper_tts_engine.dart`) | Local `piper` CLI writes a WAVE file; `WavPcmSource` decodes it in-process | Engine seam only: the app does not select it yet |
-| Flutter | `SherpaTtsEngine` + `SherpaLoader` (`apps/flutter/lib/speech/sherpa_tts_engine.dart`) | `package:sherpa_onnx` `OfflineTts.generate()` returns real f32 samples | Adapter is optional; no `sherpa_onnx` dependency in `pubspec.yaml` and no app-level loader registration yet |
+| Flutter | `PiperTtsEngine` (`apps/flutter/lib/speech/piper_tts_engine.dart`) | Local `piper` CLI writes a WAVE file; `WavPcmSource` decodes it in-process | Opt-in: `main.dart` constructs it only when `PIPER_MODEL` is set |
 | Godot | `PiperTtsEngine` (`godot/scripts/Audio/PiperTtsEngine.cs`) | Local `piper` CLI writes a WAVE file; `WavPcmReader` decodes it | Historical/retired: no active config |
 | Both | `WavPcmSource` / `WavPcmReader` (Option C) | Decode a real WAVE asset/file | Available as deterministic test harness and explicit decoded-file fallback |
 
@@ -59,23 +58,12 @@ Versions checked when this guide was written (2026-11-24): upstream `rhasspy/pip
 
    Flutter derives sample rate from the decoded WAVE header; there is no `PIPER_SAMPLE_RATE` override in the Dart seam. (Historical/retired: Godot/C# `PIPER_SAMPLE_RATE` and `PiperTtsEngine(piperPath:, modelPath:, sampleRate:)` are not active configuration.) No daemon setting or gateway RPC supplies these paths; they are local process configuration only.
 
-## sherpa-onnx (Flutter, optional adapter)
-
-Version reference at guide time: `k2-fsa/sherpa-onnx` release `v2.0.3` (the Flutter engine comment names `package:sherpa_onnx` 2.0.3). Treat that as a compatibility target, not a lockfile change: this repo's `pubspec.yaml` deliberately has no TTS dependency.
-
-1. Add `package:sherpa_onnx` (target 2.0.3) to the Flutter app that wants this engine; the core package intentionally does not depend on it so builds work without the native library. Confirm the plugin's native/shared-library prerequisites for the target platform from its package documentation.
-2. Download a compatible VITS/Piper-class `.onnx` model plus its `tokens.txt` (and a lexicon, if that model requires one). Use the model vendor's release/Hugging Face page; do not copy model files into the repo. Pin a revision or specific release asset and record its digest in your deployment manifest.
-3. Pass paths via `SherpaTtsConfig(model:, tokens:, lexicon:, numThreads:, speakerId:, speed:)` — there are **no environment variables** for these in the current seam. Implement a `SherpaLoader` adapter around the plugin's `OfflineTts` and call `registerSherpaLoader(loader)` at app startup; `SherpaTtsEngine.initialize()` then loads bindings and validates the reported sample rate. Without a registered loader it throws `TtsEngineUnavailable`.
-
 ## Verify licenses before shipping
 
 "Downloadable" does not mean "redistributable with this app". Check these in the exact artifact/version you use, and record the outcome in your downstream distribution's notices:
 
 1. **Piper runtime**: upstream is MIT (`https://github.com/rhasspy/piper/blob/master/LICENSE.md`). Verify the tag/release archive you actually downloaded still carries that license; the GitHub release binary may have additional bundled-dependency notices.
 2. **Piper voices**: the `rhasspy/piper-voices` hub declares MIT at the repository level (`https://huggingface.co/rhasspy/piper-voices/blob/main/README.md`), but individual voice directories carry their own `MODEL_CARD` with dataset licenses that can differ (for example `en/en_US/lessac/medium/MODEL_CARD` points to the Blizzard 2013 Lessac dataset license; voices may also be Apache-2.0 or CC-BY-SA). Read the `MODEL_CARD` next to the exact `.onnx` file at your pinned revision and check any linked dataset license before redistribution or commercial use.
-3. **sherpa-onnx runtime**: Apache-2.0 (`https://github.com/k2-fsa/sherpa-onnx/blob/master/LICENSE`). Check the plugin package's own LICENSE and third-party notices for the native library you ship.
-4. **sherpa-onnx models**: each model repository has its own license (often a Creative Commons variant or a research-only license). Read the model card/LICENSE in that repository; do not assume the runtime's Apache-2.0 covers the weights.
-
 When in doubt, keep the asset user-supplied (paths above) instead of bundling it. No license check is performed at runtime; verification is a distribution-time responsibility.
 
 ## Proving text → PCM → RMS → sink honestly

@@ -19,7 +19,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'pcm_source.dart';
-import 'sherpa_tts_engine.dart';
 import 'wav_pcm_source.dart';
 
 /// A completed local TTS process result. [stdinText] records the exact bytes

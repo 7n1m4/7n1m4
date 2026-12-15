@@ -24,7 +24,6 @@ class AtmospherePresetMeta {
     required this.id,
     required this.name,
     required this.description,
-    required this.icon,
   });
 
   /// Store id from the Vue union, e.g. `petals`.
@@ -34,9 +33,6 @@ class AtmospherePresetMeta {
   final String name;
 
   final String description;
-
-  /// Vue Iconify class. Kept for fidelity; the Flutter painter uses shapes.
-  final String icon;
 }
 
 /// The full preset catalog, in the reference's order.
@@ -44,43 +40,36 @@ const List<AtmospherePresetMeta> kAtmospherePresets = <AtmospherePresetMeta>[
   AtmospherePresetMeta(
     id: 'none',
     name: 'None',
-    icon: 'i-solar:close-circle-bold-duotone',
     description: 'Clean and static with no moving particles',
   ),
   AtmospherePresetMeta(
     id: 'hearts',
     name: 'Hearts',
-    icon: 'i-solar:heart-bold-duotone',
     description: 'Pastel floating hearts drifting upward with gentle sway',
   ),
   AtmospherePresetMeta(
     id: 'petals',
     name: 'Sakura',
-    icon: 'i-solar:leaf-bold-duotone',
     description: 'Soft pink cherry blossom petals drifting with the wind',
   ),
   AtmospherePresetMeta(
     id: 'stars',
     name: 'Stars',
-    icon: 'i-solar:stars-bold-duotone',
     description: 'Twinkling 4-point diamond sparkles and star glints',
   ),
   AtmospherePresetMeta(
     id: 'bubbles',
     name: 'Bubbles',
-    icon: 'i-solar:waterdrops-bold-duotone',
     description: 'Shimmering translucent bubbles floating upward',
   ),
   AtmospherePresetMeta(
     id: 'crosses',
     name: 'Crosses',
-    icon: 'i-solar:widget-add-bold-duotone',
     description: 'Minimalist tech plus and cross stencils',
   ),
   AtmospherePresetMeta(
     id: 'notes',
     name: 'Melody',
-    icon: 'i-solar:music-note-bold-duotone',
     description: 'Musical eighth notes drifting with rhythmic pulse',
   ),
 ];

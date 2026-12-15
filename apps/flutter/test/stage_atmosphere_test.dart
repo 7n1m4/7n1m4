@@ -38,7 +38,7 @@ void main() {
       ]);
     });
 
-    test('descriptions and icons are copied, not invented', () {
+    test('descriptions are copied, not invented', () {
       expect(
         kAtmospherePresets.first.description,
         'Clean and static with no moving particles',
@@ -48,10 +48,6 @@ void main() {
         'Soft pink cherry blossom petals drifting with the wind',
       );
       expect(atmosphereMeta(StageAtmosphere.notes).name, 'Melody');
-      expect(
-        atmosphereMeta(StageAtmosphere.hearts).icon,
-        'i-solar:heart-bold-duotone',
-      );
     });
 
     test('store ids round-trip and unknown ids are rejected', () {

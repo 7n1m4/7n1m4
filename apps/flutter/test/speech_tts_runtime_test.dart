@@ -219,69 +219,6 @@ void main() {
     });
   });
 
-  group('Option B runtime: sherpa adapter registration', () {
-    test('registry adapter registered after construction drives the sink',
-        () async {
-      final previous = sherpaLoader;
-      final loader = _DeterministicSherpaLoader();
-      // Engine is created BEFORE registration: the public registry must be
-      // consulted at initialize() time, not captured at construction.
-      final engine = SherpaTtsEngine(
-        config:
-            const SherpaTtsConfig(model: 'voice.onnx', tokens: 'tokens.txt'),
-      );
-      try {
-        registerSherpaLoader(loader);
-        await engine.initialize();
-        final source = await engine.synthesizeToSource('hello');
-
-        // The exact adapter PCM reaches the tap: a fabricated/tampered source
-        // would change these decoded sample values and therefore the levels.
-        final samples = <double>[];
-        await for (final sample in source.open()) {
-          samples.add(sample);
-        }
-        expect(samples.length, 8);
-        for (final sample in samples.sublist(0, 5)) {
-          expect(sample, closeTo(0.5, 1e-12));
-        }
-        for (final sample in samples.sublist(5)) {
-          expect(sample, closeTo(0.25, 1e-12));
-        }
-
-        final generator = LipSyncGenerator(
-          actorId: 'sherpa-pet',
-          source: source,
-          abort: AbortHandle(),
-        );
-        final frames = await generator.frames().toList();
-
-        expect(loader.initCalls, 1);
-        expect(loader.generatedText, 'hello');
-        expect(engine.sampleRate, 100);
-        expect(frames, hasLength(2));
-        final levels = frames.map((f) => f.level).toList();
-        expect(levels[0], closeTo(0.5, 1e-12));
-        expect(levels[1], closeTo(0.25, 1e-12));
-        expect(frames.map((f) => f.seq), <int>[0, 1]);
-        for (final frame in frames) {
-          expect(frame.toJson().keys,
-              containsAll(<String>['actor_id', 'level', 'seq', 'ts_ms']));
-        }
-        engine.dispose();
-        expect(loader.freed, isTrue);
-      } finally {
-        // Idempotent: engine may already have been disposed on the happy path.
-        engine.dispose();
-        if (previous == null) {
-          SherpaLoaderRegistry.instance.clear();
-        } else {
-          registerSherpaLoader(previous);
-        }
-      }
-    });
-  });
-
   group('TtsEngine.synthesizeToSource timing', () {
     test('uses sample rate learned during synthesize for the PCM source',
         () async {
@@ -479,39 +416,6 @@ void main() {
       expect(applyUstTransform('aaa', options), 'X');
     });
   });
-}
-
-/// Deterministic adapter for the *public* sherpa boundary. Its samples are a
-/// fixed real f32 buffer (not fake RMS frames); the tap computes envelopes.
-class _DeterministicSherpaLoader implements SherpaLoader {
-  int initCalls = 0;
-  String? generatedText;
-  bool freed = false;
-
-  @override
-  Future<void> initBindings() async => initCalls++;
-
-  @override
-  Object createOfflineTts(SherpaTtsConfig config) =>
-      Object(); // opaque handle, as the real plugin would return
-
-  @override
-  int sampleRate(Object tts) => 100;
-
-  @override
-  GeneratedPcm generate(Object tts, String text, SherpaTtsConfig config) {
-    generatedText = text;
-    return GeneratedPcm(
-      samples: Float32List.fromList(<double>[
-        ...List<double>.filled(5, 0.5),
-        ...List<double>.filled(3, 0.25),
-      ]),
-      sampleRate: 100,
-    );
-  }
-
-  @override
-  void free(Object tts) => freed = true;
 }
 
 /// Engine that only learns its output rate while synthesis is in flight.

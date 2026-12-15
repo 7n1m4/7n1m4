@@ -44,11 +44,11 @@ Concretely:
 
 The `airi-xpy` seams and the `airi-0v8` runtime wiring below bundle no binary or model:
 
-- Flutter: `PiperTtsEngine` (local `piper` CLI → real WAVE → `WavPcmSource`), `SherpaTtsEngine` (optional `package:sherpa_onnx` adapter injected via `SherpaLoaderRegistry`/`registerSherpaLoader`), `TtsEngine`, `PcmSource`, `AmplitudeTap`, and `LipSyncGenerator`. `pubspec.yaml` still has no TTS dependency, so the sherpa-onnx path is unavailable until an app supplies the plugin; the Piper CLI path needs local binary/model files. An opt-in runtime test uses `PIPER_MODEL` (with optional `PIPER_PATH`) to exercise real Piper output when present; it is skipped otherwise.
+- Flutter: `PiperTtsEngine` (local `piper` CLI → real WAVE → `WavPcmSource`), `TtsEngine`, `PcmSource`, `AmplitudeTap`, and `LipSyncGenerator`. `pubspec.yaml` still has no TTS dependency; the Piper CLI path needs local binary/model files. An opt-in runtime test uses `PIPER_MODEL` (with optional `PIPER_PATH`) to exercise real Piper output when present; it is skipped otherwise. (The former Sherpa client adapter was retired as dead code in w7436; see git history.)
 - Option C in the client reads a real WAVE file into PCM; it is a deterministic harness/decoded-file fallback, not synthesized TTS output.
 - Authorship of local frames: client-stamped `seq`/`ts_ms` in the `LipSyncRmsData` shape, as required above. The daemon-event decode path is retained for parity tests only.
 
-Recognized download sources, env/config names (`PIPER_PATH`, `PIPER_MODEL`, `SherpaTtsConfig` paths), and per-vendor license checks are documented in [`guide-client-local-tts-runtime.md`](./guide-client-local-tts-runtime.md). Those checks are distribution-time responsibilities; no license verification happens at runtime.
+Recognized download sources, env/config names (`PIPER_PATH`, `PIPER_MODEL`), and per-vendor license checks are documented in [`guide-client-local-tts-runtime.md`](./guide-client-local-tts-runtime.md). Those checks are distribution-time responsibilities; no license verification happens at runtime.
 
 ## Tradeoffs accepted
 
