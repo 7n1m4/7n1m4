@@ -1,36 +1,18 @@
 ---
 title: Discord Bot
-description: Contribute to Project Anima
+description: Discord is not live today; stub surface only.
 ---
 
-> **RETIRED (wave58, 2026-12-14; updated w7383):** the standalone `services/discord-bot` TS service and its `@proj-anima/discord-bot` workspace command were deleted with the TS tree, and the Rust `crates/anima-discord/` crate (REST + Gateway client) that succeeded it retired in w7380. Today only the daemon `discord.*` flag stub plus the Flutter Connections settings (`apps/flutter/lib/features/connections/`) survive — configure the bot token there, not via a sidecar `.env`, and expect "not connected". Body below retained as history only.
+# Discord Bot
 
-### Discord bot integration
+> **Discord integration is not live today.** The former `anima-discord` crate (REST + Gateway client) retired in w7380; slash commands, voice, and any live gateway login are absent.
 
-```shell
-cd services/discord-bot
-```
+What does exist:
 
-Configure `.env`
+- Daemon `discord.status` / `discord.start` / `discord.stop` flag verbs (local flag only; replies report not connected).
+- Secret-free daemon `discord` settings (token is write-only, never echoed back).
+- Flutter modules editor for those settings (`apps/flutter/lib/features/modules/modules_screen.dart`).
 
-```shell
-cp .env .env.local
-```
+Live truth: [airi-discord-integration skill](../../../../../../.agents/skills/airi-discord-integration/SKILL.md). Historical design bodies: [docs/archive](../../../../../archive/README.md).
 
-Edit the credentials in `.env.local`.
-
-Run the bot
-
-```shell
-(deleted TS workspace command)
-```
-
-::: tip
-
-For [@antfu/ni](https://github.com/antfu-collective/ni) users, you can
-
-```shell
-nr -F @proj-anima/discord-bot dev
-```
-
-:::
+The full historical guide text is preserved in git history at commit `95aa9bd92` (pre-stub).

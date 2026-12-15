@@ -7,7 +7,7 @@
 > **Primary Surfaces**:
 > - Character Card Creator (`packages/stage-pages/src/pages/settings/airi-card/components/tabs/CardCreationTabTools.vue`)
 > - First-Run Onboarding V3 (`packages/stage-ui/src/components/scenarios/dialogs/onboarding/v3/steps/step-tools.vue`)
-> **Related Documents**: [`docs/content/en/docs/chronicles/roadmap.md`](./content/en/docs/chronicles/roadmap.md), [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md), [`docs/design-conversational-group-bot.md`](./design-conversational-group-bot.md)
+> **Related Documents**: [`docs/content/en/docs/chronicles/roadmap.md`](./content/en/docs/chronicles/roadmap.md), [`docs/design-onboarding-v3.md`](./design-onboarding-v3.md), [`docs/design-conversational-group-bot.md`](./archive/design-conversational-group-bot.md)
 
 ---
 

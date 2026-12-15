@@ -1,5 +1,8 @@
 # Design Document: Discord Context Routing & Access Control
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/design-discord-context-routing.md`
+
 > **wave58 rewrite pointer (updated w7383):** Live homes: daemon Discord flag stub (`discord.*` verbs; the former `crates/anima-discord/` engine crate retired in w7380, so no gateway routing runs today); Flutter modules screen (`apps/flutter/lib/features/modules/modules_screen.dart`). The Electrobun-hosted gateway described below was deleted (web-death C1-C3, 2026-12-13).
 
 **Status:** Proposed / Phased Roadmap Established — **Local Execution Mode Only**

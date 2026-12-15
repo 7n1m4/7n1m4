@@ -1,5 +1,8 @@
 # Project Design: Telegram Integration (Local Service & Pure HTTP Cloud Relay)
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/design-telegram-integration.md`
+
 > **wave58 rewrite pointer:** Status: proposed, not implemented (zero live `telegram` service in `crates/`/`apps/flutter/lib` today; the only hit is a catalog-baseline JSON entry). Live messaging home: daemon Discord flag stub (`discord.*` verbs; the former `crates/anima-discord/` engine crate retired in w7380). Deleted `stage-tamagotchi`/`stage-edge` workspaces below are historical (web-death C1-C3, 2026-12-13); the `design-cloud-relay.md` sibling above is RETIRED (wave58).
 
 **Status:** Proposed Architecture & Design Specification

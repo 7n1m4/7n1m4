@@ -1,5 +1,8 @@
 # Design Document: Conversational Group Bot Dynamics & Ambient Multi-User Orchestration
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/design-conversational-group-bot.md`
+
 > **wave58 rewrite pointer (updated w7383):** Live homes: daemon chat/grounding (`crates/anima-core/src/grounding.rs`); Flutter chat/sessions (`apps/flutter/lib/features/chat/`, `apps/flutter/lib/features/sessions/`); Discord group inbound: no live engine (the former `crates/anima-discord/` crate retired in w7380; daemon `discord.*` verbs are a flag stub). Deleted Vue/Electrobun group-bot surfaces below are historical (web-death C1-C3, 2026-12-13). Status remains draft/proposal.
 
 **Status:** Draft / Exploratory

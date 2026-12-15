@@ -1,5 +1,8 @@
 # Design Document: Cloud Relay — Always-On Character Presence
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/design-cloud-relay.md`
+
 > **RETIRED (wave58):** the `apps/stage-edge` Cloudflare Worker relay was deleted with the web tree (web-death C1-C3, 2026-12-13); `docs/design-discord-control-plane.md` and `docs/project-byos-cloud-sync.md` subjects below no longer exist as live code. Live Discord home: daemon `discord.*` flag stub + Flutter modules screen (the former `crates/anima-discord/` engine crate retired in w7380; updated w7383). No live cloud-relay/edge worker exists in this repo today. Body untouched as historical record.
 
 **Status:** Active Implementation Phase (`apps/stage-edge` & Unified Discord Control Plane)

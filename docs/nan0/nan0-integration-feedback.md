@@ -38,10 +38,10 @@ The audit states that Nan0's memory skill uses Chroma DB for storing diary entri
 
 ## 2. Discord Revamp Realignment
 
-The integration must adhere strictly to the design principles laid out in the [feat-discord-revamp.md](docs/feat-discord-revamp.md) spec.
+The integration must adhere strictly to the design principles laid out in the [feat-discord-revamp.md](../archive/feat-discord-revamp.md) spec.
 
 ### A. Restore `puppet` Mode (Default Local Playback)
-* **Reference**: [feat-discord-revamp.md: Voice Modes](docs/feat-discord-revamp.md#L70-L74)
+* **Reference**: [feat-discord-revamp.md: Voice Modes](../archive/feat-discord-revamp.md#L87-L91)
 * **Feedback**: The other agent's audit omitted the `puppet` mode entirely. `puppet` mode is the current default behavior: audio is played locally on the desktop app speaker system while the text interaction is routed to Discord.
 * **Importance**: For "home base" users who want the high-fidelity desktop speakers to play speech in their room while commanding the companion remotely, deleting this option breaks the core loop. It must remain an active option.
 

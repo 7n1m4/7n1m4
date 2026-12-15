@@ -1,5 +1,8 @@
 # Design Document: Unified Discord Control Plane & Edge Relay Architecture
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/design-discord-control-plane.md`
+
 > **RETIRED (wave58):** the `apps/stage-edge` unified Discord control plane + Cloudflare Worker were deleted with the web tree (web-death C1-C3, 2026-12-13); `./cloud-relay-worker.js` below was never tracked in this repo. Live Discord home: daemon `discord.*` flag stub + Flutter modules screen (the former `crates/anima-discord/` engine crate retired in w7380; updated w7383). Body untouched as historical record.
 
 **Status:** Updated Architectural Blueprint & Workspace Package Specification (`apps/stage-edge`)

@@ -523,8 +523,8 @@ A game layer on top of the Actor Stage with deep Live2D integration. Implements 
 | **Settings page** | RETIRED — `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue` (web-death C1); live: Flutter `features/modules/modules_screen.dart` (Discord editor) |
 | **Vision plumbing** | RETIRED — intercepted Discord attachments → `chatOrchestrator.ingest` as base64 (web-death C3); live: daemon chat ingest |
 | **Tool call availability** | RETIRED — Discord messages flowed through the same `performSend` pipeline as desktop inputs; tools fell through to `toolsResolver.value` (`chat.ts:297`, `index.vue:728`) (web-death C3/T3-5a); live: daemon tool bridge |
-| **Full spec** | [`feat-discord-revamp.md`](./feat-discord-revamp.md) (historical) |
-| **Architecture doc** | [`design-discord-bot-integration.md`](./design-discord-bot-integration.md) (historical) |
+| **Full spec** | [`feat-discord-revamp.md`](./archive/feat-discord-revamp.md) (historical) |
+| **Architecture doc** | [`design-discord-bot-integration.md`](./archive/design-discord-bot-integration.md) (historical) |
 
 ---
 

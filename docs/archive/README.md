@@ -35,6 +35,14 @@ This directory contains historical handoffs, point-in-time model reviews, comple
 | `[[sentence-sync-streaming-tts-architecture-review]]` | Model Review Snapshot | Architecture review verdict on `design-contextual-streaming-tts-and-sentence-sync.md`. |
 | `[[project-mobile-revamp]]` | Superseded Proposal | Capacitor web-tech mobile purged 2026-11-13; replacement is the unified Rust native app (`proposal-unified-rust-native-app.md`). |
 
+| `[[design-discord-bot-integration]]` | Archived Design (w7386) | Discord bot design spec; historical record. Live stub truth: `.agents/skills/airi-discord-integration/SKILL.md`. |
+| `[[design-discord-context-routing]]` | Archived Design (w7386) | Discord context routing / ACL design; historical record. |
+| `[[design-discord-control-plane]]` | Archived Design (w7386) | Discord control-plane / edge relay design; historical record. |
+| `[[design-cloud-relay]]` | Archived Design (w7386) | Cloud relay design; historical record. |
+| `[[design-telegram-integration]]` | Archived Design (w7386) | Telegram integration proposal; not implemented. |
+| `[[design-conversational-group-bot]]` | Archived Design (w7386) | Conversational group-bot proposal; historical record. |
+| `[[feat-discord-revamp]]` | Archived Design (w7386) | Discord revamp spec; historical record. |
+
 ## `qt-port/` — the Qt Quick port (2026, superseded by the Slint port)
 
 The full dated build log of the Qt Quick desktop port: architecture decisions,

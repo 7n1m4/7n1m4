@@ -1,5 +1,8 @@
 # Feat: Discord Revamp
 
+> **Archived (w7386 @ 95aa9bd92):** historical record. The former `anima-discord` crate was retired in w7380; today only the daemon `discord.status/start/stop` flag stubs + secret-free settings + Flutter modules editor survive - see `.agents/skills/airi-discord-integration/SKILL.md` for the live truth.
+> Original path: `docs/feat-discord-revamp.md`
+
 > Dated pointer (2026-11-25): This stays the full Discord spec (`docs/rosetta-stone.md` §11 links it), but the source of truth is the code — command schema and interaction/component routing in `packages/stage-ui/src/stores/modules/discord.ts`, settings UI `packages/stage-pages/src/pages/settings/modules/messaging-discord.vue`, and the Rust `crates/anima-discord/` crate (REST + Gateway client). The in-process service entry `apps/stage-tamagotchi/src/main/services/airi/discord/index.ts` is currently a `not-implemented` Electrobun port stub (its `./electron.ts` voice implementation is not present in this tree), so Phase 1–4 below is a target design, not a description of shipped wiring. Overlapping designs: `docs/design-discord-bot-integration.md`, `docs…
 >
 > **RETIRED (wave58, 2026-12-14; updated w7383):** the TS command/UI layers and Electrobun service entry named above were deleted (web-death 2026-12-13); the Rust `crates/anima-discord/` crate that succeeded them retired in w7380, leaving only the daemon `discord.*` flag stub configured from Flutter Connections (`apps/flutter/lib/features/modules/modules_screen.dart`). Body retained as the historical spec; do not treat the TS wiring as shipped. Overlapping designs (continued): `docs/design-discord-context-routing.md`, `docs/design-discord-control-plane.md`.

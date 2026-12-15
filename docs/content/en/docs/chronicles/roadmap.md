@@ -46,7 +46,7 @@ This document tracks all active pending items, architectural roadmaps, and featu
 *   **UI & Pipeline Integration**: Connect settings panel (`packages/stage-pages/src/pages/settings/providers/artistry/code-painter.vue`), switchboard (`artistry.vue`), and execution runtime in `artistry.ts` / `artistry-autonomous.ts`.
 
 ### Desktop Computer-Use MCP Architecture & Ambient Group Bot Dynamics
-*References: [project-selective-upstream-sync-shortlist.md](../../../../project-selective-upstream-sync-shortlist.md) | [design-conversational-group-bot.md](../../../../design-conversational-group-bot.md)*
+*References: [project-selective-upstream-sync-shortlist.md](../../../../project-selective-upstream-sync-shortlist.md) | [design-conversational-group-bot.md](../../../../archive/design-conversational-group-bot.md)*
 *   **Desktop Computer-Use MCP Integration (`@proj-anima/computer-use-mcp`) [Deferred]**:
     *   Technical evaluation completed for upstream's macOS orchestration service `services/computer-use-mcp` as an architectural addition.
     *   **Scope & Deferred Rationale**: Provides native desktop actions (Quartz clicking/typing/hotkeys), browser DOM bridge (`ws://127.0.0.1:8765`), and terminal runner. Deferred due to non-trivial configuration footprint: requires macOS Accessibility/Screen Recording permissions, interactive action-approval dialogs, application whitelisting, and Chrome extension pairing.
@@ -170,7 +170,7 @@ This document tracks all active pending items, architectural roadmaps, and featu
     *   **Acting Tab Authoring**: Anchored within the character card Acting Tab rather than legacy modules.
 
 ### Pluggable Integration Architecture
-*References: [proposal-twitch-plugin.md](../../../../proposal-twitch-plugin.md) | [proposal-destiny2-plugin.md](../../../../proposal-destiny2-plugin.md) | [proposal-gaming-show-harness-copilot.md](../../../../proposal-gaming-show-harness-copilot.md) | [feat-discord-revamp.md](../../../../feat-discord-revamp.md)*
+*References: [proposal-twitch-plugin.md](../../../../proposal-twitch-plugin.md) | [proposal-destiny2-plugin.md](../../../../proposal-destiny2-plugin.md) | [proposal-gaming-show-harness-copilot.md](../../../../proposal-gaming-show-harness-copilot.md) | [feat-discord-revamp.md](../../../../archive/feat-discord-revamp.md)*
 *   **Show Harness Vision-to-Action Gaming Co-Pilot & Autonomous Companion**: Moves beyond passive REST API polling and OCR by using Vision-Language Models to watch the live game stream, evaluate HUD/game state, and execute discrete semantic action primitives via a bounded Action Interpreter with up to 100% execution accuracy (real-time game callouts, automated farming/minigames, visual novel decision-making, and secondary constrained desktop UI navigation).
 *   **Twitch Chat Plugin (`airi-plugin-twitch-chat`)**: Inbound live stream chat context ingest reacting to chats, subs, raids, and channel points.
 *   **WIP Plugin Stubs**: Complete stubs for Bilibili Live Stream Ingest (`airi-plugin-bilibili-laplace`) and Home Assistant Event Ingest (`airi-plugin-homeassistant`).
