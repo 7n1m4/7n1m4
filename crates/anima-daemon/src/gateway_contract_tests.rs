@@ -1675,8 +1675,9 @@ mod tests {
     fn export_data_len(fixture: &Fixture, session_id: &str) -> usize {
         let jsonl = fixture
             .core
-            .session_export_jsonl(session_id)
-            .unwrap_or_else(|e| panic!("fixture export failed: {e}"));
+            .session_export_bounded_jsonl(session_id)
+            .unwrap_or_else(|e| panic!("fixture export failed: {e}"))
+            .expect("fixture export must fit the bounded export");
         serde_json::to_string(&serde_json::json!({ "jsonl": jsonl }))
             .unwrap()
             .len()

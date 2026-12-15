@@ -118,27 +118,6 @@ impl SpringChain {
     }
 }
 
-/// Engine holding all chains of the avatar.
-#[derive(Debug, Default)]
-pub struct SpringBoneSim {
-    /// Active chains.
-    pub chains: Vec<SpringChain>,
-}
-
-impl SpringBoneSim {
-    /// Create an empty sim.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Advance all chains by `dt` seconds.
-    pub fn tick(&mut self, dt: f32, head_sphere: Option<([f32; 3], f32)>) {
-        for c in &mut self.chains {
-            c.tick(dt, head_sphere);
-        }
-    }
-}
-
 fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
@@ -169,19 +148,18 @@ mod tests {
 
     #[test]
     fn chain_does_not_explode() {
-        let mut sim = SpringBoneSim::new();
-        sim.chains.push(SpringChain::new(
+        let mut sim = SpringChain::new(
             vec!["h1".into(), "h2".into(), "h3".into()],
             &[[0.0, 0.0, 0.0], [0.0, -0.05, 0.0], [0.0, -0.1, 0.0]],
             0.1,
             1.0,
             [0.0, -1.0, 0.0],
             0.05,
-        ));
+        );
         for _ in 0..(60 * 5) {
             sim.tick(1.0 / 60.0, Some(([0.0, 0.02, 0.0], 0.06)));
         }
-        let tip = sim.chains[0].points[2].pos;
+        let tip = sim.points[2].pos;
         assert!(tip.iter().all(|v| v.is_finite()));
         assert!(tip[1] < 0.0, "tip should hang below the root");
     }
@@ -232,18 +210,9 @@ mod tests {
         );
     }
 
-    fn sim_with(rest: &[[f32; 3]]) -> SpringBoneSim {
-        let mut sim = SpringBoneSim::new();
+    fn sim_with(rest: &[[f32; 3]]) -> SpringChain {
         let names = (0..rest.len()).map(|i| format!("j{i}")).collect();
-        sim.chains.push(SpringChain::new(
-            names,
-            rest,
-            0.0,
-            0.0,
-            [0.0, 1.0, 0.0],
-            0.0,
-        ));
-        sim
+        SpringChain::new(names, rest, 0.0, 0.0, [0.0, 1.0, 0.0], 0.0)
     }
 
     fn assert_on_surface(pos: [f32; 3], center: [f32; 3], radius: f32) {
@@ -263,23 +232,20 @@ mod tests {
         sim.tick(1.0 / 60.0, Some((center, 0.02)));
         twin.tick(1.0 / 60.0, Some((center, 0.02)));
         // Root pinned; mid at the exact center (prev == pos) falls back away from parent.
-        assert_eq!(sim.chains[0].points[0].pos, rest[0]);
-        let mid = sim.chains[0].points[1].pos;
+        assert_eq!(sim.points[0].pos, rest[0]);
+        let mid = sim.points[1].pos;
         assert_on_surface(mid, center, 0.02);
         assert!(
             mid[0].abs() < 1e-6 && mid[2].abs() < 1e-6 && mid[1] < center[1],
             "{mid:?}"
         );
-        assert_eq!(
-            mid, twin.chains[0].points[1].pos,
-            "fallback must be deterministic"
-        );
-        sim.chains[0].gravity_power = 1.0;
-        sim.chains[0].drag = 0.1;
+        assert_eq!(mid, twin.points[1].pos, "fallback must be deterministic");
+        sim.gravity_power = 1.0;
+        sim.drag = 0.1;
         for _ in 0..60 {
             sim.tick(1.0 / 60.0, None);
         }
-        let chain = &sim.chains[0];
+        let chain = &sim;
         assert!(chain
             .points
             .iter()
@@ -302,10 +268,10 @@ mod tests {
         let mut sim = sim_with(&[[0.0, 0.05, 0.0], [0.0, 0.0, 0.0]]);
         // Verlet lands mid at [5e-7, 0, 0] (degenerate radial offset, +X),
         // while its pre-step position is offset in +Y from the center.
-        sim.chains[0].points[1].pos = [5e-7, 0.01, 0.0];
-        sim.chains[0].points[1].prev = [5e-7, 0.02, 0.0];
+        sim.points[1].pos = [5e-7, 0.01, 0.0];
+        sim.points[1].prev = [5e-7, 0.02, 0.0];
         sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
-        let mid = sim.chains[0].points[1].pos;
+        let mid = sim.points[1].pos;
         assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
         assert!(mid[1] > 0.029 && mid[0].abs() < 1e-4, "{mid:?}");
     }
@@ -317,17 +283,14 @@ mod tests {
         let mut twin = sim_with(&rest);
         sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
         twin.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
-        assert_eq!(sim.chains[0].points[0].pos, rest[0]);
-        let mid = sim.chains[0].points[1].pos;
+        assert_eq!(sim.points[0].pos, rest[0]);
+        let mid = sim.points[1].pos;
         assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
         assert!(
             mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6,
             "{mid:?}"
         );
-        assert_eq!(
-            mid, twin.chains[0].points[1].pos,
-            "fallback must be deterministic"
-        );
+        assert_eq!(mid, twin.points[1].pos, "fallback must be deterministic");
     }
 
     #[test]
@@ -336,11 +299,8 @@ mod tests {
         let mut sim = sim_with(&rest);
         for tick in 0..3 {
             sim.tick(1.0 / 60.0, Some(([0.0, 0.0, 0.0], 0.03)));
-            assert_eq!(
-                sim.chains[0].points[0].pos, rest[0],
-                "tick {tick}: root pinned"
-            );
-            let mid = sim.chains[0].points[1].pos;
+            assert_eq!(sim.points[0].pos, rest[0], "tick {tick}: root pinned");
+            let mid = sim.points[1].pos;
             assert_on_surface(mid, [0.0, 0.0, 0.0], 0.03);
             assert!(
                 mid[0] > 0.029 && mid[1].abs() < 1e-6 && mid[2].abs() < 1e-6,

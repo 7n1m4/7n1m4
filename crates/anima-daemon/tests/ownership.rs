@@ -229,7 +229,10 @@ fn session_export_daemon_owned() {
     assert!(svc.available());
 
     svc.chat_send("export-1", "hello").unwrap();
-    let jsonl = svc.session_export_jsonl("export-1").unwrap();
+    let jsonl = svc
+        .session_export_bounded_jsonl("export-1")
+        .unwrap()
+        .expect("export must fit the bounded export");
     assert!(jsonl.contains("\"type\":\"session\""));
     assert!(jsonl.contains("hello"));
 
@@ -243,7 +246,10 @@ fn session_import_round_trip_is_daemon_owned() {
     let source = CoreService::open(Some(source_profile.path().to_path_buf()));
     assert!(source.available());
     source.chat_send("import-1", "hello").unwrap();
-    let jsonl = source.session_export_jsonl("import-1").unwrap();
+    let jsonl = source
+        .session_export_bounded_jsonl("import-1")
+        .unwrap()
+        .expect("export must fit the bounded export");
 
     let dest_profile = tempdir().unwrap();
     let dest = CoreService::open(Some(dest_profile.path().to_path_buf()));

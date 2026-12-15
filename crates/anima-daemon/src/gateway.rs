@@ -12229,7 +12229,10 @@ mod tests {
         )
         .unwrap();
         let embedder = Arc::new(QueryOnly(AtomicUsize::new(0)));
-        let retrieval = gateway.core.retrieval_service(embedder.clone()).unwrap();
+        let retrieval = anima_core::memory::retrieval::MemoryRetrieval::new(
+            gateway.core.db().unwrap(),
+            embedder.clone(),
+        );
         let scope = anima_store::SummaryScope::default();
         // Live chat path (chat.rs): search_scoped hits filtered at the
         // 0.25 floor; no hit carries the old wrapper's header.

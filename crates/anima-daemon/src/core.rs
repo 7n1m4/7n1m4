@@ -3103,20 +3103,6 @@ impl CoreService {
         Some(guard.event_log.clone())
     }
 
-    /// Daemon-owned retrieval service bound to the supplied embedder.
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn retrieval_service(
-        &self,
-        embedder: std::sync::Arc<dyn anima_core::memory::embedding::Embedder>,
-    ) -> Option<anima_core::memory::retrieval::MemoryRetrieval> {
-        let guard = self.inner.lock().ok()?;
-        let core = guard.core.as_ref()?;
-        Some(anima_core::memory::retrieval::MemoryRetrieval::new(
-            core.db.clone(),
-            embedder,
-        ))
-    }
-
     /// Daemon-owned database handle (single writer).
     pub fn db(&self) -> Option<anima_store::Database> {
         let guard = self.inner.lock().ok()?;
@@ -3261,21 +3247,6 @@ impl CoreService {
             return Err("card not found".to_string());
         }
         Ok(serde_json::json!({ "id": id, "outfits": outfits }))
-    }
-
-    /// Export a session and its messages as JSONL through the daemon-owned store.
-    #[allow(dead_code)] // lib/test API, never called by daemon bin
-    pub fn session_export_jsonl(&self, session_id: &str) -> Result<String, String> {
-        let db = {
-            let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
-            guard
-                .core
-                .as_ref()
-                .ok_or_else(|| "store unavailable".to_string())?
-                .db
-                .clone()
-        };
-        anima_core::sessions::export_jsonl(&db, session_id).map_err(|e| e.to_string())
     }
 
     /// Export a session bounded by [`anima_core::sessions::EXPORT_MAX_BYTES`],

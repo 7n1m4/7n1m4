@@ -63,7 +63,7 @@ fn metadata_eq(left: &serde_json::Value, right: &serde_json::Value) -> bool {
     canonical(left) == canonical(right)
 }
 
-/// Hard ceiling on the bytes one [`export_jsonl`] call may return.
+/// Hard ceiling on the bytes one [`export_bounded`] call may return.
 pub const EXPORT_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 /// Error returned when a session snapshot exceeds [`EXPORT_MAX_BYTES`].
@@ -79,18 +79,6 @@ pub enum ExportOutcome {
         /// Lower bound on the snapshot size at the first overflow.
         bytes: u64,
     },
-}
-
-impl ExportOutcome {
-    /// The JSONL payload, or an error naming the bound.
-    pub fn into_jsonl(self) -> Result<String> {
-        match self {
-            Self::Complete(jsonl) => Ok(jsonl),
-            Self::TooLarge { bytes } => {
-                anyhow::bail!("{EXPORT_TOO_LARGE} (at least {bytes} bytes)")
-            }
-        }
-    }
 }
 
 /// Compare full snapshot state for the duplicate/conflict decision.
@@ -227,13 +215,6 @@ pub fn export_bounded(db: &Database, session_id: &str) -> Result<ExportOutcome> 
     })
 }
 
-/// Export a session and its messages as JSON Lines.
-///
-/// Errors when the session does not exist or exceeds [`EXPORT_MAX_BYTES`].
-pub fn export_jsonl(db: &Database, session_id: &str) -> Result<String> {
-    export_bounded(db, session_id)?.into_jsonl()
-}
-
 /// Outcome of importing a JSONL session snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportStatus {
@@ -276,7 +257,7 @@ struct Snapshot {
     index_by_id: HashMap<String, usize>,
 }
 
-/// Import a JSONL snapshot produced by [`export_jsonl`].
+/// Import a JSONL snapshot produced by [`export_bounded`].
 ///
 /// Conflict policy: LWW by `session.updated_at`. A newer revision replaces
 /// the local snapshot atomically; an identical equal-revision snapshot is a
@@ -483,6 +464,15 @@ mod tests {
     use anima_store::{MessageRepo, SessionRepo};
     use tempfile::tempdir;
 
+    fn export_complete(db: &Database, session_id: &str) -> String {
+        match export_bounded(db, session_id).expect("export") {
+            ExportOutcome::Complete(jsonl) => jsonl,
+            ExportOutcome::TooLarge { bytes } => {
+                panic!("export too large: {EXPORT_TOO_LARGE} (at least {bytes} bytes)")
+            }
+        }
+    }
+
     #[test]
     fn export_stops_on_escaped_overflow_before_decoding_later_rows() {
         let dir = tempdir().unwrap();
@@ -507,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn export_jsonl_completes_when_escaped_newline_lands_exactly_on_byte_limit() {
+    fn export_bounded_completes_when_escaped_newline_lands_exactly_on_byte_limit() {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("exact.sqlite")).unwrap();
         SessionRepo::new(db.clone()).create("s", "exact").unwrap();
@@ -548,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn export_jsonl_emits_session_header_then_messages() {
+    fn export_bounded_emits_session_header_then_messages() {
         let dir = tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("export.sqlite")).expect("open db");
         let sessions = SessionRepo::new(db.clone());
@@ -575,7 +565,7 @@ mod tests {
             })
             .expect("insert m2");
 
-        let jsonl = export_jsonl(&db, "s1").expect("export");
+        let jsonl = export_complete(&db, "s1");
         let lines: Vec<&str> = jsonl.lines().collect();
         assert_eq!(lines.len(), 3);
 
@@ -597,10 +587,10 @@ mod tests {
     }
 
     #[test]
-    fn export_jsonl_errors_for_missing_session() {
+    fn export_bounded_errors_for_missing_session() {
         let dir = tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("export.sqlite")).expect("open db");
-        let err = export_jsonl(&db, "nope").expect_err("missing session must error");
+        let err = export_bounded(&db, "nope").expect_err("missing session must error");
         assert!(format!("{err:#}").contains("nope"));
     }
 
@@ -621,12 +611,12 @@ mod tests {
                 },
             )
             .expect("insert source message");
-        let snapshot = export_jsonl(&source, "s1").expect("export source");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         let imported = import_jsonl(&dest, &snapshot).expect("import new session");
         assert_eq!(imported.status, ImportStatus::Applied);
-        assert_eq!(export_jsonl(&dest, "s1").expect("export dest"), snapshot);
+        assert_eq!(export_complete(&dest, "s1"), snapshot);
 
         let duplicate = import_jsonl(&dest, &snapshot).expect("duplicate import");
         assert_eq!(duplicate.status, ImportStatus::Duplicate);
@@ -726,7 +716,7 @@ mod tests {
 
     fn assert_collision_and_retry(db: &Database, original: Option<&str>) {
         import_jsonl(db, &session_jsonl("owner", 10, &["taken"])).unwrap();
-        let owner = export_jsonl(db, "owner").unwrap();
+        let owner = export_complete(db, "owner");
         let collision = session_jsonl("target", 20, &["first", "second", "taken"]);
         let err = import_jsonl(db, &collision).expect_err("message ID belongs to owner");
         assert_eq!(
@@ -734,9 +724,9 @@ mod tests {
                 .and_then(rusqlite::Error::sqlite_error_code),
             Some(rusqlite::ErrorCode::ConstraintViolation)
         );
-        assert_eq!(export_jsonl(db, "owner").unwrap(), owner);
+        assert_eq!(export_complete(db, "owner"), owner);
         if let Some(before) = original {
-            assert_eq!(export_jsonl(db, "target").unwrap(), before);
+            assert_eq!(export_complete(db, "target"), before);
         } else {
             assert!(SessionRepo::new(db.clone())
                 .get("target")
@@ -761,7 +751,7 @@ mod tests {
             import_jsonl(db, &retry).unwrap().status,
             ImportStatus::Duplicate
         );
-        assert_eq!(export_jsonl(db, "owner").unwrap(), owner);
+        assert_eq!(export_complete(db, "owner"), owner);
     }
 
     #[test]
@@ -769,7 +759,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let db = Database::open(&dir.path().join("replace.sqlite")).unwrap();
         import_jsonl(&db, &session_jsonl("target", 10, &["old1", "old2"])).unwrap();
-        let original = export_jsonl(&db, "target").unwrap();
+        let original = export_complete(&db, "target");
         assert_collision_and_retry(&db, Some(&original));
     }
 
@@ -786,7 +776,7 @@ mod tests {
         let db = Database::open(&dir.path().join("reversed.sqlite")).unwrap();
         let seed = session_jsonl("s1", 10, &["a", "b", "c", "d", "e"]);
         import_jsonl(&db, &seed).unwrap();
-        let original = export_jsonl(&db, "s1").unwrap();
+        let original = export_complete(&db, "s1");
         let mut lines: Vec<_> = original.lines().collect();
         lines[1..].reverse();
         let reversed = lines.join("\n");
@@ -794,7 +784,7 @@ mod tests {
             import_jsonl(&db, &reversed).unwrap().status,
             ImportStatus::Duplicate
         );
-        assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
+        assert_eq!(export_complete(&db, "s1"), original);
 
         let mut late: serde_json::Value = serde_json::from_str(lines[4]).unwrap();
         late["message"]["metadata"]["source"] = serde_json::json!("changed");
@@ -803,7 +793,7 @@ mod tests {
         let conflict = import_jsonl(&db, &lines.join("\n")).unwrap();
         assert_eq!(conflict.status, ImportStatus::Conflict);
         assert_eq!(conflict.revision, 10);
-        assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
+        assert_eq!(export_complete(&db, "s1"), original);
     }
 
     #[test]
@@ -823,7 +813,7 @@ mod tests {
                 },
             )
             .expect("insert source message");
-        let snapshot = export_jsonl(&source, "s1").expect("export source");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         import_jsonl(&dest, &snapshot).expect("seed dest");
@@ -831,7 +821,7 @@ mod tests {
         let divergent = snapshot.replace("hello", "divergent");
         let conflict = import_jsonl(&dest, &divergent).expect("conflict import");
         assert_eq!(conflict.status, ImportStatus::Conflict);
-        assert_eq!(export_jsonl(&dest, "s1").expect("export dest"), snapshot);
+        assert_eq!(export_complete(&dest, "s1"), snapshot);
     }
 
     #[test]
@@ -894,7 +884,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let db = Database::open(&dir.path().join("repeated.sqlite")).expect("db");
         import_jsonl(&db, &session_jsonl("s1", 10, &["m1"])).expect("seed");
-        let original = export_jsonl(&db, "s1").expect("export original");
+        let original = export_complete(&db, "s1");
         let mut lines = original.lines();
         let header = lines.next().unwrap();
         let canonical = lines.next().unwrap();
@@ -911,7 +901,7 @@ mod tests {
             let result = import_jsonl(&db, replay).expect("equal-revision replay");
             assert_eq!(result.status, status);
             assert_eq!(result.revision, 10);
-            assert_eq!(export_jsonl(&db, "s1").unwrap(), original);
+            assert_eq!(export_complete(&db, "s1"), original);
         }
     }
 
@@ -932,7 +922,7 @@ mod tests {
                 metadata: serde_json::json!({}),
             })
             .expect("insert");
-        let snapshot = export_jsonl(&source, "s1").expect("export");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         import_jsonl(&dest, &snapshot).expect("seed dest");
@@ -973,7 +963,7 @@ mod tests {
                     metadata: serde_json::json!({}),
                 })
                 .expect("insert");
-            export_jsonl(&source, "s1").expect("export")
+            export_complete(&source, "s1")
         };
 
         {
@@ -1012,7 +1002,7 @@ mod tests {
                 })
                 .expect("insert");
         }
-        let snapshot = export_jsonl(&source, "s1").expect("export");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         import_jsonl(&dest, &snapshot).expect("seed dest");
@@ -1095,7 +1085,7 @@ mod tests {
                 metadata: serde_json::json!({"a": 1, "b": {"x": true, "y": [1, 2]}}),
             })
             .expect("insert");
-        let snapshot = export_jsonl(&source, "s1").expect("export");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         import_jsonl(&dest, &snapshot).expect("seed dest");
@@ -1132,7 +1122,7 @@ mod tests {
                 })
                 .expect("insert message");
         }
-        let snapshot = export_jsonl(&source, "s1").expect("export");
+        let snapshot = export_complete(&source, "s1");
 
         let dest = Database::open(&dir.path().join("dest.sqlite")).expect("dest db");
         let result = import_jsonl(&dest, &snapshot).expect("import");
