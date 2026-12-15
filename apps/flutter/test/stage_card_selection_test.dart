@@ -542,7 +542,7 @@ void main() {
     await _leaveStage(tester);
     await _openStage(tester);
     stale.complete(
-      RpcReply(
+      const RpcReply(
         action: 'settings.get',
         ok: true,
         data: <String, dynamic>{

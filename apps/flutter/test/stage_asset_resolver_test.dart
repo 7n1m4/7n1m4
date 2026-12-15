@@ -139,7 +139,7 @@ void main() {
         ),
       ),
     );
-    expect(temp.listSync().where((entity) => entity is File), isEmpty);
+    expect(temp.listSync().whereType<File>(), isEmpty);
   });
 
   test('remote assets without a downloader fail loudly', () async {

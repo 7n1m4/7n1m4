@@ -86,13 +86,12 @@ class ModelAssetResolver {
   ModelAssetResolver({
     Directory? cacheDirectory,
     ModelCacheDirectoryProvider? cacheDirectoryProvider,
-    ModelAssetDownloader? downloader,
+    this._downloader,
     String Function(List<int> bytes)? fingerprint,
   })  : _cacheDirectory = cacheDirectory != null
             ? _fixedDirectory(cacheDirectory)
             : cacheDirectoryProvider ?? modelCacheDirectory,
-        _downloader = downloader,
-        _fingerprint = fingerprint ?? _defaultFingerprint {}
+        _fingerprint = fingerprint ?? _defaultFingerprint;
 
   /// Resolved on demand so a failed path_provider lookup only affects a remote
   /// asset that actually needs the cache.

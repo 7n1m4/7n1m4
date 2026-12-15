@@ -48,10 +48,9 @@ class StickerPlacementStore {
   StickerPlacementStore({
     DateTime Function()? now,
     math.Random? random,
-    String Function()? instanceIdFactory,
+    this._instanceIdFactory,
   }) : _now = now ?? DateTime.now,
-       _random = random ?? math.Random(),
-       _instanceIdFactory = instanceIdFactory;
+       _random = random ?? math.Random();
 
   final DateTime Function() _now;
   final math.Random _random;

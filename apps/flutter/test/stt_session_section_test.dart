@@ -350,7 +350,7 @@ void main() {
 
       // SessionId-filtered frames route interim/final/error to the UI.
       fake.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.sttSessionFrame,
           rawTopic: 'stt_session.frame',
           data: <String, dynamic>{
@@ -363,7 +363,7 @@ void main() {
         ),
       );
       fake.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.sttSessionFrame,
           rawTopic: 'stt_session.frame',
           data: <String, dynamic>{
@@ -376,7 +376,7 @@ void main() {
         ),
       );
       fake.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.sttSessionFrame,
           rawTopic: 'stt_session.frame',
           data: <String, dynamic>{

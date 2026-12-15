@@ -113,7 +113,7 @@ class StageBackgroundResolver {
     return StageBackground(
       kind: StageBackgroundKind.image,
       imagePath: file.absolute.path,
-      fingerprint: '${file.absolute.path}:${length}',
+      fingerprint: '${file.absolute.path}:$length',
     );
   }
 }

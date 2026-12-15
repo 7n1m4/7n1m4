@@ -364,11 +364,13 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       if (mounted) setState(() => onSuccess(data));
       await _load();
     } on DaemonClientException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() => _error = userSafeConnectionError(e, context: context));
+      }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(() => _error = userSafeConnectionError(e, context: context));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -625,21 +627,24 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         });
       }
     } on DaemonClientException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = userSafeConnectionError(e, context: 'settings.set:'),
         );
+      }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = userSafeConnectionError(e, context: 'settings.set:'),
         );
+      }
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _busy = false;
           _activeSaving = false;
         });
+      }
     }
   }
 
@@ -767,15 +772,17 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         }
       });
     } on DaemonClientException catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = userSafeConnectionError(e, context: 'settings.set:'),
         );
+      }
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => _error = userSafeConnectionError(e, context: 'settings.set:'),
         );
+      }
     } finally {
       if (mounted) setState(() => _favoritesSaving = false);
     }

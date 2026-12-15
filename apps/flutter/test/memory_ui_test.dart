@@ -680,7 +680,7 @@ void main() {
       // so the `_visibleEntries` filter cannot hide it — this assertion is
       // only green if the reply is genuinely discarded.
       alpha.complete(
-        RpcReply(
+        const RpcReply(
           action: 'journal.search',
           ok: true,
           data: <String, dynamic>{
@@ -701,7 +701,7 @@ void main() {
       // (4) the replayed beta reply is fresh and is shown.
       expect(searchesFor('beta'), 1);
       beta.complete(
-        RpcReply(
+        const RpcReply(
           action: 'journal.search',
           ok: true,
           data: <String, dynamic>{
@@ -726,7 +726,7 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
       gamma.complete(
-        RpcReply(
+        const RpcReply(
           action: 'journal.search',
           ok: true,
           data: <String, dynamic>{
@@ -801,7 +801,7 @@ void main() {
       hasLength(1),
     );
     beta.complete(
-      RpcReply(
+      const RpcReply(
         action: 'journal.search',
         ok: true,
         data: <String, dynamic>{
@@ -1089,7 +1089,7 @@ void main() {
       // (3) The append settles, but the search reply is still outstanding:
       // busy must remain true and the action buttons must stay disabled.
       heldAppend.complete(
-        RpcReply(
+        const RpcReply(
           action: 'journal.append',
           ok: true,
           data: <String, dynamic>{'id': 'appended'},
@@ -1109,7 +1109,7 @@ void main() {
 
       // Drain the held search so no async work leaks into other tests.
       heldSearch.complete(
-        RpcReply(
+        const RpcReply(
           action: 'journal.search',
           ok: true,
           data: <String, dynamic>{

@@ -135,7 +135,7 @@ void main() {
     await settle(tester);
 
     client.emitEvent(
-      GatewayEventFrame(
+      const GatewayEventFrame(
         topic: EventTopic.emotionTag,
         rawTopic: 'emotion.tag',
         data: <String, dynamic>{
@@ -172,7 +172,7 @@ void main() {
       ),
     );
     client.emitEvent(
-      GatewayEventFrame(
+      const GatewayEventFrame(
         topic: EventTopic.emotionTag,
         rawTopic: 'emotion.tag',
         data: <String, dynamic>{

@@ -158,7 +158,7 @@ class _SyncOutcomesClient extends FakeChatClient {
         _getCalls++;
         // #1 is the initial load, #2 the pre-save re-read, #3 the refresh.
         if (failRefresh && _getCalls >= 3) {
-          throw DaemonClientException(
+          throw const DaemonClientException(
             kind: DaemonFailureKind.transport,
             message: secret,
           );
@@ -170,7 +170,7 @@ class _SyncOutcomesClient extends FakeChatClient {
         );
       case 'cards.update':
         if (failUpdate) {
-          throw DaemonClientException(
+          throw const DaemonClientException(
             kind: DaemonFailureKind.transport,
             message: secret,
           );

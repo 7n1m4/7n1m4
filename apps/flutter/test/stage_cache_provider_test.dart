@@ -68,7 +68,7 @@ void main() {
       },
       downloader: (uri) async => <int>[1, 2, 3],
     );
-    final model = DisplayModel(
+    const model = DisplayModel(
       kind: ModelKind.vrm,
       asset: ModelAssetRef(
         kind: ModelKind.vrm,

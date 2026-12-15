@@ -16,13 +16,12 @@ class ReconnectPolicy {
     this.maxDelay = const Duration(seconds: 30),
     this.maxAttempts = 5,
     this.jitterRatio = 0.2,
-    Random? random,
+    this._random,
   }) : assert(multiplier >= 1, 'multiplier must be >= 1'),
        assert(
          jitterRatio >= 0 && jitterRatio <= 1,
          'jitterRatio must be in [0, 1]',
-       ),
-       _random = random;
+       );
 
   final Duration initialDelay;
   final double multiplier;

@@ -182,8 +182,9 @@ void main() {
     final client = FakeChatClient();
     addTearDown(client.dispose);
     client.onCall = (action, payload) {
-      if (action == 'chat.send')
+      if (action == 'chat.send') {
         throw StateError('Cannot send on a closed socket');
+      }
       return RpcReply(action: action, ok: true, data: <String, dynamic>{});
     };
     client.emitStatus(DaemonConnectionState.connected);

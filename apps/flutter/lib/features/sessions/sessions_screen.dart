@@ -337,8 +337,9 @@ class _SessionsScreenState extends State<_SessionsBody> {
       final status = result.status;
       final revision = result.revision?.toString() ?? '?';
       if (status == 'applied') {
-        if (mounted)
+        if (mounted) {
           setState(() => _status = 'Imported snapshot (revision $revision)');
+        }
         if (mounted) await _load();
       } else if (mounted) {
         setState(

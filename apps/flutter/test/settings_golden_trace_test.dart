@@ -43,8 +43,9 @@ final String _fixturesDir = () {
 final File _traceFile = File('$_fixturesDir/trace.settings.captions.json');
 
 Map<String, dynamic> _loadTrace() {
-  if (!_traceFile.existsSync())
+  if (!_traceFile.existsSync()) {
     fail('trace fixture not found: ${_traceFile.path}');
+  }
   return jsonDecode(_traceFile.readAsStringSync()) as Map<String, dynamic>;
 }
 

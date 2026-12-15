@@ -238,7 +238,7 @@ void main() {
     'emotion cues are routed once and replayed seq values are ignored',
     () async {
       await runtime.load(_vrm(asset.path));
-      final cue = StageExpressionCue(
+      const cue = StageExpressionCue(
         tag: 'happy',
         kind: 'emotion',
         intensity: 0.8,
@@ -264,7 +264,7 @@ void main() {
       await runtime.lipSync(
         const LipSyncRmsData(actorId: 'pet-1', level: 0.5, seq: 100, tsMs: 2000),
       );
-      final cue = StageExpressionCue(
+      const cue = StageExpressionCue(
         tag: 'happy',
         kind: 'emotion',
         intensity: 0.8,
@@ -279,7 +279,7 @@ void main() {
       await runtime.lipSync(
         const LipSyncRmsData(actorId: 'pet-1', level: 0.25, seq: 1, tsMs: 3000),
       );
-      final cue2 = StageExpressionCue(
+      const cue2 = StageExpressionCue(
         tag: 'sad',
         kind: 'emotion',
         intensity: 0.5,

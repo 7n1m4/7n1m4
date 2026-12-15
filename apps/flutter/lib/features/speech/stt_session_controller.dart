@@ -37,16 +37,12 @@ class SttTranscriptLine {
 /// session frame-only (useful in tests that do not model capture).
 class SttSessionController {
   SttSessionController({
-    SttSessionClient? client,
-    MicInput? mic,
+    this._client,
+    this._mic,
     VadGate? vadGate,
-    void Function(SttSessionState state)? onStateChanged,
-    void Function(SttTranscriptLine line)? onTranscript,
-  }) : _client = client,
-       _mic = mic,
-       _gateSlot = vadGate ?? VadGate.disabled(),
-       _onStateChanged = onStateChanged,
-       _onTranscript = onTranscript;
+    this._onStateChanged,
+    this._onTranscript,
+  }) : _gateSlot = vadGate ?? VadGate.disabled();
 
   final SttSessionClient? _client;
   final void Function(SttSessionState)? _onStateChanged;

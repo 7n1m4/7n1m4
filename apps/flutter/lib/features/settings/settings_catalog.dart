@@ -449,6 +449,30 @@ const List<CatalogNodeItem> _catalogItems = <CatalogNodeItem>[
 ];
 
 SettingsTopology _buildSettingsCatalogTopology() {
+  final itemById = <String, CatalogNodeItem>{};
+  for (final item in _catalogItems) {
+    itemById[item.id] = item;
+  }
+
+  final childrenById = <String, List<String>>{
+    for (final item in _catalogItems) item.id: <String>[],
+  };
+  for (final entry in itemById.entries) {
+    final item = entry.value;
+    final parentId = item.parentId;
+    if (parentId == null) continue;
+    final parent = itemById[parentId];
+    if (parent == null ||
+        item.hidden == true ||
+        item.deprecated == true ||
+        parent.hidden == true ||
+        parent.deprecated == true) {
+      continue;
+    }
+    final children = childrenById[parentId]!;
+    if (!children.contains(entry.key)) children.add(entry.key);
+  }
+
   final nodesById = <String, SettingsTopologyNode>{};
   for (final item in _catalogItems) {
     nodesById[item.id] = SettingsTopologyNode(
@@ -461,7 +485,7 @@ SettingsTopology _buildSettingsCatalogTopology() {
       glyph: item.glyph,
       route: item.route,
       parentId: item.parentId,
-      children: <String>[],
+      children: childrenById[item.id]!,
       order: item.order,
       kind: item.kind ?? CatalogNodeKind.page,
       desktopOnly: item.desktopOnly,
@@ -470,21 +494,6 @@ SettingsTopology _buildSettingsCatalogTopology() {
       clusterGroup: item.clusterGroup,
       keywords: item.keywords,
     );
-  }
-
-  for (final entry in nodesById.entries.toList()) {
-    final node = entry.value;
-    final parentId = node.parentId;
-    if (parentId == null) continue;
-    final parent = nodesById[parentId];
-    if (parent == null ||
-        node.hidden == true ||
-        node.deprecated == true ||
-        parent.hidden == true ||
-        parent.deprecated == true) {
-      continue;
-    }
-    if (!parent.children.contains(entry.key)) parent.children.add(entry.key);
   }
 
   return SettingsTopology(rootId: 'hub', nodesById: Map<String, SettingsTopologyNode>.unmodifiable(nodesById));

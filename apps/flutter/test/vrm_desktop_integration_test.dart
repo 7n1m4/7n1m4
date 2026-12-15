@@ -85,12 +85,12 @@ class _RecordingVrmPlatform {
 
   void install() {
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(MethodChannel(_vrmChannel), (call) async => await handle(call));
+        .setMockMethodCallHandler(const MethodChannel(_vrmChannel), (call) async => await handle(call));
   }
 
   void uninstall() {
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(MethodChannel(_vrmChannel), null);
+        .setMockMethodCallHandler(const MethodChannel(_vrmChannel), null);
   }
 }
 

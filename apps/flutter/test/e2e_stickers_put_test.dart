@@ -4,7 +4,6 @@
 // with {id, name, dataB64} and decodes the daemon's nested `sticker` row
 // into a StickerInfo. In-memory transport only; no socket and no daemon.
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

@@ -69,7 +69,7 @@ void main() {
       'displayModelId': 'live2d-test',
     });
     await _pumpCard(tester, card, onCall: (action, payload) => action == 'display-model.resolve'
-        ? RpcReply(action: action, ok: false, error: RpcError(code: DisplayModel.unknownModelKindCode, message: 'Model kind is unresolved: unknown format in catalog.'))
+        ? RpcReply(action: action, ok: false, error: const RpcError(code: DisplayModel.unknownModelKindCode, message: 'Model kind is unresolved: unknown format in catalog.'))
         : RpcReply(action: action, ok: true, data: <String, dynamic>{'card': card}));
 
     expect(find.byIcon(Icons.error_outline), findsOneWidget);

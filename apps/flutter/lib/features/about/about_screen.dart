@@ -18,8 +18,8 @@ class AboutScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
-      children: <Widget>[
-        const Card(
+      children: const <Widget>[
+        Card(
           color: AppTheme.surface,
           child: Padding(
             padding: EdgeInsets.all(16),
@@ -39,24 +39,24 @@ class AboutScreen extends StatelessWidget {
             ),
           ),
         ),
-        const ListTile(
+        ListTile(
           title: Text('Gateway protocol'),
           subtitle: Text(
             'airi-channel/1 · JSON text frames · WS /ws '
             ':${ConnectionSettings.defaultPort}',
           ),
         ),
-        const ListTile(
+        ListTile(
           title: Text('Design reference'),
           subtitle: Text('docs/design-flutter-godot-pivot.md'),
         ),
-        const ListTile(
+        ListTile(
           title: Text('License'),
           subtitle: Text('$projectLicenseSummary · Anima source code'),
         ),
-        const AboutBuildInfoCard(),
-        const AboutLinksSection(),
-        const _NoticesTile(),
+        AboutBuildInfoCard(),
+        AboutLinksSection(),
+        _NoticesTile(),
       ],
     );
   }

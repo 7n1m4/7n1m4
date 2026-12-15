@@ -795,17 +795,21 @@ void main() {
   ) async {
     final client = await _pump(tester, providers: <Map<String, dynamic>>[]);
     client.handler = (action, payload) {
-      if (action == 'providers.save')
+      if (action == 'providers.save') {
         return _ok(action, <String, dynamic>{'id': 'p-invalid'});
-      if (action == 'providers.models')
+      }
+      if (action == 'providers.models') {
         return _err(action, 'provider model discovery failed');
-      if (action == 'providers.list')
+      }
+      if (action == 'providers.list') {
         return _ok(action, <String, dynamic>{'providers': <dynamic>[]});
-      if (action == 'providers.registry')
+      }
+      if (action == 'providers.registry') {
         return _ok(action, <String, dynamic>{
           'version': 1,
           'providers': _registryProviders(),
         });
+      }
       return _ok(action, <String, dynamic>{});
     };
     await tester.enterText(

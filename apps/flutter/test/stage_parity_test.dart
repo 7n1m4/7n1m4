@@ -597,7 +597,7 @@ void main() {
       );
       await tester.pump();
       client.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.emotionTag,
           rawTopic: 'emotion.tag',
           data: <String, dynamic>{
@@ -614,7 +614,7 @@ void main() {
       expect(find.text('emotion happy'), findsOneWidget);
 
       client.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.tokenDelta,
           rawTopic: 'token.delta',
           data: <String, dynamic>{
@@ -628,7 +628,7 @@ void main() {
       );
       await tester.pump();
       client.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.tokenDelta,
           rawTopic: 'token.delta',
           data: <String, dynamic>{
@@ -651,7 +651,7 @@ void main() {
       await pumpStage(tester);
       await tester.pump(const Duration(milliseconds: 100));
       client.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.emotionTag,
           rawTopic: 'emotion.tag',
           data: <String, dynamic>{
@@ -675,7 +675,7 @@ void main() {
     ) async {
       await pumpStage(tester);
       client.emitEvent(
-        GatewayEventFrame(
+        const GatewayEventFrame(
           topic: EventTopic.emotionTag,
           rawTopic: 'emotion.tag',
           data: <String, dynamic>{

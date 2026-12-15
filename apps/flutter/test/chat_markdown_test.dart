@@ -661,7 +661,7 @@ void main() {
       final padding = 'x' * (cap - 1);
       final input = '$padding\u{1F600}tail sentinel';
       final balanced = balanceChatCodeFences(input);
-      final marker = '\n\n… (truncated)';
+      const marker = '\n\n… (truncated)';
       final preview = balanced.substring(0, balanced.indexOf(marker));
       final last = preview.codeUnitAt(preview.length - 1);
       expect(

@@ -5,7 +5,6 @@
 // missing id decodes to false rather than throwing. In-memory transport
 // only; no socket and no daemon.
 
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

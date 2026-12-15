@@ -800,7 +800,7 @@ void main() {
       );
     };
     addTearDown(() {
-      if (!oldPage.isCompleted)
+      if (!oldPage.isCompleted) {
         oldPage.complete(
           const RpcReply(
             action: 'cards.list',
@@ -808,6 +808,7 @@ void main() {
             data: <String, dynamic>{},
           ),
         );
+      }
     });
     await tester.pumpWidget(
       MaterialApp(
@@ -835,7 +836,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     oldPage.complete(
-      RpcReply(
+      const RpcReply(
         action: 'cards.list',
         ok: true,
         data: <String, dynamic>{

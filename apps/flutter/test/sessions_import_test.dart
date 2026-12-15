@@ -31,7 +31,7 @@ class _RecordingSessionsClient extends FakeChatClient {
         return RpcReply(
           action: action,
           ok: false,
-          error: RpcError(code: 'actions_disabled', message: 'actions off'),
+          error: const RpcError(code: 'actions_disabled', message: 'actions off'),
         );
       }
       return RpcReply(

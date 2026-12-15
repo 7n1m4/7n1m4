@@ -135,10 +135,10 @@ Map<String, dynamic> _request(_Harness harness, String action) {
 /// Feed one rpc reply for [action] after the screen has issued it.
 void _reply(_Harness harness, String action, Object? data, {bool ok = true}) {
   final id = _request(harness, action)['id'];
-  transportFrame(harness, action, data, id, ok);
+  _transportFrame(harness, action, data, id, ok);
 }
 
-void transportFrame(
+void _transportFrame(
   _Harness harness,
   String action,
   Object? data,

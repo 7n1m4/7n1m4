@@ -10,8 +10,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anima_control/daemon_client/daemon_client.dart';
-import 'package:anima_control/daemon_client/protocol.dart';
-import 'package:anima_control/daemon_client/rpc.dart';
 import 'package:anima_control/daemon_client/stt_session_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 

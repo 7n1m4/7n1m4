@@ -795,7 +795,7 @@ void main() {
       'remoteSyncEnabled': true,
     };
     client.emitEvent(
-      GatewayEventFrame(
+      const GatewayEventFrame(
         topic: EventTopic.settingsChanged,
         rawTopic: 'settings.changed',
         data: <String, dynamic>{'section': 'general'},
@@ -1039,7 +1039,7 @@ class _FailingSettingsClient extends FakeChatClient {
   @override
   Future<Map<String, dynamic>> settingsGet(String section) async {
     if (failingSections == null) {
-      throw DaemonClientException(
+      throw const DaemonClientException(
         kind: DaemonFailureKind.transport,
         message:
             'rpc failed at /home/user/.config/anima/token=abc123?key=secret',
@@ -1047,7 +1047,7 @@ class _FailingSettingsClient extends FakeChatClient {
     }
     if (failingSections!.contains(section)) {
       if (section == 'theme' && errorOverride != null) throw errorOverride!;
-      throw DaemonClientException(
+      throw const DaemonClientException(
         kind: DaemonFailureKind.transport,
         message:
             'rpc failed at /home/user/.config/anima/token=abc123?key=secret',

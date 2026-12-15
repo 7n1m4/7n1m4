@@ -23,8 +23,8 @@ class ModelStageRuntime {
   ModelStageRuntime({
     required this._resolver,
     required this._backends,
-    void Function(ModelStageSnapshot snapshot)? onChanged,
-  }) : _onChanged = onChanged;
+    this._onChanged,
+  });
 
   final ModelAssetResolver _resolver;
   final ModelBackendRegistry _backends;

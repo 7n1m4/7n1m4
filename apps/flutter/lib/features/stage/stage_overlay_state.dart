@@ -389,20 +389,14 @@ StageCueChannel? stageCueChannel(StageExpressionCue cue) => switch (cue.kind) {
 /// cue/frame. Every mutation is local; the class never calls the daemon.
 class StageRenderState extends ChangeNotifier {
   StageRenderState({
-    StageBackground background = StageBackground.none,
-    StageCaptionStyle captions = const StageCaptionStyle(),
-    bool showModel = true,
-    bool paused = false,
-    String? actorId,
-    StageIdleMotion idle = const StageIdleMotion(),
-    StageAtmosphere atmosphere = StageAtmosphere.none,
-  }) : _background = background,
-       _captions = captions,
-       _showModel = showModel,
-       _paused = paused,
-       _actorId = actorId,
-       _idle = idle,
-       _atmosphere = atmosphere {
+    this._background = StageBackground.none,
+    this._captions = const StageCaptionStyle(),
+    this._showModel = true,
+    this._paused = false,
+    this._actorId,
+    this._idle = const StageIdleMotion(),
+    this._atmosphere = StageAtmosphere.none,
+  }) {
     _captionController.addListener(notifyListeners);
   }
 
@@ -583,10 +577,9 @@ class StageRenderState extends ChangeNotifier {
 class StageRenderStateBinding {
   StageRenderStateBinding({
     required DaemonClient client,
-    required StageRenderState state,
+    required this._state,
     String? boundSessionId,
   }) : _client = client,
-       _state = state,
        _boundSessionId = boundSessionId != null && boundSessionId.isNotEmpty
            ? boundSessionId
            : null {

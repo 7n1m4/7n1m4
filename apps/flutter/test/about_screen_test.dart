@@ -106,7 +106,7 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
+      const MaterialApp(
         home: Scaffold(body: AboutBuildInfoCard(lookup: _blankDefine)),
       ),
     );

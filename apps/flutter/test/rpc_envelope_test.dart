@@ -31,7 +31,7 @@ void main() {
     });
 
     test('rpc includes payload and echoes id verbatim', () {
-      final request = RpcRequest(
+      const request = RpcRequest(
         action: 'event.subscribe',
         payload: <String, dynamic>{'topics': <String>['status.changed']},
         id: 'abc',

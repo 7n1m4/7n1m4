@@ -36,9 +36,9 @@ void main() {
 
   test('jittered delay stays within the ±20% band of the base schedule', () {
     final policy = ReconnectPolicy(
-      initialDelay: Duration(seconds: 1),
+      initialDelay: const Duration(seconds: 1),
       multiplier: 2,
-      maxDelay: Duration(seconds: 30),
+      maxDelay: const Duration(seconds: 30),
       random: Random(7),
     );
     const bases = <int>[1, 2, 4, 8, 16];
@@ -54,9 +54,9 @@ void main() {
 
   test('jitter never exceeds maxDelay', () {
     final policy = ReconnectPolicy(
-      initialDelay: Duration(seconds: 20),
+      initialDelay: const Duration(seconds: 20),
       multiplier: 2,
-      maxDelay: Duration(seconds: 30),
+      maxDelay: const Duration(seconds: 30),
       random: Random(11),
     );
     for (var i = 0; i < 50; i++) {

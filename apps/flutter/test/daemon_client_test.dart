@@ -1980,16 +1980,16 @@ void main() {
       final request = lastRequest(fake);
       expect(request['action'], 'dating_sim.get');
       expect(request['payload'], <String, dynamic>{'character_id': 'char-1'});
-      reply(fake, request, <String, dynamic>{'state_json': '{\"x\":1}'});
-      expect(await pending, '{\"x\":1}');
+      reply(fake, request, <String, dynamic>{'state_json': '{"x":1}'});
+      expect(await pending, '{"x":1}');
     }
     {
-      final pending = client.datingSimSet('char-1', '{\"x\":1}');
+      final pending = client.datingSimSet('char-1', '{"x":1}');
       final request = lastRequest(fake);
       expect(request['action'], 'dating_sim.set');
       expect(request['payload'], <String, dynamic>{
         'character_id': 'char-1',
-        'state_json': '{\"x\":1}',
+        'state_json': '{"x":1}',
       });
       reply(fake, request, <String, dynamic>{'ok': true});
       expect(await pending, true);

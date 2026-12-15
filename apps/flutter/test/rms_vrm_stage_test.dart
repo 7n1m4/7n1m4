@@ -11,7 +11,6 @@
 // the exact `setLipSync` weights (the `aa` channel) are observable without a
 // GPU.
 
-import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -228,7 +227,7 @@ void main() {
 
     // A daemon emotion cue (happy) and a blink-class cue arrive after speech.
     client.emitEvent(
-      GatewayEventFrame(
+      const GatewayEventFrame(
         topic: EventTopic.emotionTag,
         rawTopic: 'emotion.tag',
         data: <String, dynamic>{
@@ -242,7 +241,7 @@ void main() {
       ),
     );
     client.emitEvent(
-      GatewayEventFrame(
+      const GatewayEventFrame(
         topic: EventTopic.emotionTag,
         rawTopic: 'emotion.tag',
         data: <String, dynamic>{
