@@ -151,33 +151,9 @@ impl AppCore {
         Ok(s)
     }
 
-    /// Append a message to a session and emit event.
-    pub fn append_message(
-        &self,
-        session_id: &str,
-        role: &str,
-        content: &str,
-    ) -> Result<StoredMessage> {
-        let id = new_id();
-        let m = StoredMessage {
-            id,
-            session_id: session_id.to_string(),
-            role: role.to_string(),
-            content: content.to_string(),
-            created_at: now_ms(),
-            metadata: serde_json::json!({}),
-        };
-        self.messages.insert(&m)?;
-        let _ = self.bus.send(CoreEvent::MessageAppended {
-            session_id: session_id.to_string(),
-            id: m.id.clone(),
-        });
-        Ok(m)
-    }
-
     /// Persist a user turn, creating its session on demand in the same
-    /// transaction. Emits the same core events as `create_session` +
-    /// `append_message` so existing subscribers see an identical turn.
+    /// transaction. Emits `SessionCreated`/`MessageAppended` so existing
+    /// subscribers see an identical turn.
     pub fn append_user_turn_with_session(
         &self,
         session_id: &str,
@@ -279,9 +255,17 @@ mod tests {
     fn create_session_and_append_message() {
         let dir = tempdir().unwrap();
         let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
-        let core = AppCore::new(db);
+        let core = AppCore::new(db.clone());
         let session = core.create_session("Demo").unwrap();
-        let msg = core.append_message(&session.id, "user", "hello").unwrap();
+        let msg = StoredMessage {
+            id: new_id(),
+            session_id: session.id.clone(),
+            role: "user".to_string(),
+            content: "hello".to_string(),
+            created_at: now_ms(),
+            metadata: serde_json::json!({}),
+        };
+        anima_store::MessageRepo::new(db).insert(&msg).unwrap();
         assert_eq!(msg.content, "hello");
     }
 
@@ -370,12 +354,24 @@ mod tests {
         let db = anima_store::Database::open(&dir.path().join("test.sqlite")).unwrap();
         let core = AppCore::new(db.clone());
         let session = core.create_session("Keep").unwrap();
-        core.append_message(&session.id, "user", "keep-me").unwrap();
+        let messages = anima_store::MessageRepo::new(db.clone());
+        let kept_msg = StoredMessage {
+            id: new_id(),
+            session_id: session.id.clone(),
+            role: "user".to_string(),
+            content: "keep-me".to_string(),
+            created_at: now_ms(),
+            metadata: serde_json::json!({}),
+        };
+        messages.insert(&kept_msg).unwrap();
 
         // Foreign keys reject a message for a nonexistent session.
-        assert!(core.append_message("missing", "user", "lost").is_err());
+        let lost_msg = StoredMessage {
+            session_id: "missing".to_string(),
+            ..kept_msg.clone()
+        };
+        assert!(messages.insert(&lost_msg).is_err());
 
-        let messages = anima_store::MessageRepo::new(db.clone());
         let kept = messages.list(&session.id).unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].content, "keep-me");

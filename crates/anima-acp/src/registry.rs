@@ -163,8 +163,7 @@ impl AcpClientRegistry {
     }
 
     /// Spawn + initialize an agent and register it (no session yet).
-    /// Returns the shared client; later [`create_session_on`](Self::create_session_on)
-    /// calls register their sessions against it.
+    /// Returns the shared client; callers register sessions against it.
     pub fn spawn(&self, spec: &AcpAgentSpec) -> Result<Arc<AcpAgentClient>, AcpError> {
         let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
         let mut client = AcpAgentClient::spawn(&spec.command, &args, spec.env.as_deref())?;
@@ -175,19 +174,6 @@ impl AcpClientRegistry {
         let client = Arc::new(client);
         self.register(Arc::clone(&client));
         Ok(client)
-    }
-
-    /// Create a session on an already-spawned client and register it.
-    pub fn create_session_on(
-        &self,
-        client: &Arc<AcpAgentClient>,
-        cwd: Option<&Path>,
-    ) -> Result<String, AcpError> {
-        let session_id = client.new_session(cwd)?;
-        self.lock_inner()?
-            .sessions
-            .insert(session_id.clone(), Arc::clone(client));
-        Ok(session_id)
     }
 
     fn register(&self, client: Arc<AcpAgentClient>) {
@@ -558,12 +544,18 @@ mod tests {
         // Register A, then B (agent seqs 1 and 2).
         let client_a = registry.spawn(&spec_for("a")).expect("spawn A");
         let client_b = registry.spawn(&spec_for("b")).expect("spawn B");
-        let session_a = registry
-            .create_session_on(&client_a, None)
-            .expect("session A");
-        let session_b = registry
-            .create_session_on(&client_b, None)
-            .expect("session B");
+        let session_a = client_a.new_session(None).expect("session A");
+        registry
+            .lock_inner()
+            .expect("lock")
+            .sessions
+            .insert(session_a.clone(), Arc::clone(&client_a));
+        let session_b = client_b.new_session(None).expect("session B");
+        registry
+            .lock_inner()
+            .expect("lock")
+            .sessions
+            .insert(session_b.clone(), Arc::clone(&client_b));
         assert_eq!(
             (session_a.as_str(), session_b.as_str()),
             ("sess-a", "sess-b")
@@ -646,7 +638,12 @@ mod tests {
         spec.request_timeout = Duration::from_secs(5);
         spec.prompt_timeout = Duration::from_secs(5);
         let client = registry.spawn(&spec).expect("spawn agent");
-        let session = registry.create_session_on(&client, None).expect("session");
+        let session = client.new_session(None).expect("session");
+        registry
+            .lock_inner()
+            .expect("lock")
+            .sessions
+            .insert(session.clone(), Arc::clone(&client));
         let events = registry
             .take_permission_events()
             .expect("permission receiver");

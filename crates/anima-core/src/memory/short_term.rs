@@ -397,27 +397,7 @@ impl ShortTermMemoryService {
     /// [`ShortTermMemoryConfig::token_budget_per_day`]. An empty provider
     /// response, a day with no summarizable content, or an unknown provider
     /// are errors.
-    pub async fn summarize_day(
-        &self,
-        day: &str,
-        sessions: &[StoredSession],
-        provider_id: &str,
-        config: ProviderConfig,
-        model: &str,
-    ) -> Result<StoredSummary> {
-        self.summarize_day_scoped(
-            day,
-            sessions,
-            provider_id,
-            config,
-            model,
-            &SummaryScope::all(),
-        )
-        .await
-    }
-
-    /// [`Self::summarize_day`] writing the row under `scope` (R-047): the
-    /// persisted block carries `scope.character_id`/`scope.universe_id`
+    /// The persisted block carries `scope.character_id`/`scope.universe_id`
     /// verbatim (`None` stays NULL = legacy/global).
     pub async fn summarize_day_scoped(
         &self,
@@ -1015,12 +995,13 @@ mod tests {
         );
 
         let summary = svc
-            .summarize_day(
+            .summarize_day_scoped(
                 "2026-11-10",
                 std::slice::from_ref(&session),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
+                &SummaryScope::all(),
             )
             .await
             .unwrap();
@@ -1038,12 +1019,13 @@ mod tests {
         assert_eq!(stored[0].id, summary.id);
 
         // A second day summarizes through the same service.
-        svc.summarize_day(
+        svc.summarize_day_scoped(
             "2026-11-09",
             std::slice::from_ref(&session),
             "mock",
             ProviderConfig::default(),
             "mock-model",
+            &SummaryScope::all(),
         )
         .await
         .unwrap();
@@ -1071,12 +1053,13 @@ mod tests {
         let svc = ShortTermMemoryService::new(db.clone());
         svc.register_client("mock", Arc::new(MockChatClient::scripted(&["unused"])));
         let err = svc
-            .summarize_day(
+            .summarize_day_scoped(
                 "2026-11-10",
                 std::slice::from_ref(&session),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
+                &SummaryScope::all(),
             )
             .await
             .unwrap_err();
@@ -1171,24 +1154,26 @@ mod tests {
         let session = seed_session(&db, "s", "t", &[("user", "hi")]);
         let svc = ShortTermMemoryService::new(db.clone());
         assert!(svc
-            .summarize_day(
+            .summarize_day_scoped(
                 "11-10",
                 std::slice::from_ref(&session),
                 "mock",
                 ProviderConfig::default(),
-                "m"
+                "m",
+                &SummaryScope::all(),
             )
             .await
             .is_err());
 
         let session2 = seed_session(&db, "s2", "t", &[("user", "hi")]);
         let err = svc
-            .summarize_day(
+            .summarize_day_scoped(
                 "2026-11-10",
                 std::slice::from_ref(&session2),
                 "no-such-provider",
                 ProviderConfig::default(),
                 "m",
+                &SummaryScope::all(),
             )
             .await
             .unwrap_err();
@@ -1218,12 +1203,13 @@ mod tests {
             Arc::new(MockChatClient::scripted(&["alpha fact", "beta fact"])),
         );
         for day in ["2026-11-09", "2026-11-10"] {
-            svc.summarize_day(
+            svc.summarize_day_scoped(
                 day,
                 std::slice::from_ref(&session),
                 "mock",
                 ProviderConfig::default(),
                 "mock-model",
+                &SummaryScope::all(),
             )
             .await
             .unwrap();

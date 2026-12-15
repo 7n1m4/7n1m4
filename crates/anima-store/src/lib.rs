@@ -596,11 +596,6 @@ impl SettingsRepo {
         }
     }
 
-    /// Get a setting or return default.
-    pub fn get_or<T: DeserializeOwned>(&self, key: &str, default: T) -> Result<T> {
-        Ok(self.get(key)?.unwrap_or(default))
-    }
-
     /// Get a setting together with its `updated_at` stamp in one read.
     ///
     /// Both columns come from a single query, so a concurrent writer cannot
@@ -1795,14 +1790,6 @@ impl SummaryRepo {
         Ok(n > 0)
     }
 
-    /// Delete summaries whose day falls outside the newest 365 distinct days.
-    ///
-    /// The 365-day cap mirrors the short-term memory `maxDays` default.
-    /// Returns the number of deleted rows.
-    pub fn prune_over_365_days(&self) -> Result<usize> {
-        self.prune_over_days(365)
-    }
-
     /// Delete summaries whose day falls outside the newest `max_days`
     /// distinct days.
     ///
@@ -2397,7 +2384,6 @@ mod tests {
         repo.set("test.key", &"hello").unwrap();
         let val: Option<String> = repo.get("test.key").unwrap();
         assert_eq!(val.as_deref(), Some("hello"));
-        assert_eq!(repo.get_or("missing", 7_i32).unwrap(), 7);
 
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
         struct Cfg {
@@ -3056,7 +3042,7 @@ mod tests {
         .unwrap();
         assert_eq!(repo.count().unwrap(), 401);
 
-        let deleted = repo.prune_over_365_days().unwrap();
+        let deleted = repo.prune_over_days(365).unwrap();
         assert_eq!(deleted, 35);
         assert_eq!(repo.count().unwrap(), 366);
         assert_eq!(repo.list_by_day("2024-034").unwrap().len(), 0);

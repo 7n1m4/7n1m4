@@ -71,20 +71,6 @@ pub struct FocusedDigest {
     pub skipped_password_nodes: usize,
 }
 
-impl FocusedDigest {
-    /// One line, ≤ 400 chars: `"app — title — line1 | line2 | …"`.
-    pub fn to_summary_line(&self) -> String {
-        const MAX: usize = 400;
-        let mut out = format!("{} — {} — ", self.app, self.title);
-        if self.lines.is_empty() {
-            out.push_str("(no readable text)");
-        } else {
-            out.push_str(&self.lines.join(" | "));
-        }
-        truncate_chars(&out, MAX)
-    }
-}
-
 /// Case-insensitive substring test (ASCII + Unicode via `char` lowering).
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
@@ -474,33 +460,6 @@ mod tests {
         let joined = digest.lines.join("\n");
         assert!(!joined.contains("aaaabbbbccccddddeeee"));
         assert!(joined.contains("***"));
-    }
-
-    #[test]
-    fn summary_line_is_capped_at_400_chars() {
-        let mut root = node("application", "app");
-        root.children = (0..30)
-            .map(|i| node("label", &format!("line number {i} with some words")))
-            .collect();
-        let digest = digest_from_tree(
-            "myapp",
-            "my window title",
-            Some(&root),
-            &WalkOptions::default(),
-        );
-        let s = digest.to_summary_line();
-        assert!(
-            s.chars().count() <= 400,
-            "summary too long: {}",
-            s.chars().count()
-        );
-        assert!(s.starts_with("myapp — my window title — "));
-    }
-
-    #[test]
-    fn summary_line_handles_empty_digest() {
-        let digest = digest_from_tree("a", "b", None, &WalkOptions::default());
-        assert_eq!(digest.to_summary_line(), "a — b — (no readable text)");
     }
 
     #[test]
