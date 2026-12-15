@@ -16,11 +16,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../daemon_client/daemon_client.dart';
 import '../../daemon_client/live_session_client.dart';
 import '../../daemon_client/stt_session_client.dart';
+import '../../speech/mic_input.dart';
 import '../../speech/pcm_player.dart';
 import '../../speech/record_mic_input.dart';
 import '../../speech/wav_pcm_source.dart';
 import 'live_session_controller.dart';
 import 'stt_session_controller.dart';
+import 'vad_gate.dart';
 
 /// One picked audio file. Decouples the native picker from tests, which can
 /// supply bytes directly (same shape as `CardFileSelection` in cards).
@@ -156,6 +158,7 @@ class SpeechPlaygroundScreen extends StatefulWidget {
     this.ports,
     this.liveRelay,
     this.sttSession,
+    this.micInput,
   });
 
   /// Injected in tests; production builds [SpeechPlaygroundPorts.production].
@@ -166,6 +169,11 @@ class SpeechPlaygroundScreen extends StatefulWidget {
 
   /// Injected live-transcribe ports in tests; production builds a controller.
   final SttSessionPorts? sttSession;
+
+  /// Capture override for tests/headless builds, mirroring chat's
+  /// `micInput` seam. Production defaults to [RecordMicInput] for the
+  /// live-transcribe controller.
+  final MicInput? micInput;
   final DaemonClient client;
 
   @override
@@ -238,7 +246,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
     if (injected != null) return injected;
     final controller = _sttController ??= SttSessionController(
       client: SttSessionClient(client: widget.client),
-      mic: RecordMicInput(),
+      mic: widget.micInput ?? RecordMicInput(),
     );
     return SttSessionPorts(
       start: controller.start,
@@ -333,6 +341,23 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
       _sttState == SttSessionState.connecting ||
       _sttState == SttSessionState.connected;
 
+  /// Apply the persisted hearing VAD settings (`settings/hearing`:
+  /// `vadThreshold` + `detectionMode`) to the owned controller before a
+  /// live-transcribe start, mirroring chat dictation. Fail-soft: any read
+  /// error leaves the gate disabled (pass-through), never blocks the
+  /// session. Injected [SttSessionPorts] own no controller, so this is a
+  /// no-op for them.
+  Future<void> _applyVadSettings() async {
+    final controller = _sttController;
+    if (controller == null) return;
+    try {
+      final hearing = await widget.client.settingsGet('hearing');
+      controller.setVadGate(VadGate.fromSettings(hearing));
+    } on Object {
+      controller.setVadGate(VadGate.disabled());
+    }
+  }
+
   Future<void> _toggleStt() async {
     if (_sttActive) {
       await _sttPorts.stop();
@@ -341,6 +366,7 @@ class _SpeechPlaygroundScreenState extends State<SpeechPlaygroundScreen> {
         _sttFinalLines.clear();
         _sttInterim = '';
       });
+      await _applyVadSettings();
       await _sttPorts.start();
     }
     if (!mounted) return;

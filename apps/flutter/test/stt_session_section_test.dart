@@ -4,7 +4,9 @@
 // start to connected with mic chunks forwarded, interim/final rendering,
 // stop to closed, permission-denied reason, error to unavailable. No
 // network, no audio device, no file dialog. Mic forwarding is asserted
-// end-to-end (controller + fake mic + FakeChatClient) in the last group.
+// end-to-end (controller + fake mic + FakeChatClient) in the last group,
+// including the production-path VAD gate applied from `settings/hearing`
+// on each live-transcribe start (mirroring chat dictation).
 
 import 'dart:async';
 import 'dart:convert';
@@ -23,6 +25,24 @@ import 'package:flutter_test/flutter_test.dart';
 import 'support/fakes.dart';
 
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
+
+/// One 20 ms mono frame at 16 kHz (320 samples) of constant amplitude.
+MicChunk _pcmFrame(int amplitude) {
+  final data = ByteData(320 * 2);
+  for (var i = 0; i < 320; i++) {
+    data.setInt16(i * 2, amplitude, Endian.little);
+  }
+  return MicChunk(pcm16Bytes: data.buffer.asUint8List(), sampleRate: 16000);
+}
+
+/// Fake client whose hearing-settings read always fails, so the
+/// production-path fail-soft (disabled gate) branch is exercised.
+class _ThrowingSettingsClient extends FakeChatClient {
+  @override
+  Future<Map<String, dynamic>> settingsGet(String section) async {
+    throw StateError('settings read failed');
+  }
+}
 
 class _FakeStt {
   final StreamController<SttSessionState> states =
@@ -723,5 +743,129 @@ void main() {
       lines.map((l) => '${l.kind.name}:${l.text}'),
       <String>['interim:fresh partial'],
     );
+  });
+
+  testWidgets('production start applies hearing VAD gate, silence gated', (
+    tester,
+  ) async {
+    final client = FakeChatClient();
+    addTearDown(client.dispose);
+    final sent = <String>[];
+    final settingsSections = <String>[];
+    client.onCall = (action, payload) {
+      if (action == 'settings.get') {
+        settingsSections.add(payload?['section'] as String);
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': <String, dynamic>{
+              'vadThreshold': 0.6,
+              'detectionMode': 'vad',
+            },
+          },
+        );
+      }
+      if (action == 'stt_session.send') {
+        sent.add(payload?['audio'] as String);
+      }
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: action == 'stt_session.connect'
+            ? <String, dynamic>{
+                'sessionId': 'stt-vad-playground-1',
+                'connected': true,
+              }
+            : <String, dynamic>{},
+      );
+    };
+    final mic = _FakeMic();
+    addTearDown(() async => mic.chunks.close());
+    // No injected sttSession: the production controller (with micInput)
+    // is built by the screen, as in navigation_shell.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SpeechPlaygroundScreen(
+            client: client,
+            ports: _fakePorts(),
+            micInput: mic,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await _scrollToTranscribe(tester);
+    await tester.tap(find.text('Start live transcribe'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    expect(settingsSections, <String>['hearing']);
+    expect(find.text('Transcribe state: connected'), findsOneWidget);
+    expect(mic.started, isTrue);
+
+    // Silence below the 0.6-derived entry level (0.06) is gated.
+    mic.chunks.add(_pcmFrame(0));
+    await tester.pump();
+    await tester.pump();
+    expect(sent, isEmpty);
+
+    // Speech clears the gate: buffered pre-roll + speech frame forward.
+    mic.chunks.add(_pcmFrame(8000));
+    await tester.pump();
+    await tester.pump();
+    expect(sent, hasLength(2));
+    expect(sent.last, base64Encode(_pcmFrame(8000).pcm16Bytes));
+  });
+
+  testWidgets('settings read failure leaves gate disabled, start proceeds', (
+    tester,
+  ) async {
+    final client = _ThrowingSettingsClient();
+    addTearDown(client.dispose);
+    final sent = <String>[];
+    client.onCall = (action, payload) {
+      if (action == 'stt_session.send') {
+        sent.add(payload?['audio'] as String);
+      }
+      return RpcReply(
+        action: action,
+        ok: true,
+        data: action == 'stt_session.connect'
+            ? <String, dynamic>{
+                'sessionId': 'stt-vad-failsoft-1',
+                'connected': true,
+              }
+            : <String, dynamic>{},
+      );
+    };
+    final mic = _FakeMic();
+    addTearDown(() async => mic.chunks.close());
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SpeechPlaygroundScreen(
+            client: client,
+            ports: _fakePorts(),
+            micInput: mic,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await _scrollToTranscribe(tester);
+    await tester.tap(find.text('Start live transcribe'));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Transcribe state: connected'), findsOneWidget);
+    // Disabled gate passes silence straight through.
+    mic.chunks.add(_pcmFrame(0));
+    await tester.pump();
+    await tester.pump();
+    expect(sent, hasLength(1));
   });
 }
