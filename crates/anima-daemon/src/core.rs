@@ -265,33 +265,7 @@ fn merged_section<S: anima_core::settings::SettingsSection>(
         .and_then(|value| value.as_object().cloned())
         .unwrap_or_default();
     let mut merged = stored.clone();
-    if S::KEY == "settings/faculties" {
-        // Faculty groups are nested configs. Every field is serde-defaulted,
-        // so a shallow PATCH of one field would silently reset the rest of
-        // that faculty to factory values instead of merging like the TS store.
-        for (key, value) in patch {
-            if value.is_null() {
-                merged.remove(key);
-                continue;
-            }
-            if let (Some(base), Some(incoming)) = (
-                merged.get(key).and_then(|v| v.as_object()),
-                value.as_object(),
-            ) {
-                let mut nested = base.clone();
-                for (nested_key, nested_value) in incoming {
-                    if nested_value.is_null() {
-                        nested.remove(nested_key);
-                    } else {
-                        nested.insert(nested_key.clone(), nested_value.clone());
-                    }
-                }
-                merged.insert(key.clone(), serde_json::Value::Object(nested));
-            } else {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-    } else if S::KEY == "settings/mcp" {
+    if S::KEY == "settings/mcp" {
         // Servers are nested configs, and `env`/`headers`/secret-shaped keys
         // carry credentials. Start from the stored server so a PATCH that
         // omits (or echoes the mask of) a secret cannot overwrite it.
@@ -494,7 +468,6 @@ settings_sections!(
     ("speech", anima_core::settings::SpeechSettings),
     ("hearing", anima_core::settings::HearingSettings),
     ("vision", anima_core::settings::VisionSettings),
-    ("faculties", anima_core::settings::FacultiesSettings),
     ("mcp", anima_core::settings::McpSettings),
     ("discord", anima_core::settings::DiscordSettings),
     ("onboarding", anima_core::settings::OnboardingSettings),
@@ -3756,7 +3729,6 @@ mod tests {
             "speech",
             "hearing",
             "vision",
-            "faculties",
             "mcp",
             "discord",
             "onboarding",
@@ -3779,7 +3751,12 @@ mod tests {
             );
         }
         assert!(settings_section("chat-provider").is_some());
-        for stale in ["active-provider", "active-chat", "activeProvider"] {
+        for stale in [
+            "active-provider",
+            "active-chat",
+            "activeProvider",
+            "faculties",
+        ] {
             assert!(
                 settings_section(stale).is_none(),
                 "stale key {stale} must not resolve"
@@ -5152,37 +5129,6 @@ mod tests {
         assert_eq!(value["fontSize"], 140.0);
         assert_eq!(value["opacity"], 20.0);
         assert_eq!(value["docking"], "bottom");
-    }
-
-    #[test]
-    fn settings_set_merges_nested_faculty_patch() {
-        let dir = tempdir().unwrap();
-        let svc = CoreService::open(Some(dir.path().to_path_buf()));
-        svc.settings_set(
-            "faculties",
-            serde_json::json!({
-                "consciousness": {
-                    "primaryModel": "first/model",
-                    "recoveryIntervalMinutes": 30,
-                },
-                "speech": { "primaryProvider": "kokoro-local" },
-            }),
-        )
-        .unwrap();
-        svc.settings_set(
-            "faculties",
-            serde_json::json!({
-                "consciousness": { "primaryProvider": "new-provider" },
-            }),
-        )
-        .unwrap();
-
-        let reply = svc.settings_get("faculties").unwrap();
-        let value: serde_json::Value = serde_json::from_str(&reply.settings).unwrap();
-        assert_eq!(value["consciousness"]["primaryProvider"], "new-provider");
-        assert_eq!(value["consciousness"]["primaryModel"], "first/model");
-        assert_eq!(value["consciousness"]["recoveryIntervalMinutes"], 30);
-        assert_eq!(value["speech"]["primaryProvider"], "kokoro-local");
     }
 
     #[test]

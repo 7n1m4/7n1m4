@@ -14,7 +14,7 @@ Rust daemon owns persisted settings; Flutter is the sole renderer and must not i
 - Verbs in `crates/anima-daemon/src/gateway.rs`: gated `settings.set` (always runs `normalize_settings_shape` before `settings_set`); `settings.get` gated only when `settings_section_requires_actions(section)`, and normalization applies only on the generic path — the secret-section handlers return earlier (see projections below).
 - Reply types differ (`crates/anima-channel/src/wire.rs`): `SettingsGetReply {section, settings: String}` — settings is a JSON *string*, not an object — vs `SettingsSetReply {ok: bool}` only. A set reply carries no section/values; confirm by re-reading.
 - Partial merge in `CoreService::settings_set` (`crates/anima-daemon/src/core.rs`): partial sections merge into the stored blob without clobbering siblings — pinned by `settings_set_merges_partial_section_without_clobbering_other_keys` (captions) and `settings_control_strip_favorites_round_trip`.
-- The shared trace fixture shows a one-field top-level PATCH. A nested-object patch merges recursively for `faculties` (`settings_set_merges_nested_faculty_patch`); each section's save path decides its own merge depth, so verify by test before relying on partial nested objects elsewhere. (Captions head-tether offsets separately rely on per-field serde defaults: `{x:12}` keeps `y`.)
+- The shared trace fixture shows a one-field top-level PATCH. A nested-object patch merges recursively for `onboarding` via `deep_merge` in `merged_section` (`crates/anima-daemon/src/core.rs`); each section's save path decides its own merge depth, so verify by test before relying on partial nested objects elsewhere. (Captions head-tether offsets separately rely on per-field serde defaults: `{x:12}` keeps `y`.)
 - Unknown keys are asymmetric: incoming undeclared wire keys are dropped, never persisted (`settings_set_keeps_unknown_wire_keys_out_of_the_stored_section`), but undeclared keys already stored survive a typed round-trip (`settings_set_preserves_stored_unknown_keys_but_drops_incoming_unknown_keys` — seeded `activeSessionId`/`legacyFlag` in `settings/chat` stay).
 - `chat-provider` ↔ `consciousness` selection mirrors atomically (`save_mirrored`/`save_pair`); other sections use the normal save path. Omitted opaque-`Value` fields arrive as `{}` (never persisted `null`).
 - `settings.changed` (`SettingsChangedData {section, seq, ts_ms}`) carries no values; it is only a signal that the section changed, and the current state must be obtained by re-calling `settings.get`.
@@ -22,7 +22,7 @@ Rust daemon owns persisted settings; Flutter is the sole renderer and must not i
 ## Secret projections (never raw blobs on `settings.get`)
 
 - Gateway intercepts three secret sections and returns early — before `normalize_settings_shape` and before generic `core.settings_get` — through data-layer views: `mcp` → masked `mcp_config_get` (env/headers/token); `discord` → `DiscordSettingsView` token-free with `hasToken` only (`MT...` tokens evade the redactor); `twitter` → `TwitterSettingsView` (write-only credentials).
-- In core, `settings_projection(section)` is table-driven: `Masked(view)`, `Public`, or fail-closed `unknown settings section`. `serialize_advanced` strips credential-shaped keys from opaque faculty blobs the same way.
+- In core, `settings_projection(section)` is table-driven: `Masked(view)`, `Public`, or fail-closed `unknown settings section`.
 
 ## Flutter surface
 
