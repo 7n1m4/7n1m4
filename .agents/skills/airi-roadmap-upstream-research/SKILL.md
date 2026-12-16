@@ -74,6 +74,8 @@ Research first, port deliberately. `crates/anima-daemon` owns state/business log
 
 ## Verification (for the reader implementing a landed capability)
 
+Research/packaging-style inspection needs no fake runtime tests; any authorized code/tooling change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
+
 - New daemon capability must add/update its row in
   `docs/feature-parity-checklist.md` in the same change.
 - Repo root: `cargo test --workspace --locked` passes for touched crates.

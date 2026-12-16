@@ -60,4 +60,4 @@ description: >-
 
 ## Verify — retired
 
-No live test to run: the engine was retired in w7387, so `cargo test -p anima-core live2d_dsl --locked` is no longer a valid verification command. Formerly it covered `command_parser`, `var_store`, `selector`, `capture`, and `tests_harness`, including `start_mtn Sound#1:011501_051_01_01` lane parsing, `h32_h46_change_cos_forms`, and `vm_select_choice_out_of_range_noop` (menu consumed on invalid index). For current Live2D truth, see the license gate in airi-character-rendering.
+No live test to run: the engine was retired in w7387, so `cargo test -p anima-core live2d_dsl --locked` is no longer a valid verification command. Historical pointer only — any future Live2D or replacement runtime work follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD. Formerly it covered `command_parser`, `var_store`, `selector`, `capture`, and `tests_harness`, including `start_mtn Sound#1:011501_051_01_01` lane parsing, `h32_h46_change_cos_forms`, and `vm_select_choice_out_of_range_noop` (menu consumed on invalid index). For current Live2D truth, see the license gate in airi-character-rendering.

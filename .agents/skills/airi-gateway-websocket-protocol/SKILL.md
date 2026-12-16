@@ -61,6 +61,8 @@ Wire changes: change `crates/anima-channel/src/wire.rs` first, then both sides �
 
 ## Verify (narrow, cwd repo root unless noted)
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-channel --locked --test channel_server --test golden_fixtures` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - `cargo test -p anima-channel --locked --test channel_server --test golden_fixtures` — expect pass.
 - `cargo test -p anima-daemon --locked gateway` — expect contract/bind/action-gate tests pass (`crates/anima-daemon/src/gateway_contract_tests.rs`).
 - cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart test/daemon_tls_test.dart test/protocol_test.dart test/daemon_client_test.dart test/linux_gateway_discovery_test.dart test/connection_settings_test.dart` — expect pass; TLS tests prove missing-CA refusal (`GatewayCaException`); auth tests prove terminal auth failure (no reconnect on bad token).

@@ -55,6 +55,8 @@ Own the seams between ingestion, daemon dispatch, core streaming, and Flutter fe
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-channel --test interaction_chat_trace` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From repo root: `cargo test -p anima-channel --test interaction_chat_trace` — expect both `interaction_chat_trace_matches_shared_fixture` and `deltas_match_terminal_request_interleaved_chats` passing against `crates/anima-channel/fixtures/golden/trace.chat.send.token_delta.json`.
 
 From `apps/flutter`: `flutter test test/chat_golden_trace_test.dart` — expect the same shared fixture replayed to identical deltas/terminal in Dart.

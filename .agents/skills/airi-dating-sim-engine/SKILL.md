@@ -44,12 +44,13 @@ Daemon owns state, evaluation, and narrative generation. Flutter only renders da
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-core --lib dating_sim --locked` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 ```bash
 cargo test -p anima-core --lib dating_sim --locked
-cargo test -p anima-core --lib storylines --locked
 ```
 
-Run from repo root; expect dating_sim/dating_sim_choices unit tests (mood boundaries, defaults, evaluator clamping) to pass.
+Run from repo root; expect dating_sim/dating_sim_choices unit tests (mood boundaries, defaults, evaluator clamping) to pass. (The former standalone `storylines` filter retired with that module; storyline coverage lives in the dating_sim tests.)
 
 ```bash
 flutter test test/dating_screen_test.dart test/e2e_dating_sim_evaluate_test.dart

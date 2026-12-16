@@ -71,6 +71,8 @@ flutter test test/golden_fixtures_test.dart   # cwd: apps/flutter
 
 Expected: fixture check clean, `golden_fixtures` passes on both sides.
 
+Note: pins-only edits need no fake tests; any accompanying code/script/dependency behavior change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
+
 ## Prose and peer boundaries
 
 - Docs/user prose wording → [Prose](references/prose.md) (the only retained

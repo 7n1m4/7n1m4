@@ -47,6 +47,8 @@ drafts/prereleases. No download/self-replacement by design.
 
 ## Verification (scoped, named)
 
+Packaging/research inspection needs no fake runtime tests; any authorized code/packaging-script/tooling change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
+
 - Repo root: `cargo test --locked -p anima-core update` — expect `parse_release_strips_leading_v`, `evaluate_detects_update_available`, mock-server `fetch_latest_release_against_mock_server` pass; no real GitHub call in tests.
 - Repo root: `cargo test --locked -p anima-daemon --test systemd_unit_test read_write_paths_covers_both_data_dirs` — expect pass when both data dirs appear in `ReadWritePaths=`.
 - Workflow shape: re-read both workflow files; artifact globs must match above.

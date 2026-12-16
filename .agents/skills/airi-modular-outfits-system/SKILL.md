@@ -69,6 +69,9 @@ edits must survive outfit selection locally.
 
 ## Verify
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/tdd/w240_model_customizer_screen_tdd_test.dart` (wardrobe slots; card outfits stay on `cards_crud_test.dart` below).
+
 - Repo root: `cargo test --locked -p anima-daemon card_outfits_set` (outfit persistence; the former transition-helper test retired with the helper)
 - Repo root: `cargo test --locked -p anima-daemon card_outfits_set_reopens_at_the_original_source`
 - `apps/flutter`: `flutter test test/cards_crud_test.dart --name outfit`

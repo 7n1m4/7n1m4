@@ -39,6 +39,8 @@ Rust daemon owns synthesis/transcription verbs (returns audio bytes/text, no dae
 
 ## Verification (narrow, run from repo root unless noted)
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test for the layer (`cargo test -p anima-speech --locked`, `cargo test -p anima-daemon --locked stt_session`, or `flutter test test/stt_session_client_test.dart`) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - `cargo test -p anima-speech --locked` — expect the synth/client units pass. (The former `--test mock_tts_e2e` drove the retired `pipeline.rs` playback path and was deleted with it; provider errors surface as `SpeechError`s from the surviving synth clients.)
 - `cargo test -p anima-stt --test mock_stt --locked` — expect `transcribe_pcm_roundtrip_against_mock_server` pass against mock OpenAI-compatible server.
 - `cargo test -p anima-daemon --locked stt_session` — expect `stt_session_verbs_registered_and_gated`, `stt_session_connect_without_key_and_with_client_key_fail_cleanly`, `stt_session_send_bounds_and_close_idempotent` pass.

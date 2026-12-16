@@ -54,6 +54,8 @@ is a client and never opens the database. Storage here is local SQLite only.
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-store --test journal_scoping --locked` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 Repo root, scoped to this surface:
 
 ```bash

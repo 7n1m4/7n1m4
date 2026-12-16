@@ -87,6 +87,8 @@ Chat dispatch/tool loops: `airi-llm-dispatch-gateway`. On-device engines: `airi-
 
 ## Verify
 
+**Red→Green TDD:** any catalog/dispatch bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-llm --lib registry_` red → minimal fix → same green), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) (Dart ratchet `scripts/check-diff-coverage.py` / `.github/coverage-floor.json` applies to any Dart side).
+
 From repo root: `cargo test -p anima-llm --lib registry_`
 Expected: `registry_has_exactly_45_unique_providers` and `registry_manifest_ids_present`
 (`crates/anima-llm/src/lib.rs`) pass. Wire/validation changes:

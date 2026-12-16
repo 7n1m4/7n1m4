@@ -92,6 +92,8 @@ Read only the reference matching the change:
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`flutter test test/chat_reconnect_stream_test.dart` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter`:
 
 ```bash

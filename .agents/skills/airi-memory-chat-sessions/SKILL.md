@@ -66,6 +66,9 @@ consumption/UI only: list, fork, activate, retag, import/export, delete.
 
 ## Verification (unexecuted)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/tdd/w287_sessions_screen_tdd_test.dart`.
+
 - From repo root: `cargo test -p anima-daemon session_execution_tests` —
   expect `sessions_golden_execution_drives_real_handlers_and_store` and
   `activated_fork_isolates_source_history` green, 0 failures

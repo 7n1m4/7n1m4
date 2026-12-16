@@ -62,6 +62,8 @@ Flutter (`stage_screen.dart` `_onStripAction`):
 
 ## Verification
 
+**Red→Green TDD:** any stage-shell bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/stage_control_strip_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w241_stage_screen_tdd_test.dart`, `apps/flutter/test/tdd/w249_stage_control_strip_tdd_test.dart`, `apps/flutter/test/tdd/w253_resource_status_island_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter`: `flutter test test/stage_control_strip_test.dart test/resource_status_island_test.dart test/presence_ui_consumer_test.dart test/navigation_tab_activation_refresh_test.dart test/stage_parity_test.dart` — expected: defaults `{stage, caption}` pinned, taps report without mutating, collapsed strip reports only `__expand`, presence chip renders only daemon-published state, resource pill first-immediate/later-5s-10s.
 From repo root, separately: `cargo test -p anima-daemon control_strip_dispatch` — expected: `control_strip_dispatch_stage_toggles_stage_window_visible`, `control_strip_dispatch_explicit_visible_sets_caption_open`, `control_strip_dispatch_unknown_action_is_typed_error`, gated-blocks test all pass (`crates/anima-daemon/src/gateway.rs`).
 

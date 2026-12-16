@@ -50,6 +50,8 @@ Backend/provider-type definitions, SDK clients and model discovery: see `airi-pr
 
 ## Verification
 
+**Red→Green TDD:** any store/selection bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-daemon --locked providers_save_` red → minimal fix → same green; Dart anchor `apps/flutter/test/tdd/w209_providers_engine_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - From repo root: `cargo test -p anima-daemon --locked providers_get_instance_splits_composite_and_redacts_secrets` — expect composite `providerId:instanceId` splitting (repeated prefixes peeled), secret-redacted config in the reply, and unknown ids rejected with a remedy message.
 - From repo root: `cargo test -p anima-daemon --locked providers_save_` — expect all `providers_save_*` tests pass: patch preserves extras and the managed credential, explicit `rotateSecrets: true` replaces it, and a non-boolean rotation flag is rejected.
 - From `apps/flutter`: `flutter test test/providers_engine_test.dart test/provider_selection_test.dart` — expect engine wrappers and selection precedence pass. (The former `provider_instance_test.dart` retired with `provider_instance.dart`.)

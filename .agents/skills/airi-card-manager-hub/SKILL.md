@@ -80,5 +80,7 @@ both. Pick one source per import:
 
 ## Verification
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/cards_file_import_test.dart` for import, `cargo test -p anima-core cards` for core parsing) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter`: `flutter test test/cards_file_import_test.dart test/cards_metadata_test.dart test/cards_crud_test.dart`
 — PNG/JSON import, metadata, CRUD green. Root: `cargo test -p anima-core cards`.

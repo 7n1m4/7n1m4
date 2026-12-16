@@ -19,17 +19,26 @@ the narrowest real boundary and assert observable output, not internal wiring.
   from the repo root; the named SSE tests pass.
 - **Integration** `crates/<crate>/tests/*.rs` for the public surface, e.g.
   `crates/anima-channel/tests/golden_fixtures.rs::event_token_delta_fixtures`
-  round-trips `event.token_delta.partial`/`final` fixtures.
+  round-trips `event.token_delta.partial`/`final` fixtures, and
+  `crates/anima-render/tests/tdd_cpp_*.rs` exercises the C++ render backend FFI
+  headers/implementations (`render_contract`, `vrm_backend`, `mmd_backend`,
+  `spine_shell`, `live2d_backend`, `live2d_cubism_abi`).
 - **Daemon execution** modules beside `crates/anima-daemon/src/gateway.rs`, e.g.
   `session_execution_tests.rs`, drive real dispatch against in-memory state.
+- **Pure-C++ Linux render plugin controller** unit tests live in
+  `packages/flutter_anima_render/linux/test/plugin_controller_test.cc` over
+  `packages/flutter_anima_render/linux/plugin_controller.{h,cc}` (zero GTK/GLib
+  deps):
+  `g++ -std=c++17 -Wall -Wextra -Werror -Ipackages/flutter_anima_render/linux packages/flutter_anima_render/linux/plugin_controller.cc packages/flutter_anima_render/linux/test/plugin_controller_test.cc -o /tmp/plugin_controller_test && /tmp/plugin_controller_test && rm -f /tmp/plugin_controller_test`.
 
 ## Flutter fixtures and fakes
 
-- Widget/unit tests live in `apps/flutter/test/<area>_test.dart`, e.g.
-  `chat_reconnect_stream_test.dart` drives `ChatScreenState` token handling
-  (the former test-only `chat_feed_vertical_slice_test.dart` /
-  `ScriptedChatFeedAdapter` retired with the chat-feed cluster in w7378 D1;
-  production dedup lives in `chat_screen._acceptTokenFrame`).
+- Widget/unit tests live in `apps/flutter/test/<area>_test.dart` (e.g.
+  `chat_reconnect_stream_test.dart` drives `ChatScreenState` token handling;
+  the former test-only `chat_feed_vertical_slice_test.dart` /
+  `ScriptedChatFeedAdapter` retired with the chat-feed cluster in w7378 D1, and
+  production dedup lives in `chat_screen._acceptTokenFrame`) and the per-file
+  Dart TDD suite lives under `apps/flutter/test/tdd/w*_tdd_test.dart`.
 - Socket-level tests use `ScriptedTransport` in `apps/flutter/test/support/fakes.dart`
   (`receive(frame)`/`fail(error)`, records `sent`) under the real `DaemonClient`;
   e.g. `daemon_client_test.dart`. No live socket or daemon is started.
@@ -76,9 +85,9 @@ shipping:
 2. **Minimal fix**: change only the production code needed to satisfy the test.
 3. **Green (`green_cmd`)**: re-run the targeted test and confirm it passes.
 4. **Diff-coverage & floor ratchet**: generate LCOV with branch data and check
-   both the monotonic surface floor (`.github/coverage-floor.json`, floors
-   ratchet upward only) and the PR diff gate (>= 90% diff lines, >= 80% diff
-   branches):
+   both the monotonic surface floor (`.github/coverage-floor.json`, currently
+   `96.0%` line / `90.5%` branch — floors ratchet upward only) and the PR diff
+   gate (`>= 90%` diff lines, `>= 80%` diff branches):
 
    ```bash
    # In apps/flutter:
@@ -94,6 +103,15 @@ shipping:
    Docs/comments-only diffs with 0 measurable executable lines exit 0 cleanly;
    generated files listed in `exclude_globs` (e.g.
    `apps/flutter/lib/l10n/app_localizations*.dart`) are excluded automatically.
+   Changes to `scripts/check-diff-coverage.py` also run
+   `python3 -m unittest scripts/test_check_diff_coverage.py`.
+
+## Low-write batched local & swarm runs
+
+Minimize SSD wear and recompilation overhead during TDD loops by exporting
+`CARGO_INCREMENTAL=0`, `RUSTFLAGS="-C debuginfo=0 -C link-arg=-fuse-ld=lld"`,
+`AWS_LC_SYS_USE_SYSTEM=0`, and `TMPDIR=/tmp`, and batching multiple test files
+into one `cargo test` or `flutter test` invocation instead of looping per file.
 
 Confirm scoped changes with the exact file's suite, e.g. `flutter test
 test/chat_reconnect_stream_test.dart` in `apps/flutter`. Full gates and CI

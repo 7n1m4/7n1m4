@@ -41,5 +41,7 @@ Rust daemon owns state; Flutter is the sole UI and audible playback owner for co
 
 ## Verification
 
+**Red→Green TDD:** any speech-runtime bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/speech_stop_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w268_speech_intent_queue_tdd_test.dart`, `apps/flutter/test/tdd/w269_pcm_player_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - Flutter: `flutter test test/speech_stop_test.dart test/speech_intent_queue_test.dart test/pcm_player_queue_test.dart` from `apps/flutter/`. Expect: cancelled/error terminals abort in-flight intent, foreign-session cancel ignored, replace/interrupt semantics above, queued chunks in order with no stop between, Stop drops queued tail.
 - Rust: `cargo test -p anima-speech --locked` from repo root — synth/client units only. (The former `--test mock_tts_e2e` drove the retired pipeline and was deleted with it.) Rust inaudibility is by design; Flutter owns playback.

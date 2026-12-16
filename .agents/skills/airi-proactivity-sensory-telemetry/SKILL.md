@@ -37,6 +37,9 @@ Rust daemon owns observe/control/state. Flutter is sole UI, displays daemon-publ
 
 ## Verification
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchors: `apps/flutter/test/tdd/w251_presence_event_state_tdd_test.dart`, `apps/flutter/test/tdd/w252_presence_status_chip_tdd_test.dart`.
+
 1. `cargo test -p anima-daemon wake_facts --locked` — `synthesized_sleep_wake_sequence_resets_on_wake`, `counter_is_raw_even_when_list_dedups`, `list_is_newest_first_capped_at_three` pass.
 2. Repo root: `cargo test -p anima-daemon --locked get_focus_digest_roundtrip_via_dispatch` — `control.rs` dispatch roundtrip passes; also `--locked screen` / `control` for exclusion/digest and `get_status_json_reports_wake_facts_verbatim`.
 3. Cwd `apps/flutter`: `flutter test test/presence_ui_consumer_test.dart test/presence_event_state_test.dart` — real frames only, empty until first frame, stale seq dropped. Separate: `resource_status_island_test.dart`.

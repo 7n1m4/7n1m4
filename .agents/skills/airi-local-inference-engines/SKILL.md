@@ -47,6 +47,8 @@ These run in the Flutter app, not the daemon; they produce PCM for the speech pi
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-local-llm --lib tests::` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 1. Rust local LLM: from repo root, `cargo test -p anima-local-llm --lib tests::` — expect `local_llm_config_defaults_match_spec`, `local_llm_config_serializes_camel_case`, `sampler_selection_treats_nonpositive_and_nan_as_greedy`, `seed_plumbing_is_stable_for_reproducible_sampling`, `models_reports_single_local_model`, `stream_rejects_empty_model_path`, and `stream_rejects_missing_file` to pass.
 2. Rust STT: `cargo test -p anima-stt --lib whisper_local::tests` — expect `id_is_whisper_local`, `empty_pcm_is_rejected`, `non_16khz_is_rejected`, `s16_to_f32_scales_to_unit_range`, `resolve_model_path_prefers_explicit`, `resolve_model_path_env_override`, and `model_switch_preserves_in_flight_context_and_failed_load_keeps_cache` to pass (live transcription additionally needs `WHISPER_TEST_MODEL`).
 3. Rust TTS: `cargo test -p anima-speech --lib client_kokoro::tests` — expect `phoneme_table_has_boundary_glyph`, `vocab_binary_search_hits_all_entries`, `degraded_g2p_maps_common_words`, `voice_id_validation_rejects_paths_and_uppercase`, `style_vector_picks_expected_row`, and `wav_output_roundtrip_shape` to pass (live synth needs `KOKORO_TEST_MODEL=1`).

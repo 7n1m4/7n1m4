@@ -40,6 +40,8 @@ Rust owns state; Flutter is the sole renderer. This skill covers Flutter copy on
 
 ## Verification
 
+**Red→Green (required):** any copy/behavior change starts with the smallest failing scoped check below (`flutter test test/navigation_tab_activation_refresh_test.dart` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - ARB: from `apps/flutter`, run `flutter gen-l10n`, re-apply the `material_ui`/`cupertino_ui` imports if the template restored `flutter_localizations` ones, run `flutter analyze`, then `flutter test test/navigation_tab_activation_refresh_test.dart`. Regenerated files gain the getter and the test passes.
 - Onboarding: the `AnimaApp(firstRunDecision: onboard)` render check shows new copy (`app_theme_test.dart` drives `AnimaApp` but asserts theme only).
 

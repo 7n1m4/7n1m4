@@ -65,7 +65,9 @@ prewarm, or reasoning channel exists on the live client yet.
 - Keep phase, `fillerPlaying`, and diagnostics distinct: a closed pacing
   window does not mean answer playback finished.
 
-## Checks
+## Verification
+
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/pacing_decisions_test.dart`, cwd `apps/flutter`) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
 
 - The former Rust inline pacing tests retired with `pacing.rs`; coverage
   for the surviving rules lives in the Dart tests below.

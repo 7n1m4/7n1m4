@@ -55,5 +55,8 @@ Any failure before or inside that transaction rolls back both writes: no orphan 
 
 ## Verify
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchors: `apps/flutter/test/tdd/w299_onboarding_rules_tdd_test.dart`, `apps/flutter/test/tdd/w191_onboarding_flow_tdd_test.dart`, `apps/flutter/test/tdd/w192_onboarding_step_view_tdd_test.dart`.
+
 From `apps/flutter`: `flutter test test/onboarding_rules_parity_test.dart` pins the Dart rules for catalog order, fallback, voice pins, provider precedence, and TTFT boundaries. The former Rust `onboarding_rules` mirror tests retired with the Rust copy in w7409. These are pure-rule tests: they do not prove the starter commit or wizard rendering — `flutter test test/onboarding_starter_commit_test.dart` covers the Dart side (exactly one `onboarding.commit_starter` write, and a failed commit makes no second write attempt), and daemon atomicity is pinned by the `onboarding_commit_starter_*` tests in `crates/anima-daemon/src/core.rs` and `crates/anima-daemon/src/gateway.rs` (card + flags together, draft preserved, rollback on failure).
 

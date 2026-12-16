@@ -50,6 +50,9 @@ description: >-
 
 ## Verification (unexecuted by this guide)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/journal_retrieval_golden_execution_test.dart`.
+
 ```sh
 # cwd: repo root
 cargo test -p anima-daemon --locked journal_retrieval_execution_tests

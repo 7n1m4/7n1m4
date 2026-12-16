@@ -54,6 +54,9 @@ settings.set('stage-model', wholeSection)  ->  daemon persists unless it fails
 
 ## Verify
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/tdd/w240_model_customizer_screen_tdd_test.dart`.
+
 1. From `apps/flutter`: `flutter test test/model_customizer_screen_test.dart` — round-trip fixture asserts unknown keys survive, per-edit whole-section writes, and malformed rows write nothing.
 2. Daemon pass-through (repo root): `cargo test -p anima-daemon display_model_resolve_golden_execution_replays_through_real_handler` — `crates/anima-daemon/src/display_model_execution_tests.rs` replays real `display-model.resolve` against the persisted section.
 3. Manual: open Models -> a model -> Customize; rename a label and toggle `usable`; reload the screen and confirm both persisted, then confirm stage playback is unchanged (expected: saved metadata only).

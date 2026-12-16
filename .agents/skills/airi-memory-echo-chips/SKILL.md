@@ -71,6 +71,9 @@ daemon, or Flutter. The evidenced producer is manual creation only
 
 ## Verification (unexecuted)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/tdd/w288_memory_screen_tdd_test.dart` (chip paths in `memory_screen_test.dart`).
+
 - `cargo test -p anima-core --locked memory::echo` (cwd: repo root) —
   `upsert_list_delete` passes.
 - `cargo test -p anima-core --locked build_system_prompt_feeds_echo_chips_into_recent_topics`;

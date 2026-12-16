@@ -35,7 +35,7 @@ Harnesses differ in discovery, semantic matching, and loading. A description sup
 2. Define owned behavior and overlap boundaries. Link peers for their procedures instead of duplicating them.
 3. Explain load-bearing invariants: identity/scope, ordering, persistence, cancellation, failure handling, or resource cleanup where relevant. Include observed pitfalls, not generic warnings.
 4. Distinguish implemented behavior from proposals, historical failure logs, and planned UI. When they disagree, source wins; document the mismatch rather than prescribing obsolete behavior.
-5. Give task-relevant verification with real existing commands/tests and observable outcomes. Do not claim runtime behavior was tested by validating Markdown.
+5. Give task-relevant verification with real existing commands/tests and observable outcomes. Every code-owning domain skill's Verification section MUST lead with Red→Green TDD first (failing scoped test → minimal fix → green), cite real verified domain test commands/anchors, and link `airi-code-testing-hygiene` (for the diff-coverage/floor ratchet) instead of duplicating boilerplate. Do not claim runtime behavior was tested by validating Markdown.
 6. Keep entry points concise. For dense surfaces, add task-specific `references/*.md` and a selector table; load only relevant references. Link references directly from SKILL.md.
 7. Create another discoverable skill only for an independently useful query scope. File length alone does not justify competing top-level skills.
 8. Follow repository AGENTS.md and existing user authorization. Do not manufacture extra approval steps or mandatory delegation in skill instructions.

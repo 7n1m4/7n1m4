@@ -90,6 +90,8 @@ invent client-side defaults or hardcode a competing palette.
 
 ## Verification
 
+**Red→Green TDD:** any theme/UI-convention bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/app_theme_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w255_app_snackbar_tdd_test.dart`, `apps/flutter/test/tdd/w258_loading_placeholder_tdd_test.dart`, `apps/flutter/test/tdd/w260_app_theme_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 ```bash
 # cwd: apps/flutter
 flutter test test/app_theme_test.dart test/theme_swatch_palette_test.dart test/loading_placeholder_test.dart test/app_snackbar_test.dart

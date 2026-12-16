@@ -82,6 +82,8 @@ only; the daemon is sole authority for rows. No BYOS/cloud sync for STMM.
 
 ## Verification (unexecuted)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+
 From repo root unless noted:
 
 1. `cargo test -p anima-core --locked memory::short_term` — core unit tests pass.

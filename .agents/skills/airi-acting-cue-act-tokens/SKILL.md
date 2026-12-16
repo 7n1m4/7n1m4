@@ -61,6 +61,8 @@ expression is Lane 2.
 
 ## Verify (scoped)
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/chat_marker_stripping_test.dart` for Lane 1, `cargo test -p anima-daemon --locked emotion_tag` for Lane 2) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - From repo root: `cargo test -p anima-daemon --locked emotion_tag` —
   real ACT marker through `chat.send` yields golden `emotion.tag`.
 - From `apps/flutter/`: `flutter test test/chat_marker_stripping_test.dart

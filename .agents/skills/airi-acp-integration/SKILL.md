@@ -39,6 +39,8 @@ Invariants (do not weaken): human AllowOnce/AllowSession select exactly `allow_o
 
 ## Verification (cwd noted)
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test -p anima-acp --test stdio_mock` for registry/policy, `flutter test test/acp_permission_queue_test.dart` for the queue UI) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - `cargo test -p anima-acp --test stdio_mock` (repo root) — mock-agent stdio tests; policy unit tests are module tests in `crates/anima-acp/src/permission.rs`.
 - `cargo test -p anima-daemon acp` (repo root) — verb contracts + WS permission roundtrip in `gateway.rs` tests.
 - `flutter test test/acp_permission_queue_test.dart test/e2e_acp_answer_permission_test.dart test/acp_lifecycle_screen_test.dart test/e2e_acp_lifecycle_test.dart test/e2e_acp_prompt_test.dart` (cwd `apps/flutter`).

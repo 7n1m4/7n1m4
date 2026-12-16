@@ -32,6 +32,8 @@ Rust daemon owns persisted settings; Flutter is the sole renderer and must not i
 
 ## Verification
 
+**Red→Green TDD:** any settings bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-channel --locked --test interaction_settings_trace` red → minimal fix → same green; Dart anchors `apps/flutter/test/tdd/w278_settings_catalog_tdd_test.dart`, `apps/flutter/test/tdd/w279_settings_screen_tdd_test.dart`, `apps/flutter/test/tdd/w280_settings_search_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 Three golden checks for wire changes (`AGENTS.md:93-96`; Cargo from repo root, Flutter from `apps/flutter` — the Flutter line is separate):
 
 ```sh

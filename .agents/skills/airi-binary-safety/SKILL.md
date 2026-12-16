@@ -56,6 +56,8 @@ base64 only for the JSON wire field, `utf8` only for proven-text payloads.
 
 ## Verification (narrow, unexecuted)
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test --locked -p anima-channel base64_rfc4648_vectors` for encoding, `flutter test test/cards_file_import_test.dart` for picker bytes) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - Repo root: `cargo test --locked -p anima-channel base64_rfc4648_vectors` — RFC 4648 vectors pass.
 - Repo root: `cargo test --locked -p anima-core scrub_extracts_inline_image_and_records_run` — decoded-byte hash, `airi-asset://` pointer, no `base64` left, valid backup ZIP.
 - `apps/flutter`: `flutter test test/cards_file_import_test.dart test/stage_asset_resolver_test.dart` — exact picked bytes base64-ed; local in-place, one download serves repeats, failed download leaves no cache entry.

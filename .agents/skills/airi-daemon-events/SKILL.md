@@ -28,6 +28,8 @@ Add the fixture case to `crates/anima-channel/examples/export-golden-fixtures.rs
 
 ## Verify
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test -p anima-channel --locked --test event_payload_conformance` for payloads, `flutter test test/presence_event_state_test.dart` for presence/token sequencing) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From the repository root, run these checks.
 
 - `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` compares the exact pretty-printed JSON text, including the trailing newline, without rewriting files.

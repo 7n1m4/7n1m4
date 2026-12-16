@@ -40,6 +40,9 @@ daemon observers only. Flutter pausing keys off stage-tab visibility.
 - Flutter presence empty/stale: verify increasing `seq` frames reach `presence_event_state.dart`; malformed silently dropped.
 
 ## Verification (repo root unless noted; one filter per cargo command)
+
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-daemon parses_suspend_and_wake` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 1. `cargo test -p anima-daemon parses_suspend_and_wake`
 2. `cargo test -p anima-daemon parses_lock_and_unlock_on_all_known_buses`
 3. `cargo test -p anima-daemon get_status_json_reports_wake_facts_verbatim`

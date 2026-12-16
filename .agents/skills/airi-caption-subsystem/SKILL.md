@@ -35,6 +35,8 @@ Rust daemon owns persisted caption settings and publishes `token.delta`; Flutter
 
 ## Verification
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/stage_caption_overlay_test.dart` for rendering, `cargo test -p anima-daemon --locked settings_changed_publishes_section_without_values` for the settings event) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter`: `flutter test test/stage_caption_overlay_test.dart test/stage_caption_golden_execution_test.dart test/settings_captions_editor_test.dart` — expect sentence splitting/active highlight, golden `trace.chat.send.token_delta.json` replay through real `StageCaptionController`, head-plank independence on toggle, and fail-closed captions editor. From repo root: `cargo test -p anima-daemon --locked settings_changed_publishes_section_without_values` — expect `SettingsChanged` topic with section `captions` and no values. Determine full affected workspace checks via `airi-codebase-verification`.
 
 ## Related

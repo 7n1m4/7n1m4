@@ -48,6 +48,7 @@ description: >-
 
 ## Verify (reader-run; cwd matters)
 
+- Docs/prose-only edits need no fake tests; any accompanying code, script, or dependency behavior change follows [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) Red→Green TDD.
 - From repo root: relative links in edited docs resolve to existing files.
 - From `apps/flutter`: `flutter test test/about_screen_test.dart` — `AboutScreen` renders links, injections show exact canonical URLs launched.
 - From `apps/flutter`: `flutter test test/third_party_notices_test.dart` — `ThirdPartyNoticesScreen` opens the bundled `MIT.txt` with Anima's license terms and Neko Ayaka attribution. The historical JSZip alternative opens `GPL-3.0-or-later.txt` through the same `rootBundle` path.

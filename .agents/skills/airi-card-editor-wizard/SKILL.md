@@ -66,6 +66,8 @@ description: >-
 
 ## Verify
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/cards_crud_test.dart`, cwd `apps/flutter`) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 ```bash
 cd apps/flutter && flutter test test/cards_crud_test.dart
 ```

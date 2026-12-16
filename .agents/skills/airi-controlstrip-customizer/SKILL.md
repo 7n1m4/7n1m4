@@ -41,6 +41,8 @@ Flutter-only surface. The strip is an in-stage pill plus a settings-screen edito
 
 ## Verify
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/stage_control_strip_test.dart`, cwd `apps/flutter`) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter/`:
 
 ```bash

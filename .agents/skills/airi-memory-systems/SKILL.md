@@ -49,6 +49,9 @@ Session rows → STMM rebuild (daemon) → journal appends index lexically in `J
 
 ## Verification artifacts (named, not run here)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchors: `apps/flutter/test/tdd/w288_memory_screen_tdd_test.dart`, `apps/flutter/test/tdd/w277_memory_signals_screen_tdd_test.dart`.
+
 - `crates/anima-store/tests/journal_scoping.rs` — scope isolation.
 - `apps/flutter/test/memory_ui_test.dart` — real `journal.search` verb, presentation-only filtering, unavailable surfaces fabricate nothing; plus `apps/flutter/test/journal_scope_test.dart`.
 - `crates/anima-daemon/src/stmm_upsert_tests.rs`, `crates/anima-daemon/src/journal_retrieval_execution_tests.rs`, `crates/anima-daemon/src/session_execution_tests.rs`.

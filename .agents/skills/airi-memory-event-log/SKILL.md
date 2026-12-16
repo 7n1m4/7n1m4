@@ -43,6 +43,8 @@ Invariant: append/clear are writes and stay `gated`; do not downgrade them to pl
 
 ## Verification
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+
 From `apps/flutter/`:
 
 ```bash

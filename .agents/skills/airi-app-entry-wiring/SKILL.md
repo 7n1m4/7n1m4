@@ -31,6 +31,8 @@ Rust daemon owns state; Flutter is the sole renderer. Startup is two independent
 
 ## 4. Verification
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`flutter test test/linux_gateway_discovery_test.dart` for Flutter startup/connection, `cargo test -p anima-daemon --locked --bin anima-daemon instance_lock_narrow` for the daemon lock) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - Flutter startup/connection (cwd `apps/flutter`): `flutter test test/linux_gateway_discovery_test.dart test/connection_status_test.dart test/connection_settings_test.dart test/daemon_client_test.dart` — expect all pass, no live daemon or busctl required.
 - Daemon single-instance (cwd repo root): `cargo test -p anima-daemon --locked --bin anima-daemon instance_lock_narrow` — expect pass (test in `crates/anima-daemon/src/main.rs`).
 - Wire changes touch both sides of the shared golden JSON: `cargo test -p anima-channel --locked --test golden_fixtures` (`crates/anima-channel/tests/golden_fixtures.rs`) and (cwd `apps/flutter`) `flutter test test/golden_fixtures_test.dart`; both must pass against the same fixtures.

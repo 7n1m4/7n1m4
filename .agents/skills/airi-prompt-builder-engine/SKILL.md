@@ -52,6 +52,8 @@ Owns prompt composition inside the Rust daemon and the wire-shaped persona it jo
 
 ## Verification
 
+**Red→Green TDD:** any prompt-composition bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-core --locked build_system_prompt` red → minimal fix → same green), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`) for any Dart side.
+
 From repo root:
 
 1. `cargo test -p anima-core --locked build_system_prompt` locks grounding order, opt-ins, scoping, echo chips, scene hint, and single-header semantic output. Expect all matching tests pass.

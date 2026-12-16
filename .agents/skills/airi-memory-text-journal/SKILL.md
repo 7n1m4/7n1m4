@@ -36,6 +36,8 @@ Daemon-owned SQLite journal; Flutter only calls RPC and renders results.
 
 ## Verification (narrow, unexecuted)
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+
 1. From repo root: `cargo test -p anima-store --locked --test journal_scoping scoped_insert_search_filtered_and_unfiltered` — scoped row found by matching/unfiltered search, absent otherwise.
 2. From repo root: `cargo test -p anima-core --locked append_helpers_write_expected_kinds` — `note`/`milestone`/`dream` kinds persisted.
 3. From `apps/flutter`: `flutter test test/journal_scope_test.dart` — independent consecutive scopes, snake_case payloads, both scope controls rendered. Add `test/memory_screen_test.dart` when touching delete/list rendering.

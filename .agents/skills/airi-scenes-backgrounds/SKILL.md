@@ -65,6 +65,9 @@ itself never writes to the daemon (write-back path below).
 - Selection reverts on card switch: check the seed read and `_backdropRestored`.
 
 ## Verification evidence
+
+**Red→Green TDD:** any scene/background bug fix or behavior change starts with the smallest failing scoped test (`flutter test test/stage_scene_management_test.dart` red → minimal fix → same green; TDD anchors `apps/flutter/test/tdd/w242_stage_background_tdd_test.dart`, `apps/flutter/test/tdd/w244_stage_scene_manager_tdd_test.dart`, `apps/flutter/test/tdd/w245_stage_scenes_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - `apps/flutter/test/stage_scene_management_test.dart`: real store+screen vs
   temp dir — seeding/repair, tint+image CRUD, loud errors, reload persistence,
   per-card independence, removal clearing.

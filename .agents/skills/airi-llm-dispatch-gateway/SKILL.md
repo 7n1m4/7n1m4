@@ -75,6 +75,8 @@ intercepted in `resolve_provider` before registry (see
 
 ## Verification
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-llm --test mock_provider` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From repo root: `cargo test -p anima-llm --test mock_provider` — spin-up mock
 server asserting streamed deltas, finish reasons, `[DONE]`, model parsing.
 From `apps/flutter`: `flutter test test/e2e_llm_complete_test.dart` — real

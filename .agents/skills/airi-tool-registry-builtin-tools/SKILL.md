@@ -47,6 +47,8 @@ Consumer: `apps/flutter/lib/features/modules/mcp_config_screen.dart`. `crates/an
 
 ## Verification
 
+**Red→Green TDD:** any tool-registry bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-core --lib tools_enabled_flag_controls_tool_advertisement` red → minimal fix → same green; Dart anchor `apps/flutter/test/tdd/w197_mcp_config_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - Cwd repo root: `cargo test -p anima-core --lib tools_enabled_flag_controls_tool_advertisement` — opt-in advertisement (single filter; other chat tests: `tools_are_not_advertised_by_default`, `tool_loop_stops_at_the_round_cap`, `hosted_call_is_not_routed_to_tool_executor`).
 - Cwd repo root, both sides for wire changes: `cargo test -p anima-channel --test golden_fixtures` and cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart`.
 - Cwd `apps/flutter`: `flutter test test/mcp_config_edit_test.dart test/e2e_mcp_tools_list_test.dart`.

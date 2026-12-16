@@ -27,6 +27,9 @@ description: >-
 
 ## Verify
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchor: `apps/flutter/test/tdd/w197_mcp_config_screen_tdd_test.dart`.
+
 - Rust transports/registry, scoped per test target (cwd repo root): `cargo test -p anima-mcp --locked --test http_mock`, `--test http_auth`, `--test registry_mock`, `--test stdio_mock` — expect each target pass.
 - Daemon wiring/secrets/gates: `cargo test -p anima-daemon --locked mcp_` (cwd repo root) — expect `mcp_config_verbs_round_trip_without_echoing_secrets`, `mcp_writes_are_action_gated_but_reads_are_not`, `mcp_config_patch_preserves_stored_secrets`, `mcp_config_masked_args_echo_preserves_stored_secrets` pass (masked `********` in equals/two-token forms, no secret echo, gate code `rpc_actions_disabled`).
 - Flutter editor: `flutter test test/mcp_config_edit_test.dart test/e2e_mcp_tools_list_test.dart test/e2e_mcp_list_servers_test.dart` (cwd `apps/flutter`) — expect edit-save/cancel/reload-once and tools/registry listing pass.

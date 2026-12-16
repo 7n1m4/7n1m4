@@ -46,4 +46,6 @@ description: >-
 
 ## Verification
 
+**Red→Green TDD:** any provider-UI bug fix or behavior change starts with the smallest failing scoped widget test (`flutter test test/providers_screen_test.dart` red → minimal fix → same green; TDD anchor `apps/flutter/test/tdd/w285_providers_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From `apps/flutter`: `flutter test test/providers_screen_test.dart test/providers_engine_test.dart test/providers_models_ui_test.dart test/provider_selection_test.dart` — expect all tests pass; widget tests assert save/delete RPC payloads, required-field validation before any call, secret-free rendering, and sanitized error display. Add `test/providers_models_golden_execution_test.dart` when changing the Models button flow.

@@ -78,6 +78,9 @@ Local vault only; remote/cloud sync is separate and unstarted.
   archives are rejected at apply (above), so it should not appear there.
 
 ## Verification (unexecuted)
+
+**Red→Green TDD:** any vault bug fix or behavior change starts with the smallest failing scoped test (`cargo test -p anima-daemon vault_status_golden_execution_replays_through_real_handler` red → minimal fix → same green; Dart anchors `apps/flutter/test/tdd/w196_daemon_vault_ports_tdd_test.dart`, `apps/flutter/test/tdd/w289_data_screen_tdd_test.dart`), per [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md) — including its Dart coverage/diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - From repo root: `cargo test -p anima-daemon vault_status_golden_execution_replays_through_real_handler`
   (`crates/anima-daemon/src/vault_execution_tests.rs`; fixture
   `crates/anima-channel/fixtures/golden/vault_status.reply.json`): exact key-set parity.

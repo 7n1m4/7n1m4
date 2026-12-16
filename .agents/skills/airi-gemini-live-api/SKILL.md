@@ -38,6 +38,8 @@ Rust daemon owns the upstream Bidi WebSocket and Google key. Flutter is the sole
 
 ## Verify
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-daemon --bin anima-daemon live_relay::tests` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 - From repo root: `cargo test -p anima-daemon --bin anima-daemon live_relay::tests` — expect blank-key connect fails with no session, send-before-connect rejected, close idempotent, `scrub_key_hides_url_query_credentials` passes.
 - From `apps/flutter`: `flutter test test/live_session_client_test.dart test/live_session_controller_test.dart test/live_session_section_test.dart` — expect AUDIO setup shape, grounding tool only when enabled, sessionId filtering, 24 kHz PCM decode, ordered turn playback, restart discarding old events, and playground start/send/stop widget flow.
 

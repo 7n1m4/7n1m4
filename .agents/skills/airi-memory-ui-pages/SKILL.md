@@ -50,6 +50,9 @@ These controls edit persisted card settings only. They do not trigger dreaming, 
 
 ## Verify
 
+**Red→Green TDD:** Start any bug fix or behavior change here with the smallest failing scoped test below (`red_cmd` → minimal fix → `green_cmd`). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart coverage/diff-coverage ratchet: `scripts/check-diff-coverage.py`, `.github/coverage-floor.json`.
+TDD anchors: `apps/flutter/test/tdd/w288_memory_screen_tdd_test.dart`, `apps/flutter/test/tdd/w277_memory_signals_screen_tdd_test.dart`.
+
 ```bash
 cd apps/flutter && flutter test test/memory_screen_test.dart test/memory_signals_screen_test.dart test/memory_ui_test.dart
 ```

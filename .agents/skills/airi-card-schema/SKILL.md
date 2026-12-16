@@ -50,6 +50,8 @@ description: >-
 
 ## Verify
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test -p anima-core cards --locked` for schema/PNG round-trip, `flutter test test/cards_golden_execution_test.dart` for the wire shape) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 Rust, from repo root:
 
 ```bash

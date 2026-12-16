@@ -51,3 +51,7 @@ No continuous cascade in current source: no live pHash/CLIP/OCR salience pipelin
    rows, never gateway bounds.
 3. GPU probe: retired (§3); do not chase a native handler for it.
 Related: [airi-proactivity-sensory-telemetry](../airi-proactivity-sensory-telemetry/SKILL.md) for awareness arm/pause/lockdown state behind `effective_armed`.
+
+## Verification
+
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test -p anima-daemon --locked -- vision_describe` for the gateway verb, `flutter test test/e2e_vision_describe_test.dart` for the end-to-end path) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).

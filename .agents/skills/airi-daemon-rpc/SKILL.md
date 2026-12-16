@@ -49,6 +49,8 @@ Rust daemon owns state and verb semantics; Flutter is the sole renderer/client. 
 
 ## Verify
 
+Red→Green first: any bug fix or behavior change here starts with the smallest failing scoped test (`cargo test -p anima-daemon --locked --bin anima-daemon chat_send_rpc_ack_shape` for the handler map, `flutter test test/rpc_envelope_test.dart` for the envelope) → minimal fix → re-run green. Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); hold the Dart diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 From the repository root, run these checks.
 
 - `cargo run -p anima-channel --example export-golden-fixtures --locked -- --check` detects drift without writing files. It compares exact pretty-printed JSON text, including the trailing newline.

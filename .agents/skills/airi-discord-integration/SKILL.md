@@ -61,6 +61,8 @@ Dart twin together; run the shared conformance commands from
 
 ## Verify
 
+**Red→Green (required):** any bug fix or behavior change starts with the smallest failing scoped test below (`cargo test -p anima-daemon --bin anima-daemon discord_lifecycle_verbs_are_gated_and_status_is_token_free` shows red → minimal fix → re-run shows green). Full contract: [airi-code-testing-hygiene](../airi-code-testing-hygiene/SKILL.md); Dart changes must also clear the diff-coverage ratchet (`scripts/check-diff-coverage.py`, `.github/coverage-floor.json`).
+
 1. `cargo test -p anima-daemon --bin anima-daemon discord_lifecycle_verbs_are_gated_and_status_is_token_free`
    (repo root) — expected: `crates/anima-daemon/src/gateway_contract_tests.rs` passes: start/stop gated, status token-free. (The former `cargo test -p anima-discord` crate tests retired with the crate.)
 2. `cargo test -p anima-channel --locked --test golden_fixtures` and refresh check

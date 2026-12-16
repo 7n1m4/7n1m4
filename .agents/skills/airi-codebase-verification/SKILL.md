@@ -6,15 +6,16 @@ description: >-
 
 # Codebase verification
 
-The Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer and a thin WebSocket client (`web_socket_channel` in `apps/flutter/pubspec.yaml`). Choose the smallest check that proves the changed surface; never claim a check not run.
+The Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer and a thin WebSocket client (`web_socket_channel` in `apps/flutter/pubspec.yaml`). For bug fixes and behavior changes, follow **Red→Green TDD** first (failing scoped `red_cmd` → minimal fix → `green_cmd`; see `airi-code-testing-hygiene`), then widen to the smallest verification suite that proves the changed surface; never claim a check not run.
 
 ## Sources of truth
 
-- `.github/workflows/ci.yml` — jobs `fmt-clippy`, `rust-test`, `flutter-desktop-hosts`, `flutter-anima-render`.
+- `.github/workflows/ci.yml` — jobs `fmt-clippy` (sets `CARGO_INCREMENTAL=0`, `RUSTFLAGS="-C debuginfo=0"`), `rust-test` (same low-write Cargo env + `-- --test-threads=1`), `flutter-desktop-hosts` (desktop host presence, `flutter analyze`, `scripts/test_check_diff_coverage.py`, `flutter test --coverage --branch-coverage`, and `scripts/check-diff-coverage.py` against `.github/coverage-floor.json`), and `flutter-anima-render` (`dart analyze`, `flutter test`, and standalone C++ `plugin_controller_test`).
 - `.github/workflows/ci-wire-conformance.yml` — jobs `rust-conformance`, `dart-conformance`.
+- `.github/coverage-floor.json` — monotonic coverage floor (`96.0%` line / `90.5%` branch on `apps/flutter/lib/**/*.dart`) and PR diff gate (`≥90%` line / `≥80%` branch).
 - `Cargo.toml` — workspace manifest for `crates/anima-*`.
 - `apps/flutter/pubspec.yaml` — Flutter app manifest; also `packages/flutter_anima_render/pubspec.yaml`.
-- `AGENTS.md` section 8 — proportional validation policy.
+- `AGENTS.md` section 8 — Red→Green TDD and proportional validation policy.
 
 ## Pick the check by surface
 
@@ -23,13 +24,14 @@ The Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer
 | Docs/comment/label only | Review diff; no script | No compile surface changed |
 | Flutter styling/layout | Inspect surface; add analyze/test only if compilation/behavior could change | UI renders as intended |
 | Rust logic/interface/import in one crate | `cargo test -p anima-store --locked` (swap in the touched crate) | Named crate tests pass |
-| Rust logic, meaningful | `cargo test --workspace --locked` | Whole workspace passes; CI adds `-- --test-threads=1` |
+| Rust logic, meaningful | `cargo test --workspace --locked` | Whole workspace passes; CI sets `CARGO_INCREMENTAL=0`, `RUSTFLAGS="-C debuginfo=0"` and adds `-- --test-threads=1` |
 | Rust format/lint | `cargo fmt --all --check` then `cargo clippy --workspace --locked -- -D warnings` | Clean fmt; zero warnings (CI `fmt-clippy`) |
-| Flutter/Dart logic | `flutter analyze` then `flutter test` (cwd `apps/flutter`) | No issues; tests pass (CI `flutter-desktop-hosts`) |
-| Render package | `flutter pub get`, `dart analyze`, `flutter test` (cwd `packages/flutter_anima_render`) | CI `flutter-anima-render` green; use `flutter test`, not `dart test` (imports `flutter_test`) |
+| Flutter/Dart logic + coverage ratchet | `flutter analyze` and `flutter test --coverage --branch-coverage` (cwd `apps/flutter`), then from repo root `python3 scripts/check-diff-coverage.py --lcov apps/flutter/coverage/lcov.info --add-prefix apps/flutter --floor .github/coverage-floor.json --diff-base origin/main` | No issues; tests pass; floor (`96.0%` line / `90.5%` branch) and PR diff (`≥90%` line / `≥80%` branch) green (CI `flutter-desktop-hosts`) |
+| Coverage ratchet script | `python3 -m unittest scripts/test_check_diff_coverage.py` | Unit tests for `scripts/check-diff-coverage.py` pass (CI `flutter-desktop-hosts`) |
+| Render package (Dart + C++ controller) | `flutter pub get`, `dart analyze`, `flutter test` (cwd `packages/flutter_anima_render`), plus from repo root `g++ -std=c++17 -Wall -Wextra -Werror -Ipackages/flutter_anima_render/linux packages/flutter_anima_render/linux/plugin_controller.cc packages/flutter_anima_render/linux/test/plugin_controller_test.cc -o /tmp/plugin_controller_test && /tmp/plugin_controller_test && rm -f /tmp/plugin_controller_test` | CI `flutter-anima-render` green; use `flutter test`, not `dart test` (imports `flutter_test`); C++ plugin controller tests pass |
 | Build config/entry/packaging | Affected workspace build | Artifact builds; desktop-host CI only proves hosts exist + analyze/test, it is NOT `flutter build linux\|macos\|windows` |
 
-Symptoms: a `cargo clippy` warning fails CI `fmt-clippy` (`-D warnings`) even if local `cargo test` passes. A missing desktop host file fails `flutter-desktop-hosts`, naming the path. CI `rust-test` serializes with `--test-threads=1`: the unified workspace carries both rustls CryptoProviders and TLS tests install aws-lc-rs explicitly (`crates/anima-channel/src/lib.rs`).
+Symptoms: a `cargo clippy` warning fails CI `fmt-clippy` (`-D warnings`) even if local `cargo test` passes. A missing desktop host file or a floor/diff-coverage regression fails `flutter-desktop-hosts`. CI `rust-test` serializes with `--test-threads=1`: the unified workspace carries both rustls CryptoProviders and TLS tests install aws-lc-rs explicitly (`crates/anima-channel/src/lib.rs`).
 
 ## Wire changes: exact three golden checks (AGENTS.md section 8)
 
@@ -44,10 +46,11 @@ CI mirror: `.github/workflows/ci-wire-conformance.yml` job `rust-conformance` ru
 ## Invariants
 
 - Pass `--locked` only to cargo commands that accept it (`test`, `clippy`, `run`, `build`); `cargo fmt` does not accept `--locked` — run `cargo fmt --all --check` bare. Workspace resolves from root `Cargo.toml`.
-- Scope first: one named crate (`cargo test -p anima-store --locked`), one named test file (`flutter test test/golden_fixtures_test.dart`); widen to workspace/full suite only for cross-crate or meaningful executable changes.
+- Low-write Cargo env: CI sets `CARGO_INCREMENTAL=0` and `RUSTFLAGS="-C debuginfo=0"` on `fmt-clippy` and `rust-test`; locally also add `-C link-arg=-fuse-ld=lld`, `AWS_LC_SYS_USE_SYSTEM=0`, and `TMPDIR=/tmp`, and batch multiple test files per invocation instead of looping per file.
+- Red→Green & scope first: start with the smallest failing test (`cargo test -p anima-store --locked <filter>` or `flutter test test/golden_fixtures_test.dart`), confirm green after the minimal fix, then widen to workspace/full suite + coverage ratchet for cross-crate or meaningful executable changes.
 - If a relevant test is unavailable, prohibitively expensive, or unrelated, state that and pick the closest alternative; never fabricate a green run.
 - Report exactly what remains in the working tree after edits/commits; preserve unrelated changes separately, never silently include or discard them. `main` is the release surface: never push/land untested executable changes.
-- Aim coverage at changed executable lines and new branches with meaningful assertions; avoid brittle numeric targets.
+- Write meaningful assertions that uphold the monotonic `.github/coverage-floor.json` surface floor (`96.0%` line / `90.5%` branch) and PR diff gate (`≥90%` line / `≥80%` branch) on changed executable code.
 
 ## Related
 
