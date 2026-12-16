@@ -108,6 +108,7 @@ recovery_artifacts/
 recovery/
 personal_airi/
 reports/
+!docs/reports/
 scratch/
 
 # Local agent notes (not product docs)
