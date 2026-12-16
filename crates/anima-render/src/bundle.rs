@@ -603,4 +603,154 @@ mod tests {
         );
         assert_eq!(read(&reopened, "beta/texture.txt"), b"beta-bytes");
     }
+
+    #[test]
+    fn empty_zip_archive_opens_with_no_entries_and_no_spine_layout() {
+        let zip = build_zip(&[]);
+        let bundle = ModelBundle::open_bytes_with_root(&zip, "empty-test", &test_root("empty"))
+            .expect("an empty zip is a readable archive");
+        assert!(!bundle.cache_hit);
+        assert!(bundle.entries.is_empty(), "empty zip must yield no entries");
+        assert!(bundle.find_first("atlas").is_none());
+        assert!(bundle.spine_layout().is_none());
+    }
+
+    #[test]
+    fn zip_with_only_a_traversal_member_extracts_to_no_entries() {
+        // `zip_slip_members_are_rejected` covers a traversal member beside a
+        // good one; here the traversal member is the ONLY member, so the
+        // bundle opens with zero entries and nothing escapes the cache root.
+        let zip = build_zip(&[("../outside.json", br#"{"escaped":true}"#)]);
+        let cache_root = test_root("only-traversal");
+        let bundle = ModelBundle::open_bytes_with_root(&zip, "only-traversal", &cache_root)
+            .expect("open traversal-only zip");
+        assert!(
+            bundle.entries.is_empty(),
+            "the traversal member must be skipped, not extracted"
+        );
+        assert!(bundle.spine_layout().is_none());
+        assert!(
+            !cache_root.join("outside.json").exists(),
+            "nothing may be written outside the extraction dir"
+        );
+    }
+
+    #[test]
+    fn garbage_bytes_error_cleanly_without_leaving_a_cache_entry() {
+        // `corrupt_zip_errors_cleanly` covers non-zip text; this one feeds
+        // binary garbage (no zip signatures anywhere) and asserts the failed
+        // extraction leaves no installable cache entry behind.
+        let cache_root = test_root("garbage");
+        let garbage: Vec<u8> = (0u8..=255).collect();
+        let result = ModelBundle::open_bytes_with_root(&garbage, "garbage-test", &cache_root);
+        assert!(result.is_err(), "binary garbage is not a zip archive");
+        let message = format!("{:#}", result.err().unwrap());
+        assert!(message.contains("zip"), "unexpected error: {message}");
+        // No slug-hash directory and no temp extraction dir may survive.
+        let leftovers: Vec<_> = std::fs::read_dir(&cache_root)
+            .expect("cache root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("garbage") || name.starts_with(".tmp-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed extraction left residue: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn spine_layout_is_none_without_an_atlas() {
+        // Skeleton + texture but NO .atlas: spine_layout() must be None.
+        let zip = build_zip(&[
+            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
+            ("tex.png", &[]),
+        ]);
+        let bundle = ModelBundle::open_bytes_with_root(&zip, "no-atlas", &test_root("no-atlas"))
+            .expect("open bundle without atlas");
+        assert!(bundle.find_first("atlas").is_none());
+        assert!(
+            bundle.spine_layout().is_none(),
+            "a bundle without .atlas has no spine layout"
+        );
+    }
+
+    #[test]
+    fn spine_layout_is_none_without_a_skeleton() {
+        // Atlas + texture but neither .json (non-manifest) nor .skel.
+        let zip = build_zip(&[("dummy.atlas", b"page.png\nsize:1,1\n"), ("tex.png", &[])]);
+        let bundle =
+            ModelBundle::open_bytes_with_root(&zip, "no-skeleton", &test_root("no-skeleton"))
+                .expect("open bundle without skeleton");
+        assert!(bundle.find_first("atlas").is_some());
+        assert!(
+            bundle.spine_layout().is_none(),
+            "a bundle without a skeleton has no spine layout"
+        );
+    }
+
+    #[test]
+    fn multi_page_spine_zip_lists_all_texture_pages_in_zip_order() {
+        let zip = build_zip(&[
+            ("model.atlas", b"page_a.png\nsize:8,8\nformat:RGBA8888\nfilter:Linear,Linear\nbody\nbounds:0,0,8,8\npage_b.png\nsize:8,8\nformat:RGBA8888\nfilter:Linear,Linear\nbody2\nbounds:0,0,8,8\n"),
+            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
+            ("page_a.png", &[0u8; 8]),
+            ("page_b.webp", &[0u8; 4]),
+            ("page_c.jpg", &[0u8; 2]),
+            ("notes.txt", b"not a texture"),
+        ]);
+        let bundle =
+            ModelBundle::open_bytes_with_root(&zip, "multi-page", &test_root("multi-page"))
+                .expect("open multi-page bundle");
+        let layout = bundle.spine_layout().expect("spine layout");
+        assert_eq!(layout.atlas_zip_path, "model.atlas");
+        assert_eq!(layout.skeleton_zip_path, "skeleton.json");
+        assert!(!layout.skeleton_binary);
+        // Every image member in archive order; the .txt member is excluded.
+        assert_eq!(
+            layout.texture_zip_paths,
+            vec![
+                "page_a.png".to_string(),
+                "page_b.webp".to_string(),
+                "page_c.jpg".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_skel_skeleton_is_preferred_and_flagged_binary() {
+        // Editor exports can carry both .json and .skel; .skel wins and is
+        // flagged binary.
+        let zip = build_zip(&[
+            ("model.atlas", b"page.png\nsize:8,8\n"),
+            ("skeleton.json", br#"{"skeleton":{"spine":"4.2.18"}}"#),
+            ("skeleton.skel", &[0xDE, 0xAD, 0xBE, 0xEF]),
+            ("page.png", &[0u8; 8]),
+        ]);
+        let bundle =
+            ModelBundle::open_bytes_with_root(&zip, "binary-skel", &test_root("binary-skel"))
+                .expect("open binary-skel bundle");
+        let layout = bundle.spine_layout().expect("spine layout");
+        assert_eq!(layout.skeleton_zip_path, "skeleton.skel");
+        assert!(
+            layout.skeleton_binary,
+            ".skel skeletons must be flagged binary"
+        );
+        assert_eq!(layout.texture_zip_paths, vec!["page.png".to_string()]);
+    }
+
+    #[test]
+    fn binary_skel_only_skeleton_is_flagged_binary() {
+        // .skel with no .json sibling at all also reports binary=true.
+        let zip = build_zip(&[
+            ("model.atlas", b"page.png\nsize:8,8\n"),
+            ("skeleton.skel", &[0x01, 0x02, 0x03]),
+            ("page.png", &[0u8; 8]),
+        ]);
+        let bundle = ModelBundle::open_bytes_with_root(&zip, "skel-only", &test_root("skel-only"))
+            .expect("open skel-only bundle");
+        let layout = bundle.spine_layout().expect("spine layout");
+        assert_eq!(layout.skeleton_zip_path, "skeleton.skel");
+        assert!(layout.skeleton_binary);
+    }
 }

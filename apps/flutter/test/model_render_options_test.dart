@@ -124,6 +124,13 @@ void main() {
       );
     });
 
+    test('clamps negative and huge maxFps ints at the boundaries', () {
+      expect(parseSpineOptions({'maxFps': -1}, null).maxFps, 0);
+      expect(parseSpineOptions({'maxFps': 0}, null).maxFps, 0);
+      expect(parseSpineOptions({'maxFps': 120}, null).maxFps, 120);
+      expect(parseSpineOptions({'maxFps': 121}, null).maxFps, 120);
+    });
+
     test('honours idleAnimationEnabled and falls back on wrong types', () {
       expect(
         parseSpineOptions(
@@ -271,6 +278,21 @@ void main() {
       expect(config.placement, const ModelPlacement.identity());
     });
 
+    test('treats string booleans as the defaults, not truthy', () {
+      final config = parseLive2dOptions({
+        'live2dDisableFocus': 'true',
+        'live2dIdleAnimationEnabled': 'false',
+        'live2dAutoBlinkEnabled': 'false',
+        'live2dForceAutoBlinkEnabled': 'true',
+        'live2dShadowEnabled': 'false',
+      }, null);
+      expect(config.nativeOptions['live2dDisableFocus'], isFalse);
+      expect(config.nativeOptions['live2dIdleAnimationEnabled'], isTrue);
+      expect(config.nativeOptions['live2dAutoBlinkEnabled'], isTrue);
+      expect(config.nativeOptions['live2dForceAutoBlinkEnabled'], isFalse);
+      expect(config.nativeOptions['live2dShadowEnabled'], isTrue);
+    });
+
     test('maps live2dMaxFps to maxFps and clamps it to 0..120', () {
       final config = parseLive2dOptions({'live2dMaxFps': 30}, null);
       expect(config.maxFps, 30);
@@ -362,6 +384,416 @@ void main() {
       expect(settingsSectionForKind(ModelKind.live2d), 'live2d');
       expect(settingsSectionForKind(ModelKind.vrm), isNull);
       expect(settingsSectionForKind(ModelKind.none), isNull);
+    });
+
+    test('covers every ModelKind value exactly once', () {
+      // Exhaustive: every enum member maps either to its section or null.
+      final mapped = <ModelKind, String?>{
+        for (final kind in ModelKind.values) kind: settingsSectionForKind(kind),
+      };
+      expect(
+        mapped,
+        <ModelKind, String?>{
+          ModelKind.none: null,
+          ModelKind.vrm: null,
+          ModelKind.spine: 'spine',
+          ModelKind.mmd: 'mmd',
+          ModelKind.live2d: 'live2d',
+        },
+      );
+      expect(ModelKind.values, hasLength(5));
+    });
+  });
+
+  group('ModelPlacement.parse edge cases', () {
+    test('non-map inputs fall back to identity', () {
+      for (final raw in <Object?>[null, 42, 'place', <int>[1, 2], true]) {
+        expect(ModelPlacement.parse(raw), const ModelPlacement.identity());
+        expect(ModelPlacement.parse(raw).isIdentity, isTrue);
+      }
+    });
+
+    test('NaN and infinities fall back per axis', () {
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': double.nan,
+          'y': double.infinity,
+          'scale': double.negativeInfinity,
+        }),
+        const ModelPlacement.identity(),
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': double.nan,
+          'y': 5,
+          'scale': 2,
+        }),
+        const ModelPlacement(x: 0, y: 5, scale: 2),
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': 10,
+          'y': double.infinity,
+          'scale': double.nan,
+        }),
+        const ModelPlacement(x: 10, y: 0, scale: 1.0),
+      );
+    });
+
+    test('string, bool and list axis values fall back per axis', () {
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': '42',
+          'y': true,
+          'scale': '2',
+        }),
+        const ModelPlacement.identity(),
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': '42',
+          'y': 3,
+          'scale': <int>[2],
+        }),
+        const ModelPlacement(x: 0, y: 3, scale: 1.0),
+      );
+    });
+
+    test('int axes convert to double and missing axes fall back', () {
+      final placement = ModelPlacement.parse(<String, dynamic>{
+        'x': 5,
+        'scale': 2,
+      });
+      expect(placement, const ModelPlacement(x: 5, y: 0, scale: 2));
+      expect(placement.x, 5.0);
+      expect(placement.scale, 2.0);
+    });
+
+    test('clamps x/y to +-100000 and scale to 0.1..8.0', () {
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': -100001,
+          'y': 100001,
+          'scale': 0,
+        }),
+        const ModelPlacement(x: -100000, y: 100000, scale: 0.1),
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{
+          'x': 100000,
+          'y': -100000,
+          'scale': 8.0,
+        }),
+        const ModelPlacement(x: 100000, y: -100000, scale: 8.0),
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{'scale': 9}).scale,
+        8.0,
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{'scale': 0.1}).scale,
+        0.1,
+      );
+      expect(
+        ModelPlacement.parse(<String, dynamic>{'scale': 0.05}).scale,
+        0.1,
+      );
+    });
+
+    test('equality, hashCode, toString and isIdentity', () {
+      const identity = ModelPlacement.identity();
+      expect(identity.isIdentity, isTrue);
+      expect(const ModelPlacement(x: 0, y: 0, scale: 1.0), identity);
+      expect(
+        const ModelPlacement(x: 0, y: 0, scale: 1.0).hashCode,
+        identity.hashCode,
+      );
+      expect(ModelPlacement.parse(<String, dynamic>{}), identity);
+      expect(const ModelPlacement(x: 1, y: 0, scale: 1.0).isIdentity, isFalse);
+      expect(const ModelPlacement(x: 0, y: 0, scale: 2).isIdentity, isFalse);
+      expect(
+        const ModelPlacement(x: 1, y: 2, scale: 3) ==
+            const ModelPlacement(x: 1, y: 2, scale: 3),
+        isTrue,
+      );
+      expect(
+        const ModelPlacement(x: 1, y: 2, scale: 3) ==
+            const ModelPlacement(x: 1, y: 2, scale: 4),
+        isFalse,
+      );
+      expect(
+        const ModelPlacement(x: 1, y: 2, scale: 3).toString(),
+        'ModelPlacement(x: 1.0, y: 2.0, scale: 3.0)',
+      );
+      expect(
+        identity.toString(),
+        'ModelPlacement(x: 0.0, y: 0.0, scale: 1.0)',
+      );
+    });
+  });
+
+  group('parsers reject non-finite, string and malformed sections', () {
+    test('parseSpineOptions falls back on non-finite doubles', () {
+      final config = parseSpineOptions(<String, dynamic>{
+        'maxFps': double.infinity,
+        'renderScale': double.negativeInfinity,
+        'mixDuration': double.nan,
+        'animationSpeed': double.infinity,
+      }, null);
+      expect(config.maxFps, 0);
+      expect(config.nativeOptions['renderScale'], 1.0);
+      expect(config.nativeOptions['mixDuration'], 0.2);
+      expect(config.nativeOptions['animationSpeed'], 1.0);
+      expect(
+        parseSpineOptions(<String, dynamic>{'maxFps': double.nan}, null).maxFps,
+        0,
+      );
+    });
+
+    test('parseSpineOptions falls back on string numbers and booleans', () {
+      final config = parseSpineOptions(<String, dynamic>{
+        'maxFps': '60',
+        'renderScale': '2',
+        'idleAnimationEnabled': 'false',
+      }, null);
+      expect(config.maxFps, 0);
+      expect(config.nativeOptions['renderScale'], 1.0);
+      expect(config.nativeOptions['idleAnimationEnabled'], isTrue);
+      expect(
+        parseSpineOptions(<String, dynamic>{
+          'idleAnimationEnabled': 0,
+        }, null).nativeOptions['idleAnimationEnabled'],
+        isTrue,
+      );
+      expect(
+        parseSpineOptions(<String, dynamic>{
+          'idleAnimationEnabled': false,
+        }, null).nativeOptions['idleAnimationEnabled'],
+        isFalse,
+      );
+    });
+
+    test('parseSpineOptions: malformed positioning.models falls back to scalePos', () {
+      final spine = <String, dynamic>{
+        'scalePos': <String, dynamic>{'x': 1, 'y': 2, 'scale': 3},
+      };
+      for (final models in <Object?>[
+        <dynamic>[<String, dynamic>{'x': 9}],
+        null,
+        42,
+        'hero',
+      ]) {
+        expect(
+          parseSpineOptions(
+            spine,
+            <String, dynamic>{'models': models},
+            modelKey: 'hero',
+          ).placement,
+          const ModelPlacement(x: 1, y: 2, scale: 3),
+        );
+      }
+    });
+
+    test('parseSpineOptions: non-Map models[key] falls back to scalePos', () {
+      final spine = <String, dynamic>{
+        'scalePos': <String, dynamic>{'x': 1, 'y': 2, 'scale': 3},
+      };
+      for (final entry in <Object?>[42, 'hero', <int>[1, 2], null]) {
+        expect(
+          parseSpineOptions(
+            spine,
+            <String, dynamic>{
+              'models': <String, dynamic>{'hero': entry},
+            },
+            modelKey: 'hero',
+          ).placement,
+          const ModelPlacement(x: 1, y: 2, scale: 3),
+        );
+      }
+    });
+
+    test('parseSpineOptions: malformed scalePos axes fall back per axis', () {
+      expect(parseSpineOptions(<String, dynamic>{'scalePos': 42}, null).placement,
+          const ModelPlacement.identity());
+      expect(
+        parseSpineOptions(<String, dynamic>{
+          'scalePos': <String, dynamic>{
+            'x': '9',
+            'y': double.nan,
+            'scale': 999,
+          },
+        }, null).placement,
+        const ModelPlacement(x: 0, y: 0, scale: 8.0),
+      );
+      // A present positioning entry wins over scalePos even when one axis
+      // is non-finite; that axis falls back to identity, not to scalePos.
+      expect(
+        parseSpineOptions(
+          <String, dynamic>{
+            'scalePos': <String, dynamic>{'x': 9, 'y': 9, 'scale': 9},
+          },
+          <String, dynamic>{
+            'models': <String, dynamic>{
+              'hero': <String, dynamic>{
+                'x': double.nan,
+                'y': 2,
+                'scale': 3,
+              },
+            },
+          },
+          modelKey: 'hero',
+        ).placement,
+        const ModelPlacement(x: 0, y: 2, scale: 3),
+      );
+    });
+
+    test('parseMmdOptions falls back on non-finite and string values', () {
+      final config = parseMmdOptions(<String, dynamic>{
+        'mmdRenderScale': double.infinity,
+        'mmdIdleAnimationEnabled': 'false',
+      }, null);
+      expect(config.nativeOptions['mmdRenderScale'], 1.0);
+      expect(config.nativeOptions['mmdIdleAnimationEnabled'], isTrue);
+      expect(
+        parseMmdOptions(<String, dynamic>{'mmdRenderScale': double.nan}, null)
+            .nativeOptions['mmdRenderScale'],
+        1.0,
+      );
+      expect(
+        parseMmdOptions(<String, dynamic>{'mmdRenderScale': '2'}, null)
+            .nativeOptions['mmdRenderScale'],
+        1.0,
+      );
+      expect(
+        parseMmdOptions(<String, dynamic>{'mmdRenderScale': -1}, null)
+            .nativeOptions['mmdRenderScale'],
+        0.1,
+      );
+    });
+
+    test('parseMmdOptions: malformed positioning yields identity placement', () {
+      for (final positioning in <Map<String, dynamic>?>[
+        <String, dynamic>{
+          'models': <dynamic>[1, 2],
+        },
+        <String, dynamic>{'models': null},
+        <String, dynamic>{'models': 42},
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': 42},
+        },
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': 'here'},
+        },
+        <String, dynamic>{
+          'models': <String, dynamic>{
+            'hero': <String, dynamic>{
+              'x': double.infinity,
+              'y': '7',
+              'scale': double.nan,
+            },
+          },
+        },
+      ]) {
+        expect(
+          parseMmdOptions(null, positioning, modelKey: 'hero').placement,
+          const ModelPlacement.identity(),
+        );
+      }
+    });
+
+    test('parseLive2dOptions falls back on non-finite and string values', () {
+      final config = parseLive2dOptions(<String, dynamic>{
+        'live2dFollowSpeed': double.infinity,
+        'live2dMaxFps': double.infinity,
+        'live2dDisableFocus': 'true',
+        'live2dIdleAnimationEnabled': 'false',
+        'live2dShadowEnabled': 1,
+      }, null);
+      expect(config.nativeOptions['live2dFollowSpeed'], 0.5);
+      expect(config.maxFps, 0);
+      expect(config.nativeOptions['live2dDisableFocus'], isFalse);
+      expect(config.nativeOptions['live2dIdleAnimationEnabled'], isTrue);
+      expect(config.nativeOptions['live2dShadowEnabled'], isTrue);
+      expect(
+        parseLive2dOptions(<String, dynamic>{
+          'live2dFollowSpeed': double.nan,
+        }, null).nativeOptions['live2dFollowSpeed'],
+        0.5,
+      );
+      expect(
+        parseLive2dOptions(<String, dynamic>{
+          'live2dFollowSpeed': '0.9',
+          'live2dMaxFps': '30',
+        }, null).nativeOptions['live2dFollowSpeed'],
+        0.5,
+      );
+      expect(
+        parseLive2dOptions(<String, dynamic>{
+          'live2dFollowSpeed': '0.9',
+          'live2dMaxFps': '30',
+        }, null).maxFps,
+        0,
+      );
+    });
+
+    test('parseLive2dOptions: malformed positioning yields identity placement', () {
+      for (final positioning in <Map<String, dynamic>?>[
+        <String, dynamic>{
+          'models': <dynamic>[1],
+        },
+        <String, dynamic>{'models': null},
+        <String, dynamic>{'models': 7},
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': <int>[1, 2, 3]},
+        },
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': null},
+        },
+      ]) {
+        expect(
+          parseLive2dOptions(null, positioning, modelKey: 'hero').placement,
+          const ModelPlacement.identity(),
+        );
+      }
+    });
+
+    test('parseVrmPlacement: malformed positioning yields identity', () {
+      for (final positioning in <Map<String, dynamic>?>[
+        <String, dynamic>{
+          'models': <dynamic>[1],
+        },
+        <String, dynamic>{'models': null},
+        <String, dynamic>{'models': 42},
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': 42},
+        },
+        <String, dynamic>{
+          'models': <String, dynamic>{'hero': 'hero'},
+        },
+        <String, dynamic>{
+          'models': <String, dynamic>{
+            'hero': <String, dynamic>{
+              'x': '5',
+              'y': double.negativeInfinity,
+              'scale': double.nan,
+            },
+          },
+        },
+      ]) {
+        expect(
+          parseVrmPlacement(positioning, modelKey: 'hero'),
+          const ModelPlacement.identity(),
+        );
+      }
+      // No modelKey: even a well-formed entry is not selected.
+      expect(
+        parseVrmPlacement(<String, dynamic>{
+          'models': <String, dynamic>{
+            'hero': <String, dynamic>{'x': 5, 'y': 6, 'scale': 2},
+          },
+        }),
+        const ModelPlacement.identity(),
+      );
     });
   });
 

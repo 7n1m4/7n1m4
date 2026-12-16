@@ -816,6 +816,79 @@ mod tests {
     }
 
     #[test]
+    fn degenerate_triangle_paints_nothing() {
+        let textures = vec![solid_texture(1, 1, [255, 0, 0, 255])];
+        // Collinear vertices: zero signed area, skipped without panic.
+        let mut d = square(0, 0, 1.0, 0, 1);
+        d.positions = vec![-1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        d.indices = vec![0, 1, 2];
+        let frame = rasterize(&textures, mapping(), &[d], false).unwrap();
+        assert!(
+            frame.iter().all(|&b| b == 0),
+            "degenerate triangle paints nothing"
+        );
+    }
+
+    #[test]
+    fn out_of_bounds_texture_index_is_skipped() {
+        let textures = vec![solid_texture(1, 1, [255, 0, 0, 255])];
+        // Far past the texture list, and a negative index: both skip.
+        let frame = rasterize(&textures, mapping(), &[square(0, 99, 1.0, 0, 1)], false).unwrap();
+        assert_eq!(pixel(&frame, 256, 256), [0, 0, 0, 0]);
+        let frame = rasterize(&textures, mapping(), &[square(0, -1, 1.0, 0, 1)], false).unwrap();
+        assert_eq!(pixel(&frame, 256, 256), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn uv_flip_places_top_and_bottom_halves() {
+        // 1x2 texture: row 0 red (top after the flip), row 1 blue.
+        // A square spanning v [0,1] bottom-to-top must put blue at
+        // the raster bottom and red at the raster top.
+        let tex = DecodedTexture {
+            name: "strip.png".to_string(),
+            width: 1,
+            height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
+        };
+        let frame = rasterize(&[tex], mapping(), &[square(0, 0, 1.0, 0, 1)], false).unwrap();
+        assert_eq!(pixel(&frame, 256, 100), [255, 0, 0, 255], "top half red");
+        assert_eq!(
+            pixel(&frame, 256, 412),
+            [0, 0, 255, 255],
+            "bottom half blue"
+        );
+    }
+
+    #[test]
+    fn zero_and_negative_canvas_extents_fail_safe() {
+        // The constructor substitutes 1.0 fallbacks, so degenerate
+        // canvas parameters stay finite and rasterize never panics.
+        for m in [
+            CanvasMapping::new(0.0, 512.0, 256.0, 256.0, 256.0),
+            CanvasMapping::new(512.0, 0.0, 256.0, 256.0, 256.0),
+            CanvasMapping::new(-512.0, -512.0, 256.0, 256.0, 256.0),
+            CanvasMapping::new(512.0, 512.0, 256.0, 256.0, 0.0),
+            CanvasMapping::new(512.0, 512.0, 256.0, 256.0, -256.0),
+        ] {
+            assert!(m.fit_scale(512).is_finite() && m.fit_scale(512) > 0.0);
+            let (px, py) = m.map_point(0.0, 0.0, 512);
+            assert!(
+                px.is_finite() && py.is_finite(),
+                "finite mapping: ({px}, {py})"
+            );
+        }
+        let textures = vec![solid_texture(1, 1, [255, 0, 0, 255])];
+        let frame = rasterize(
+            &textures,
+            CanvasMapping::new(0.0, 0.0, 0.0, 0.0, 0.0),
+            &[square(0, 0, 1.0, 0, 1)],
+            false,
+        )
+        .unwrap();
+        assert_eq!(frame.len(), 512 * 512 * 4);
+    }
+
+    #[test]
     fn blend_mode_resolution_from_flags() {
         assert_eq!(BlendModeKind::from_flags(0), BlendModeKind::Normal);
         assert_eq!(BlendModeKind::from_flags(1), BlendModeKind::Additive);

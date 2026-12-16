@@ -460,7 +460,10 @@ impl AnimaSpineRaster {
 /// texture entry into an RGBA8 page. A ZIP with no decodable PNGs still
 /// returns a rasterizer with an empty page list — draws then paint the
 /// solid-white fallback silhouette. Returns null only for null/empty
-/// input or a ZIP that cannot be opened.
+/// input; bytes that cannot be opened as a ZIP still return a
+/// rasterizer with an empty page list (the white fallback), so a
+/// corrupt archive degrades to the silhouette instead of failing the
+/// load.
 ///
 /// # Safety
 /// `zip_bytes` must point to `zip_len` readable bytes (or be null, which
@@ -478,7 +481,12 @@ pub unsafe extern "C" fn anima_spine_raster_create_from_zip(
     let bytes = unsafe { std::slice::from_raw_parts(zip_bytes, zip_len) };
     let bundle = match crate::bundle::ModelBundle::open_bytes(bytes, "model") {
         Ok(bundle) => bundle,
-        Err(_) => return std::ptr::null_mut(),
+        // Unopenable bytes (corrupt / non-ZIP) degrade to an empty page
+        // list: every draw then paints the solid-white fallback
+        // silhouette instead of the caller losing its rasterizer.
+        Err(_) => {
+            return Box::into_raw(Box::new(AnimaSpineRaster::new(Vec::new(), render_scale)));
+        }
     };
 
     // Atlas page order (authoritative for `draw.page`) plus every image
@@ -737,7 +745,9 @@ mod tests {
     }
 
     /// Rasterizer over `pages` at `scale`, leaked for the C ABI helpers.
-    fn raster(pages: Vec<PageImage>, scale: f32) -> *mut AnimaSpineRaster {
+    // Named differently from the ubiquitous local `raster` bindings so
+    // callers can keep a handle named `raster` and still build a second.
+    fn make_raster(pages: Vec<PageImage>, scale: f32) -> *mut AnimaSpineRaster {
         Box::into_raw(Box::new(AnimaSpineRaster::new(pages, scale)))
     }
 
@@ -868,7 +878,7 @@ mod tests {
 
     #[test]
     fn textured_triangle_rasterizes_opaque_texel() {
-        let raster = raster(vec![page(4, 4, [10, 200, 30, 255])], 0.5);
+        let raster = make_raster(vec![page(4, 4, [10, 200, 30, 255])], 0.5);
         let (vertices, indices, draws) = cover_triangle();
         render(raster, &vertices, &indices, &draws);
         let (w, h, pixels) = output(raster);
@@ -907,7 +917,7 @@ mod tests {
             (3, [255, 128, 0, 255], "screen"),
         ];
         for &(blend, expected, label) in cases {
-            let raster = raster(
+            let raster = make_raster(
                 vec![page(2, 2, [255, 0, 0, 255]), page(2, 2, [0, 255, 0, 255])],
                 0.5,
             );
@@ -938,7 +948,7 @@ mod tests {
     fn draw_alpha_modulates_source_alpha() {
         // Half-alpha red over transparent black -> premultiplied
         // (128, 0, 0, 128); zero alpha paints nothing.
-        let half = raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
+        let half = make_raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
         let (vertices, indices, mut draws) = cover_triangle();
         draws[0].alpha = 0.5;
         render(half, &vertices, &indices, &draws);
@@ -950,7 +960,7 @@ mod tests {
         );
         destroy(half);
 
-        let zero = raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
+        let zero = make_raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
         draws[0].alpha = 0.0;
         render(zero, &vertices, &indices, &draws);
         let (w, h, pixels) = output(zero);
@@ -963,7 +973,7 @@ mod tests {
         // Frame 1 near the origin; frame 2 far away at (1000, 1000). The
         // fitted bounds union-expand, so frame 2 still paints inside
         // the output instead of being fitted away or clipped.
-        let raster = raster(vec![page(2, 2, [9, 9, 9, 255])], 0.5);
+        let raster = make_raster(vec![page(2, 2, [9, 9, 9, 255])], 0.5);
         let (mut vertices, indices, draws) = cover_triangle();
         render(raster, &vertices, &indices, &draws);
         let (_, _, first) = output(raster);
@@ -984,7 +994,7 @@ mod tests {
 
     #[test]
     fn empty_frame_clears_output() {
-        let raster = raster(vec![page(2, 2, [255, 255, 255, 255])], 0.5);
+        let raster = make_raster(vec![page(2, 2, [255, 255, 255, 255])], 0.5);
         let (vertices, indices, draws) = cover_triangle();
         render(raster, &vertices, &indices, &draws);
         let (_, _, painted) = output(raster);
@@ -1019,7 +1029,7 @@ mod tests {
 
     #[test]
     fn set_render_scale_resizes_and_ignores_non_finite() {
-        let raster = raster(vec![], 0.5);
+        let raster = make_raster(vec![], 0.5);
         let (w, _, _) = output(raster);
         assert_eq!(w, 256);
         unsafe {
@@ -1192,6 +1202,434 @@ mod tests {
         unsafe {
             anima_spine_raster_destroy(std::ptr::null_mut());
         }
+    }
+
+    /// Count pixels close to `color` (per-channel tolerance 2), for
+    /// multi-page / multi-draw assertions.
+    fn count_color(pixels: &[u8], color: [u8; 4]) -> usize {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p.iter().zip(color.iter()).all(|(a, b)| near(*a, *b, 2)))
+            .count()
+    }
+
+    #[test]
+    fn multi_page_atlas_draws_sample_their_own_pages() {
+        // Two pages (0 = opaque red, 1 = opaque blue) and one draw per
+        // page painting the same center-covering triangle. The draws
+        // run back to back, so the second (normal blend over an opaque
+        // first) replaces the center with blue; the red-first render
+        // proves page 0. Both pixel colors must appear at the triangle
+        // location across the two frames, and a single frame holding
+        // both draws must still sample blue at the center (source-over
+        // of an opaque draw covers whatever painted before it).
+        let raster = make_raster(
+            vec![page(4, 4, [255, 0, 0, 255]), page(4, 4, [0, 0, 255, 255])],
+            0.5,
+        );
+        let (vertices, indices, mut draws) = cover_triangle();
+
+        draws[0].page = 0;
+        render(raster, &vertices, &indices, &draws);
+        let (w, h, pixels) = output(raster);
+        assert_eq!(center(&pixels, w, h), [255, 0, 0, 255], "draw on page 0");
+        assert!(
+            count_color(&pixels, [255, 0, 0, 255]) > 1_000,
+            "page 0 red paints a real area"
+        );
+
+        draws[0].page = 1;
+        render(raster, &vertices, &indices, &draws);
+        let (_, _, pixels) = output(raster);
+        assert_eq!(center(&pixels, w, h), [0, 0, 255, 255], "draw on page 1");
+        assert!(
+            count_color(&pixels, [0, 0, 255, 255]) > 1_000,
+            "page 1 blue paints a real area"
+        );
+
+        // Both draws in one frame, page-normal order: the later opaque
+        // blue draw covers the center.
+        draws.push(SpineRasterDraw {
+            page: 1,
+            blend: 0,
+            alpha: 1.0,
+            vertex_offset: 0,
+            vertex_count: 3,
+            index_offset: 0,
+            index_count: 3,
+        });
+        draws[0].page = 0;
+        render(raster, &vertices, &indices, &draws);
+        let (_, _, pixels) = output(raster);
+        assert_eq!(
+            center(&pixels, w, h),
+            [0, 0, 255, 255],
+            "second opaque draw wins the center"
+        );
+        destroy(raster);
+    }
+
+    #[test]
+    fn out_of_bounds_page_falls_back_to_white() {
+        // A draw whose page index has no decoded page samples as
+        // opaque white (the missing-page fallback) instead of
+        // panicking or painting nothing.
+        let raster = make_raster(vec![page(4, 4, [255, 0, 0, 255])], 0.5);
+        let (vertices, indices, mut draws) = cover_triangle();
+        draws[0].page = 99;
+        render(raster, &vertices, &indices, &draws);
+        let (w, h, pixels) = output(raster);
+        assert_eq!(center(&pixels, w, h), [255, 255, 255, 255]);
+        assert!(
+            count_color(&pixels, [255, 255, 255, 255]) > 1_000,
+            "white fallback paints a real area"
+        );
+        destroy(raster);
+    }
+
+    #[test]
+    fn degenerate_and_out_of_range_triangles_are_skipped() {
+        // Zero-area (collinear / coincident vertices) and triangles
+        // with out-of-range vertex indices paint nothing and never
+        // panic; a valid triangle in the same frame still paints.
+        let raster = make_raster(vec![page(4, 4, [255, 0, 0, 255])], 0.5);
+        let (mut vertices, _, draws) = cover_triangle();
+        // Collinear degenerate triangle reusing vertex slots 0..2.
+        vertices.push(SpineRasterVertex {
+            x: 0.0,
+            y: -50.0,
+            z: 0.0,
+            u: 0.5,
+            v: 0.0,
+        });
+        let mut indices: Vec<u32> = vec![0, 3, 1]; // collinear: zero area
+                                                   // Valid triangle on the cover vertices.
+        indices.extend_from_slice(&[0, 1, 2]);
+        // Out-of-range vertex indices (neither global nor offset base).
+        indices.extend_from_slice(&[999, 1000, 1001]);
+        // Trailing partial triangle (2 indices) is ignored.
+        indices.extend_from_slice(&[0, 1]);
+        let draw = SpineRasterDraw {
+            page: 0,
+            blend: 0,
+            alpha: 1.0,
+            vertex_offset: 0,
+            vertex_count: 4,
+            index_offset: 0,
+            index_count: indices.len() as u32,
+        };
+        render(raster, &vertices, &indices, &[draw]);
+        let (w, h, pixels) = output(raster);
+        assert_eq!(
+            center(&pixels, w, h),
+            [255, 0, 0, 255],
+            "the valid triangle still paints"
+        );
+        destroy(raster);
+
+        // A frame of only a degenerate triangle paints nothing.
+        let only_degenerate = make_raster(vec![page(4, 4, [255, 0, 0, 255])], 0.5);
+        let points = vec![
+            SpineRasterVertex {
+                x: 5.0,
+                y: 5.0,
+                z: 0.0,
+                u: 0.0,
+                v: 0.0,
+            },
+            SpineRasterVertex {
+                x: 5.0,
+                y: 5.0,
+                z: 0.0,
+                u: 1.0,
+                v: 0.0,
+            },
+            SpineRasterVertex {
+                x: 5.0,
+                y: 5.0,
+                z: 0.0,
+                u: 0.5,
+                v: 1.0,
+            },
+        ];
+        let draw = SpineRasterDraw {
+            index_count: 3,
+            ..draws[0]
+        };
+        render(only_degenerate, &points, &[0, 1, 2], &[draw]);
+        let (_, _, pixels) = output(only_degenerate);
+        assert!(
+            pixels.iter().all(|b| *b == 0),
+            "coincident-vertex triangle paints nothing"
+        );
+        destroy(only_degenerate);
+    }
+
+    #[test]
+    fn viewport_edge_triangles_clip_to_output_bounds() {
+        // Triangles extending far beyond the fitted view (negative and
+        // positive sides) clip to the output rectangle: painted pixels
+        // stay in `[0, 256) x [0, 256)`, the buffer keeps its exact
+        // length, and edge/corner pixels receive paint.
+        let raster = make_raster(
+            vec![page(2, 2, [255, 0, 0, 255]), page(2, 2, [0, 0, 255, 255])],
+            0.5,
+        );
+        let vertices = vec![
+            // Oversized right triangle spilling past every edge; its
+            // legs along the bottom and right sides leave the
+            // top-left output corner inside the triangle.
+            SpineRasterVertex {
+                x: -10_000.0,
+                y: 10_000.0,
+                z: 0.0,
+                u: 0.0,
+                v: 1.0,
+            },
+            SpineRasterVertex {
+                x: -10_000.0,
+                y: -10_000.0,
+                z: 0.0,
+                u: 0.0,
+                v: 0.0,
+            },
+            SpineRasterVertex {
+                x: 10_000.0,
+                y: -10_000.0,
+                z: 0.0,
+                u: 1.0,
+                v: 0.0,
+            },
+            // Triangle entirely outside the first frame's bounds,
+            // extending the fitted view on the positive-x side.
+            SpineRasterVertex {
+                x: 20_000.0,
+                y: 20_000.0,
+                z: 0.0,
+                u: 0.0,
+                v: 0.0,
+            },
+            SpineRasterVertex {
+                x: 30_000.0,
+                y: 20_000.0,
+                z: 0.0,
+                u: 1.0,
+                v: 0.0,
+            },
+            SpineRasterVertex {
+                x: 25_000.0,
+                y: 30_000.0,
+                z: 0.0,
+                u: 0.5,
+                v: 1.0,
+            },
+        ];
+        let indices: Vec<u32> = vec![0, 1, 2, 3, 4, 5];
+        let draws = vec![
+            SpineRasterDraw {
+                page: 0,
+                blend: 0,
+                alpha: 1.0,
+                vertex_offset: 0,
+                vertex_count: 6,
+                index_offset: 0,
+                index_count: 3,
+            },
+            SpineRasterDraw {
+                page: 1,
+                blend: 0,
+                alpha: 1.0,
+                vertex_offset: 0,
+                vertex_count: 6,
+                index_offset: 3,
+                index_count: 3,
+            },
+        ];
+        render(raster, &vertices, &indices, &draws);
+        let (w, h, pixels) = output(raster);
+        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        // The fitted view always contains every vertex (10% margin),
+        // so extreme world coordinates paint inside the output
+        // rectangle instead of indexing outside it: a large interior
+        // area is red, the far-away second triangle is blue, and the
+        // margin corners stay transparent. No pixel is ever written
+        // outside `[0, w) x [0, h)` (the buffer keeps its exact
+        // length and every painted pixel sits at a valid index).
+        assert!(
+            count_color(&pixels, [255, 0, 0, 255]) > 5_000,
+            "oversized negative/positive triangle paints a large area"
+        );
+        assert_eq!(pixel(&pixels, w, 0, 0), [0, 0, 0, 0], "margin corner");
+        assert_eq!(
+            pixel(&pixels, w, w - 1, h - 1),
+            [0, 0, 0, 0],
+            "opposite margin corner"
+        );
+        // The far-away second triangle paints within bounds too.
+        assert!(
+            count_color(&pixels, [0, 0, 255, 255]) > 0,
+            "off-view triangle still paints inside the output"
+        );
+        destroy(raster);
+    }
+
+    #[test]
+    fn alpha_out_of_range_clamps() {
+        // alpha > 1 clamps to 1 (fully opaque paint); negative alpha
+        // clamps to 0 and paints nothing.
+        let (vertices, indices, mut draws) = cover_triangle();
+
+        let over = make_raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
+        draws[0].alpha = 2.5;
+        render(over, &vertices, &indices, &draws);
+        let (w, h, pixels) = output(over);
+        assert_eq!(center(&pixels, w, h), [255, 0, 0, 255]);
+        destroy(over);
+
+        let under = make_raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
+        draws[0].alpha = -0.5;
+        render(under, &vertices, &indices, &draws);
+        let (_, _, pixels) = output(under);
+        assert_eq!(center(&pixels, w, h), [0, 0, 0, 0]);
+        destroy(under);
+    }
+
+    #[test]
+    fn unknown_blend_falls_back_to_normal() {
+        // blend 99 (and negative blends) take the normal source-over
+        // path, identical to blend 0: half-alpha green over opaque red
+        // yields the normal result (128, 128, 0, 255).
+        for blend in [99i32, -1] {
+            let raster = make_raster(
+                vec![page(2, 2, [255, 0, 0, 255]), page(2, 2, [0, 255, 0, 255])],
+                0.5,
+            );
+            let (vertices, indices, mut draws) = cover_triangle();
+            draws.push(SpineRasterDraw {
+                page: 1,
+                blend,
+                alpha: 0.5,
+                vertex_offset: 0,
+                vertex_count: 3,
+                index_offset: 0,
+                index_count: 3,
+            });
+            render(raster, &vertices, &indices, &draws);
+            let (w, h, pixels) = output(raster);
+            let got = center(&pixels, w, h);
+            for channel in 0..4 {
+                assert!(
+                    near(got[channel], [128, 128, 0, 255][channel], 2),
+                    "blend {blend}: channel {channel} got {got:?}"
+                );
+            }
+            destroy(raster);
+        }
+    }
+
+    #[test]
+    fn dynamic_render_scale_resizes_output() {
+        // 0.5 -> 256, 2.0 -> 1024, NaN ignored (existing coverage
+        // pins the creation-time sizes and the clamp floor; this pins
+        // repeated dynamic resizes on one handle).
+        let raster = make_raster(vec![], 1.0);
+        let (w, h, pixels) = output(raster);
+        assert_eq!((w, h), (512, 512));
+        assert_eq!(pixels.len(), 512 * 512 * 4);
+
+        unsafe { anima_spine_raster_set_render_scale(raster, 0.5) };
+        let (w, h, pixels) = output(raster);
+        assert_eq!((w, h), (256, 256));
+        assert_eq!(pixels.len(), 256 * 256 * 4);
+
+        unsafe { anima_spine_raster_set_render_scale(raster, 2.0) };
+        let (w, h, pixels) = output(raster);
+        assert_eq!((w, h), (1024, 1024));
+        assert_eq!(pixels.len(), 1024 * 1024 * 4);
+
+        unsafe { anima_spine_raster_set_render_scale(raster, f32::NAN) };
+        let (w, _, _) = output(raster);
+        assert_eq!(w, 1024, "NaN scale is ignored");
+        destroy(raster);
+    }
+
+    #[test]
+    fn null_pointer_ffi_calls_are_safe() {
+        // Every entry point tolerates null handles, null buffers and
+        // null out-pointers without crashing.
+        unsafe {
+            anima_spine_raster_set_render_scale(std::ptr::null_mut(), 2.0);
+            anima_spine_raster_set_render_scale(std::ptr::null_mut(), f32::NAN);
+            anima_spine_raster_destroy(std::ptr::null_mut());
+        }
+        assert_eq!(
+            unsafe {
+                anima_spine_raster_output(
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            1
+        );
+        // Live raster, null render buffers: clears to transparent.
+        let raster = make_raster(vec![page(2, 2, [255, 0, 0, 255])], 0.5);
+        let (vertices, indices, draws) = cover_triangle();
+        render(raster, &vertices, &indices, &draws);
+        let (_, _, painted) = output(raster);
+        assert!(painted.iter().any(|b| *b != 0));
+        unsafe {
+            anima_spine_raster_render(
+                raster,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+            );
+        }
+        let (_, _, cleared) = output(raster);
+        assert!(cleared.iter().all(|b| *b == 0));
+        // Null out-pointers are skipped; the call still succeeds.
+        assert_eq!(
+            unsafe {
+                anima_spine_raster_output(
+                    raster,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        destroy(raster);
+    }
+
+    #[test]
+    fn corrupt_zip_bytes_return_fallback_rasterizer() {
+        // Non-ZIP bytes degrade to a valid rasterizer with an empty
+        // page list: draws paint the opaque-white fallback silhouette
+        // instead of returning null (which would fail the C++ load).
+        let garbage = b"this is definitely not a zip archive at all........";
+        let raster =
+            unsafe { anima_spine_raster_create_from_zip(garbage.as_ptr(), garbage.len(), 0.5) };
+        assert!(
+            !raster.is_null(),
+            "corrupt bytes must still yield a rasterizer"
+        );
+        let (w, h, _) = output(raster);
+        assert_eq!((w, h), (256, 256));
+        let (vertices, indices, draws) = cover_triangle();
+        render(raster, &vertices, &indices, &draws);
+        let (_, _, pixels) = output(raster);
+        assert_eq!(center(&pixels, w, h), [255, 255, 255, 255]);
+        destroy(raster);
     }
 
     #[test]

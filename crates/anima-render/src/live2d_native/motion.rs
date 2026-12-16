@@ -1008,6 +1008,189 @@ mod tests {
     }
 
     #[test]
+    fn inverse_stepped_clamps_before_start_and_chained_segments() {
+        // Non-zero start (t0=1, v0=2): before t0 clamps to v0.
+        let segs = vec![1.0, 2.0, 3.0, 3.0, 8.0];
+        assert!(close(evaluate_curve(&segs, 0.0).unwrap(), 2.0));
+        assert!(close(evaluate_curve(&segs, 0.001).unwrap(), 2.0));
+        // Chained across the inverse-step boundary: at t1 the value is
+        // still v1, then the following linear segment continues from it.
+        let chained = vec![0.0, 2.0, 3.0, 1.0, 8.0, 0.0, 2.0, 12.0];
+        assert!(close(evaluate_curve(&chained, 0.5).unwrap(), 8.0));
+        assert!(close(evaluate_curve(&chained, 1.5).unwrap(), 10.0));
+        assert!(close(evaluate_curve(&chained, 5.0).unwrap(), 12.0));
+    }
+
+    #[test]
+    fn non_looping_motion_clamps_at_duration() {
+        let mut model = fixture_model();
+        let bytes = br#"{"Meta":{"Duration":2.0,"Loop":false,"Fps":30},
+            "Curves":[{"Target":"Parameter","Id":"ParamAngleX","Segments":[0,0,0,2,10]}]}"#;
+        model.idle_motion = Some(parse_motion_json(bytes).unwrap());
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        let mut ev = ParamEvaluator::default();
+        let mut params = vec![row("ParamAngleX", -30.0, 30.0, -99.0)];
+        // t=3 past the 2s duration: a non-looping motion holds its end
+        // value (10) instead of wrapping like the looping test above.
+        ev.eval_params(&model, &options, 3.0, &mut params);
+        assert!(close(params[0].4, 10.0), "clamped end: {}", params[0].4);
+    }
+
+    #[test]
+    fn malformed_options_json_is_rejected_loudly() {
+        // `from_json` propagates parse failures (the C ABI maps them to
+        // a nonzero `set_options` result); it must never silently
+        // substitute defaults for garbage input.
+        assert!(Live2dOptions::from_json(Some("{ not json")).is_err());
+        assert!(Live2dOptions::from_json(Some(r#"{"live2dFollowSpeed": "fast"}"#)).is_err());
+        // Negative follow speed clamps to the 0 floor (the 7.0 ceiling
+        // case is covered by `options_defaults_and_clamped_follow_speed`).
+        let opts = Live2dOptions::from_json(Some(r#"{"live2dFollowSpeed": -3.0}"#)).unwrap();
+        assert_eq!(opts.live2d_follow_speed, 0.0);
+    }
+
+    #[test]
+    fn blink_disabled_holds_eye_open_through_blink_window() {
+        let model = fixture_model();
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        let mut ev = ParamEvaluator {
+            time_since_blink: 3.5,
+            ..ParamEvaluator::default()
+        };
+        let mut params = vec![row("ParamEyeLOpen", 0.0, 1.0, 1.0)];
+        ev.eval_params(&model, &options, 0.09, &mut params);
+        assert!(close(params[0].4, 1.0), "no blink dip: {}", params[0].4);
+        assert_eq!(ev.blink_factor, 1.0);
+    }
+
+    #[test]
+    fn follow_speed_full_snaps_gaze_toward_target() {
+        let model = fixture_model();
+        // followSpeed 1.0: the damping factor is 1-exp(-8) ~ 1, so one
+        // step lands the smoothed gaze essentially on the ambient
+        // target (vs 0.0, covered by `follow_speed_zero_holds_gaze_at_zero`).
+        let mut ev = ParamEvaluator {
+            time_seconds: 5.0,
+            ..ParamEvaluator::default()
+        };
+        let options = Live2dOptions {
+            live2d_follow_speed: 1.0,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        let mut params = vec![row("ParamAngleX", -30.0, 30.0, 0.0)];
+        ev.eval_params(&model, &options, 0.016, &mut params);
+        let target = 6.0 * (5.016f32 * 0.35).sin();
+        assert!(
+            (ev.gaze_smoothed[0] - target).abs() < 0.01,
+            "smoothed {} vs target {target}",
+            ev.gaze_smoothed[0]
+        );
+        assert!(params[0].4.abs() > 0.1, "gaze moved: {}", params[0].4);
+    }
+
+    #[test]
+    fn force_blink_overrides_motion_driven_eye_open() {
+        let mut model = fixture_model();
+        // Idle motion drives the eye fully open (1.0) for the whole
+        // duration; mid-blink the force mode must replace that with
+        // default * dip, proving the override beats motion too.
+        let bytes = br#"{"Meta":{"Duration":5.0,"Loop":true,"Fps":30},
+            "Curves":[{"Target":"Parameter","Id":"ParamEyeLOpen","Segments":[0,1,0,5,1]}]}"#;
+        model.idle_motion = Some(parse_motion_json(bytes).unwrap());
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_force_auto_blink_enabled: true,
+            ..Live2dOptions::default()
+        };
+        let mut ev = ParamEvaluator {
+            time_since_blink: 3.5,
+            ..ParamEvaluator::default()
+        };
+        let mut params = vec![row("ParamEyeLOpen", 0.0, 1.0, 0.8)];
+        ev.eval_params(&model, &options, 0.09, &mut params);
+        let dip = ParamEvaluator::blink_dip(0.09);
+        assert!(
+            close(params[0].4, 0.8 * dip),
+            "force default*dip {} vs {}",
+            params[0].4,
+            0.8 * dip
+        );
+        assert!(params[0].4 < 0.5, "motion 1.0 overridden: {}", params[0].4);
+    }
+
+    #[test]
+    fn expression_fades_in_partially_then_empty_tag_clears() {
+        let model = fixture_model();
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        // Happy fade-in is 0.3s: a 0.15s step applies half weight, so
+        // the Add mouth param lands at 0.25 (not the saturated 0.5).
+        let mut ev = ParamEvaluator::default();
+        ev.set_emotion("happy", 1.0);
+        let mut params = vec![row("ParamMouthOpenY", 0.0, 1.0, 0.0)];
+        ev.eval_params(&model, &options, 0.15, &mut params);
+        assert!(close(params[0].4, 0.25), "half fade-in: {}", params[0].4);
+        // An empty tag fades the expression out like `neutral`.
+        ev.set_emotion("happy", 1.0);
+        ev.eval_params(&model, &options, 0.3, &mut params);
+        assert!(close(params[0].4, 0.5), "saturated: {}", params[0].4);
+        ev.set_emotion("", 0.0);
+        ev.eval_params(&model, &options, 1.0, &mut params);
+        assert!(
+            close(params[0].4, 0.0),
+            "empty tag cleared: {}",
+            params[0].4
+        );
+    }
+
+    #[test]
+    fn lip_sync_never_below_expression_when_expression_opens_more() {
+        let model = fixture_model();
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        // Expression Add gives 0.5; a smaller lip-sync weight (0.1)
+        // must not drag it down: lip-sync applies max(), after the
+        // expression, so 0.5 stands (inverse of `lip_sync_wins...`).
+        let mut ev = ParamEvaluator::default();
+        ev.set_emotion("happy", 1.0);
+        ev.set_lip_sync(0.1);
+        let mut params = vec![row("ParamMouthOpenY", 0.0, 1.0, 0.0)];
+        ev.eval_params(&model, &options, 1.0, &mut params);
+        assert!(close(params[0].4, 0.5), "expression held: {}", params[0].4);
+    }
+
+    #[test]
+    fn params_clamped_to_range_floor() {
+        let model = fixture_model();
+        let options = Live2dOptions {
+            live2d_disable_focus: true,
+            live2d_auto_blink_enabled: false,
+            ..Live2dOptions::default()
+        };
+        // Default below the authored floor still clamps up on eval
+        // (ceiling case: `params_clamped_to_authored_range`).
+        let mut ev = ParamEvaluator::default();
+        let mut params = vec![row("ParamAngleX", -30.0, 30.0, -99.0)];
+        ev.eval_params(&model, &options, 0.016, &mut params);
+        assert_eq!(params[0].4, -30.0);
+    }
+
+    #[test]
     fn empty_segments_and_truncated_curves_are_safe() {
         assert!(evaluate_curve(&[], 1.0).is_none());
         assert!(evaluate_curve(&[0.0], 1.0).is_none());

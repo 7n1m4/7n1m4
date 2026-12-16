@@ -53,6 +53,7 @@ fn main() {
     // Cubism SDK detection (Live2D Core). Only a user-supplied SDK under
     // AIRI_CUBISM_NATIVE_DIR counts; nothing is downloaded or vendored.
     println!("cargo:rerun-if-env-changed=AIRI_CUBISM_NATIVE_DIR");
+    println!("cargo:rerun-if-env-changed=AIRI_CUBISM_DISABLE_CACHE");
     println!(
         "cargo:rerun-if-changed={}",
         manifest_dir.join("cpp/live2d_cubism_abi.h").display()
@@ -61,12 +62,15 @@ fn main() {
     if env::var_os("CARGO_FEATURE_LIVE2D").is_some() && cubism_sdk.is_none() {
         panic!(
             "anima-render: the `live2d` feature requires the Cubism SDK for Native, \
-             but no valid SDK was found at AIRI_CUBISM_NATIVE_DIR (expected \
+             but no valid SDK was found at AIRI_CUBISM_NATIVE_DIR or in the \
+             git-ignored local cache .cache/cubism-native (expected \
              <dir>/Core/include/Live2DCubismCore.h plus libLive2DCubismCore.a or \
              libLive2DCubismCore.so under Core/lib/linux/x86_64/ or \
              Core/dll/linux/x86_64/). Download the Cubism SDK for Native from \
-             https://www.live2d.com/en/sdk/download/ , unpack it, and set \
-             AIRI_CUBISM_NATIVE_DIR to its root."
+             https://www.live2d.com/en/sdk/download/native/ , unpack it, and \
+             set AIRI_CUBISM_NATIVE_DIR to its root or run \
+             scripts/setup-cubism-native.sh <path-to-CubismSdkForNative-*.zip> \
+             to populate .cache/cubism-native."
         );
     }
     let target_family = env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
@@ -199,12 +203,25 @@ fn emit_rerun_if_changed(root: &Path) {
 
 /// Locate a user-supplied Cubism SDK for Native under AIRI_CUBISM_NATIVE_DIR.
 ///
+/// When `AIRI_CUBISM_NATIVE_DIR` is unset (and `AIRI_CUBISM_DISABLE_CACHE` is
+/// not set), the git-ignored local dev cache `<workspace_root>/.cache/cubism-native`
+/// is also checked. No `rerun-if-changed` is emitted for that cache path: it
+/// may not exist, and Cargo would rebuild on every run when it is absent.
+///
 /// Returns `(core_include_dir, lib_dir, is_static)` when the Core header and a
 /// `libLive2DCubismCore.a`/`.so` are both present; `None` otherwise. Nothing
 /// is downloaded or vendored — the SDK is fetched by the user after accepting
 /// the Live2D terms (see docs/live2d-integration-notes.md).
 fn find_cubism_sdk() -> Option<(PathBuf, PathBuf, bool)> {
-    let sdk = PathBuf::from(env::var_os("AIRI_CUBISM_NATIVE_DIR")?);
+    let sdk = match env::var_os("AIRI_CUBISM_NATIVE_DIR") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ if env::var_os("AIRI_CUBISM_DISABLE_CACHE").is_none() => {
+            let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok()?;
+            let workspace_root = Path::new(&manifest_dir).parent().and_then(|p| p.parent())?;
+            workspace_root.join(".cache").join("cubism-native")
+        }
+        _ => return None,
+    };
     let core_include = sdk.join("Core").join("include");
     if !core_include.join("Live2DCubismCore.h").is_file() {
         return None;

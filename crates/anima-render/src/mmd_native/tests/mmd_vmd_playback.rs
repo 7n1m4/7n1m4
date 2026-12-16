@@ -579,3 +579,302 @@ fn idle_animation_disabled_suppresses_vmd_but_not_lipsync_or_emotion() {
         "resumed sampling wraps past duration to frame 30, got {resumed:?}"
     );
 }
+
+/// VMD whose centre bone sits at a constant z offset at every key, so the
+/// sampled pose identifies the file regardless of interpolation easing.
+fn build_vmd_at_z(z: f32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"Vocaloid Motion Data 0002\0\0\0\0\0");
+    w_fixed(&mut buf, "synthetic", 20);
+    w_u32(&mut buf, 2);
+    w_bone_key(&mut buf, "センター", 0, [0.0, 0.0, z], [0.0, 0.0, 0.0, 1.0]);
+    w_bone_key(
+        &mut buf,
+        "センター",
+        30,
+        [0.0, 0.0, z],
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    w_u32(&mut buf, 0); // morphs
+    w_u32(&mut buf, 0); // cameras
+    w_u32(&mut buf, 0); // lights
+    w_u32(&mut buf, 0); // shadows
+    buf
+}
+
+/// Write only `model.pmx` into `dir` and load it (no companion written yet).
+fn load_pmx_only(
+    dir: &std::path::Path,
+) -> (MmdNativeRenderer, crate::contract::airi_render_handle) {
+    std::fs::write(dir.join("model.pmx"), build_pmx()).expect("write pmx");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.join("model.pmx").to_str().expect("utf-8"))
+        .expect("synthetic PMX loads");
+    (renderer, handle)
+}
+
+fn assert_companion_z(
+    renderer: &mut MmdNativeRenderer,
+    handle: crate::contract::airi_render_handle,
+    expected_z: f32,
+) {
+    let model = renderer.model(handle).unwrap();
+    assert!(model.motion.is_some(), "companion bound");
+    assert!(model.loop_motion, "companion loops");
+    let pos = vertex0_at(renderer, handle, 0.0);
+    assert!(
+        (pos[2] - expected_z).abs() < 1e-5,
+        "winning companion z = {expected_z}, got {pos:?}"
+    );
+}
+
+#[test]
+fn companion_priority_stem_beats_idle_and_sorted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("model.vmd"), build_vmd_at_z(5.0)).expect("write stem vmd");
+    std::fs::write(dir.path().join("idle.vmd"), build_vmd_at_z(9.0)).expect("write idle vmd");
+    std::fs::write(dir.path().join("aaa.vmd"), build_vmd_at_z(3.0)).expect("write aaa vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    assert_companion_z(&mut renderer, handle, 5.0);
+}
+
+#[test]
+fn companion_priority_idle_beats_sorted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("idle.vmd"), build_vmd_at_z(9.0)).expect("write idle vmd");
+    std::fs::write(dir.path().join("aaa.vmd"), build_vmd_at_z(3.0)).expect("write aaa vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    assert_companion_z(&mut renderer, handle, 9.0);
+}
+
+#[test]
+fn companion_priority_first_sorted_wins() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("bbb.vmd"), build_vmd_at_z(7.0)).expect("write bbb vmd");
+    std::fs::write(dir.path().join("aaa.vmd"), build_vmd_at_z(3.0)).expect("write aaa vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    assert_companion_z(&mut renderer, handle, 3.0);
+}
+
+#[test]
+fn corrupt_companion_vmd_fails_soft_and_renders() {
+    // Truncated mid bone-key, and a garbage signature: both must leave the
+    // PMX loading cleanly at rest with a shaded output page.
+    let truncated = build_vmd()[..100].to_vec();
+    let garbage = b"not a vmd file, just bytes padding out to thirty!!".to_vec();
+    for companion in [truncated, garbage] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+        std::fs::write(dir.path().join("model.vmd"), &companion).expect("write corrupt vmd");
+        let mut harness = Harness::new();
+        let mut renderer = MmdNativeRenderer::create(harness.take());
+        let (handle, _frame) = renderer
+            .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+            .expect("PMX loads despite corrupt companion");
+        let model = renderer.model(handle).unwrap();
+        assert!(model.motion.is_none(), "corrupt companion ignored");
+        assert!(!model.loop_motion);
+        assert_eq!(model.output.width, 512);
+        assert_eq!(model.output.height, 512);
+        assert_eq!(model.output.pixels.len(), 512 * 512 * 4);
+        assert!(
+            model.output.pixels.iter().any(|byte| *byte != 0),
+            "shaded output has non-transparent pixels"
+        );
+        renderer
+            .render(handle, 1.0 / 30.0)
+            .expect("renders at rest");
+        assert_eq!(
+            vertex0_at(&mut renderer, handle, 1.0 / 30.0),
+            [-1.0, 0.0, 0.0]
+        );
+    }
+}
+
+fn write_zip(dir: &std::path::Path, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    use std::io::Write;
+    let zip_path = dir.join("bundle.zip");
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in entries {
+        writer.start_file(*name, options).expect("zip member");
+        writer.write_all(bytes).expect("zip member bytes");
+    }
+    let bytes = writer.finish().expect("finish zip").into_inner();
+    std::fs::write(&zip_path, bytes).expect("write zip");
+    zip_path
+}
+
+#[test]
+fn zip_with_only_traversal_member_is_rejected_without_escape() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let inner = dir.path().join("inner");
+    std::fs::create_dir(&inner).expect("inner dir");
+    let zip_path = write_zip(&inner, &[("../escape.pmx", &build_pmx())]);
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let err = match renderer.load(zip_path.to_str().expect("utf-8")) {
+        Ok(_) => panic!("traversal-only zip must fail loudly"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("no .pmx"), "error: {err}");
+    assert!(
+        !inner.join("escape.pmx").exists(),
+        "no escape beside the zip"
+    );
+    assert!(
+        !dir.path().join("escape.pmx").exists(),
+        "no escape above the zip"
+    );
+}
+
+#[test]
+fn zip_without_pmx_is_rejected_loudly() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let zip_path = write_zip(dir.path(), &[("readme.txt", b"no model here")]);
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let err = match renderer.load(zip_path.to_str().expect("utf-8")) {
+        Ok(_) => panic!("zip without .pmx must fail loudly"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("no .pmx"), "error: {err}");
+}
+
+#[test]
+fn non_zip_bytes_named_zip_are_rejected_loudly() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let zip_path = dir.path().join("bundle.zip");
+    std::fs::write(&zip_path, b"this is not a zip archive at all, just text")
+        .expect("write corrupt zip");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let err = match renderer.load(zip_path.to_str().expect("utf-8")) {
+        Ok(_) => panic!("non-zip bytes must fail loudly"),
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string().contains("not a readable zip"),
+        "error: {err}"
+    );
+}
+
+#[test]
+fn render_scale_clamps_and_malformed_falls_back_to_default() {
+    for (options, expected) in [
+        (r#"{"mmdRenderScale": 0.0}"#, 51),
+        (r#"{"mmdRenderScale": -2.0}"#, 51),
+        (r#"{"mmdRenderScale": "not-a-number"}"#, 512),
+        (r#"{"mmdRenderScale": null}"#, 512),
+        ("not json", 512),
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (mut renderer, handle) = load_with_options_json(dir.path(), options);
+        let model = renderer.model(handle).unwrap();
+        assert_eq!(model.output_size, expected, "options {options}");
+        assert!(model.idle_animation_enabled, "idle default for {options}");
+        let pages = renderer.pages(handle).expect("pages");
+        let output = pages.last().expect("output page");
+        assert_eq!((output.width, output.height), (expected, expected));
+    }
+}
+
+#[test]
+fn set_options_malformed_and_unrelated_keys_keep_idle_flag() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) =
+        load_with_options_json(dir.path(), r#"{"mmdIdleAnimationEnabled": false}"#);
+    assert!(!renderer.model(handle).unwrap().idle_animation_enabled);
+    for options in [
+        Some("not json"),
+        Some(r#"{"unrelated": true}"#),
+        Some(r#"{"mmdRenderScale": 2.0}"#),
+        Some(r#"{"mmdIdleAnimationEnabled": "yes"}"#),
+        None,
+    ] {
+        renderer
+            .set_options(handle, options)
+            .expect("set_options ok");
+        assert!(
+            !renderer.model(handle).unwrap().idle_animation_enabled,
+            "flag kept false for {options:?}"
+        );
+        assert_eq!(
+            renderer.model(handle).unwrap().output_size,
+            512,
+            "render scale is load-time only for {options:?}"
+        );
+    }
+}
+
+#[test]
+fn set_options_disabling_idle_mid_run_freezes_then_reenabling_resumes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("model.vmd"), build_vmd()).expect("write vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    // Frame 30 exactly: bone +1 z.
+    let at30 = vertex0_at(&mut renderer, handle, 1.0);
+    assert!((at30[2] - 1.0).abs() < 1e-5, "at frame 30, got {at30:?}");
+
+    // Disable mid-run: the clock runs on but the sampled pose stays frozen.
+    renderer
+        .set_options(handle, Some(r#"{"mmdIdleAnimationEnabled": false}"#))
+        .expect("disable idle");
+    let frozen = vertex0_at(&mut renderer, handle, 2.0);
+    assert!(
+        (frozen[2] - 1.0).abs() < 1e-5,
+        "pose frozen at frame 30, got {frozen:?}"
+    );
+
+    // Re-enable: sampling resumes and wraps (duration 2 s) to the midpoint.
+    renderer
+        .set_options(handle, Some(r#"{"mmdIdleAnimationEnabled": true}"#))
+        .expect("re-enable idle");
+    let resumed = vertex0_at(&mut renderer, handle, 2.5);
+    assert!(
+        resumed[2] > 0.1 && resumed[2] < 0.9,
+        "resumed pose is the wrapped midpoint, got {resumed:?}"
+    );
+}
+
+#[test]
+fn set_options_on_unknown_or_disposed_handle_errors() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, handle) = load_pmx_only(dir.path());
+    let valid = Some(r#"{"mmdIdleAnimationEnabled": false}"#);
+    let unknown = crate::contract::airi_render_handle {
+        id: 9999,
+        texture_id: 0,
+    };
+    assert!(
+        renderer.set_options(unknown, valid).is_err(),
+        "never-issued handle must error"
+    );
+    renderer.dispose(handle).expect("dispose");
+    assert!(
+        renderer.set_options(handle, valid).is_err(),
+        "disposed handle must error"
+    );
+}

@@ -125,3 +125,322 @@ pub unsafe extern "C" fn anima_spine_load_zip(
     }
     1
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::io::Write;
+
+    /// NUL-terminated slice view of a raw error buffer, for assertions.
+    fn error_text(buf: &[c_char]) -> String {
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        buf[..end]
+            .iter()
+            .map(|b| *b as u8 as char)
+            .collect::<String>()
+    }
+
+    /// Build a ZIP archive in memory from `(name, bytes)` entries.
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, data) in entries {
+                writer.start_file(*name, options).expect("start zip member");
+                writer.write_all(data).expect("write zip member");
+            }
+            writer.finish().expect("finish zip");
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn write_error_respects_capacity_boundaries() {
+        // error_cap == 0: no write, no underflow (`cap - 1` would wrap).
+        let mut guard = [b'X' as c_char; 4];
+        write_error(guard.as_mut_ptr(), 0, "message");
+        assert!(guard.iter().all(|b| *b == b'X' as c_char));
+
+        // Null buffer is a no-op at any capacity.
+        write_error(std::ptr::null_mut(), 0, "message");
+        write_error(std::ptr::null_mut(), 16, "message");
+
+        // error_cap == 1: writes the NUL terminator only.
+        let mut tiny = [b'X' as c_char; 1];
+        write_error(tiny.as_mut_ptr(), 1, "message");
+        assert_eq!(tiny[0], 0);
+
+        // Small cap truncates cleanly and stays NUL-terminated.
+        let mut buf = [b'X' as c_char; 12];
+        write_error(buf.as_mut_ptr(), 12, "airi_render_load: null argument");
+        assert_eq!(buf[11], 0, "last byte is the NUL terminator");
+        assert_eq!(error_text(&buf), "airi_render");
+        assert!(
+            buf[..11].iter().all(|b| *b != 0i8),
+            "no early NUL inside the truncated prefix"
+        );
+
+        // Exact fit: message plus NUL fills the buffer.
+        let mut exact = [b'X' as c_char; 6];
+        write_error(exact.as_mut_ptr(), 6, "hello");
+        assert_eq!(error_text(&exact), "hello");
+    }
+
+    #[test]
+    fn load_zip_null_arguments_fail_cleanly() {
+        let path = CString::new("model.zip").unwrap();
+        let bytes = b"PK\x03\x04 placeholder-zip-bytes";
+        let mut error = [0 as c_char; 256];
+
+        // Null session.
+        let rc = unsafe {
+            anima_spine_load_zip(
+                std::ptr::null_mut(),
+                path.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(
+            error_text(&error).contains("null argument"),
+            "got: {:?}",
+            error_text(&error)
+        );
+
+        // Null path (session still null-free: use a dangling-free fake
+        // by passing a valid non-null pointer never dereferenced
+        // because the null-path check returns first... actually the
+        // guard checks session first, so use a live allocation as the
+        // opaque session pointer; it is never dereferenced on the
+        // null-path early return).
+        let mut session_storage = [0u8; 8];
+        let session = session_storage.as_mut_ptr().cast::<airi_spine_session>();
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                std::ptr::null(),
+                bytes.as_ptr(),
+                bytes.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(error_text(&error).contains("null argument"));
+
+        // Null bytes.
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                std::ptr::null(),
+                bytes.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(error_text(&error).contains("null argument"));
+
+        // Zero-length bytes.
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                bytes.as_ptr(),
+                0,
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(error_text(&error).contains("null argument"));
+
+        // Null-path error through a zero-capacity buffer: clean no-op.
+        let rc = unsafe {
+            anima_spine_load_zip(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(rc, 0);
+    }
+
+    #[test]
+    fn load_zip_rejects_corrupt_and_incomplete_archives() {
+        let mut session_storage = [0u8; 8];
+        let session = session_storage.as_mut_ptr().cast::<airi_spine_session>();
+        let path = CString::new("model.zip").unwrap();
+
+        // Corrupt non-ZIP bytes fail cleanly with a diagnostic.
+        let garbage = b"this is definitely not a zip archive at all........";
+        let mut error = [0 as c_char; 512];
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                garbage.as_ptr(),
+                garbage.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0, "corrupt bytes must fail, not load");
+        let text = error_text(&error);
+        assert!(!text.is_empty(), "a diagnostic is written");
+        assert!(
+            text.contains("airi_render_load"),
+            "unexpected diagnostic: {text:?}"
+        );
+
+        // Valid ZIP missing the skeleton/atlas layout.
+        let lonely = build_zip(&[("readme.txt", b"hello")]);
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                lonely.as_ptr(),
+                lonely.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0, "ZIP without skeleton/atlas must fail");
+        let text = error_text(&error);
+        assert!(
+            text.contains("missing Spine skeleton or atlas"),
+            "unexpected diagnostic: {text:?}"
+        );
+
+        // ZIP with an atlas but no skeleton.
+        let atlas_only = build_zip(&[("model.atlas", b"page.png\nsize:1,1\n")]);
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                atlas_only.as_ptr(),
+                atlas_only.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(error_text(&error).contains("missing Spine skeleton or atlas"));
+
+        // ZIP with a skeleton but no atlas.
+        let skeleton_only = build_zip(&[("model.json", br#"{"skeleton":{"spine":"4.2"}}"#)]);
+        for b in error.iter_mut() {
+            *b = 0;
+        }
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                skeleton_only.as_ptr(),
+                skeleton_only.len(),
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(error_text(&error).contains("missing Spine skeleton or atlas"));
+    }
+
+    #[test]
+    fn load_zip_error_buffer_boundaries_do_not_overflow() {
+        // The full error path (not just write_error) must respect
+        // every capacity: 0 (no write), 1 (NUL only), 12 (truncated
+        // prefix + NUL). Bytes past the cap stay untouched.
+        let garbage = b"not a zip";
+        let path = CString::new("model.zip").unwrap();
+        let mut session_storage = [0u8; 8];
+        let session = session_storage.as_mut_ptr().cast::<airi_spine_session>();
+
+        // Cap 0 with a live buffer: byte untouched.
+        let mut guard = [b'X' as c_char; 4];
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                garbage.as_ptr(),
+                garbage.len(),
+                guard.as_mut_ptr(),
+                0,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(
+            guard.iter().all(|b| *b == b'X' as c_char),
+            "cap 0 must not write"
+        );
+
+        // Cap 1: only the NUL terminator is written.
+        let mut one = [b'X' as c_char; 8];
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                garbage.as_ptr(),
+                garbage.len(),
+                one.as_mut_ptr(),
+                1,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(one[0], 0);
+        assert!(
+            one[1..].iter().all(|b| *b == b'X' as c_char),
+            "cap 1 writes only the terminator"
+        );
+
+        // Cap 12: truncated diagnostic, NUL-terminated at index 11.
+        let mut twelve = [b'X' as c_char; 16];
+        let rc = unsafe {
+            anima_spine_load_zip(
+                session,
+                path.as_ptr(),
+                garbage.as_ptr(),
+                garbage.len(),
+                twelve.as_mut_ptr(),
+                12,
+            )
+        };
+        assert_eq!(rc, 0);
+        assert_eq!(twelve[11], 0, "NUL terminator at cap-1");
+        assert!(
+            twelve[12..].iter().all(|b| *b == b'X' as c_char),
+            "bytes past the cap stay untouched"
+        );
+        let text = error_text(&twelve[..12]);
+        assert_eq!(text.len(), 11);
+        assert!(
+            text.starts_with("airi_render"),
+            "truncated prefix of the diagnostic: {text:?}"
+        );
+    }
+}

@@ -772,6 +772,74 @@ mod tests {
     }
 
     #[test]
+    fn directory_without_model3_json_is_a_loud_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "lonely.txt", b"not a model");
+        let err = load_model(dir.path()).unwrap_err().to_string();
+        assert!(
+            err.contains(".model3.json"),
+            "error names the missing doc: {err}"
+        );
+    }
+
+    #[test]
+    fn corrupt_zip_bytes_are_a_loud_error() {
+        let dir = tempfile::tempdir().unwrap();
+        // `.zip` extension forces the archive path; the bytes are not a
+        // readable archive, so loading must fail rather than fabricate.
+        let path = dir.path().join("broken.zip");
+        fs::write(&path, b"PK\x03\x04 not really a zip archive").unwrap();
+        assert!(load_model(&path).is_err());
+    }
+
+    #[test]
+    fn directory_traversal_texture_reference_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "m.moc3", b"x");
+        let doc = serde_json::json!({
+            "FileReferences": { "Moc": "m.moc3", "Textures": ["../tex.png"] }
+        });
+        write_file(dir.path(), "t.model3.json", doc.to_string().as_bytes());
+        assert!(load_model(dir.path()).is_err());
+    }
+
+    #[test]
+    fn malformed_model_document_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "bad.model3.json", b"{ not json");
+        assert!(load_model(&dir.path().join("bad.model3.json")).is_err());
+    }
+
+    #[test]
+    fn missing_texture_file_is_a_loud_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "m.moc3", b"x");
+        let doc = serde_json::json!({
+            "FileReferences": { "Moc": "m.moc3", "Textures": ["gone.png"] }
+        });
+        write_file(dir.path(), "t.model3.json", doc.to_string().as_bytes());
+        assert!(load_model(dir.path()).is_err());
+    }
+
+    #[test]
+    fn authored_groups_override_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "m.moc3", b"x");
+        // Custom group ids (not the Cubism defaults) must win verbatim.
+        let doc = serde_json::json!({
+            "FileReferences": { "Moc": "m.moc3", "Textures": [] },
+            "Groups": [
+                { "Target": "Parameter", "Name": "LipSync", "Ids": ["ParamCustomMouth"] },
+                { "Target": "Parameter", "Name": "EyeBlink", "Ids": ["ParamCustomEye"] }
+            ]
+        });
+        write_file(dir.path(), "g.model3.json", doc.to_string().as_bytes());
+        let model = load_model(dir.path()).unwrap();
+        assert_eq!(model.lip_sync_params, ["ParamCustomMouth"]);
+        assert_eq!(model.eye_blink_params, ["ParamCustomEye"]);
+    }
+
+    #[test]
     fn normalize_rel_rejects_escape() {
         assert_eq!(normalize_rel("a/b.png").as_deref(), Some("a/b.png"));
         assert_eq!(normalize_rel("./a/../b.png").as_deref(), Some("b.png"));

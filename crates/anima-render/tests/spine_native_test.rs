@@ -616,3 +616,302 @@ fn spine_options_render_scale_speed_idle_and_mix() {
     drop(renderer);
     unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
 }
+
+/// Spawn this test binary in a child process with an isolated platform
+/// cache when `marker` is unset; return true when this process is the
+/// child (i.e. the caller must run the real body). Mirrors the
+/// child-process isolation the ZIP tests above use for the shared
+/// cache dir, except the env values are parameters so each new test
+/// gets its own marker.
+fn spine_test_child(marker: &str, test_name: &str) -> bool {
+    if std::env::var_os(marker).is_some() {
+        return true;
+    }
+    let data = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name])
+        .env(marker, "1")
+        .env("XDG_DATA_HOME", data.path())
+        .env("HOME", data.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{test_name} child process failed");
+    false
+}
+
+/// Bogus handle no backend table contains (id never minted).
+fn bogus_handle() -> airi_render_handle {
+    airi_render_handle {
+        id: u64::MAX,
+        texture_id: 0,
+    }
+}
+
+/// Fresh recording-double spine renderer with one synthetic bundle
+/// already loaded under `dir`; returns the renderer, its recording
+/// state pointer, and the loaded handle.
+fn loaded_bundle_renderer(
+    dir: &tempfile::TempDir,
+    file: &str,
+) -> (SpineNativeRenderer, *mut c_void, airi_render_handle) {
+    let bundle = dir.path().join(file);
+    std::fs::write(&bundle, encode_bundle()).expect("write bundle");
+    let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut renderer = SpineNativeRenderer::create(registry);
+    let (handle, _frame) = renderer
+        .load(bundle.to_str().unwrap())
+        .expect("synthetic bundle loads");
+    (renderer, state, handle)
+}
+
+fn drop_recording_state(state: *mut c_void) {
+    unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
+}
+
+/// Partial `set_options` updates only the keys present: setting
+/// `{"animationSpeed": 2.0}` must preserve the previously configured
+/// `idleAnimationEnabled`, `mixDuration` (observable: the startup
+/// blend still runs) and `renderScale`.
+#[test]
+fn spine_partial_set_options_preserves_untouched_keys() {
+    if !spine_test_child(
+        "ANIMA_SPINE_PARTIAL_OPTIONS_TEST_CHILD",
+        "spine_partial_set_options_preserves_untouched_keys",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("model.zip");
+    let _archive = write_spine_zip(&path, true);
+
+    let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut backend = RenderBackend::create(kind::SPINE, registry);
+    // Configure everything at load: idle on, speed 0 (frozen), mix 0
+    // (no startup blend), scale 0.5.
+    let handle = backend
+        .load_with_options(
+            path.to_str().unwrap(),
+            Some(r#"{"renderScale":0.5,"animationSpeed":0,"idleAnimationEnabled":true,"mixDuration":0}"#),
+        )
+        .expect("load with full options");
+    let pages = backend.pages(handle).expect("pages at load");
+    assert_eq!((pages[0].width, pages[0].height), (256, 256));
+
+    // Frozen baseline (speed 0): two renders agree exactly.
+    let frozen_a = backend.render(handle, 0.5).expect("frozen a");
+    let frozen_b = backend.render(handle, 0.5).expect("frozen b");
+    assert_eq!(frozen_a.geometry.vertices, frozen_b.geometry.vertices);
+
+    // Partial update: only animationSpeed. renderScale is untouched,
+    // so the output page stays 256x256.
+    backend
+        .set_options(handle, r#"{"animationSpeed":2.0}"#)
+        .expect("partial set_options");
+    let pages = backend.pages(handle).expect("pages after partial update");
+    assert_eq!(
+        (pages[0].width, pages[0].height),
+        (256, 256),
+        "partial set_options must preserve renderScale"
+    );
+
+    // idleAnimationEnabled was true at load and untouched by the
+    // partial update, so playback now advances (speed 2 over the
+    // idle animation) instead of staying frozen.
+    let advanced = backend.render(handle, 0.25).expect("advanced render");
+    assert_ne!(
+        advanced.geometry.vertices, frozen_a.geometry.vertices,
+        "preserved idleAnimationEnabled=true lets the pose advance"
+    );
+
+    // mixDuration was 0 at load and untouched: re-asserting the same
+    // speed repeatedly still advances (no blend reset freezes it).
+    backend
+        .set_options(handle, r#"{"animationSpeed":2.0}"#)
+        .expect("repeat partial update");
+    let still = backend.render(handle, 0.25).expect("render after repeat");
+    assert!(!still.geometry.vertices.is_empty());
+
+    backend.dispose(handle).expect("dispose");
+    drop(backend);
+    drop_recording_state(state);
+}
+
+/// Malformed `options_json` fails soft: keys are simply absent, so
+/// `load_with_options` keeps the defaults and `set_options` is a
+/// no-op. Neither render nor load breaks.
+#[test]
+fn spine_malformed_options_fail_soft() {
+    if !spine_test_child(
+        "ANIMA_SPINE_MALFORMED_OPTIONS_TEST_CHILD",
+        "spine_malformed_options_fail_soft",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, state, helper_handle) = loaded_bundle_renderer(&dir, "model.bundle");
+    // The helper loaded a handle; dispose it before the real loads.
+    renderer.dispose(helper_handle).expect("dispose helper");
+
+    let path = dir.path().join("model.zip");
+    let _archive = write_spine_zip(&path, true);
+
+    // Malformed JSON at load: defaults apply (512x512 page).
+    let (handle, frame) = renderer
+        .load_with_options(path.to_str().unwrap(), Some("{not-json"))
+        .expect("malformed options must not break load");
+    assert!(!frame.geometry.vertices.is_empty());
+    let pages = renderer.pages(handle).expect("pages after malformed load");
+    assert_eq!(
+        (pages[0].width, pages[0].height),
+        (512, 512),
+        "malformed options keep the default renderScale"
+    );
+
+    // Malformed JSON at set_options: no-op, handle stays usable.
+    renderer
+        .set_options(handle, "{not-json")
+        .expect("malformed set_options must not fail");
+    let pages = renderer
+        .pages(handle)
+        .expect("pages after malformed set_options");
+    assert_eq!((pages[0].width, pages[0].height), (512, 512));
+    let frame = renderer
+        .render(handle, 1.0 / 60.0)
+        .expect("render after malformed");
+    assert!(!frame.geometry.vertices.is_empty());
+
+    // Empty / whitespace options are likewise ignored.
+    renderer.set_options(handle, "").expect("empty options");
+    renderer
+        .set_options(handle, "   ")
+        .expect("whitespace options");
+    let frame = renderer
+        .render(handle, 1.0 / 60.0)
+        .expect("render still works");
+    assert!(!frame.geometry.vertices.is_empty());
+
+    renderer.dispose(handle).expect("dispose");
+    drop(renderer);
+    drop_recording_state(state);
+}
+
+/// An emotion tag with no matching animation is stored verbatim
+/// (readback preserves tag/kind/intensity/stamp) and never crashes:
+/// the shell's set-animation lookup no-ops on the unknown name.
+#[test]
+fn spine_unknown_emotion_tag_is_handled_cleanly() {
+    if !spine_test_child(
+        "ANIMA_SPINE_UNKNOWN_EMOTION_TEST_CHILD",
+        "spine_unknown_emotion_tag_is_handled_cleanly",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, state, handle) = loaded_bundle_renderer(&dir, "model.bundle");
+
+    let stamp = CueStamp {
+        seq: 42,
+        ts_ms: 1_700_000_000_000,
+    };
+    renderer
+        .set_emotion(handle, "nonexistent_tag", "emotion", 0.7, stamp)
+        .expect("unknown emotion tag must not fail");
+
+    // Readback preserves the stamp and the tag verbatim.
+    let (tag, ekind, intensity, readback) = renderer.emotion(handle).expect("read emotion");
+    assert_eq!(tag, "nonexistent_tag");
+    assert_eq!(ekind, "emotion");
+    assert!((intensity - 0.7).abs() < 1e-6);
+    assert_eq!(readback, stamp);
+
+    // The renderer stays usable afterwards.
+    let frame = renderer
+        .render(handle, 1.0 / 60.0)
+        .expect("render after emotion");
+    assert!(!frame.geometry.vertices.is_empty());
+
+    // A known animation tag ("happy" exists in the skeleton) also
+    // round-trips.
+    renderer
+        .set_emotion(handle, "happy", "emotion", 0.5, CueStamp::default())
+        .expect("known emotion tag");
+    let (tag, _, intensity, _) = renderer.emotion(handle).expect("read known emotion");
+    assert_eq!(tag, "happy");
+    assert!((intensity - 0.5).abs() < 1e-6);
+
+    renderer.dispose(handle).expect("dispose");
+    drop(renderer);
+    drop_recording_state(state);
+}
+
+/// Post-dispose and never-minted handles fail loudly (typed error,
+/// unknown-handle diagnostic) on every mutating sink, while dispose
+/// itself stays idempotent.
+#[test]
+fn spine_disposed_and_invalid_handles_error_cleanly() {
+    if !spine_test_child(
+        "ANIMA_SPINE_DISPOSED_HANDLE_TEST_CHILD",
+        "spine_disposed_and_invalid_handles_error_cleanly",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (mut renderer, state, handle) = loaded_bundle_renderer(&dir, "model.bundle");
+
+    renderer.dispose(handle).expect("dispose");
+    // Dispose is idempotent, even on a disposed handle.
+    renderer.dispose(handle).expect("dispose is idempotent");
+
+    // Every mutating call on the disposed handle errors (never
+    // panics, never silently succeeds).
+    let err = renderer
+        .set_options(handle, r#"{"animationSpeed":2}"#)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unknown handle"),
+        "set_options on disposed handle: {err}"
+    );
+    let err = renderer.render(handle, 1.0 / 60.0).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown handle"),
+        "render on disposed handle: {err}"
+    );
+    let err = renderer.set_lip_sync(handle, 0.5).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown handle"),
+        "set_lip_sync on disposed handle: {err}"
+    );
+    let err = renderer
+        .set_emotion(handle, "happy", "emotion", 0.5, CueStamp::default())
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unknown handle"),
+        "set_emotion on disposed handle: {err}"
+    );
+    let err = renderer.set_ambient_phase(handle, 0.25).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown handle"),
+        "set_ambient_phase on disposed handle: {err}"
+    );
+
+    // A never-minted handle behaves the same.
+    let bogus = bogus_handle();
+    assert!(renderer
+        .set_options(bogus, r#"{"animationSpeed":2}"#)
+        .is_err());
+    assert!(renderer.render(bogus, 1.0 / 60.0).is_err());
+    assert!(renderer.set_lip_sync(bogus, 0.5).is_err());
+    assert!(renderer
+        .set_emotion(bogus, "happy", "emotion", 0.5, CueStamp::default())
+        .is_err());
+    assert!(renderer.set_ambient_phase(bogus, 0.25).is_err());
+    // Dispose of a never-minted handle is a silent no-op.
+    renderer
+        .dispose(bogus)
+        .expect("dispose bogus is idempotent");
+
+    drop(renderer);
+    drop_recording_state(state);
+}

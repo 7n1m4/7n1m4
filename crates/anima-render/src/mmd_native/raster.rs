@@ -235,4 +235,107 @@ mod tests {
         );
         assert_eq!(over, [128, 128, 128, 255]);
     }
+
+    fn sample_with_normal(normal: [f32; 3]) -> Sample {
+        Sample {
+            u: 0.0,
+            v: 0.0,
+            normal,
+            depth: 0.0,
+        }
+    }
+
+    /// A unit normal whose dot with `shade_fragment`'s key light
+    /// (`normalize([-0.4, 0.6, 0.7])`) is `dot`, built from a perpendicular
+    /// in the light's xy-plane component.
+    fn normal_with_n_dot_l(dot: f32) -> [f32; 3] {
+        let len = (0.16_f32 + 0.36 + 0.49).sqrt();
+        let light = [-0.4 / len, 0.6 / len, 0.7 / len];
+        let perp_raw = [light[1], -light[0], 0.0];
+        let perp_len = (perp_raw[0] * perp_raw[0] + perp_raw[1] * perp_raw[1]).sqrt();
+        let perp = [perp_raw[0] / perp_len, perp_raw[1] / perp_len, 0.0];
+        let side = (1.0 - dot * dot).sqrt();
+        [
+            dot * light[0] + side * perp[0],
+            dot * light[1] + side * perp[1],
+            dot * light[2] + side * perp[2],
+        ]
+    }
+
+    #[test]
+    fn missing_material_returns_unshaded_base_passthrough() {
+        let base = [0.25, 0.5, 0.75, 0.5];
+        for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]] {
+            let out = shade_fragment(None, &sample_with_normal(normal), base);
+            assert_eq!(out, [64, 128, 191, 128], "normal {normal:?}");
+        }
+    }
+
+    #[test]
+    fn toon_step_boundary_lit_above_shaded_below() {
+        let m = material();
+        let base = [1.0, 1.0, 1.0, 1.0];
+        let lit = shade_fragment(
+            Some(&m),
+            &sample_with_normal(normal_with_n_dot_l(0.51)),
+            base,
+        );
+        let shaded = shade_fragment(
+            Some(&m),
+            &sample_with_normal(normal_with_n_dot_l(0.49)),
+            base,
+        );
+        assert_eq!(lit, [255, 255, 255, 255], "N·L 0.51 is lit");
+        assert_eq!(
+            shaded,
+            [128, 128, 128, 255],
+            "N·L 0.49 takes the shade band"
+        );
+    }
+
+    #[test]
+    fn back_facing_normal_clamps_to_shaded() {
+        let m = material();
+        let base = [1.0, 1.0, 1.0, 1.0];
+        let out = shade_fragment(
+            Some(&m),
+            &sample_with_normal(normal_with_n_dot_l(-1.0)),
+            base,
+        );
+        assert_eq!(
+            out,
+            [128, 128, 128, 255],
+            "negative N·L clamps to the shade band"
+        );
+    }
+
+    #[test]
+    fn alpha_clamps_below_zero_and_above_one() {
+        let m = material();
+        let lit = sample_with_normal([0.0, 0.0, 1.0]);
+        let under = shade_fragment(Some(&m), &lit, [1.0, 1.0, 1.0, -0.5]);
+        assert_eq!(under, [255, 255, 255, 0]);
+        let over = shade_fragment(Some(&m), &lit, [1.0, 1.0, 1.0, 1.5]);
+        assert_eq!(over, [255, 255, 255, 255]);
+        let none_under = shade_fragment(None, &lit, [1.0, 1.0, 1.0, -0.25]);
+        assert_eq!(none_under, [255, 255, 255, 0]);
+    }
+
+    #[test]
+    fn zero_normal_falls_back_without_nan() {
+        let m = material();
+        // Degenerate normal normalises to +z, whose N·L ≈ 0.697 is lit.
+        let out = shade_fragment(
+            Some(&m),
+            &sample_with_normal([0.0, 0.0, 0.0]),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        assert_eq!(out, [255, 255, 255, 255]);
+        let none = shade_fragment(
+            None,
+            &sample_with_normal([0.0, 0.0, 0.0]),
+            [0.25, 0.5, 0.75, 1.0],
+        );
+        assert_eq!(none, [64, 128, 191, 255]);
+    }
 }

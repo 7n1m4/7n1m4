@@ -35,6 +35,9 @@
 #include <Live2DCubismCore.h>
 #else
 #include <dlfcn.h>
+#include <libgen.h>
+#include <link.h>
+#include <limits.h>
 #include <unistd.h>
 #endif
 
@@ -359,26 +362,71 @@ private:
     }
 
     // The explicit Core path for this process: AIRI_CUBISM_CORE_LIB wins,
-    // then the well-known SDK locations under AIRI_CUBISM_NATIVE_DIR. Only
-    // paths that exist are returned; nothing else is ever probed.
+    // then the well-known SDK locations under AIRI_CUBISM_NATIVE_DIR, then
+    // (unless AIRI_CUBISM_DISABLE_BUNDLED_LOOKUP=1) the bundled app's own
+    // directories. Only paths that exist are returned; no system library
+    // paths are ever probed.
     static std::string candidatePath() {
         const char *lib = std::getenv("AIRI_CUBISM_CORE_LIB");
         if (lib != nullptr && lib[0] != '\0' && ::access(lib, R_OK) == 0) {
             return lib;
         }
         const char *dir = std::getenv("AIRI_CUBISM_NATIVE_DIR");
-        if (dir == nullptr || dir[0] == '\0') {
+        if (dir != nullptr && dir[0] != '\0') {
+            static const char *const suffixes[] = {
+                "/Core/lib/linux/x86_64/libLive2DCubismCore.so",
+                "/Core/dll/linux/x86_64/libLive2DCubismCore.so",
+                "/libLive2DCubismCore.so",
+            };
+            for (const char *suffix : suffixes) {
+                std::string candidate = std::string(dir) + suffix;
+                if (::access(candidate.c_str(), R_OK) == 0) {
+                    return candidate;
+                }
+            }
+        }
+        const char *disable_bundled =
+            std::getenv("AIRI_CUBISM_DISABLE_BUNDLED_LOOKUP");
+        if (disable_bundled != nullptr &&
+            std::string(disable_bundled) == "1") {
             return std::string();
         }
-        static const char *const suffixes[] = {
-            "/Core/lib/linux/x86_64/libLive2DCubismCore.so",
-            "/Core/dll/linux/x86_64/libLive2DCubismCore.so",
-            "/libLive2DCubismCore.so",
-        };
-        for (const char *suffix : suffixes) {
-            std::string candidate = std::string(dir) + suffix;
-            if (::access(candidate.c_str(), R_OK) == 0) {
-                return candidate;
+        // Bundled: sibling of the shared library hosting this code, i.e.
+        // <bundle>/lib/libLive2DCubismCore.so for a Flutter Linux bundle.
+        Dl_info dlinfo{};
+        if (::dladdr(reinterpret_cast<const void *>(&candidatePath),
+                     &dlinfo) != 0 &&
+            dlinfo.dli_fname != nullptr && dlinfo.dli_fname[0] != '\0') {
+            std::string fname = dlinfo.dli_fname;
+            const char *own_dir = ::dirname(fname.data());
+            if (own_dir != nullptr && own_dir[0] != '\0') {
+                std::string candidate =
+                    std::string(own_dir) + "/libLive2DCubismCore.so";
+                if (::access(candidate.c_str(), R_OK) == 0) {
+                    return candidate;
+                }
+            }
+        }
+        // Bundled: sibling lib/ of the running executable
+        // (<exe_dir>/lib/libLive2DCubismCore.so, then <exe_dir>/...).
+        char exe_buf[PATH_MAX];
+        const ssize_t exe_len =
+            ::readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+        if (exe_len > 0) {
+            exe_buf[exe_len] = '\0';
+            std::string exe_path(exe_buf);
+            const char *exe_dir = ::dirname(exe_path.data());
+            if (exe_dir != nullptr && exe_dir[0] != '\0') {
+                const std::string base = exe_dir;
+                const std::string candidates[] = {
+                    base + "/lib/libLive2DCubismCore.so",
+                    base + "/libLive2DCubismCore.so",
+                };
+                for (const std::string &candidate : candidates) {
+                    if (::access(candidate.c_str(), R_OK) == 0) {
+                        return candidate;
+                    }
+                }
             }
         }
         return std::string();

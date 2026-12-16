@@ -175,6 +175,13 @@ class MethodChannelModelBackend implements ModelBackend {
     try {
       final result = await _channel.invokeMethod<T>(method, arguments);
       return result as T;
+    } on TypeError {
+      // A null/wrong-typed reply (native `load` must return a map) is a
+      // failed call, not a raw cast error escaping the typed contract.
+      throw ModelBackendException(
+        'native-error',
+        'The native ${kind.name} renderer returned a malformed reply.',
+      );
     } on MissingPluginException {
       throw ModelBackendException(
         'runtime-unavailable',

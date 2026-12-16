@@ -576,6 +576,241 @@ fn live2d_loads_renders_and_drives_sinks_with_mock_cubism_core() {
     exercise_mock_pipeline(fixture_dir().join("model.model3.json").to_str().unwrap());
 }
 
+/// Second clean-room Core variant: every symbol except `csmUpdateModel`,
+/// which is deliberately absent so the runtime loader must refuse it.
+const INCOMPLETE_CUBISM_CORE_C: &str = r##"/* Broken mock Core: `csmUpdateModel` is missing on purpose. */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+typedef struct { float X; float Y; } csmVector2;
+static const char *kParamIds[1] = {"ParamMouthOpenY"};
+static const float kZero[1] = {0.0f};
+static const float kOne[1] = {1.0f};
+static const csmVector2 kQuad[4] = {{-0.8f,-0.8f},{0.8f,-0.8f},{0.8f,0.8f},{-0.8f,0.8f}};
+static const uint16_t kIndices[6] = {0,1,2,0,2,3};
+static const uint8_t kFlags[2] = {0,0};
+static const int kVals[2] = {0,0};
+static const float kOpacities[2] = {1.0f,1.0f};
+static const int kCounts[2] = {4,4};
+static const int kIndexCounts[2] = {6,6};
+typedef struct { float params[1]; } M;
+unsigned int csmGetVersion(void) { return 0x05000000u; }
+void *csmReviveMocInPlace(void *a, unsigned int s) { return (a && s >= 4 && memcmp(a, "MOC3", 4) == 0) ? a : NULL; }
+unsigned int csmGetSizeofModel(const void *m) { (void)m; return (unsigned int)sizeof(M); }
+void *csmInitializeModelInPlace(const void *moc, void *addr, unsigned int size) {
+    if (!moc || !addr || memcmp(moc, "MOC3", 4) != 0 || size < sizeof(M)) return NULL;
+    M *model = (M *)addr; memset(model, 0, sizeof(M)); return model;
+}
+void csmReadCanvasInfo(const void *model, csmVector2 *s, csmVector2 *o, float *p) {
+    (void)model;
+    if (s) { s->X = 512.0f; s->Y = 512.0f; }
+    if (o) { o->X = 256.0f; o->Y = 256.0f; }
+    if (p) { *p = 256.0f; }
+}
+int csmGetParameterCount(const void *model) { (void)model; return 1; }
+const char **csmGetParameterIds(const void *model) { (void)model; return (const char **)kParamIds; }
+const float *csmGetParameterMinimumValues(const void *model) { (void)model; return kZero; }
+const float *csmGetParameterMaximumValues(const void *model) { (void)model; return kOne; }
+const float *csmGetParameterDefaultValues(const void *model) { (void)model; return kZero; }
+float *csmGetParameterValues(void *model) { return model ? ((M *)model)->params : NULL; }
+int csmGetDrawableCount(const void *model) { (void)model; return 2; }
+const uint8_t *csmGetDrawableConstantFlags(const void *model) { (void)model; return kFlags; }
+const uint8_t *csmGetDrawableDynamicFlags(const void *model) { (void)model; return kFlags; }
+const int *csmGetDrawableTextureIndices(const void *model) { (void)model; return kVals; }
+const int *csmGetDrawableRenderOrders(const void *model) { (void)model; return kVals; }
+const float *csmGetDrawableOpacities(const void *model) { (void)model; return kOpacities; }
+const int *csmGetDrawableMaskCounts(const void *model) { (void)model; return kVals; }
+const int **csmGetDrawableMasks(const void *model) { (void)model; return NULL; }
+const int *csmGetDrawableVertexCounts(const void *model) { (void)model; return kCounts; }
+const csmVector2 **csmGetDrawableVertexPositions(const void *model) { (void)model; return (const csmVector2 **)&kQuad; }
+const csmVector2 **csmGetDrawableVertexUvs(const void *model) { (void)model; return (const csmVector2 **)&kQuad; }
+const int *csmGetDrawableIndexCounts(const void *model) { (void)model; return kIndexCounts; }
+const uint16_t **csmGetDrawableVertexIndices(const void *model) { (void)model; return (const uint16_t **)&kIndices; }
+void csmResetDrawableDynamicFlags(void *model) { (void)model; }
+/* csmUpdateModel intentionally omitted. */
+"##;
+
+/// Compile the incomplete Core (missing `csmUpdateModel`) into `dir`.
+fn build_incomplete_cubism_core(dir: &Path) -> PathBuf {
+    let src = dir.join("incomplete_cubism_core.c");
+    std::fs::write(&src, INCOMPLETE_CUBISM_CORE_C).expect("write incomplete core");
+    let so = dir.join("libincomplete_cubism_core.so");
+    let output = Command::new("cc")
+        .args(["-shared", "-fPIC", "-O2", "-o"])
+        .arg(&so)
+        .arg(&src)
+        .output()
+        .expect("run cc to build the incomplete mock Core");
+    assert!(
+        output.status.success(),
+        "cc failed to build incomplete mock Core: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    so
+}
+
+/// Shared child body for both no-Core failure cases: availability false,
+/// a loud load failure naming the missing Core, and zero minted textures.
+fn assert_no_core_failure(asset_path: &str) {
+    let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut backend = RenderBackend::create(kind::LIVE2D, registry);
+    assert!(
+        !backend.is_available(),
+        "Live2D must report unavailable when no usable Cubism Core resolves"
+    );
+    let err = backend.load(asset_path).unwrap_err().to_string();
+    assert!(
+        err.contains("Cubism Core not present"),
+        "expected the loud no-Core failure, got: {err}"
+    );
+    let s = unsafe { &*(state as *const RecordingRegistry) };
+    assert_eq!(
+        s.registered.load(Ordering::SeqCst),
+        0,
+        "a failed load must not mint platform textures"
+    );
+    drop(backend);
+    unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
+}
+
+#[test]
+fn live2d_incomplete_cubism_core_fails_loudly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (model3, _zip) = write_bundle(dir.path());
+    let broken_lib = build_incomplete_cubism_core(dir.path());
+    if run_in_child(
+        "live2d_incomplete_cubism_core_fails_loudly",
+        "ANIMA_LIVE2D_INCOMPLETE_CORE_TEST_CHILD",
+        dir.path(),
+        Some(&broken_lib),
+    ) {
+        return;
+    }
+    let _ = model3;
+    assert_no_core_failure(fixture_dir().join("model.model3.json").to_str().unwrap());
+}
+
+#[test]
+fn live2d_nonexistent_cubism_core_path_fails_loudly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (model3, _zip) = write_bundle(dir.path());
+    let missing_lib = dir.path().join("no_such_cubism_core.so");
+    if run_in_child(
+        "live2d_nonexistent_cubism_core_path_fails_loudly",
+        "ANIMA_LIVE2D_MISSING_CORE_TEST_CHILD",
+        dir.path(),
+        Some(&missing_lib),
+    ) {
+        return;
+    }
+    let _ = model3;
+    assert_no_core_failure(fixture_dir().join("model.model3.json").to_str().unwrap());
+}
+
+/// FNV-1a checksum over a page's pixels (shadow-toggle comparison).
+fn page_checksum(pixels: &[u8]) -> u64 {
+    pixels.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+#[test]
+fn live2d_mock_core_rejects_missing_model_and_bad_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_model3, _zip) = write_bundle(dir.path());
+    let mock_lib = build_mock_cubism_core(dir.path());
+    if run_in_child(
+        "live2d_mock_core_rejects_missing_model_and_bad_handles",
+        "ANIMA_LIVE2D_BAD_HANDLE_TEST_CHILD",
+        dir.path(),
+        Some(&mock_lib),
+    ) {
+        return;
+    }
+
+    // Child (valid mock Core): a nonexistent model path must fail with a
+    // bundle/load error, NOT the no-Core error, and mint no textures.
+    let state = Box::into_raw(Box::new(RecordingRegistry::new())) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+    let mut backend = RenderBackend::create(kind::LIVE2D, registry);
+    assert!(backend.is_available(), "mock Core resolves");
+
+    let missing = fixture_dir().join("does_not_exist.model3.json");
+    let err = backend
+        .load(missing.to_str().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        !err.contains("Cubism Core not present"),
+        "missing model must not blame the Core: {err}"
+    );
+    let s = unsafe { &*(state as *const RecordingRegistry) };
+    assert_eq!(
+        s.registered.load(Ordering::SeqCst),
+        0,
+        "a failed load must not mint platform textures"
+    );
+
+    // Load a real model for the shadow-toggle and bad-handle checks.
+    let handle = backend
+        .load_with_options(
+            fixture_dir().join("model.model3.json").to_str().unwrap(),
+            Some(OPTIONS_JSON),
+        )
+        .expect("valid bundle loads through the mock Core");
+    assert_eq!(s.registered.load(Ordering::SeqCst), 1);
+
+    // Shadow on (load options) vs off (set_options): the rendered page
+    // must change where the softened silhouette darkens.
+    let shadowed = backend.pages(handle).expect("pages with shadow");
+    assert_eq!(shadowed.len(), 1);
+    let before = page_checksum(&shadowed[0].pixels);
+    backend.render(handle, 0.05).expect("render with shadow");
+    backend
+        .set_options(handle, r#"{"live2dShadowEnabled":false}"#)
+        .expect("toggle shadow off");
+    backend.render(handle, 0.05).expect("render without shadow");
+    let plain = backend.pages(handle).expect("pages without shadow");
+    let after = page_checksum(&plain[0].pixels);
+    assert_ne!(
+        before, after,
+        "toggling live2dShadowEnabled must change the output page"
+    );
+
+    // Invalid and disposed handles fail cleanly on every sink.
+    let bogus = airi_render_handle {
+        id: u64::MAX,
+        texture_id: u32::MAX,
+    };
+    assert!(
+        backend.set_options(bogus, "{}").is_err(),
+        "bad-handle set_options"
+    );
+    assert!(backend.render(bogus, 0.016).is_err(), "bad-handle render");
+    assert!(
+        backend.set_lip_sync(bogus, 0.5).is_err(),
+        "bad-handle set_lip_sync"
+    );
+
+    backend.dispose(handle).expect("dispose");
+    assert!(
+        backend.set_options(handle, "{}").is_err(),
+        "disposed-handle set_options"
+    );
+    assert!(
+        backend.render(handle, 0.016).is_err(),
+        "disposed-handle render"
+    );
+    assert!(
+        backend.set_lip_sync(handle, 0.5).is_err(),
+        "disposed-handle set_lip_sync"
+    );
+
+    drop(backend);
+    unsafe { drop(Box::from_raw(state as *mut RecordingRegistry)) };
+}
+
 #[test]
 fn live2d_loads_zip_bundle_with_mock_cubism_core() {
     let dir = tempfile::tempdir().unwrap();
