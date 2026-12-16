@@ -26,6 +26,7 @@ class StageScenesScreen extends StatefulWidget {
     this.imagePickerAvailable,
     this.onChanged,
     this.onSelectionChanged,
+    this.onCommitSelection,
   });
 
   /// The host loads the library and applies any daemon selection before opening.
@@ -52,6 +53,11 @@ class StageScenesScreen extends StatefulWidget {
   /// Only selection edits (including removal of the active scene) reach this.
   final ValueChanged<String?>? onSelectionChanged;
 
+  /// Optional async hook invoked before mutating [store] for a selection
+  /// change. Returning false aborts the local write so client-local state does
+  /// not diverge from a failed daemon card write.
+  final Future<bool> Function(String? nextSelection)? onCommitSelection;
+
   static Future<String?> _pickImage() async {
     final files = await FilePicker.pickFiles(type: FileType.image);
     if (files.isEmpty) return null;
@@ -73,6 +79,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
   Future<void> _mutate(
     Future<Object?> Function() action, {
     bool editsSelection = false,
+    String? nextSelection,
   }) async {
     final previous = _selection;
     setState(() {
@@ -80,9 +87,25 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
       _error = null;
     });
     try {
+      var committedExternally = false;
+      if (editsSelection &&
+          previous != nextSelection &&
+          widget.onCommitSelection != null) {
+        final committed = await widget.onCommitSelection!(nextSelection);
+        if (!committed) {
+          if (mounted) {
+            setState(() {
+              _error = 'The scene selection could not be saved to the card.';
+            });
+          }
+          return;
+        }
+        committedExternally = true;
+      }
       await action();
-      if (!mounted) return;
+      if (!mounted && !committedExternally) return;
       widget.onChanged?.call();
+      if (!mounted) return;
       if (editsSelection && previous != _selection) {
         widget.onSelectionChanged?.call(_selection);
       }
@@ -199,6 +222,7 @@ class _StageScenesScreenState extends State<StageScenesScreen> {
                                                   () => widget.store
                                                       .activate(entry.id, cardId: widget.cardId),
                                                   editsSelection: true,
+                                                  nextSelection: entry.id,
                                                 )),
                                         child: const Text('Activate'),
                                       ),

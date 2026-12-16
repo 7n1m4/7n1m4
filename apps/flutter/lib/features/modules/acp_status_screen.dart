@@ -56,10 +56,14 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   String? _lifecycleError;
   String? _lifecycleResult;
   String _permissionPolicy = 'prompt';
+  static const int _maxRecentUpdates = 20;
+
   final List<AcpEventData> _pendingPermissions = <AcpEventData>[];
+  final List<AcpEventData> _recentUpdates = <AcpEventData>[];
   final Map<String, String> _permissionErrors = <String, String>{};
   final Set<String> _answeringIds = <String>{};
   late final void Function() _unsubscribePermission;
+  late final void Function() _unsubscribeUpdate;
   late final StreamSubscription<DaemonStatus> _statusSub;
   bool _connected = false;
 
@@ -75,6 +79,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       });
     });
     _unsubscribePermission = widget.client.onAcpPermission(_onPermissionEvent);
+    _unsubscribeUpdate = widget.client.onAcpUpdate(_onUpdateEvent);
     unawaited(_loadAgents());
   }
 
@@ -87,6 +92,34 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
       return;
     }
     setState(() => _pendingPermissions.add(data));
+  }
+
+  void _onUpdateEvent(AcpEventData data) {
+    if (!mounted) return;
+    setState(() {
+      _recentUpdates.insert(0, data);
+      if (_recentUpdates.length > _maxRecentUpdates) {
+        _recentUpdates.removeLast();
+      }
+    });
+  }
+
+  Widget _updateTile(AcpEventData data, int index) {
+    final kind = (data.updateKind != null && data.updateKind!.isNotEmpty)
+        ? data.updateKind!
+        : 'update';
+    final text = data.text;
+    final summary = text != null && text.isNotEmpty ? '$kind: $text' : kind;
+    return Card(
+      key: ValueKey<String>('acp-update-$index'),
+      margin: const EdgeInsets.symmetric(vertical: 4),
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.bolt_outlined),
+        title: Text(summary),
+        subtitle: Text('Session ${data.sessionId}'),
+      ),
+    );
   }
 
   String _toolTitle(AcpEventData data) {
@@ -293,6 +326,7 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   @override
   void dispose() {
     _unsubscribePermission();
+    _unsubscribeUpdate();
     unawaited(_statusSub.cancel());
     _command.dispose();
     _args.dispose();
@@ -741,6 +775,16 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             const SizedBox(height: 4),
             for (var i = 0; i < _pendingPermissions.length; i++)
               _pendingPermissionCard(_pendingPermissions[i], i),
+            const Divider(),
+          ],
+          if (_recentUpdates.isNotEmpty) ...<Widget>[
+            Text(
+              'Updates (${_recentUpdates.length})',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            for (var i = 0; i < _recentUpdates.length; i++)
+              _updateTile(_recentUpdates[i], i),
             const Divider(),
           ],
           const Text(

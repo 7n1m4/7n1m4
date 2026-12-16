@@ -585,6 +585,8 @@ class DaemonClient {
       <void Function(StatusChangedData)>{};
   final Set<void Function(AcpEventData)> _acpPermissionListeners =
       <void Function(AcpEventData)>{};
+  final Set<void Function(AcpEventData)> _acpUpdateListeners =
+      <void Function(AcpEventData)>{};
 
   /// Registers a listener for decoded `presence.changed` frames. Malformed
   /// payloads are skipped: listeners only ever see real daemon data.
@@ -612,6 +614,16 @@ class DaemonClient {
   ) {
     _acpPermissionListeners.add(listener);
     return () => _acpPermissionListeners.remove(listener);
+  }
+
+  /// Registers a listener for decoded `acp.event` streamed updates.
+  /// Permission-kind events and malformed payloads are skipped: listeners only
+  /// ever see real daemon update frames.
+  void Function() onAcpUpdate(
+    void Function(AcpEventData data) listener,
+  ) {
+    _acpUpdateListeners.add(listener);
+    return () => _acpUpdateListeners.remove(listener);
   }
 
   void _emit({
@@ -901,8 +913,12 @@ class DaemonClient {
             _dispatchEvent(_presenceListeners, payload);
           } else if (payload is StatusChangedData) {
             _dispatchEvent(_statusListeners, payload);
-          } else if (payload is AcpEventData && payload.kind == 'permission') {
-            _dispatchEvent(_acpPermissionListeners, payload);
+          } else if (payload is AcpEventData) {
+            if (payload.kind == 'permission') {
+              _dispatchEvent(_acpPermissionListeners, payload);
+            } else if (payload.kind == 'update') {
+              _dispatchEvent(_acpUpdateListeners, payload);
+            }
           }
         }
         break;
@@ -3310,6 +3326,7 @@ class DaemonClient {
     _presenceListeners.clear();
     _statusListeners.clear();
     _acpPermissionListeners.clear();
+    _acpUpdateListeners.clear();
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _failAllPending(

@@ -159,8 +159,17 @@ class MethodChannelModelBackend implements ModelBackend {
   }
 
   @override
-  Future<void> dispose(NativeModelHandle handle) =>
-      _call<void>('dispose', <String, dynamic>{'handle': handle.id});
+  Future<void> dispose(NativeModelHandle handle) async {
+    try {
+      await _call<void>('dispose', <String, dynamic>{'handle': handle.id});
+    } on ModelBackendException catch (error) {
+      // ModelBackend.dispose must be idempotent; the native controller erases
+      // the handle on the first dispose and reports `invalid-handle` on any
+      // subsequent dispose of the same handle.
+      if (error.code == 'invalid-handle') return;
+      rethrow;
+    }
+  }
 
   static int? _maxFpsOf(Map<String, dynamic>? options) {
     if (options == null) return null;

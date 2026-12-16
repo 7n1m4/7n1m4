@@ -517,6 +517,12 @@ chat path inherit the gate.
   - **Wave 3:** A15 (local GGUF `req.tools` prompt injection, tool-call parsing, and streamed `finish_reason: "tool_calls"` emission).
 - **Open (1 / 20):** **A20** (product decision on remaining write-only settings fields/surfaces: outfits/VFX, vision, and P2-1 dead fields).
 
+## Wave-4 P2 Runtime Seam Resolutions (2026-12-16)
+
+- **P2-3 (`acp.event`):** `DaemonClient.onAcpUpdate` dispatches `kind == "update"` frames (with `onAcpPermission` unchanged); `AcpStatusScreen` renders a bounded newest-first `Updates (N)` section (cap 20) and cleans up on dispose.
+- **P2-4 (native stage lifecycle):** `ModelStageRuntime.clear()`/`load()` generation race fixed (`_resetSinks()` synchronous; generation guard after `await _clearHandle()` in both `load()` and `clear()`; dispose errors caught inside `_clearHandle()`); `MethodChannelModelBackend.dispose` absorbs `invalid-handle` so double-dispose is idempotent per `ModelBackend.dispose` contract.
+- **P2-5 (stage/theme/stickers):** `StickerSpawnButton` duration dialog now uses a private sentinel (`_StickerForever`) so barrier/back dismissal (`null`) cancels instead of spawning an eternal sticker, while "Until removed" maps to `duration = null`; `AnimaApp` subscribes to `settings.changed` for section `'theme'` with generation guard + dispose cleanup; `StageScenesScreen.onCommitSelection` writes the card mirror BEFORE local `StageSceneStore` commit and aborts on failure (Activate, Clear active, Remove active), and `NavigationShell._activateBackdrop` preserves list-row `id` fallback (`entry['id'] ?? entry['name']`).
+
 ### Track A — Immediate runtime bugfixes (Red→Green)
 
 | # | Status | Fix | Where | ~Effort |

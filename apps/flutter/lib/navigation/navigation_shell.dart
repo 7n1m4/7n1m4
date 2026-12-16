@@ -463,24 +463,27 @@ class _NavigationShellState extends State<NavigationShell> {
   }
 
   /// Record a successful daemon write, or surface a user-safe failure.
-  Future<void> _runWrite(Future<void> Function() write) async {
+  Future<bool> _runWrite(Future<void> Function() write) async {
     try {
       await write();
       if (mounted) setState(() => _writeError = null);
+      return true;
     } on Object catch (error) {
-      if (!mounted) return;
-      setState(
-        () => _writeError = userSafeConnectionError(
-          error,
-          context: 'stage:persist:',
-        ),
-      );
+      if (mounted) {
+        setState(
+          () => _writeError = userSafeConnectionError(
+            error,
+            context: 'stage:persist:',
+          ),
+        );
+      }
+      return false;
     }
   }
 
-  /// Mirror a selection already persisted by the scene manager to its card.
-  Future<void> _activateBackdrop(String cardId, String backgroundId) async {
-    await _runWrite(() async {
+  /// Mirror a scene selection to its card document before local commit.
+  Future<bool> _activateBackdrop(String cardId, String backgroundId) async {
+    final ok = await _runWrite(() async {
       final card = await widget.client.cardsGet(cardId);
       if (card == null) {
         throw const DaemonClientException(
@@ -501,10 +504,19 @@ class _NavigationShellState extends State<NavigationShell> {
       if (!mounted) return;
       setState(() {
         _cards = <Map<String, dynamic>>[
-          for (final entry in _cards) entry['id'] == cardId ? updated : entry,
+          for (final entry in _cards)
+            entry['id'] == cardId
+                ? <String, dynamic>{
+                    ...updated,
+                    'id': cardId,
+                    if (updated['name'] == null && entry['name'] != null)
+                      'name': entry['name'],
+                  }
+                : entry,
         ];
       });
     });
+    return ok && mounted;
   }
 
   /// Persist a card choice in the daemon's `cards` settings section.
@@ -710,11 +722,26 @@ class _NavigationShellState extends State<NavigationShell> {
                               onChanged: () {
                                 if (mounted) setState(() {});
                               },
-                              onSelectionChanged: (id) {
-                                if (!mounted || cardId == null || !identical(store, _scenes)) return;
-                                if (_selectedCardId == cardId) _backdropRestored = true;
-                                unawaited(_activateBackdrop(cardId, id ?? 'none'));
-                              },
+                              onCommitSelection: cardId == null
+                                  ? null
+                                  : (id) async {
+                                      if (!mounted || !identical(store, _scenes)) {
+                                        return false;
+                                      }
+                                      final ok = await _activateBackdrop(
+                                        cardId,
+                                        id ?? 'none',
+                                      );
+                                      if (!ok ||
+                                          !mounted ||
+                                          !identical(store, _scenes)) {
+                                        return false;
+                                      }
+                                      if (_selectedCardId == cardId) {
+                                        _backdropRestored = true;
+                                      }
+                                      return true;
+                                    },
                             ),
                           ),
                         );

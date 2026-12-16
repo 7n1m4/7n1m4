@@ -398,6 +398,13 @@ class StickerSpawnButton extends StatefulWidget {
   State<StickerSpawnButton> createState() => _StickerSpawnButtonState();
 }
 
+/// Sentinel returned by the duration picker when the user picks "Until
+/// removed", distinguishing an explicit no-expiry choice from dialog
+/// cancellation (`null`).
+final class _StickerForever {
+  const _StickerForever();
+}
+
 class _StickerSpawnButtonState extends State<StickerSpawnButton> {
   bool _busy = false;
 
@@ -429,7 +436,7 @@ class _StickerSpawnButtonState extends State<StickerSpawnButton> {
         ),
       );
       if (picked == null || !mounted) return;
-      final duration = await showDialog<Duration?>(
+      final durationChoice = await showDialog<Object>(
         context: context,
         builder: (context) => SimpleDialog(
           title: const Text('How long should it stay?'),
@@ -437,24 +444,27 @@ class _StickerSpawnButtonState extends State<StickerSpawnButton> {
             SimpleDialogOption(
               key: const Key('sticker-duration-60'),
               onPressed: () =>
-                  Navigator.of(context).pop(kStickerDefaultDuration),
+                  Navigator.of(context).pop<Object>(kStickerDefaultDuration),
               child: const Text('60 seconds'),
             ),
             SimpleDialogOption(
               key: const Key('sticker-duration-300'),
-              onPressed: () =>
-                  Navigator.of(context).pop(const Duration(seconds: 300)),
+              onPressed: () => Navigator.of(
+                context,
+              ).pop<Object>(const Duration(seconds: 300)),
               child: const Text('5 minutes'),
             ),
             SimpleDialogOption(
               key: const Key('sticker-duration-none'),
-              onPressed: () => Navigator.of(context).pop(),
+              onPressed: () =>
+                  Navigator.of(context).pop<Object>(const _StickerForever()),
               child: const Text('Until removed'),
             ),
           ],
         ),
       );
-      if (!mounted) return;
+      if (durationChoice == null || !mounted) return;
+      final duration = durationChoice is Duration ? durationChoice : null;
       widget.onSpawn(picked.id, duration);
     } on Object catch (error) {
       if (mounted) {

@@ -57,13 +57,9 @@ class ModelStageRuntime {
   /// an unhandled future.
   Future<void> load(DisplayModel model, {Map<String, dynamic>? options}) async {
     final generation = ++_generation;
-    _lastFrameActorId = null;
-    _lastFrameSeq = null;
-    _lastCueActorId = null;
-    _lastCueSeq = null;
-    _lastAmbientPhase = null;
-    _smoother.reset();
+    _resetSinks();
     await _clearHandle();
+    if (generation != _generation) return;
     if (model.kind == ModelKind.none) {
       _publish(const ModelStageSnapshot(status: ModelStageStatus.none));
       return;
@@ -183,30 +179,37 @@ class ModelStageRuntime {
 
   /// Clear the model and release its native handle.
   Future<void> clear() async {
-    _generation++;
+    final generation = ++_generation;
+    _resetSinks();
     await _clearHandle();
+    if (generation != _generation) return;
+    _publish(const ModelStageSnapshot(status: ModelStageStatus.none));
+  }
+
+  Future<void> dispose() => clear();
+
+  void _resetSinks() {
     _lastFrameActorId = null;
     _lastFrameSeq = null;
     _lastCueActorId = null;
     _lastCueSeq = null;
     _ambientElapsed = Duration.zero;
-
     _lastAmbientPhase = null;
     _smoother.reset();
-    _publish(const ModelStageSnapshot(status: ModelStageStatus.none));
   }
-
-  Future<void> dispose() => clear();
 
   Future<void> _clearHandle() async {
     final handle = _handle;
     final backend = _backend;
     _handle = null;
     _backend = null;
-    _ambientElapsed = Duration.zero;
-    _lastAmbientPhase = null;
     if (handle != null && backend != null) {
-      await backend.dispose(handle);
+      try {
+        await backend.dispose(handle);
+      } catch (_) {
+        // The handle reference is already detached; a failed native dispose
+        // must not wedge snapshot state or block a replacement load.
+      }
     }
   }
 

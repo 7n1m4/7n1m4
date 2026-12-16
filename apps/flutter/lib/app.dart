@@ -54,7 +54,9 @@ class _AnimaAppState extends State<AnimaApp> {
   // palette. The daemon is the only owner of this section.
   ThemeData _theme = AppTheme.fromParsed(AppThemeSettings.daemonDefaults);
   StreamSubscription<DaemonStatus>? _statusSub;
+  late final void Function() _eventUnsub;
   bool _wasConnected = false;
+  int _themeReadGeneration = 0;
 
   /// `null` until the first-run flags have been read; only the gate may show
   /// the V3 wizard, and a null decision keeps the startup spinner up.
@@ -72,14 +74,23 @@ class _AnimaAppState extends State<AnimaApp> {
       }
       _wasConnected = connected;
     });
+    _eventUnsub = widget.client.onEvent(_onDaemonEvent);
     unawaited(_loadTheme());
     unawaited(_decideFirstRun());
   }
 
   @override
   void dispose() {
+    _eventUnsub();
     _statusSub?.cancel();
     super.dispose();
+  }
+
+  void _onDaemonEvent(GatewayEventFrame event) {
+    if (event.topic == EventTopic.settingsChanged &&
+        event.data['section'] == 'theme') {
+      unawaited(_loadTheme());
+    }
   }
 
   /// Ask the gate whether the V3 wizard is still needed. A reconnect re-reads
@@ -92,9 +103,10 @@ class _AnimaAppState extends State<AnimaApp> {
   }
 
   Future<void> _loadTheme() async {
+    final generation = ++_themeReadGeneration;
     try {
       final settings = await widget.client.settingsGet('theme');
-      if (!mounted) return;
+      if (!mounted || generation != _themeReadGeneration) return;
       setState(() => _theme = AppTheme.fromSettings(settings));
     } catch (_) {
       // An unreachable daemon leaves its defaults in place. Never write a
