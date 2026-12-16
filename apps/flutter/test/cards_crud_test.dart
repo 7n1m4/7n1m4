@@ -205,29 +205,51 @@ Finder _detailDocumentField() => find.descendant(
   matching: find.widgetWithText(TextField, 'Card JSON document'),
 );
 
-/// Brings [finder] into view (scrolling the cards list if needed) and pumps a
-/// frame so a following tap/enterText lands on a laid-out, on-screen widget.
-Future<void> _reveal(tester, Finder finder) async {
-  await tester.drag(find.byType(ListView), const Offset(0, -300));
+Finder _cardsListScrollable() => find
+    .descendant(of: find.byType(ListView), matching: find.byType(Scrollable))
+    .first;
+
+/// Scrolls the cards [ListView] until [finder] is built and centered inside the
+/// viewport, regardless of current scroll offset or viewport height, so any
+/// following tap or enterText always hits an on-screen, laid-out widget.
+Future<void> _ensureOnScreen(
+  WidgetTester tester,
+  Finder finder, {
+  bool fromTop = false,
+}) async {
+  // Flush any pending focus-driven scroll callback (e.g. after enterText)
+  // before positioning the target widget in the viewport.
   await tester.pump();
-  await tester.ensureVisible(finder);
+  final scrollable = _cardsListScrollable();
+  final position = tester.state<ScrollableState>(scrollable).position;
+  if (fromTop || finder.evaluate().isEmpty) {
+    position.jumpTo(position.minScrollExtent);
+    await tester.pump();
+    if (finder.evaluate().isEmpty) {
+      await tester.scrollUntilVisible(
+        finder,
+        300,
+        scrollable: scrollable,
+        maxScrolls: 100,
+      );
+    }
+  }
+  await Scrollable.ensureVisible(tester.element(finder), alignment: 0.5);
   await tester.pumpAndSettle();
 }
 
-/// Scrolls the list to the bottom to reveal off-screen widgets.
-Future<void> _scrollTo(tester, Finder finder) async {
-  await tester.drag(find.byType(ListView), const Offset(0, -4000));
-  await tester.pump();
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-}
+/// Brings [finder] into view (scrolling the cards list if needed) and settles
+/// so a following tap/enterText lands on a laid-out, on-screen widget.
+Future<void> _reveal(WidgetTester tester, Finder finder) =>
+    _ensureOnScreen(tester, finder);
 
-Future<void> _scrollToTop(tester, Finder finder) async {
-  await tester.drag(find.byType(ListView), const Offset(0, 4000));
-  await tester.pump();
-  await tester.ensureVisible(finder);
-  await tester.pumpAndSettle();
-}
+/// Scrolls the list to reveal off-screen widgets further down the list.
+Future<void> _scrollTo(WidgetTester tester, Finder finder) =>
+    _ensureOnScreen(tester, finder);
+
+/// Scrolls back to the top of the list to reveal banners and error messages.
+Future<void> _scrollToTop(WidgetTester tester, Finder finder) =>
+    _ensureOnScreen(tester, finder, fromTop: true);
 
 Future<void> _openCard(tester) async {
   final row = find.widgetWithText(ListTile, 'Card One');
@@ -534,23 +556,14 @@ void main() {
     final client = await _pump(tester);
     await _openCard(tester);
 
-    await tester.scrollUntilVisible(
-      find.widgetWithText(FilledButton, 'Save'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
+    await _scrollTo(tester, _detailNameField());
     await tester.enterText(_detailNameField(), '');
+    await _reveal(tester, find.widgetWithText(FilledButton, 'Save'));
     await tester.tap(find.widgetWithText(FilledButton, 'Save'));
     await tester.pump();
 
     expect(client.payloadsFor('cards.update'), isEmpty);
-    await tester.scrollUntilVisible(
-      find.text('A name is required.'),
-      -300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pumpAndSettle();
+    await _scrollToTop(tester, find.text('A name is required.'));
     expect(find.text('A name is required.'), findsOneWidget);
   });
 
@@ -591,8 +604,7 @@ void main() {
     await _scrollToTop(tester, find.text('Deleted "Card One"'));
     expect(find.text('Deleted "Card One"'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'Card One'), findsNothing);
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
-    await tester.pump();
+    await _reveal(tester, find.text('No cards available'));
     expect(find.text('No cards available'), findsOneWidget);
   });
 
@@ -658,8 +670,7 @@ void main() {
     await tester.tap(find.byIcon(Icons.refresh));
     await tester.pumpAndSettle();
 
-    await tester.drag(find.byType(ListView), const Offset(0, 4000));
-    await tester.pump();
+    await _scrollToTop(tester, find.text('Not connected to the daemon.'));
     expect(find.text('Not connected to the daemon.'), findsOneWidget);
     await _reveal(tester, find.widgetWithText(ListTile, 'Card One'));
     expect(find.widgetWithText(ListTile, 'Card One'), findsOneWidget);
@@ -682,11 +693,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1));
 
-    await tester.drag(find.byType(ListView), const Offset(0, 4000));
-    await tester.pump();
+    await _scrollToTop(tester, find.text('Not connected to the daemon.'));
     expect(find.text('Not connected to the daemon.'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -600));
-    await tester.pump();
+    await _reveal(tester, find.text('No cards available'));
     expect(find.text('No cards available'), findsOneWidget);
     expect(
       find.text('Card management is not available on the local daemon.'),

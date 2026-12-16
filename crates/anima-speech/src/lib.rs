@@ -97,6 +97,8 @@ mod client_voicevox;
 mod config;
 mod error;
 mod synth;
+#[cfg(test)]
+pub(crate) mod test_http;
 mod types;
 mod wav;
 
