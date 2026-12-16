@@ -49,9 +49,11 @@ class ModelStageRuntime {
       _onChanged = callback;
 
   /// Load the model named by [model], replacing any previous instance.
+  /// [options], when given, is forwarded verbatim to the native backend's
+  /// load (clamped render options from `model_render_options.dart`).
   /// Errors are captured in [ModelStageStatus.failed]; they never escape as
   /// an unhandled future.
-  Future<void> load(DisplayModel model) async {
+  Future<void> load(DisplayModel model, {Map<String, dynamic>? options}) async {
     final generation = ++_generation;
     _lastFrameSeq = null;
     _lastCueSeq = null;
@@ -70,7 +72,7 @@ class ModelStageRuntime {
         ModelStageSnapshot(status: ModelStageStatus.loading, asset: asset),
       );
       final backend = _backends.backendFor(model.kind);
-      final handle = await backend.load(asset);
+      final handle = await backend.load(asset, options: options);
       if (generation != _generation) {
         await backend.dispose(handle);
         return;
@@ -156,6 +158,16 @@ class ModelStageRuntime {
         ambientElapsed: elapsed,
       ),
     );
+  }
+
+  /// Forward updated render [options] to the active loaded handle.
+  /// No-op when not ready or already disposed.
+  Future<void> setOptions(Map<String, dynamic> options) async {
+    final handle = _handle;
+    final backend = _backend;
+    if (handle == null || backend == null) return;
+    if (_snapshot.status != ModelStageStatus.ready) return;
+    await backend.setOptions(handle, options);
   }
 
   /// Clear the model and release its native handle.

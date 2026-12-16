@@ -25,7 +25,34 @@ extern "C" int32_t anima_spine_load_zip(airi_spine_session *session,
                                        const char *path, const uint8_t *bytes,
                                        size_t len, char *error, size_t error_cap);
 
+// CPU Spine rasterizer (Rust `spine_native::raster`); produces the single
+// composited RGBA8 output page the contract reports for Spine models.
+struct AnimaSpineRaster;
+extern "C" {
+AnimaSpineRaster *anima_spine_raster_create_from_zip(const uint8_t *zip_bytes, size_t zip_len, float render_scale);
+AnimaSpineRaster *anima_spine_raster_create_from_dir(const char *asset_path, const char *const *page_names, size_t page_count, float render_scale);
+void anima_spine_raster_set_render_scale(AnimaSpineRaster *raster, float render_scale);
+void anima_spine_raster_render(AnimaSpineRaster *raster, const airi_render_vertex *vertices, size_t vertex_count, const uint32_t *indices, size_t index_count, const airi_render_draw *draws, size_t draw_count);
+int32_t anima_spine_raster_output(const AnimaSpineRaster *raster, uint32_t *out_width, uint32_t *out_height, const uint8_t **out_pixels, size_t *out_pixels_len);
+void anima_spine_raster_destroy(AnimaSpineRaster *raster);
+}
+
+// Additive options entry points declared by the per-kind backends
+// (`mmd_backend.h`, `live2d_backend.h`, `spine_shell.h`); forward-declared
+// here so the frozen dispatch below does not depend on their landing order.
+extern "C" {
+int32_t airi_mmd_load_with_options(struct airi_render_backend *backend, const char *asset_path, const char *options_json, airi_render_handle *out_handle);
+int32_t airi_mmd_set_options(struct airi_render_backend *backend, airi_render_handle handle, const char *options_json);
+int32_t airi_live2d_load_with_options(struct airi_render_backend *backend, const char *asset_path, const char *options_json, airi_render_handle *out_handle);
+int32_t airi_live2d_set_options(struct airi_render_backend *backend, airi_render_handle handle, const char *options_json);
+int32_t airi_live2d_is_available(struct airi_render_backend *backend);
+void airi_spine_set_animation_speed(airi_spine_session *session, float speed);
+void airi_spine_set_render_scale(airi_spine_session *session, float scale);
+int32_t airi_spine_has_animation(const airi_spine_session *session, const char *name);
+}
+
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -105,6 +132,78 @@ static float clamp01(float v) {
     if (v > 1.0f) return 1.0f;
     return v;
 }
+
+static float clampRange(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+// Tiny safe extractor for flat camelCase keys in an options object such as
+// {"renderScale":2.0,"idleAnimationEnabled":false}. No JSON dependency: it
+// only locates `"key"` then parses the following bool/number after ':', so
+// malformed input simply reports the key as absent.
+static const char *jsonFieldValue(const char *json, const char *key) {
+    if (!json || !key) return nullptr;
+    std::string needle = std::string("\"") + key + "\"";
+    const char *p = std::strstr(json, needle.c_str());
+    if (!p) return nullptr;
+    p += needle.size();
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
+    if (*p != ':') return nullptr;
+    ++p;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') ++p;
+    return (*p == '\0') ? nullptr : p;
+}
+
+static bool jsonGetBool(const char *json, const char *key, bool &out) {
+    const char *p = jsonFieldValue(json, key);
+    if (!p) return false;
+    if (std::strncmp(p, "true", 4) == 0) { out = true; return true; }
+    if (std::strncmp(p, "false", 5) == 0) { out = false; return true; }
+    return false;
+}
+
+static bool jsonGetNumber(const char *json, const char *key, float &out) {
+    const char *p = jsonFieldValue(json, key);
+    if (!p) return false;
+    char *end = nullptr;
+    double v = std::strtod(p, &end);
+    if (end == p) return false;
+    out = (float) v;
+    return true;
+}
+
+struct SpineOptions {
+    float renderScale = 1.0f;
+    float mixDuration = 0.2f;
+    float animationSpeed = 1.0f;
+    bool idleAnimationEnabled = true;
+};
+
+// Fill `opts` from `json`, keeping defaults for absent keys; when
+// `only_present` is set, report which keys were present via the flags.
+static void parseSpineOptions(const char *json, SpineOptions &opts,
+                              bool *hasScale, bool *hasMix, bool *hasSpeed,
+                              bool *hasIdle) {
+    float v = 0.0f;
+    bool b = false;
+    bool present = jsonGetNumber(json, "renderScale", v);
+    if (hasScale) *hasScale = present;
+    if (present) opts.renderScale = v;
+    present = jsonGetNumber(json, "mixDuration", v);
+    if (hasMix) *hasMix = present;
+    if (present) opts.mixDuration = v;
+    present = jsonGetNumber(json, "animationSpeed", v);
+    if (hasSpeed) *hasSpeed = present;
+    if (present) opts.animationSpeed = v;
+    present = jsonGetBool(json, "idleAnimationEnabled", b);
+    if (hasIdle) *hasIdle = present;
+    if (present) opts.idleAnimationEnabled = b;
+    opts.renderScale = clampRange(opts.renderScale, 0.1f, 4.0f);
+    opts.mixDuration = clampRange(opts.mixDuration, 0.0f, 60.0f);
+    opts.animationSpeed = clampRange(opts.animationSpeed, 0.0f, 16.0f);
+}
 } // namespace
 
 extern "C" airi_render_backend *airi_render_create(
@@ -128,6 +227,9 @@ extern "C" void airi_render_destroy(airi_render_backend *backend) {
                 backend->release_texture(backend->ctx, id);
             }
         }
+        anima_spine_raster_destroy(
+            reinterpret_cast<AnimaSpineRaster *>(kv.second.spine_raster));
+        kv.second.spine_raster = nullptr;
         airi_spine_destroy(kv.second.session);
     }
     airi_vrm_shutdown(backend);
@@ -139,6 +241,13 @@ extern "C" void airi_render_destroy(airi_render_backend *backend) {
 extern "C" int32_t airi_render_load(airi_render_backend *backend,
                                     const char *asset_path,
                                     airi_render_handle *out_handle) {
+    return airi_render_load_with_options(backend, asset_path, nullptr, out_handle);
+}
+
+extern "C" int32_t airi_render_load_with_options(airi_render_backend *backend,
+                                                 const char *asset_path,
+                                                 const char *options_json,
+                                                 airi_render_handle *out_handle) {
     if (!backend || !asset_path || !out_handle) {
         if (backend) backend->lastError = "airi_render_load: null argument";
         return 1;
@@ -154,14 +263,14 @@ extern "C" int32_t airi_render_load(airi_render_backend *backend,
     }
     if (backend->kind == AIRI_RENDER_KIND_MMD) {
         airi_render_handle mmd_handle{};
-        int32_t mmd_status = airi_mmd_load(backend, asset_path, &mmd_handle);
+        int32_t mmd_status = airi_mmd_load_with_options(backend, asset_path, options_json, &mmd_handle);
         if (mmd_status == 0) *out_handle = mmd_handle;
         return mmd_status;
     }
     if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
         // Reserved kind: the backend is compiled in and fails loudly with
         // "Cubism Core not present" until the user fetches the Cubism SDK.
-        return airi_live2d_load(backend, asset_path, out_handle);
+        return airi_live2d_load_with_options(backend, asset_path, options_json, out_handle);
     }
     if (backend->kind != AIRI_RENDER_KIND_SPINE) {
         // Every other kind still has no native backend.
@@ -181,23 +290,91 @@ extern "C" int32_t airi_render_load(airi_render_backend *backend,
         return 1;
     }
 
-    size_t count = airi_spine_page_count(session);
+    SpineOptions opts;
+    parseSpineOptions(options_json, opts, nullptr, nullptr, nullptr, nullptr);
+    airi_spine_set_default_mix(session, opts.mixDuration);
+    airi_spine_set_animation_speed(session, opts.animationSpeed);
+    airi_spine_set_render_scale(session, opts.renderScale);
+    if (opts.idleAnimationEnabled && airi_spine_has_animation(session, "idle")) {
+        airi_spine_set_animation(session, 0, "idle", 1);
+    }
+
+    // CPU-rasterize the atlas into one composited RGBA8 output page. Exactly
+    // one platform texture is minted for that page (never one per atlas page).
+    AnimaSpineRaster *raster = nullptr;
+    if (data.size() >= 4 && std::memcmp(data.data(), "PK\x03\x04", 4) == 0) {
+        raster = anima_spine_raster_create_from_zip(data.data(), data.size(), opts.renderScale);
+    } else {
+        size_t count = airi_spine_page_count(session);
+        std::vector<const char *> page_names;
+        page_names.reserve(count);
+        for (size_t i = 0; i < count; ++i) {
+            const char *name = airi_spine_page_image(session, i);
+            page_names.push_back(name ? name : "");
+        }
+        raster = anima_spine_raster_create_from_dir(asset_path, page_names.data(),
+                                                   page_names.size(), opts.renderScale);
+    }
+    if (!raster) {
+        backend->lastError = "airi_render_load: spine rasterizer unavailable";
+        airi_spine_destroy(session);
+        return 1;
+    }
+
+    // Pose once so the output page already holds real pixels after load.
+    airi_spine_update(session, 0.0f);
+    {
+        size_t nv = 0, ni = 0, nd = 0;
+        airi_spine_draw_counts(session, &nv, &ni, &nd);
+        std::vector<airi_spine_vertex> sv(nv);
+        std::vector<uint16_t> si(ni);
+        std::vector<airi_spine_draw> sd(nd);
+        std::vector<airi_render_vertex> rv(nv);
+        std::vector<uint32_t> ri(ni);
+        std::vector<airi_render_draw> rd(nd);
+        if (airi_spine_collect_draws(session, sv.data(), nv, si.data(), ni, sd.data(), nd) != 0) {
+            for (size_t i = 0; i < nv; ++i) {
+                rv[i].x = sv[i].x; rv[i].y = sv[i].y; rv[i].z = 0.0f;
+                rv[i].u = sv[i].u; rv[i].v = sv[i].v;
+            }
+            for (size_t i = 0; i < ni; ++i) ri[i] = si[i];
+            for (size_t i = 0; i < nd; ++i) {
+                rd[i].page = (uint32_t) sd[i].page_index;
+                rd[i].blend = sd[i].blend_mode;
+                rd[i].alpha = sd[i].alpha;
+                rd[i].vertex_offset = sd[i].vertex_offset;
+                rd[i].vertex_count = sd[i].vertex_count;
+                rd[i].index_offset = sd[i].index_offset;
+                rd[i].index_count = sd[i].index_count;
+            }
+        }
+        anima_spine_raster_render(raster, rv.data(), nv, ri.data(), ni, rd.data(), nd);
+    }
+
+    uint32_t out_w = 0, out_h = 0;
+    const uint8_t *out_pixels = nullptr;
+    size_t out_pixels_len = 0;
+    anima_spine_raster_output(raster, &out_w, &out_h, &out_pixels, &out_pixels_len);
+
     ModelEntry entry{};
     entry.session = session;
-    uint32_t first_tex = 0;
-    for (size_t i = 0; i < count; ++i) {
-        uint32_t page_w = 0, page_h = 0;
-        airi_spine_page_size(session, i, &page_w, &page_h);
-        uint32_t tid = backend->register_texture
-            ? backend->register_texture(backend->ctx, page_w, page_h) : 0;
-        entry.texture_ids.push_back(tid);
-        if (i == 0) first_tex = tid;
+    entry.spine_raster = raster;
+    entry.spine_render_scale = opts.renderScale;
+    entry.spine_idle_enabled = opts.idleAnimationEnabled;
+    if (airi_spine_page_count(session) > 0) {
+        const char *first = airi_spine_page_image(session, 0);
+        entry.spine_page_name = first ? first : "spine-output";
+    } else {
+        entry.spine_page_name = "spine-output";
     }
+    uint32_t tid = backend->register_texture
+        ? backend->register_texture(backend->ctx, out_w, out_h) : 0;
+    entry.texture_ids.push_back(tid);
     uint64_t id = backend->nextId++;
     backend->models[id] = std::move(entry);
     airi_render_handle h{};
     h.id = id;
-    h.texture_id = first_tex;
+    h.texture_id = tid;
     *out_handle = h;
     return 0;
 }
@@ -229,23 +406,26 @@ extern "C" int32_t airi_render_pages(airi_render_backend *backend,
         backend->lastError = "airi_render_pages: unknown handle";
         return 2;
     }
-    size_t count = airi_spine_page_count(it->second.session);
-    if (out_count) *out_count = count;
-    if (count > page_cap) return 3;
-    for (size_t i = 0; i < count; ++i) {
+    // One composited RGBA8 output page from the CPU rasterizer.
+    if (out_count) *out_count = 1;
+    if (page_cap < 1) return 3;
+    {
+        uint32_t out_w = 0, out_h = 0;
+        const uint8_t *out_pixels = nullptr;
+        size_t out_pixels_len = 0;
+        auto *raster = reinterpret_cast<AnimaSpineRaster *>(it->second.spine_raster);
+        if (raster) {
+            anima_spine_raster_output(raster, &out_w, &out_h, &out_pixels, &out_pixels_len);
+        }
         airi_render_page page{};
-        page.name = airi_spine_page_image(it->second.session, i);
+        page.name = it->second.spine_page_name.c_str();
+        page.width = out_w;
+        page.height = out_h;
         page.format = AIRI_RENDER_TEX_RGBA8;
-        page.premultiplied_alpha = airi_spine_page_pma(it->second.session, i);
-        airi_spine_page_size(it->second.session, i, &page.width, &page.height);
-        // CPU-less contract: the spine shell owns no pixel buffers (pages
-        // carry name/size/pma only), so pixels stay null with len 0. The
-        // platform must not treat a null pixel buffer as a load failure;
-        // GPU-side rendering consumes the atlas directly. Never fabricate
-        // pixels here.
-        page.pixels = nullptr;
-        page.pixels_len = 0;
-        out_pages[i] = page;
+        page.premultiplied_alpha = 0;
+        page.pixels = out_pixels;
+        page.pixels_len = out_pixels_len;
+        out_pages[0] = page;
     }
     return 0;
 }
@@ -342,7 +522,74 @@ extern "C" int32_t airi_render_render(airi_render_backend *backend,
         out_draws[i].index_offset = sd[i].index_offset;
         out_draws[i].index_count = sd[i].index_count;
     }
+    if (it->second.spine_raster) {
+        anima_spine_raster_render(
+            reinterpret_cast<AnimaSpineRaster *>(it->second.spine_raster),
+            out_vertices, nv, out_indices, ni, out_draws, nd);
+    }
     return 0;
+}
+
+extern "C" int32_t airi_render_set_options(airi_render_backend *backend,
+                                           airi_render_handle handle,
+                                           const char *options_json) {
+    if (!backend) return 1;
+    if (backend->kind == AIRI_RENDER_KIND_MMD) {
+        return airi_mmd_set_options(backend, handle, options_json);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        return airi_live2d_set_options(backend, handle, options_json);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_VRM) {
+        // VRM takes no options yet; validate the handle then no-op.
+        float probe = 0.0f;
+        return airi_vrm_get_lip_sync(backend, handle, &probe);
+    }
+    if (backend->kind != AIRI_RENDER_KIND_SPINE) return 2;
+    auto it = backend->models.find(handle.id);
+    if (it == backend->models.end()) {
+        backend->lastError = "airi_render_set_options: unknown handle";
+        return 2;
+    }
+    SpineOptions opts;
+    opts.renderScale = it->second.spine_render_scale;
+    opts.idleAnimationEnabled = it->second.spine_idle_enabled;
+    bool hasScale = false, hasMix = false, hasSpeed = false, hasIdle = false;
+    parseSpineOptions(options_json, opts, &hasScale, &hasMix, &hasSpeed, &hasIdle);
+    if (hasMix) airi_spine_set_default_mix(it->second.session, opts.mixDuration);
+    if (hasSpeed) airi_spine_set_animation_speed(it->second.session, opts.animationSpeed);
+    if (hasScale) {
+        it->second.spine_render_scale = opts.renderScale;
+        airi_spine_set_render_scale(it->second.session, opts.renderScale);
+        if (it->second.spine_raster) {
+            anima_spine_raster_set_render_scale(
+                reinterpret_cast<AnimaSpineRaster *>(it->second.spine_raster),
+                opts.renderScale);
+        }
+    }
+    if (hasIdle && opts.idleAnimationEnabled != it->second.spine_idle_enabled) {
+        it->second.spine_idle_enabled = opts.idleAnimationEnabled;
+        if (!opts.idleAnimationEnabled) {
+            airi_spine_set_empty_animation(it->second.session, 0, 0.0f);
+        } else if (airi_spine_has_animation(it->second.session, "idle")) {
+            airi_spine_set_animation(it->second.session, 0, "idle", 1);
+        }
+    }
+    return 0;
+}
+
+extern "C" int32_t airi_render_is_available(airi_render_backend *backend) {
+    if (!backend) return 0;
+    switch (backend->kind) {
+        case AIRI_RENDER_KIND_VRM:
+        case AIRI_RENDER_KIND_SPINE:
+        case AIRI_RENDER_KIND_MMD:
+            return 1;
+        case AIRI_RENDER_KIND_LIVE2D:
+            return airi_live2d_is_available(backend);
+        default:
+            return 0;
+    }
 }
 
 extern "C" int32_t airi_render_set_lip_sync(airi_render_backend *backend,
@@ -440,6 +687,9 @@ extern "C" int32_t airi_render_dispose(airi_render_backend *backend,
             backend->release_texture(backend->ctx, id);
         }
     }
+    anima_spine_raster_destroy(
+        reinterpret_cast<AnimaSpineRaster *>(it->second.spine_raster));
+    it->second.spine_raster = nullptr;
     airi_spine_destroy(it->second.session);
     backend->models.erase(it);
     return 0;

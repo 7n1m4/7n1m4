@@ -32,6 +32,11 @@ struct LoadedModel {
   airi_render_handle handle = {0, AIRI_RENDER_NO_TEXTURE};
   std::vector<PlatformTexture*> textures;
   bool cpu_less_warned = false;
+  // Per-model render pacing: 0 = default 30 Hz cadence, 1..120 = explicit
+  // fps cap. `last_render_us` is a monotonic timestamp
+  // (`g_get_monotonic_time()`); 0 means "not rendered yet".
+  uint32_t max_fps = 0;
+  int64_t last_render_us = 0;
 };
 
 struct FlutterAnimaRenderPlugin;
@@ -45,6 +50,7 @@ struct KindEntry {
   FlMethodChannel* channel = nullptr;
   LoadedModel* loading_model = nullptr;
   std::string loading_path;
+  std::map<uint64_t, LoadedModel> models;
 };
 
 struct FlutterAnimaRenderPlugin {
@@ -336,12 +342,22 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   const gchar* method = fl_method_call_get_name(call);
   FlValue* args = fl_method_call_get_args(call);
 
+  if (strcmp(method, "isAvailable") == 0) {
+    g_autoptr(FlValue) result =
+        fl_value_new_bool(airi_render_is_available(backend) != 0);
+    respond_success(call, result);
+    return;
+  }
+
   if (strcmp(method, "load") == 0) {
     const std::string path = arg_string(args, "path");
     // `source` (the load-context root the Dart caller passes) is accepted
     // and retained for progress reporting; the native load keys on `path`.
     const std::string source = arg_string(args, "source");
     (void) source;
+    const std::string options_json = arg_string(args, "optionsJson");
+    const uint32_t clamped_max_fps = static_cast<uint32_t>(
+        std::clamp<int64_t>(arg_int64(args, "maxFps"), 0, 120));
     if (path.empty()) {
       respond_error(call, "invalid-argument", "load requires a path");
       return;
@@ -352,7 +368,10 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     entry->loading_model = &model;
     entry->loading_path = path;
     emit_load_progress(entry, "begin", "");
-    if (airi_render_load(backend, path.c_str(), &handle) != 0) {
+    if (airi_render_load_with_options(
+            backend, path.c_str(),
+            options_json.empty() ? nullptr : options_json.c_str(), &handle) !=
+        0) {
       // The backend has finished releasing the native pages; tear down any
       // platform textures (including failed registrations) still owned by
       // the in-flight model before dropping it.
@@ -369,6 +388,8 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     emit_load_progress(entry, "loaded", "");
     entry->loading_path.clear();
     model.handle = handle;
+    model.max_fps = clamped_max_fps;
+    model.last_render_us = g_get_monotonic_time();
     // Upload base colours once and the shaded output page immediately, so
     // the very first presented frame has real pixels instead of a blank
     // buffer. Later ticks refresh the output page in `pump_frames`.
@@ -408,6 +429,20 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   }
 
   airi_render_handle native = model->handle;
+  if (strcmp(method, "setOptions") == 0) {
+    const std::string options_json = arg_string(args, "optionsJson");
+    if (fl_value_lookup_string(args, "maxFps") != nullptr) {
+      model->max_fps = static_cast<uint32_t>(
+          std::clamp<int64_t>(arg_int64(args, "maxFps"), 0, 120));
+    }
+    if (airi_render_set_options(backend, native, options_json.c_str()) != 0) {
+      respond_error(call, "setOptions-failed",
+                    airi_render_last_error(backend));
+      return;
+    }
+    respond_success(call, nullptr);
+    return;
+  }
   if (strcmp(method, "setLipSync") == 0) {
     if (airi_render_set_lip_sync(
             backend, native,
@@ -465,15 +500,30 @@ static gboolean pump_frames(gpointer user_data) {
       LoadedModel& model = entry.second;
       const size_t page_count = model.textures.size();
       if (page_count == 0) continue;
+      const int64_t now_us = g_get_monotonic_time();
+      const double target_fps =
+          (model.max_fps == 0) ? 30.0 : static_cast<double>(model.max_fps);
+      const int64_t min_interval_us =
+          static_cast<int64_t>(1000000.0 / target_fps);
+      if (model.last_render_us != 0 &&
+          (now_us - model.last_render_us) < min_interval_us) {
+        continue;
+      }
       size_t vertex_count = 0, index_count = 0, draw_count = 0;
       airi_render_frame_counts(backend, model.handle, &vertex_count,
                                &index_count, &draw_count);
       std::vector<airi_render_vertex> vertices(vertex_count);
       std::vector<uint32_t> indices(index_count);
       std::vector<airi_render_draw> draws(draw_count);
-      airi_render_render(backend, model.handle, 1.0f / 30.0f,
-                         vertices.data(), vertices.size(), indices.data(),
-                         indices.size(), draws.data(), draws.size());
+      float dt = (model.last_render_us == 0)
+                     ? (1.0f / 30.0f)
+                     : static_cast<float>(now_us - model.last_render_us) /
+                           1000000.0f;
+      dt = std::clamp(dt, 0.001f, 0.1f);
+      model.last_render_us = now_us;
+      airi_render_render(backend, model.handle, dt, vertices.data(),
+                         vertices.size(), indices.data(), indices.size(),
+                         draws.data(), draws.size());
       // Refresh every page each tick (base colours are static, the shaded
       // output page changes); mark each page that actually copied. A page
       // with null pixels is CPU-less (Spine atlas): skip copy and mark
@@ -580,26 +630,31 @@ void flutter_anima_render_plugin_register_with_registrar(
   self->texture_registrar =
       fl_plugin_registrar_get_texture_registrar(registrar);
 
-  // VRM, Spine and MMD all ship native backends behind the frozen C ABI and
-  // are registered here, one channel per kind:
-  //   org.moeru.airi/anima/model/{vrm,spine,mmd}
-  // Live2D stays unregistered on purpose: the kind is reserved and its
-  // backend (crates/anima-render/cpp/live2d_backend.*) fails loudly with
-  // "Cubism Core not present" until the user fetches the Cubism SDK
-  // (docs/live2d-integration-notes.md). Never faked here.
+  // VRM, Spine, MMD and Live2D all ship native backends behind the frozen
+  // C ABI and are registered here, one channel per kind:
+  //   org.moeru.airi/anima/model/{vrm,spine,mmd,live2d}
+  // Live2D needs the user-fetched Cubism Core: when it is absent, the
+  // backend fails `load` loudly with `AIRI_LIVE2D_NO_CORE`
+  // ("Cubism Core not present") and `isAvailable` returns false. Frames
+  // are never fabricated here.
   const bool vrm_ok = register_kind(self, AIRI_RENDER_KIND_VRM,
                                     "org.moeru.airi/anima/model/vrm");
   const bool spine_ok = register_kind(self, AIRI_RENDER_KIND_SPINE,
                                       "org.moeru.airi/anima/model/spine");
   const bool mmd_ok = register_kind(self, AIRI_RENDER_KIND_MMD,
                                     "org.moeru.airi/anima/model/mmd");
-  if (!vrm_ok && !spine_ok && !mmd_ok) {
+  const bool live2d_ok = register_kind(self, AIRI_RENDER_KIND_LIVE2D,
+                                       "org.moeru.airi/anima/model/live2d");
+  if (!vrm_ok && !spine_ok && !mmd_ok && !live2d_ok) {
     g_warning("flutter_anima_render: no model backend could be created");
     g_object_unref(self);
     return;
   }
 
-  // Pump the shaded output page into the platform texture at ~30 Hz. The
-  // driver renders on the CPU, so the pump is a memcpy plus a frame mark.
-  self->frame_timer = g_timeout_add(33, pump_frames, self);
+  // Pump the shaded output page into the platform texture on a 16 ms
+  // (~60 Hz) tick so per-model `maxFps` caps above 30 Hz can actually
+  // render that fast; models with `maxFps == 0` still pace at ~30 Hz in
+  // `pump_frames`, keeping their CPU usage unchanged. The driver renders
+  // on the CPU, so the pump is a memcpy plus a frame mark.
+  self->frame_timer = g_timeout_add(16, pump_frames, self);
 }

@@ -205,22 +205,22 @@ void main() {
       'org.moeru.airi/anima/model/vrm',
       'org.moeru.airi/anima/model/spine',
       'org.moeru.airi/anima/model/mmd',
+      'org.moeru.airi/anima/model/live2d',
     };
     final advertised = supportedModelKinds(TargetPlatform.linux);
-    expect(advertised, containsAll(<ModelKind>[ModelKind.vrm, ModelKind.spine, ModelKind.mmd]));
+    expect(
+      advertised.toSet(),
+      <ModelKind>{
+        ModelKind.vrm,
+        ModelKind.spine,
+        ModelKind.mmd,
+        ModelKind.live2d,
+      },
+    );
 
     for (final kind in advertised) {
       expect(linuxChannels, contains(runtimeFor(kind).channelName));
       expect(runtimeFor(kind).isAvailable, isTrue);
-    }
-    for (final kind in <ModelKind>[
-      ModelKind.live2d,
-    ]) {
-      expect(
-        advertised,
-        isNot(contains(kind)),
-        reason: '${kind.name} has no Linux renderer',
-      );
     }
   });
 

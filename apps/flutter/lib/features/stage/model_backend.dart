@@ -57,8 +57,20 @@ abstract class ModelBackend {
   ModelKind get kind;
 
   /// Load [asset] and return an opaque handle. Must throw on failure; never
-  /// return a handle to an unloaded model.
-  Future<NativeModelHandle> load(ResolvedModelAsset asset);
+  /// return a handle to an unloaded model. [options], when non-empty, carries
+  /// the clamped native render options (see `model_render_options.dart`).
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  });
+
+  /// Apply updated native render [options] to an already-loaded [handle].
+  /// Backends without a live options channel keep the default no-op below,
+  /// so external/test subclasses that implement only [load] never break.
+  Future<void> setOptions(
+    NativeModelHandle handle,
+    Map<String, dynamic> options,
+  ) async {}
 
   /// Staged progress for loads on this backend, from `begin` through
   /// `loaded`/`failed`. Empty for backends that cannot report stages.
@@ -90,7 +102,10 @@ class UnavailableModelBackend implements ModelBackend {
   final ModelRuntimeBlocker blocker;
 
   @override
-  Future<NativeModelHandle> load(ResolvedModelAsset asset) async {
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  }) async {
     throw ModelBackendException(
       'runtime-unavailable',
       blocker == ModelRuntimeBlocker.cubismLicense
@@ -99,6 +114,12 @@ class UnavailableModelBackend implements ModelBackend {
           : 'The native renderer for ${kind.name} is not available in this build.',
     );
   }
+
+  @override
+  Future<void> setOptions(
+    NativeModelHandle handle,
+    Map<String, dynamic> options,
+  ) async {}
 
   @override
   Future<void> setLipSync(NativeModelHandle handle, double weight) async {}
@@ -205,6 +226,13 @@ class RecordingModelBackend implements ModelBackend {
   final List<double> ambientPhases = <double>[];
   final List<ResolvedModelAsset> loaded = <ResolvedModelAsset>[];
   final List<NativeModelHandle> disposed = <NativeModelHandle>[];
+
+  /// Exact options map of the most recent [load] call (null when none passed).
+  Map<String, dynamic>? lastLoadOptions;
+
+  /// Exact options maps passed to [setOptions], in call order.
+  final List<Map<String, dynamic>> optionsUpdates = <Map<String, dynamic>>[];
+
   int _next = 0;
   Future<void> Function(ResolvedModelAsset)? onLoad;
   final StreamController<ModelLoadProgress> progressController =
@@ -218,13 +246,25 @@ class RecordingModelBackend implements ModelBackend {
 
 
   @override
-  Future<NativeModelHandle> load(ResolvedModelAsset asset) async {
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  }) async {
+    lastLoadOptions = options;
     await onLoad?.call(asset);
     loaded.add(asset);
     return NativeModelHandle(
       'recording-${kind.name}-${_next++}',
       textureId: _next,
     );
+  }
+
+  @override
+  Future<void> setOptions(
+    NativeModelHandle handle,
+    Map<String, dynamic> options,
+  ) async {
+    optionsUpdates.add(options);
   }
 
   @override

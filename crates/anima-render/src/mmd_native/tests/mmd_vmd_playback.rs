@@ -254,6 +254,9 @@ fn load(dir: &std::path::Path) -> (MmdNativeRenderer, crate::contract::airi_rend
     {
         let m = renderer.model_mut(handle).unwrap();
         m.motion = Some(motion);
+        // Direct assignment is the non-looping path: sampling past the last
+        // key keeps the historical clamp these tests assert.
+        m.loop_motion = false;
         m.time_seconds = 0.0;
         m.pose = Pose::default();
         m.tick(0.0);
@@ -357,6 +360,7 @@ fn rewind_restores_interpolated_pose() {
     {
         let m = renderer.model_mut(handle).unwrap();
         m.motion = Some(motion);
+        m.loop_motion = false;
         m.time_seconds = 0.0;
         m.pose = Pose::default();
         m.tick(0.0);
@@ -408,4 +412,170 @@ fn lip_sync_overrides_the_vmd_vowel_track() {
     let v = frame.geometry.vertices[0];
     // The `あ` morph offsets vertex 0 by +1 y at weight 0.7.
     assert!((v.y - 0.7).abs() < 1e-5, "y = vowel 0.7, got {v:?}");
+}
+
+fn load_with_options_json(
+    dir: &std::path::Path,
+    options_json: &str,
+) -> (MmdNativeRenderer, crate::contract::airi_render_handle) {
+    let pmx = dir.join("model.pmx");
+    std::fs::write(&pmx, build_pmx()).expect("write pmx");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load_with_options(pmx.to_str().expect("utf-8"), Some(options_json))
+        .expect("synthetic PMX loads with options");
+    (renderer, handle)
+}
+
+#[test]
+fn render_scale_mints_scaled_output_page() {
+    for (scale, expected) in [(0.5, 256), (2.0, 1024), (8.0, 2048)] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let options = format!(r#"{{"mmdRenderScale": {scale}}}"#);
+        let (mut renderer, handle) = load_with_options_json(dir.path(), &options);
+        let model = renderer.model(handle).unwrap();
+        assert_eq!(model.output_size, expected, "scale {scale}");
+        let pages = renderer.pages(handle).expect("pages");
+        let output = pages.last().expect("output page");
+        assert_eq!((output.width, output.height), (expected, expected));
+        assert_eq!(output.pixels.len(), (expected * expected * 4) as usize);
+    }
+}
+
+#[test]
+fn companion_stem_vmd_is_discovered_and_loops() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("model.vmd"), build_vmd()).expect("write vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    let model = renderer.model(handle).unwrap();
+    assert!(model.motion.is_some(), "companion <stem>.vmd bound");
+    assert!(model.loop_motion);
+    assert!(model.idle_animation_enabled);
+
+    // Continuous looping: past the 2 s duration (frame 60) the sample wraps
+    // to frame 0 instead of clamping at the last key.
+    let end = vertex0_at(&mut renderer, handle, 2.0);
+    assert!((end[2] - 2.0).abs() < 1e-5, "end z = bone +2, got {end:?}");
+    let wrapped = vertex0_at(&mut renderer, handle, 3.0);
+    // t=3.0 wraps to t=1.0 (frame 30: +1 z, morph weight 1 -> +1 x).
+    assert!(
+        (wrapped[0] - 0.0).abs() < 1e-5 && (wrapped[2] - 1.0).abs() < 1e-5,
+        "wrapped pose equals frame 30, got {wrapped:?}"
+    );
+}
+
+#[test]
+fn companion_idle_vmd_is_discovered_case_insensitively() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("IDLE.VMD"), build_vmd()).expect("write vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(dir.path().join("model.pmx").to_str().expect("utf-8"))
+        .expect("loads");
+    let model = renderer.model(handle).unwrap();
+    assert!(model.motion.is_some(), "idle.vmd bound");
+    assert!(model.loop_motion);
+}
+
+#[test]
+fn companion_vmd_inside_zip_is_discovered_and_loops() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let zip_path = dir.path().join("bundle.zip");
+    {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        writer
+            .start_file("model/model.pmx", options)
+            .expect("zip pmx");
+        writer.write_all(&build_pmx()).expect("zip pmx bytes");
+        writer
+            .start_file("model/model.vmd", options)
+            .expect("zip vmd");
+        writer.write_all(&build_vmd()).expect("zip vmd bytes");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+        std::fs::write(&zip_path, bytes).expect("write zip");
+    }
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load(zip_path.to_str().expect("utf-8"))
+        .expect("zip bundle loads");
+    let model = renderer.model(handle).unwrap();
+    assert!(model.motion.is_some(), "bundled companion bound");
+    assert!(model.loop_motion);
+    // Looping holds for the extracted motion too.
+    let end = vertex0_at(&mut renderer, handle, 2.0);
+    assert!((end[2] - 2.0).abs() < 1e-5, "end z = bone +2, got {end:?}");
+    let wrapped = vertex0_at(&mut renderer, handle, 3.0);
+    assert!(
+        (wrapped[2] - 1.0).abs() < 1e-5,
+        "wrapped z = frame 30, got {wrapped:?}"
+    );
+}
+
+#[test]
+fn idle_animation_disabled_suppresses_vmd_but_not_lipsync_or_emotion() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("model.pmx"), build_pmx()).expect("write pmx");
+    std::fs::write(dir.path().join("model.vmd"), build_vmd()).expect("write vmd");
+    let mut harness = Harness::new();
+    let mut renderer = MmdNativeRenderer::create(harness.take());
+    let (handle, _frame) = renderer
+        .load_with_options(
+            dir.path().join("model.pmx").to_str().expect("utf-8"),
+            Some(r#"{"mmdIdleAnimationEnabled": false}"#),
+        )
+        .expect("loads with idle disabled");
+    assert!(
+        !renderer.model(handle).unwrap().idle_animation_enabled,
+        "idle flag off at load"
+    );
+
+    // The VMD pose froze at frame 0: vertex 0 stays at rest x=-1, z=0 even
+    // after ticks that would otherwise reach frame 60.
+    let frozen = vertex0_at(&mut renderer, handle, 2.0);
+    assert_eq!(frozen, [-1.0, 0.0, 0.0], "VMD sampling suppressed");
+
+    // Lip-sync still animates the vowel channel.
+    renderer.set_lip_sync(handle, 1.0).expect("lip sync");
+    let frame = renderer.render(handle, 0.0).expect("frame");
+    let v = frame.geometry.vertices[0];
+    assert!((v.y - 0.7).abs() < 1e-5, "lip-sync y = 0.7, got {v:?}");
+
+    // Emotion still cross-fades its slots.
+    renderer
+        .set_emotion(
+            handle,
+            "happy",
+            "emotion",
+            1.0,
+            crate::contract::backend::CueStamp::default(),
+        )
+        .expect("emotion");
+    let _ = renderer.render(handle, 1.0).expect("frame");
+    assert!(
+        renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] > 0.5,
+        "emotion slot faded in"
+    );
+
+    // Re-enabling resumes sampling: one tick lands near frame 2 s+ (motion
+    // was bound all along, only sampling was gated).
+    renderer
+        .set_options(handle, Some(r#"{"mmdIdleAnimationEnabled": true}"#))
+        .expect("set_options re-enable");
+    assert!(renderer.model(handle).unwrap().idle_animation_enabled);
+    let resumed = vertex0_at(&mut renderer, handle, 3.0);
+    assert!(
+        (resumed[2] - 1.0).abs() < 1e-5,
+        "resumed sampling wraps past duration to frame 30, got {resumed:?}"
+    );
 }

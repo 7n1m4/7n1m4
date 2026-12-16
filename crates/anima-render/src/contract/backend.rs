@@ -82,6 +82,36 @@ pub trait RendererBackend: Send {
     /// rendered into the texture.
     fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)>;
 
+    /// Load like [`RendererBackend::load`], applying the flat camelCase
+    /// `options_json` object (`None` keeps backend defaults).
+    ///
+    /// Default delegates to `load`; option-aware backends override it.
+    fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+        let _ = options_json;
+        self.load(asset_path)
+    }
+
+    /// Apply the flat camelCase `options_json` object to a loaded model.
+    /// Only keys present are updated. Default is a no-op.
+    fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: &str,
+    ) -> anyhow::Result<()> {
+        let _ = (handle, options_json);
+        Ok(())
+    }
+
+    /// Whether the native renderer for this backend's kind is compiled in.
+    /// Default assumes the backend is present.
+    fn is_available(&self) -> bool {
+        true
+    }
+
     /// Texture pages for a loaded model, in page-index order.
     fn pages(
         &mut self,

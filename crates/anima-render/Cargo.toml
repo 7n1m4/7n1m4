@@ -26,3 +26,6 @@ cc = "1"
 
 [lib]
 crate-type = ["staticlib", "rlib"]
+
+[features]
+live2d = []

@@ -26,6 +26,11 @@ struct ModelEntry {
     void *vrm = nullptr;
     /// Rust-side MMD renderer instance (kind == AIRI_RENDER_KIND_MMD).
     void *mmd = nullptr;
+    /// CPU Spine rasterizer output (Rust `AnimaSpineRaster *`, Spine only).
+    void *spine_raster = nullptr;
+    float spine_render_scale = 1.0f;
+    bool spine_idle_enabled = true;
+    std::string spine_page_name;
     /// Platform texture ids: one per page, in page order.
     std::vector<uint32_t> texture_ids;
     float lipSync = 0.0f;

@@ -41,6 +41,14 @@ int32_t anima_mmd_load(MmdCInstance *renderer,
                        const char *asset_path,
                        uint64_t *out_id,
                        uint32_t *out_texture_id);
+int32_t anima_mmd_load_with_options(MmdCInstance *renderer,
+                                    const char *asset_path,
+                                    const char *options_json,
+                                    uint64_t *out_id,
+                                    uint32_t *out_texture_id);
+int32_t anima_mmd_set_options(MmdCInstance *renderer,
+                              uint64_t id,
+                              const char *options_json);
 int32_t anima_mmd_page_count(MmdCInstance *renderer, uint64_t id, size_t *out_count);
 int32_t anima_mmd_page(MmdCInstance *renderer,
                        uint64_t id,
@@ -90,6 +98,18 @@ const char *anima_mmd_last_error(MmdCInstance *renderer);
 int32_t airi_mmd_load(airi_render_backend *backend,
                       const char *asset_path,
                       airi_render_handle *out_handle);
+
+// Load `asset_path` with `options_json` (may be null; `mmdRenderScale` /
+// `mmdIdleAnimationEnabled`). `airi_mmd_load` delegates here with null options.
+int32_t airi_mmd_load_with_options(airi_render_backend *backend,
+                                     const char *asset_path,
+                                     const char *options_json,
+                                     airi_render_handle *out_handle);
+
+// Update a live model's options (`mmdIdleAnimationEnabled`) from JSON.
+int32_t airi_mmd_set_options(airi_render_backend *backend,
+                             airi_render_handle handle,
+                             const char *options_json);
 
 // Texture pages for an MMD model (decoded base colours, then the shaded output).
 int32_t airi_mmd_pages(airi_render_backend *backend,

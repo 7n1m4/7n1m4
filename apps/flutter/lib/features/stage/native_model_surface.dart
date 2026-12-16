@@ -14,6 +14,7 @@ import 'model_asset_resolver.dart';
 import 'model_backend.dart';
 import 'model_expression.dart';
 import 'model_failure.dart';
+import 'model_render_options.dart';
 import 'model_stage_runtime.dart';
 import 'model_stage_state.dart';
 import 'stage_overlay_state.dart';
@@ -75,6 +76,11 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
   ModelStageSnapshot _snapshot = const ModelStageSnapshot(
     status: ModelStageStatus.resolving,
   );
+  ModelPlacement _placement = const ModelPlacement.identity();
+
+  // Guarded settings reads: bumped per load; stale replies never overwrite
+  // a newer model load.
+  int _loadGeneration = 0;
 
   StageRenderState get _render =>
       widget.render ??
@@ -96,8 +102,81 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     if (frames != null) {
       _frameSubscription = frames.listen(_onFrame);
     }
-    _runtime.load(widget.model);
+    unawaited(_loadWithOptions(widget.model));
     _syncAmbientTicker();
+  }
+
+  String? get _modelKey =>
+      widget.model.displayModelId ?? widget.model.asset?.value;
+
+  Future<Map<String, dynamic>?> _getSection(String section) async {
+    try {
+      return await widget.client.settingsGet(section);
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  ModelRenderConfig _configFor(
+    ModelKind kind,
+    Map<String, dynamic>? kindJson,
+    Map<String, dynamic>? positioningJson,
+  ) {
+    final modelKey = _modelKey;
+    return switch (kind) {
+      ModelKind.spine => parseSpineOptions(
+        kindJson,
+        positioningJson,
+        modelKey: modelKey,
+      ),
+      ModelKind.mmd => parseMmdOptions(
+        kindJson,
+        positioningJson,
+        modelKey: modelKey,
+      ),
+      ModelKind.live2d => parseLive2dOptions(
+        kindJson,
+        positioningJson,
+        modelKey: modelKey,
+      ),
+      _ => ModelRenderConfig(
+        nativeOptions: const <String, dynamic>{},
+        placement: parseVrmPlacement(positioningJson, modelKey: modelKey),
+        maxFps: 0,
+      ),
+    };
+  }
+
+  Future<void> _loadWithOptions(DisplayModel model) async {
+    final generation = ++_loadGeneration;
+    final section = settingsSectionForKind(model.kind);
+    final positioningFuture = _getSection('positioning');
+    final kindFuture = section == null ? null : _getSection(section);
+    final positioningJson = await positioningFuture;
+    final kindJson = kindFuture == null ? null : await kindFuture;
+    if (!mounted || generation != _loadGeneration) return;
+    final config = _configFor(model.kind, kindJson, positioningJson);
+    if (mounted && generation == _loadGeneration) {
+      setState(() => _placement = config.placement);
+    }
+    await _runtime.load(
+      model,
+      options: config.nativeOptions.isEmpty ? null : config.nativeOptions,
+    );
+  }
+
+  Future<void> _refreshOptionsFromSettings() async {
+    final generation = _loadGeneration;
+    final kind = widget.model.kind;
+    final section = settingsSectionForKind(kind);
+    final positioningFuture = _getSection('positioning');
+    final kindFuture = section == null ? null : _getSection(section);
+    final positioningJson = await positioningFuture;
+    final kindJson = kindFuture == null ? null : await kindFuture;
+    if (!mounted || generation != _loadGeneration) return;
+    final config = _configFor(kind, kindJson, positioningJson);
+    setState(() => _placement = config.placement);
+    await _runtime.setOptions(config.nativeOptions);
   }
 
   void _onAmbientTick(Duration elapsed) {
@@ -140,8 +219,9 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
       _render.beginFollowing(actorId: widget.actorId);
     }
     if (oldWidget.model.kind != widget.model.kind ||
-        oldWidget.model.asset?.value != widget.model.asset?.value) {
-      _runtime.load(widget.model);
+        oldWidget.model.asset?.value != widget.model.asset?.value ||
+        oldWidget.model.displayModelId != widget.model.displayModelId) {
+      unawaited(_loadWithOptions(widget.model));
     }
     if (oldWidget.frames != widget.frames) {
       _frameSubscription?.cancel();
@@ -176,6 +256,15 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
   }
 
   void _onEvent(GatewayEventFrame event) {
+    if (event.topic == EventTopic.settingsChanged) {
+      final section = event.data['section'];
+      final kindSection = settingsSectionForKind(widget.model.kind);
+      if (section == 'positioning' ||
+          (kindSection != null && section == kindSection)) {
+        unawaited(_refreshOptionsFromSettings());
+      }
+      return;
+    }
     if (event.topic != EventTopic.emotionTag) return;
     final cue = parseExpressionCue(event.data, actorId: widget.actorId);
     if (cue == null) return;
@@ -187,7 +276,11 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
   Widget build(BuildContext context) {
     return switch (_snapshot.status) {
       ModelStageStatus.failed => _Failure(snapshot: _snapshot),
-      ModelStageStatus.ready => _Ready(snapshot: _snapshot, render: _render),
+      ModelStageStatus.ready => _Ready(
+        snapshot: _snapshot,
+        render: _render,
+        placement: _placement,
+      ),
       ModelStageStatus.none ||
       ModelStageStatus.resolving ||
       ModelStageStatus.loading => const Center(
@@ -198,10 +291,15 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
 }
 
 class _Ready extends StatelessWidget {
-  const _Ready({required this.snapshot, required this.render});
+  const _Ready({
+    required this.snapshot,
+    required this.render,
+    this.placement = const ModelPlacement.identity(),
+  });
 
   final ModelStageSnapshot snapshot;
   final StageRenderState render;
+  final ModelPlacement placement;
 
   @override
   Widget build(BuildContext context) {
@@ -214,7 +312,17 @@ class _Ready extends StatelessWidget {
         fit: StackFit.expand,
         children: <Widget>[
           if (textureId != null)
-            SizedBox.expand(child: Texture(textureId: textureId))
+            if (placement.isIdentity)
+              SizedBox.expand(child: Texture(textureId: textureId))
+            else
+              Transform.translate(
+                offset: Offset(placement.x, placement.y),
+                child: Transform.scale(
+                  scale: placement.scale,
+                  alignment: Alignment.center,
+                  child: SizedBox.expand(child: Texture(textureId: textureId)),
+                ),
+              )
           else
             Center(
               child: Icon(Icons.view_in_ar_outlined, size: 96, color: subtle),
@@ -233,9 +341,16 @@ class _Failure extends StatelessWidget {
   final ModelStageSnapshot snapshot;
 
   String _message(Object? error) {
-    if (error is ModelFailure) return error.message;
-    return 'The native model could not be loaded '
-        '(${error?.runtimeType ?? 'unknown error'}).';
+    final base = error is ModelFailure
+        ? error.message
+        : 'The native model could not be loaded '
+              '(${error?.runtimeType ?? 'unknown error'}).';
+    if (base.contains('Cubism Core not present')) {
+      return '$base Download the Live2D Cubism SDK for Native after '
+          'accepting Live2D terms and set AIRI_CUBISM_NATIVE_DIR or '
+          'AIRI_CUBISM_CORE_LIB.';
+    }
+    return base;
   }
 
   @override

@@ -112,6 +112,22 @@ int32_t airi_render_load(struct airi_render_backend *backend,
                          const char *asset_path,
                          airi_render_handle *out_handle);
 
+// Load like airi_render_load, applying the flat camelCase `options_json`
+// object (or the backend's defaults when NULL). Spine keys: `renderScale`,
+// `mixDuration`, `animationSpeed`, `idleAnimationEnabled`.
+int32_t airi_render_load_with_options(struct airi_render_backend *backend,
+                                      const char *asset_path,
+                                      const char *options_json,
+                                      airi_render_handle *out_handle);
+
+// Apply `options_json` to a loaded model. Only keys present are updated.
+int32_t airi_render_set_options(struct airi_render_backend *backend,
+                                airi_render_handle handle,
+                                const char *options_json);
+
+// 1 when the native renderer for this backend's kind is compiled in, else 0.
+int32_t airi_render_is_available(struct airi_render_backend *backend);
+
 // Message for the last failed call on this backend ("" when none).
 const char *airi_render_last_error(struct airi_render_backend *backend);
 

@@ -93,6 +93,13 @@ MmdCInstance *mmdRenderer(airi_render_backend *backend) {
 extern "C" int32_t airi_mmd_load(airi_render_backend *backend,
                                  const char *asset_path,
                                  airi_render_handle *out_handle) {
+    return airi_mmd_load_with_options(backend, asset_path, nullptr, out_handle);
+}
+
+extern "C" int32_t airi_mmd_load_with_options(airi_render_backend *backend,
+                                              const char *asset_path,
+                                              const char *options_json,
+                                              airi_render_handle *out_handle) {
     if (!backend || !asset_path || !out_handle) {
         return mmdFail(backend, "airi_mmd_load: null argument");
     }
@@ -106,7 +113,7 @@ extern "C" int32_t airi_mmd_load(airi_render_backend *backend,
 
     uint64_t id = 0;
     uint32_t output_texture = AIRI_RENDER_NO_TEXTURE;
-    if (anima_mmd_load(renderer, asset_path, &id, &output_texture) != 0) {
+    if (anima_mmd_load_with_options(renderer, asset_path, options_json, &id, &output_texture) != 0) {
         backend->lastError = std::string("airi_mmd_load: ")
                            + anima_mmd_last_error(renderer);
         return 2;
@@ -307,6 +314,20 @@ extern "C" int32_t airi_mmd_get_ambient_phase(airi_render_backend *backend,
     MmdModel *m = findMmd(backend, handle.id);
     if (!m) return mmdFail(backend, "airi_mmd_get_ambient_phase: unknown handle");
     return anima_mmd_get_ambient_phase(static_cast<MmdCInstance *>(backend->mmd), handle.id, out_phase);
+}
+
+extern "C" int32_t airi_mmd_set_options(airi_render_backend *backend,
+                                        airi_render_handle handle,
+                                        const char *options_json) {
+    if (!backend) return mmdFail(backend, "airi_mmd_set_options: null backend");
+    MmdModel *m = findMmd(backend, handle.id);
+    if (!m) return mmdFail(backend, "airi_mmd_set_options: unknown handle");
+    int32_t status = anima_mmd_set_options(static_cast<MmdCInstance *>(backend->mmd), handle.id, options_json);
+    if (status != 0) {
+        backend->lastError = std::string("airi_mmd_set_options: ")
+                           + anima_mmd_last_error(static_cast<MmdCInstance *>(backend->mmd));
+    }
+    return status;
 }
 
 extern "C" int32_t airi_mmd_dispose(airi_render_backend *backend,

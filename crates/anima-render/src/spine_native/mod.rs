@@ -18,6 +18,9 @@
 //! phase and the frame render — are all observable: the first three are read
 //! back through the C ABI getters, and the frame is the resolved geometry.
 
+/// CPU software rasterizer for Spine draws (`anima_spine_raster_*` C ABI).
+pub mod raster;
+
 use crate::contract::backend::{BackendKind, CueStamp, RendererBackend};
 use crate::contract::ffi::{airi_render_handle, RenderBackend, TextureRegistry};
 use crate::contract::frame::RenderFrame;
@@ -103,25 +106,56 @@ impl SpineNativeRenderer {
         &mut self,
         asset_path: &str,
     ) -> Result<(airi_render_handle, RenderFrame), SpineNativeError> {
-        let handle = self.backend.load(asset_path).map_err(|err| {
-            let message = err.to_string();
-            // A reserved kind (Live2D) reaches the spine renderer only through
-            // a caller that picked the wrong backend; its loud "Cubism Core
-            // not present" is a missing runtime, not a malformed bundle.
-            if message.contains("no native backend") || message.contains("Cubism Core not present")
-            {
-                SpineNativeError::MissingRuntime(
-                    "the vendored spine-cpp line was not compiled into this crate",
-                )
-            } else {
-                SpineNativeError::Load(err)
-            }
-        })?;
+        self.load_with_options(asset_path, None)
+    }
+
+    /// Load like [`SpineNativeRenderer::load`], applying the flat camelCase
+    /// `options_json` object (`renderScale`, `mixDuration`,
+    /// `animationSpeed`, `idleAnimationEnabled`; `None` keeps backend
+    /// defaults).
+    pub fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> Result<(airi_render_handle, RenderFrame), SpineNativeError> {
+        let handle = self
+            .backend
+            .load_with_options(asset_path, options_json)
+            .map_err(|err| {
+                let message = err.to_string();
+                // A reserved kind (Live2D) reaches the spine renderer only through
+                // a caller that picked the wrong backend; its loud "Cubism Core
+                // not present" is a missing runtime, not a malformed bundle.
+                if message.contains("no native backend")
+                    || message.contains("Cubism Core not present")
+                {
+                    SpineNativeError::MissingRuntime(
+                        "the vendored spine-cpp line was not compiled into this crate",
+                    )
+                } else {
+                    SpineNativeError::Load(err)
+                }
+            })?;
         let frame = self
             .backend
             .render(handle, 0.0)
             .map_err(SpineNativeError::Load)?;
         Ok((handle, frame))
+    }
+
+    /// Apply the flat camelCase `options_json` object to a loaded model.
+    /// Only keys present are updated.
+    pub fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: &str,
+    ) -> anyhow::Result<()> {
+        self.backend.set_options(handle, options_json)
+    }
+
+    /// Whether the native renderer for this backend's kind is compiled in.
+    pub fn is_available(&self) -> bool {
+        self.backend.is_available()
     }
 
     /// Texture pages for a loaded model, in page-index order.
@@ -200,6 +234,27 @@ impl RendererBackend for SpineNativeRenderer {
     fn load(&mut self, asset_path: &str) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
         let (handle, frame) = self.load(asset_path)?;
         Ok((handle, frame))
+    }
+
+    fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+        let (handle, frame) = self.load_with_options(asset_path, options_json)?;
+        Ok((handle, frame))
+    }
+
+    fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: &str,
+    ) -> anyhow::Result<()> {
+        self.set_options(handle, options_json)
+    }
+
+    fn is_available(&self) -> bool {
+        self.is_available()
     }
 
     fn pages(

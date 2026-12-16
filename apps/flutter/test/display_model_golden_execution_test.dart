@@ -117,6 +117,30 @@ Map<String, dynamic> _request(_Harness harness, String action) {
   fail('no $action request reached the wire');
 }
 
+/// Answer every pending `settings.get` the surface issued at mount/reload
+/// with an empty section. NativeModelSurface awaits `settings/spine|mmd|
+/// live2d` + `settings/positioning` before load (fail-soft defaults apply),
+/// so the scripted daemon must reply or the load never starts and the RPC
+/// timeout timers leak past test end.
+void _replySettingsGets(_Harness harness) {
+  for (final frame in harness.transport.sent) {
+    final decoded = jsonDecode(frame) as Map<String, dynamic>;
+    if (decoded['action'] != 'settings.get') continue;
+    final id = decoded['id'];
+    harness.transport.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'settings.get',
+        'ok': true,
+        'data': <String, dynamic>{
+          'settings': <String, dynamic>{},
+        },
+        'id': id,
+      }),
+    );
+  }
+}
+
 /// Feed a whole golden reply frame, replacing only the correlation id with the
 /// one the real client actually emitted (the daemon echoes it verbatim).
 /// Everything else goes through the production codec untouched.
@@ -193,6 +217,10 @@ void main() {
       // The fixture names a sentinel file. Inspect the resolved model without
       // waiting for filesystem I/O or requiring a native plugin.
       _replyFrame(harness, _frame(fixture, 5), resolveReq['id'] as Object);
+      await tester.pump();
+      // The mounted surface reads render settings before load; answer with
+      // empty sections so it proceeds with defaults.
+      _replySettingsGets(harness);
       await tester.pump();
       await tester.pump();
       final surface = tester.widget<NativeModelSurface>(find.byType(NativeModelSurface));
@@ -290,6 +318,8 @@ void main() {
 
       await tester.pumpWidget(surfaceFor(modelFor(descriptor['file'] as String)));
       await tester.pump();
+      _replySettingsGets(harness);
+      await tester.pump();
       expect(find.bySemanticsLabel(RegExp('Native model ready')), findsOneWidget);
       expect(backend.loaded.single.originalValue, descriptor['file']);
       expect(backend.loaded.single.path, pathA);
@@ -297,6 +327,8 @@ void main() {
 
       // didUpdateWidget: changed asset value must trigger a fresh load.
       await tester.pumpWidget(surfaceFor(modelFor('swapped-asset.model')));
+      await tester.pump();
+      _replySettingsGets(harness);
       await tester.pump();
       expect(backend.loaded, hasLength(2));
       expect(backend.loaded.last.originalValue, 'swapped-asset.model');

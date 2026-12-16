@@ -35,6 +35,8 @@ SpineExtension *getDefaultExtension() {
     return new DefaultSpineExtension();
 }
 } // namespace spine
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -50,6 +52,8 @@ struct airi_spine_session {
     float boundsX = 0, boundsY = 0, boundsW = 0, boundsH = 0;
     std::string mouthSlotName;
     float lipSync = 0.0f;
+    float animationSpeed = 1.0f;
+    float renderScale = 1.0f;
 };
 
 // Tiny RTTI helper local to the shell for spine-cpp's custom RTTI.
@@ -341,18 +345,71 @@ extern "C" int32_t airi_spine_set_skin(airi_spine_session *session, const char *
     return 1;
 }
 
-extern "C" size_t airi_spine_animation_count(airi_spine_session *session) {
+extern "C" size_t airi_spine_animation_count(const airi_spine_session *session) {
     if (!session || !session->skeletonData) return 0;
     return session->skeletonData->getAnimations().size();
 }
 
-extern "C" const char *airi_spine_animation_name(airi_spine_session *session, size_t index, float *duration_out) {
+extern "C" const char *airi_spine_animation_name(const airi_spine_session *session, size_t index) {
+    if (!session || !session->skeletonData) return "";
+    auto &animations = session->skeletonData->getAnimations();
+    if (index >= animations.size()) return "";
+    return animations[index]->getName().buffer();
+}
+
+const char *airi_spine_animation_name(airi_spine_session *session, size_t index, float *duration_out) {
     if (!session || !session->skeletonData) return "";
     auto &animations = session->skeletonData->getAnimations();
     if (index >= animations.size()) return "";
     spine::Animation *animation = animations[index];
     if (duration_out) *duration_out = animation->getDuration();
     return animation->getName().buffer();
+}
+
+extern "C" int airi_spine_has_animation(const airi_spine_session *session, const char *name) {
+    if (!session || !session->skeletonData || !name || !*name) return 0;
+    if (session->skeletonData->findAnimation(spine::String(name))) return 1;
+    const std::string wanted(name);
+    auto &animations = session->skeletonData->getAnimations();
+    for (size_t a = 0; a < animations.size(); ++a) {
+        spine::Animation *animation = animations[a];
+        if (!animation) continue;
+        const char *candidate = animation->getName().buffer();
+        if (!candidate) continue;
+        const std::string have(candidate);
+        if (have.size() != wanted.size()) continue;
+        bool equal = true;
+        for (size_t i = 0; i < have.size(); ++i) {
+            if (std::tolower((unsigned char) have[i]) != std::tolower((unsigned char) wanted[i])) {
+                equal = false;
+                break;
+            }
+        }
+        if (equal) return 1;
+    }
+    return 0;
+}
+
+extern "C" void airi_spine_set_animation_speed(airi_spine_session *session, float speed) {
+    if (!session || !std::isfinite(speed)) return;
+    if (speed < 0.0f) speed = 0.0f;
+    if (speed > 16.0f) speed = 16.0f;
+    session->animationSpeed = speed;
+}
+
+extern "C" float airi_spine_get_animation_speed(const airi_spine_session *session) {
+    return session ? session->animationSpeed : 1.0f;
+}
+
+extern "C" void airi_spine_set_render_scale(airi_spine_session *session, float scale) {
+    if (!session || !std::isfinite(scale)) return;
+    if (scale < 0.1f) scale = 0.1f;
+    if (scale > 4.0f) scale = 4.0f;
+    session->renderScale = scale;
+}
+
+extern "C" float airi_spine_get_render_scale(const airi_spine_session *session) {
+    return session ? session->renderScale : 1.0f;
 }
 
 extern "C" int32_t airi_spine_set_animation(airi_spine_session *session, size_t track, const char *name, int32_t loop) {
@@ -390,7 +447,8 @@ extern "C" float airi_spine_get_lip_sync(airi_spine_session *session) {
 
 extern "C" void airi_spine_update(airi_spine_session *session, float delta_seconds) {
     if (!session || !session->state || !session->skeleton) return;
-    session->state->update(delta_seconds);
+    if (!std::isfinite(delta_seconds)) delta_seconds = 0.0f;
+    session->state->update(delta_seconds * session->animationSpeed);
     session->state->apply(*session->skeleton);
 #if defined(AIRI_SPINE_42)
     session->skeleton->updateWorldTransform(spine::Physics_Update);

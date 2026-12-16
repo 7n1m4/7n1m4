@@ -7,6 +7,7 @@
 
 pub mod bundle;
 pub mod contract;
+pub mod live2d_native;
 pub mod mmd_native;
 pub mod spine;
 pub mod spine_native;

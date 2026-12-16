@@ -184,9 +184,15 @@ void main() {
   });
 
   test(
-    'a blocked Live2D runtime fails loudly instead of faking a model',
+    'a missing Live2D renderer fails loudly instead of faking a model',
     () async {
-      final blocked = ModelBackendRegistry.fromRuntimes();
+      // Live2D is available on Linux, but the default registry without a
+      // platform backend still fails loudly (missingRuntime) rather than
+      // faking a handle. The cubismLicense message is covered directly in
+      // model_runtime_test.dart via a directly constructed backend.
+      final blocked = ModelBackendRegistry.fromRuntimes(
+        supportedKinds: const <ModelKind>{},
+      );
       final live2dRuntime = ModelStageRuntime(
         resolver: ModelAssetResolver(cacheDirectory: temp),
         backends: blocked,
@@ -208,7 +214,7 @@ void main() {
       final error = live2dRuntime.snapshot.error;
       expect(error, isA<ModelBackendException>());
       expect((error as ModelBackendException).code, 'runtime-unavailable');
-      expect(error.message, contains('Cubism Core'));
+      expect(error.message, contains('not available'));
     },
   );
 

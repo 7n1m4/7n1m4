@@ -78,11 +78,18 @@ extern "C" {
         ctx: *mut c_void,
     ) -> *mut airi_render_backend;
     fn airi_render_destroy(backend: *mut airi_render_backend);
-    fn airi_render_load(
+    fn airi_render_load_with_options(
         backend: *mut airi_render_backend,
         asset_path: *const c_char,
+        options_json: *const c_char,
         out_handle: *mut airi_render_handle,
     ) -> i32;
+    fn airi_render_set_options(
+        backend: *mut airi_render_backend,
+        handle: airi_render_handle,
+        options_json: *const c_char,
+    ) -> i32;
+    fn airi_render_is_available(backend: *mut airi_render_backend) -> i32;
     fn airi_render_last_error(backend: *mut airi_render_backend) -> *const c_char;
     fn airi_render_pages(
         backend: *mut airi_render_backend,
@@ -276,16 +283,54 @@ impl RenderBackend {
 
     /// Load the self-contained spine bundle at `asset_path`.
     pub fn load(&mut self, asset_path: &str) -> anyhow::Result<airi_render_handle> {
+        self.load_with_options(asset_path, None)
+    }
+
+    /// Load the model at `asset_path`, applying the flat camelCase
+    /// `options_json` object (`None` keeps backend defaults).
+    pub fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> anyhow::Result<airi_render_handle> {
         let cpath = cstring(asset_path);
+        let copts = options_json.map(cstring);
         let mut out = airi_render_handle {
             id: 0,
             texture_id: 0,
         };
-        let rc = unsafe { airi_render_load(self.handle.as_ptr(), cpath.as_ptr(), &mut out) };
+        let rc = unsafe {
+            airi_render_load_with_options(
+                self.handle.as_ptr(),
+                cpath.as_ptr(),
+                copts.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                &mut out,
+            )
+        };
         if rc != 0 {
-            anyhow::bail!("airi_render_load failed: {}", self.last_error());
+            anyhow::bail!(
+                "airi_render_load_with_options failed: {}",
+                self.last_error()
+            );
         }
         Ok(out)
+    }
+
+    /// Apply the flat camelCase `options_json` object to a loaded model.
+    /// Only keys present are updated.
+    pub fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: &str,
+    ) -> anyhow::Result<()> {
+        let copts = cstring(options_json);
+        let rc = unsafe { airi_render_set_options(self.handle.as_ptr(), handle, copts.as_ptr()) };
+        self.check(rc, "airi_render_set_options")
+    }
+
+    /// Whether the native renderer for this backend's kind is compiled in.
+    pub fn is_available(&self) -> bool {
+        (unsafe { airi_render_is_available(self.handle.as_ptr()) }) != 0
     }
 
     /// Texture pages for a loaded model (name/format/pma; pixels may be null).
@@ -569,6 +614,28 @@ impl RendererBackend for RenderBackend {
 
     fn pages(&mut self, handle: airi_render_handle) -> anyhow::Result<Vec<TexturePayload>> {
         self.pages(handle)
+    }
+
+    fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> anyhow::Result<(airi_render_handle, RenderFrame)> {
+        let handle = self.load_with_options(asset_path, options_json)?;
+        let frame = self.render(handle, 0.0)?;
+        Ok((handle, frame))
+    }
+
+    fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: &str,
+    ) -> anyhow::Result<()> {
+        self.set_options(handle, options_json)
+    }
+
+    fn is_available(&self) -> bool {
+        self.is_available()
     }
 }
 

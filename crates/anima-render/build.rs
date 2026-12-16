@@ -50,6 +50,36 @@ fn main() {
     for entry in walk_cpp(&src_dir) {
         build.file(entry);
     }
+    // Cubism SDK detection (Live2D Core). Only a user-supplied SDK under
+    // AIRI_CUBISM_NATIVE_DIR counts; nothing is downloaded or vendored.
+    println!("cargo:rerun-if-env-changed=AIRI_CUBISM_NATIVE_DIR");
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest_dir.join("cpp/live2d_cubism_abi.h").display()
+    );
+    let cubism_sdk = find_cubism_sdk();
+    if env::var_os("CARGO_FEATURE_LIVE2D").is_some() && cubism_sdk.is_none() {
+        panic!(
+            "anima-render: the `live2d` feature requires the Cubism SDK for Native, \
+             but no valid SDK was found at AIRI_CUBISM_NATIVE_DIR (expected \
+             <dir>/Core/include/Live2DCubismCore.h plus libLive2DCubismCore.a or \
+             libLive2DCubismCore.so under Core/lib/linux/x86_64/ or \
+             Core/dll/linux/x86_64/). Download the Cubism SDK for Native from \
+             https://www.live2d.com/en/sdk/download/ , unpack it, and set \
+             AIRI_CUBISM_NATIVE_DIR to its root."
+        );
+    }
+    let target_family = env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();
+    if cfg!(unix)
+        || target_family
+            .split(',')
+            .any(|family| family.trim() == "unix")
+    {
+        // live2d_backend.cpp dlopens the Core at runtime when it was not
+        // linked at build time.
+        println!("cargo:rustc-link-lib=dl");
+    }
+
     // Native backends, compiled into their own archive so the linker pulls the
     // Rust-side entry points they reference (cc archives are scanned once, in
     // order, so a backend that references the rlib must sit *after* it).
@@ -70,6 +100,15 @@ fn main() {
         .flag_if_supported("-Wno-unused-parameter")
         .flag_if_supported("-Wno-unused-variable")
         .flag_if_supported("-w");
+    if let Some((core_include, lib_dir, is_static)) = &cubism_sdk {
+        backends.define("AIRI_HAS_CUBISM_SDK", "1");
+        backends.include(core_include);
+        println!("cargo:rustc-link-search=native={}", lib_dir.display());
+        println!(
+            "cargo:rustc-link-lib={}Live2DCubismCore",
+            if *is_static { "static=" } else { "dylib=" }
+        );
+    }
     backends.file(manifest_dir.join("cpp/spine_shell.cpp"));
     backends.file(manifest_dir.join("cpp/render_contract.cpp"));
     backends.file(manifest_dir.join("cpp/vrm_backend.cpp"));
@@ -156,4 +195,31 @@ fn emit_rerun_if_changed(root: &Path) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
+}
+
+/// Locate a user-supplied Cubism SDK for Native under AIRI_CUBISM_NATIVE_DIR.
+///
+/// Returns `(core_include_dir, lib_dir, is_static)` when the Core header and a
+/// `libLive2DCubismCore.a`/`.so` are both present; `None` otherwise. Nothing
+/// is downloaded or vendored — the SDK is fetched by the user after accepting
+/// the Live2D terms (see docs/live2d-integration-notes.md).
+fn find_cubism_sdk() -> Option<(PathBuf, PathBuf, bool)> {
+    let sdk = PathBuf::from(env::var_os("AIRI_CUBISM_NATIVE_DIR")?);
+    let core_include = sdk.join("Core").join("include");
+    if !core_include.join("Live2DCubismCore.h").is_file() {
+        return None;
+    }
+    let candidates: [(&str, &str, bool); 4] = [
+        ("Core/lib/linux/x86_64", "libLive2DCubismCore.a", true),
+        ("Core/lib/linux/x86_64", "libLive2DCubismCore.so", false),
+        ("Core/dll/linux/x86_64", "libLive2DCubismCore.a", true),
+        ("Core/dll/linux/x86_64", "libLive2DCubismCore.so", false),
+    ];
+    for (relative_dir, lib_name, is_static) in candidates {
+        let lib_dir = sdk.join(relative_dir);
+        if lib_dir.join(lib_name).is_file() {
+            return Some((core_include, lib_dir, is_static));
+        }
+    }
+    None
 }

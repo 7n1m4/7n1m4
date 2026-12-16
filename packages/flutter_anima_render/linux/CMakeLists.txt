@@ -22,7 +22,9 @@ target_include_directories(${PLUGIN_NAME} PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/anima-render/cpp"
 )
-target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK ${GLIB_LIBRARIES})
+# `dl` is required so the runtime `dlopen`/`dlsym` in `live2d_backend.cpp`
+# resolves cleanly on Linux.
+target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::GTK ${GLIB_LIBRARIES} ${CMAKE_DL_LIBS})
 
 # The frozen C ABI (`crates/anima-render/cpp/render_contract.h`) and the Rust
 # driver it dispatches into. From the repository root, run
@@ -61,6 +63,32 @@ foreach(archive_dir ${ANIMA_BACKEND_ARCHIVES})
     "${archive_dir}/libairi_spine_cpp.a"
   )
 endforeach()
+
+# Optional user-fetched Cubism Core. When `AIRI_CUBISM_NATIVE_DIR` is set
+# and a Linux Cubism Core library is present there, link it directly;
+# otherwise the Live2D backend falls back to runtime `dlopen`, or to its
+# loud stub ("Cubism Core not present") when neither is available. This
+# never fails the build when the variable is unset.
+if(DEFINED ENV{AIRI_CUBISM_NATIVE_DIR} AND NOT "$ENV{AIRI_CUBISM_NATIVE_DIR}" STREQUAL "")
+  set(AIRI_CUBISM_NATIVE_DIR "$ENV{AIRI_CUBISM_NATIVE_DIR}")
+  set(ANIMA_CUBISM_CORE_LIB "")
+  foreach(candidate
+    "${AIRI_CUBISM_NATIVE_DIR}/Core/lib/linux/x86_64/libLive2DCubismCore.a"
+    "${AIRI_CUBISM_NATIVE_DIR}/Core/lib/linux/x86_64/libLive2DCubismCore.so"
+    "${AIRI_CUBISM_NATIVE_DIR}/Core/lib/libLive2DCubismCore.so"
+    "${AIRI_CUBISM_NATIVE_DIR}/Core/lib/libLive2DCubismCore.a"
+    "${AIRI_CUBISM_NATIVE_DIR}/Core/dll/libLive2DCubismCore.so"
+    "${AIRI_CUBISM_NATIVE_DIR}/lib/libLive2DCubismCore.so"
+    "${AIRI_CUBISM_NATIVE_DIR}/lib/libLive2DCubismCore.a")
+    if(NOT ANIMA_CUBISM_CORE_LIB AND EXISTS "${candidate}")
+      set(ANIMA_CUBISM_CORE_LIB "${candidate}")
+    endif()
+  endforeach()
+  if(ANIMA_CUBISM_CORE_LIB)
+    list(APPEND ANIMA_LINK_LIBRARIES "${ANIMA_CUBISM_CORE_LIB}")
+  endif()
+endif()
+
 target_link_libraries(${PLUGIN_NAME} PRIVATE ${ANIMA_LINK_LIBRARIES})
 
 target_compile_definitions(${PLUGIN_NAME} PRIVATE FLUTTER_PLUGIN_IMPL)

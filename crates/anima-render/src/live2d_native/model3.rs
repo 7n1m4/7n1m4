@@ -1,0 +1,783 @@
+// SPDX-License-Identifier: MIT
+//! Cubism 3/4/5 `.model3.json` bundle loading.
+//!
+//! A bundle may be loaded from a `.model3.json` file, from a directory
+//! containing one, or from a `live2d-zip` archive (detected by the
+//! `PK\x03\x04` magic or a `.zip` extension) holding the model document
+//! plus its relative `.moc3`, textures, expressions and motions. Zip
+//! member names are normalized lexically and any member that would
+//! escape the archive root (`..` past the root) is dropped, so a
+//! hostile archive cannot traverse out of its in-memory file table.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{anyhow, Context, Result};
+
+use super::motion::{parse_motion_json, Motion};
+
+/// One decoded texture page, RGBA8 row-major from the top-left.
+#[derive(Debug, Clone)]
+pub struct DecodedTexture {
+    /// Model-relative texture path as written in `FileReferences.Textures`.
+    pub name: String,
+    /// Texture width in pixels.
+    pub width: u32,
+    /// Texture height in pixels.
+    pub height: u32,
+    /// Decoded RGBA8 pixels (`width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+}
+
+/// Blend mode of one expression parameter, from `.exp3.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpressionBlend {
+    /// Add `value * weight` to the parameter.
+    Add,
+    /// Multiply the parameter toward `value` by `weight`.
+    Multiply,
+    /// Overwrite the parameter toward `value` by `weight`.
+    Overwrite,
+}
+
+/// One parameter override inside an `.exp3.json` expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExpressionParam {
+    /// Cubism parameter id, e.g. `ParamMouthOpenY`.
+    pub id: String,
+    /// Authored expression value for this parameter.
+    pub value: f32,
+    /// How the value blends into the evaluated parameter.
+    pub blend: ExpressionBlend,
+}
+
+/// One parsed `.exp3.json` expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expression {
+    /// Expression name as authored (`Name` in the model document).
+    pub name: String,
+    /// Fade-in duration in seconds (default `0.3` when unauthored).
+    pub fade_in_time: f32,
+    /// Fade-out duration in seconds (default `0.3` when unauthored).
+    pub fade_out_time: f32,
+    /// Parameter overrides this expression drives.
+    pub parameters: Vec<ExpressionParam>,
+}
+
+/// One loaded Live2D model: moc bytes, decoded textures, expressions,
+/// the idle motion, and the LipSync / EyeBlink parameter groups.
+#[derive(Debug, Clone)]
+pub struct Live2dModel {
+    /// Raw `.moc3` bytes the C++ Cubism Core evaluator consumes.
+    pub moc_bytes: Vec<u8>,
+    /// Decoded texture pages in `FileReferences.Textures` order.
+    pub textures: Vec<DecodedTexture>,
+    /// Expressions keyed by lower-cased name for case-insensitive lookup.
+    pub expressions: HashMap<String, Expression>,
+    /// Idle motion parsed from the `Idle` group (first group fallback).
+    pub idle_motion: Option<Motion>,
+    /// Parameter ids in the `LipSync` group (fallback `ParamMouthOpenY`).
+    pub lip_sync_params: Vec<String>,
+    /// Parameter ids in the `EyeBlink` group (fallback eye-open pair).
+    pub eye_blink_params: Vec<String>,
+}
+
+impl Live2dModel {
+    /// Look up an expression by tag, case-insensitively.
+    ///
+    /// Empty and `neutral` tags never match: they mean "no expression".
+    pub fn expression_for_tag(&self, tag: &str) -> Option<&Expression> {
+        let key = tag.trim().to_lowercase();
+        if key.is_empty() || key == "neutral" {
+            return None;
+        }
+        self.expressions.get(&key)
+    }
+}
+
+/// In-memory asset backend behind one load: a directory on disk or the
+/// file table extracted from a zip archive.
+enum AssetSource {
+    /// Files read lazily from `base`.
+    Dir {
+        /// Directory the model-relative paths resolve against.
+        base: PathBuf,
+    },
+    /// Zip members held in memory under normalized relative names.
+    Zip {
+        /// Archive-local directory of the model document (may be empty).
+        prefix: String,
+        /// Normalized member name → bytes.
+        files: HashMap<String, Vec<u8>>,
+    },
+}
+
+impl AssetSource {
+    /// Read one model-relative asset, rejecting traversal outside the root.
+    fn read_relative(&self, rel: &str) -> Result<Vec<u8>> {
+        let normalized =
+            normalize_rel(rel).with_context(|| format!("unsafe asset path: {rel:?}"))?;
+        match self {
+            AssetSource::Dir { base } => {
+                let path = base.join(&normalized);
+                fs::read(&path).with_context(|| format!("read asset {}", path.display()))
+            }
+            AssetSource::Zip { prefix, files } => {
+                let key = if prefix.is_empty() {
+                    normalized.clone()
+                } else {
+                    format!("{prefix}/{normalized}")
+                };
+                if let Some(bytes) = files.get(&key) {
+                    return Ok(bytes.clone());
+                }
+                if let Some(bytes) = files.get(&normalized) {
+                    return Ok(bytes.clone());
+                }
+                let suffix = format!("/{normalized}");
+                match files
+                    .iter()
+                    .find(|(name, _)| name.ends_with(&suffix))
+                    .map(|(_, bytes)| bytes.clone())
+                {
+                    Some(bytes) => Ok(bytes),
+                    None => Err(anyhow!("asset not found in zip: {rel}")),
+                }
+            }
+        }
+    }
+}
+
+/// Load a Live2D model from a `.model3.json` file, a directory holding
+/// one, or a `.zip` archive holding one.
+pub fn load_model(asset_path: &Path) -> Result<Live2dModel> {
+    if !asset_path.exists() {
+        return Err(anyhow!(
+            "asset path does not exist: {}",
+            asset_path.display()
+        ));
+    }
+
+    if asset_path.is_dir() {
+        let model_path = find_model3_json(asset_path, 0)
+            .with_context(|| format!("no .model3.json under {}", asset_path.display()))?;
+        let bytes =
+            fs::read(&model_path).with_context(|| format!("read {}", model_path.display()))?;
+        let base = model_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        return load_from_document(&bytes, AssetSource::Dir { base });
+    }
+
+    // Zip detection: `.zip` extension or the `PK\x03\x04` local-file magic.
+    let is_zip_ext = asset_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let head = {
+        let mut f =
+            fs::File::open(asset_path).with_context(|| format!("open {}", asset_path.display()))?;
+        let mut buf = [0u8; 4];
+        let n = f.read(&mut buf).unwrap_or(0);
+        buf[..n].to_vec()
+    };
+    if is_zip_ext || head == [0x50, 0x4B, 0x03, 0x04] {
+        return load_from_zip(asset_path);
+    }
+
+    // A single `.model3.json` (any `.json`) file path.
+    let bytes = fs::read(asset_path).with_context(|| format!("read {}", asset_path.display()))?;
+    let base = asset_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    load_from_document(&bytes, AssetSource::Dir { base })
+}
+
+/// Alias of [`load_model`]: load a Cubism model bundle from `asset_path`.
+pub fn load_live2d_model(asset_path: &Path) -> Result<Live2dModel> {
+    load_model(asset_path)
+}
+
+/// Load every member of a zip archive into memory (dropping traversal
+/// members), locate its `.model3.json`, and parse the bundle.
+fn load_from_zip(asset_path: &Path) -> Result<Live2dModel> {
+    let bytes = fs::read(asset_path).with_context(|| format!("read {}", asset_path.display()))?;
+    let reader = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(reader).context("not a readable zip archive")?;
+
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).context("read zip member")?;
+        if member.is_dir() {
+            continue;
+        }
+        let raw_name: String = match member.name() {
+            Ok(name) => (*name).to_owned(),
+            Err(_) => continue,
+        };
+        // Path-traversal protection: members that escape the archive
+        // root are dropped, never resolved against the filesystem.
+        let Some(normalized) = normalize_rel(&raw_name) else {
+            continue;
+        };
+        let mut buf = Vec::with_capacity(member.size() as usize);
+        let name_for_err = raw_name.clone();
+        member
+            .read_to_end(&mut buf)
+            .with_context(|| format!("extract zip member {name_for_err}"))?;
+        files.insert(normalized, buf);
+    }
+
+    let model_entry = files
+        .keys()
+        .filter(|name| {
+            let base = name.rsplit('/').next().unwrap_or(name.as_str());
+            base.to_lowercase().ends_with(".model3.json")
+        })
+        .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+        .cloned()
+        .ok_or_else(|| anyhow!("no .model3.json inside zip {}", asset_path.display()))?;
+    let doc_bytes = files
+        .get(&model_entry)
+        .cloned()
+        .ok_or_else(|| anyhow!("model document vanished from zip"))?;
+    let prefix = match model_entry.rfind('/') {
+        Some(pos) => model_entry[..pos].to_string(),
+        None => String::new(),
+    };
+    load_from_document(&doc_bytes, AssetSource::Zip { prefix, files })
+}
+
+/// Parse one `.model3.json` document and resolve every referenced asset
+/// through `source`.
+fn load_from_document(doc_bytes: &[u8], source: AssetSource) -> Result<Live2dModel> {
+    let doc: serde_json::Value = serde_json::from_slice(doc_bytes).context("parse .model3.json")?;
+    let refs = doc
+        .get("FileReferences")
+        .ok_or_else(|| anyhow!("model document has no FileReferences"))?;
+
+    let moc_rel = refs
+        .get("Moc")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("FileReferences.Moc is missing"))?;
+    let moc_bytes = source
+        .read_relative(moc_rel)
+        .with_context(|| format!("load moc {moc_rel}"))?;
+    if moc_bytes.is_empty() {
+        return Err(anyhow!("moc file is empty: {moc_rel}"));
+    }
+
+    let mut textures = Vec::new();
+    if let Some(list) = refs.get("Textures").and_then(|v| v.as_array()) {
+        for entry in list {
+            let Some(rel) = entry.as_str() else {
+                continue;
+            };
+            let bytes = source
+                .read_relative(rel)
+                .with_context(|| format!("load texture {rel}"))?;
+            let image = image::load_from_memory(&bytes)
+                .with_context(|| format!("decode texture {rel}"))?
+                .to_rgba8();
+            let (width, height) = (image.width(), image.height());
+            textures.push(DecodedTexture {
+                name: rel.to_string(),
+                width,
+                height,
+                rgba: image.into_raw(),
+            });
+        }
+    }
+
+    let mut expressions: HashMap<String, Expression> = HashMap::new();
+    if let Some(list) = refs.get("Expressions").and_then(|v| v.as_array()) {
+        for entry in list {
+            let name = entry.get("Name").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(rel) = entry.get("File").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let bytes = source
+                .read_relative(rel)
+                .with_context(|| format!("load expression {rel}"))?;
+            let expression = parse_expression_json(name, &bytes)
+                .with_context(|| format!("parse expression {rel}"))?;
+            expressions.insert(name.trim().to_lowercase(), expression);
+        }
+    }
+
+    let idle_motion = parse_idle_motion(refs, &source)?;
+
+    let (lip_sync_params, eye_blink_params) = parse_groups(&doc);
+
+    Ok(Live2dModel {
+        moc_bytes,
+        textures,
+        expressions,
+        idle_motion,
+        lip_sync_params,
+        eye_blink_params,
+    })
+}
+
+/// Pick the `Idle` motion group (case-insensitive) or fall back to the
+/// first group, and parse its first motion file.
+fn parse_idle_motion(refs: &serde_json::Value, source: &AssetSource) -> Result<Option<Motion>> {
+    let Some(motions) = refs.get("Motions") else {
+        return Ok(None);
+    };
+    let Some(groups) = motions.as_object() else {
+        return Ok(None);
+    };
+    if groups.is_empty() {
+        return Ok(None);
+    }
+    let idle_key = groups
+        .keys()
+        .find(|key| key.eq_ignore_ascii_case("idle"))
+        .or_else(|| groups.keys().next());
+    let Some(key) = idle_key else {
+        return Ok(None);
+    };
+    let Some(entries) = groups.get(key).and_then(|v| v.as_array()) else {
+        return Ok(None);
+    };
+    let Some(first) = entries.first() else {
+        return Ok(None);
+    };
+    let rel_owned;
+    let rel = match first {
+        serde_json::Value::String(s) => {
+            rel_owned = s.clone();
+            &rel_owned
+        }
+        other => match other.get("File").and_then(|v| v.as_str()) {
+            Some(file) => file,
+            None => return Ok(None),
+        },
+    };
+    let bytes = source
+        .read_relative(rel)
+        .with_context(|| format!("load idle motion {rel}"))?;
+    let motion = parse_motion_json(&bytes).with_context(|| format!("parse motion {rel}"))?;
+    Ok(Some(motion))
+}
+
+/// Extract the `LipSync` and `EyeBlink` parameter groups with their
+/// Cubism fallbacks when a group is unauthored.
+fn parse_groups(doc: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let mut lip_sync: Option<Vec<String>> = None;
+    let mut eye_blink: Option<Vec<String>> = None;
+    if let Some(groups) = doc.get("Groups").and_then(|v| v.as_array()) {
+        for group in groups {
+            let name = group.get("Name").and_then(|v| v.as_str()).unwrap_or("");
+            let ids: Vec<String> = group
+                .get("Ids")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .filter(|id| !id.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if ids.is_empty() {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("LipSync") {
+                lip_sync = Some(ids);
+            } else if name.eq_ignore_ascii_case("EyeBlink") {
+                eye_blink = Some(ids);
+            }
+        }
+    }
+    (
+        lip_sync.unwrap_or_else(|| vec!["ParamMouthOpenY".to_string()]),
+        eye_blink.unwrap_or_else(|| vec!["ParamEyeLOpen".to_string(), "ParamEyeROpen".to_string()]),
+    )
+}
+
+/// Parse one `.exp3.json` document under the authored expression `name`.
+pub fn parse_expression_json(name: &str, bytes: &[u8]) -> Result<Expression> {
+    let doc: serde_json::Value = serde_json::from_slice(bytes).context("parse .exp3.json")?;
+    let fade_in_time = number_or(&doc, "FadeInTime", 0.3);
+    let fade_out_time = number_or(&doc, "FadeOutTime", 0.3);
+    let mut parameters = Vec::new();
+    if let Some(list) = doc.get("Parameters").and_then(|v| v.as_array()) {
+        for entry in list {
+            let Some(id) = entry.get("Id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let value = entry.get("Value").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            let blend_raw = entry.get("Blend").and_then(|v| v.as_str()).unwrap_or("Add");
+            let blend = if blend_raw.eq_ignore_ascii_case("Multiply") {
+                ExpressionBlend::Multiply
+            } else if blend_raw.eq_ignore_ascii_case("Overwrite") {
+                ExpressionBlend::Overwrite
+            } else {
+                ExpressionBlend::Add
+            };
+            parameters.push(ExpressionParam {
+                id: id.to_string(),
+                value,
+                blend,
+            });
+        }
+    }
+    Ok(Expression {
+        name: name.to_string(),
+        fade_in_time,
+        fade_out_time,
+        parameters,
+    })
+}
+
+/// Read an optional f64 JSON number field, falling back to `fallback`.
+fn number_or(doc: &serde_json::Value, key: &str, fallback: f32) -> f32 {
+    doc.get(key)
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .unwrap_or(fallback)
+}
+
+/// Normalize a relative asset path lexically: backslashes become
+/// slashes, `.` and empty components drop, `..` pops one component.
+/// Returns `None` when a `..` would escape the root.
+fn normalize_rel(rel: &str) -> Option<String> {
+    let unified = rel.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+/// Find the first `*.model3.json` under `dir` (direct children first,
+/// then subdirectories, depth-bounded), sorted for determinism.
+fn find_model3_json(dir: &Path, depth: usize) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    for path in &entries {
+        if path.is_file()
+            && path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.to_lowercase().ends_with(".model3.json"))
+        {
+            return Some(path.clone());
+        }
+    }
+    if depth < 4 {
+        for path in &entries {
+            if path.is_dir() {
+                if let Some(found) = find_model3_json(path, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Write one file under `root`, creating parents.
+    fn write_file(root: &Path, rel: &str, bytes: &[u8]) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+    }
+
+    /// Encode a solid RGBA PNG for texture fixtures.
+    fn png_bytes(width: u32, height: u32, pixel: [u8; 4]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(width, height, image::Rgba(pixel))
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        buf.into_inner()
+    }
+
+    /// A minimal model document referencing the fixture files below.
+    fn model_doc() -> serde_json::Value {
+        serde_json::json!({
+            "Version": 3,
+            "FileReferences": {
+                "Moc": "model.moc3",
+                "Textures": ["textures/texture_00.png"],
+                "Expressions": [
+                    { "Name": "Happy", "File": "expressions/happy.exp3.json" }
+                ],
+                "Motions": {
+                    "Idle": [
+                        { "File": "motions/idle.motion3.json", "FadeInTime": 0.5, "FadeOutTime": 0.5 }
+                    ],
+                    "Tap": [
+                        { "File": "motions/tap.motion3.json" }
+                    ]
+                }
+            },
+            "Groups": [
+                { "Target": "Parameter", "Name": "LipSync", "Ids": ["ParamMouthOpenY"] },
+                { "Target": "Parameter", "Name": "EyeBlink", "Ids": ["ParamEyeLOpen", "ParamEyeROpen"] }
+            ]
+        })
+    }
+
+    /// Expression fixture exercising all three blend modes.
+    fn happy_exp() -> serde_json::Value {
+        serde_json::json!({
+            "Type": "Live2D Expression",
+            "FadeInTime": 0.2,
+            "FadeOutTime": 0.4,
+            "Parameters": [
+                { "Id": "ParamMouthOpenY", "Value": 0.5, "Blend": "Add" },
+                { "Id": "ParamAngleX", "Value": 2.0, "Blend": "Multiply" },
+                { "Id": "ParamEyeLOpen", "Value": 0.25, "Blend": "Overwrite" }
+            ]
+        })
+    }
+
+    /// Idle motion fixture: one linear ParamAngleX curve over 2 seconds.
+    fn idle_motion() -> serde_json::Value {
+        serde_json::json!({
+            "Version": 3,
+            "Meta": { "Duration": 2.0, "Loop": true, "Fps": 30.0 },
+            "Curves": [
+                { "Target": "Parameter", "Id": "ParamAngleX",
+                  "Segments": [0.0, 0.0, 0, 2.0, 10.0] }
+            ]
+        })
+    }
+
+    /// Materialize the fixture bundle under `root`.
+    fn write_bundle(root: &Path) {
+        write_file(root, "model.moc3", b"MOC3FAKEBYTES");
+        write_file(
+            root,
+            "textures/texture_00.png",
+            &png_bytes(2, 2, [255, 0, 0, 255]),
+        );
+        write_file(
+            root,
+            "expressions/happy.exp3.json",
+            happy_exp().to_string().as_bytes(),
+        );
+        write_file(
+            root,
+            "motions/idle.motion3.json",
+            idle_motion().to_string().as_bytes(),
+        );
+        write_file(
+            root,
+            "motions/tap.motion3.json",
+            idle_motion().to_string().as_bytes(),
+        );
+        write_file(
+            root,
+            "model.model3.json",
+            model_doc().to_string().as_bytes(),
+        );
+    }
+
+    #[test]
+    fn loads_model3_json_file_path() {
+        let dir = tempfile::tempdir().unwrap();
+        write_bundle(dir.path());
+        let model = load_model(&dir.path().join("model.model3.json")).unwrap();
+        assert_eq!(model.moc_bytes, b"MOC3FAKEBYTES");
+        assert_eq!(model.textures.len(), 1);
+        assert_eq!((model.textures[0].width, model.textures[0].height), (2, 2));
+        assert_eq!(model.textures[0].rgba.len(), 2 * 2 * 4);
+        assert_eq!(model.lip_sync_params, ["ParamMouthOpenY"]);
+        assert_eq!(model.eye_blink_params, ["ParamEyeLOpen", "ParamEyeROpen"]);
+        let idle = model.idle_motion.expect("idle motion");
+        assert!(idle.is_loop);
+        assert_eq!(idle.curves.len(), 1);
+    }
+
+    #[test]
+    fn loads_model3_from_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        write_bundle(dir.path());
+        let model = load_model(dir.path()).unwrap();
+        assert_eq!(model.moc_bytes, b"MOC3FAKEBYTES");
+        assert!(model.expression_for_tag("HAPPY").is_some());
+        assert!(model.expression_for_tag("happy").is_some());
+        assert!(model.expression_for_tag("neutral").is_none());
+        assert!(model.expression_for_tag("").is_none());
+        assert!(model.expression_for_tag("missing").is_none());
+    }
+
+    #[test]
+    fn parses_exp3_all_blend_modes() {
+        let expr = parse_expression_json("Happy", happy_exp().to_string().as_bytes()).unwrap();
+        assert_eq!(expr.name, "Happy");
+        assert_eq!(expr.fade_in_time, 0.2);
+        assert_eq!(expr.fade_out_time, 0.4);
+        assert_eq!(expr.parameters.len(), 3);
+        assert_eq!(expr.parameters[0].blend, ExpressionBlend::Add);
+        assert_eq!(expr.parameters[0].value, 0.5);
+        assert_eq!(expr.parameters[1].blend, ExpressionBlend::Multiply);
+        assert_eq!(expr.parameters[1].value, 2.0);
+        assert_eq!(expr.parameters[2].blend, ExpressionBlend::Overwrite);
+        assert_eq!(expr.parameters[2].value, 0.25);
+    }
+
+    #[test]
+    fn exp3_defaults_fade_times_and_add_blend() {
+        let bytes = br#"{"Parameters":[{"Id":"ParamAngleX","Value":1.5}]}"#;
+        let expr = parse_expression_json("Plain", bytes).unwrap();
+        assert_eq!(expr.fade_in_time, 0.3);
+        assert_eq!(expr.fade_out_time, 0.3);
+        assert_eq!(expr.parameters[0].blend, ExpressionBlend::Add);
+    }
+
+    #[test]
+    fn loads_live2d_zip_and_ignores_traversal_members() {
+        let dir = tempfile::tempdir().unwrap();
+        write_bundle(dir.path());
+        let zip_path = dir.path().join("bundle.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for rel in [
+                "model.moc3",
+                "textures/texture_00.png",
+                "expressions/happy.exp3.json",
+                "motions/idle.motion3.json",
+                "motions/tap.motion3.json",
+                "model.model3.json",
+            ] {
+                writer.start_file(rel, options).unwrap();
+                writer
+                    .write_all(&fs::read(dir.path().join(rel)).unwrap())
+                    .unwrap();
+            }
+            // Traversal members must be dropped, never extracted.
+            writer.start_file("../evil.txt", options).unwrap();
+            writer.write_all(b"evil").unwrap();
+            writer.start_file("/abs.txt", options).unwrap();
+            writer.write_all(b"abs").unwrap();
+            writer.finish().unwrap();
+        }
+        let model = load_model(&zip_path).unwrap();
+        assert_eq!(model.moc_bytes, b"MOC3FAKEBYTES");
+        assert_eq!(model.textures.len(), 1);
+        assert!(model.idle_motion.is_some());
+        assert!(!dir.path().join("../evil.txt").exists());
+        // Magic-only detection: a zip under a non-.zip name still loads.
+        let renamed = dir.path().join("data.bin");
+        fs::copy(&zip_path, &renamed).unwrap();
+        let model = load_model(&renamed).unwrap();
+        assert_eq!(model.textures[0].rgba.len(), 16);
+    }
+
+    #[test]
+    fn zip_traversal_reference_is_rejected() {
+        let evil = serde_json::json!({
+            "FileReferences": {
+                "Moc": "../outside.moc3",
+                "Textures": []
+            }
+        });
+        let mut files = HashMap::new();
+        files.insert(
+            "evil.model3.json".to_string(),
+            evil.to_string().into_bytes(),
+        );
+        let source = AssetSource::Zip {
+            prefix: String::new(),
+            files,
+        };
+        assert!(source.read_relative("../outside.moc3").is_err());
+    }
+
+    #[test]
+    fn missing_moc_is_a_loud_error() {
+        let dir = tempfile::tempdir().unwrap();
+        write_bundle(dir.path());
+        fs::remove_file(dir.path().join("model.moc3")).unwrap();
+        assert!(load_model(dir.path()).is_err());
+    }
+
+    #[test]
+    fn group_fallbacks_when_unauthored() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "m.moc3", b"x");
+        let doc = serde_json::json!({
+            "FileReferences": { "Moc": "m.moc3", "Textures": [] }
+        });
+        write_file(dir.path(), "bare.model3.json", doc.to_string().as_bytes());
+        let model = load_model(dir.path()).unwrap();
+        assert_eq!(model.lip_sync_params, ["ParamMouthOpenY"]);
+        assert_eq!(model.eye_blink_params, ["ParamEyeLOpen", "ParamEyeROpen"]);
+        assert!(model.idle_motion.is_none());
+    }
+
+    #[test]
+    fn idle_group_is_case_insensitive_with_first_group_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "m.moc3", b"x");
+        write_file(
+            dir.path(),
+            "idle.motion3.json",
+            idle_motion().to_string().as_bytes(),
+        );
+        let doc = serde_json::json!({
+            "FileReferences": {
+                "Moc": "m.moc3",
+                "Textures": [],
+                "Motions": { "iDlE": [{ "File": "idle.motion3.json" }] }
+            }
+        });
+        write_file(dir.path(), "g.model3.json", doc.to_string().as_bytes());
+        assert!(load_model(dir.path()).unwrap().idle_motion.is_some());
+
+        let dir2 = tempfile::tempdir().unwrap();
+        write_file(dir2.path(), "m.moc3", b"x");
+        write_file(
+            dir2.path(),
+            "tap.motion3.json",
+            idle_motion().to_string().as_bytes(),
+        );
+        let doc2 = serde_json::json!({
+            "FileReferences": {
+                "Moc": "m.moc3",
+                "Textures": [],
+                "Motions": { "Tap": [{ "File": "tap.motion3.json" }] }
+            }
+        });
+        write_file(dir2.path(), "g.model3.json", doc2.to_string().as_bytes());
+        assert!(load_model(dir2.path()).unwrap().idle_motion.is_some());
+    }
+
+    #[test]
+    fn normalize_rel_rejects_escape() {
+        assert_eq!(normalize_rel("a/b.png").as_deref(), Some("a/b.png"));
+        assert_eq!(normalize_rel("./a/../b.png").as_deref(), Some("b.png"));
+        assert_eq!(normalize_rel("a\\b.png").as_deref(), Some("a/b.png"));
+        assert!(normalize_rel("../evil").is_none());
+        assert!(normalize_rel("a/../../evil").is_none());
+        assert!(normalize_rel("").is_none());
+    }
+}

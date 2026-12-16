@@ -35,9 +35,11 @@
 
 pub mod raster;
 
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use anima_mmd::{
     MmdError, MmdModel, MmdMorph, MmdMorphOffset, RestPoseEngine, VmdMotion, VERTEX_STRIDE,
@@ -52,6 +54,279 @@ use crate::mmd_native::raster::{Camera, Image, RasterTarget};
 
 /// Edge length of the shaded output surface the platform presents.
 pub const OUTPUT_SIZE: u32 = 512;
+
+/// Clamp range for the `mmdRenderScale` load option.
+const RENDER_SCALE_MIN: f64 = 0.1;
+const RENDER_SCALE_MAX: f64 = 4.0;
+
+// ---------------------------------------------------------------------------
+// Load options
+// ---------------------------------------------------------------------------
+
+/// Parsed `mmdRenderScale` / `mmdIdleAnimationEnabled` options.
+///
+/// Parsing is fail-soft: a null/empty/invalid JSON value, or a field with the
+/// wrong type, falls back to that field's default (scale `1.0`, idle enabled)
+/// instead of failing the load.
+#[derive(Debug, Clone, Copy)]
+struct MmdModelOptions {
+    /// Edge length of the model's shaded output surface.
+    output_size: u32,
+    /// Whether the companion idle VMD is sampled every frame.
+    idle_animation_enabled: bool,
+}
+
+/// `output_size` for a render scale: `(512 * scale).round()` clamped to
+/// `51..=2048` (the `0.1..=4.0` scale clamp already lands inside that range).
+fn output_size_for_scale(scale: f64) -> u32 {
+    let clamped = scale.clamp(RENDER_SCALE_MIN, RENDER_SCALE_MAX);
+    (f64::from(OUTPUT_SIZE) * clamped)
+        .round()
+        .clamp(51.0, 2048.0) as u32
+}
+
+/// Parse an optional options JSON into [`MmdModelOptions`]; every invalid
+/// field falls back to its default independently.
+fn parse_mmd_model_options(options_json: Option<&str>) -> MmdModelOptions {
+    let defaults = MmdModelOptions {
+        output_size: OUTPUT_SIZE,
+        idle_animation_enabled: true,
+    };
+    let Some(text) = options_json.map(str::trim).filter(|text| !text.is_empty()) else {
+        return defaults;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return defaults;
+    };
+    let output_size = value
+        .get("mmdRenderScale")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|scale| scale.is_finite())
+        .map(output_size_for_scale)
+        .unwrap_or(defaults.output_size);
+    let idle_animation_enabled = value
+        .get("mmdIdleAnimationEnabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(defaults.idle_animation_enabled);
+    MmdModelOptions {
+        output_size,
+        idle_animation_enabled,
+    }
+}
+
+/// Parse just the `mmdIdleAnimationEnabled` field for a dynamic
+/// [`MmdNativeRenderer::set_options`] call; `None` when absent/invalid so the
+/// live model's current value is kept.
+fn parse_idle_animation_enabled(options_json: Option<&str>) -> Option<bool> {
+    let text = options_json?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    value.get("mmdIdleAnimationEnabled")?.as_bool()
+}
+
+// ---------------------------------------------------------------------------
+// Companion VMD discovery + zip bundle extraction
+// ---------------------------------------------------------------------------
+
+/// True when `path` looks like a zip bundle: `.zip` extension (case-insensitive)
+/// or the `PK\x03\x04` local-file magic.
+fn looks_like_zip(path: &Path) -> bool {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return true;
+    }
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && magic == [0x50, 0x4b, 0x03, 0x04]
+}
+
+/// Extract a zip bundle into the deterministic app cache
+/// (`<data-dir>/airi-slint/model-cache/mmd-<sha256[:16]>`, structure
+/// preserving and sanitized against `..`/absolute escapes) and return the
+/// first `.pmx` (case-insensitive) inside it. Repeated loads of identical
+/// bytes reuse the cached tree so textures resolve relative to the
+/// extracted `.pmx`.
+fn extract_zip_bundle(zip_path: &Path) -> Result<PathBuf, MmdNativeError> {
+    let bytes = std::fs::read(zip_path).map_err(|err| {
+        MmdNativeError::UnsupportedDocument(format!(
+            "failed to read mmd bundle {}: {err}",
+            zip_path.display()
+        ))
+    })?;
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let hash: String = hasher
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let cache_root = crate::bundle::model_cache_root()
+        .map_err(|err| MmdNativeError::UnsupportedDocument(format!("mmd bundle cache: {err}")))?;
+    let dest = cache_root.join(format!("mmd-{hash}"));
+    let pmx_rel = |dir: &Path| -> Option<PathBuf> {
+        let mut found: Vec<PathBuf> = Vec::new();
+        fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    walk(&path, found);
+                } else if path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("pmx"))
+                {
+                    found.push(path);
+                }
+            }
+        }
+        walk(dir, &mut found);
+        found.into_iter().next()
+    };
+    if let Some(pmx) = pmx_rel(&dest) {
+        return Ok(pmx);
+    }
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).map_err(|err| {
+        MmdNativeError::UnsupportedDocument(format!(
+            "failed to create mmd bundle cache {}: {err}",
+            dest.display()
+        ))
+    })?;
+    let reader = std::io::Cursor::new(&bytes);
+    let mut archive = zip::ZipArchive::new(reader).map_err(|err| {
+        MmdNativeError::UnsupportedDocument(format!(
+            "not a readable zip archive {}: {err}",
+            zip_path.display()
+        ))
+    })?;
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).map_err(|err| {
+            MmdNativeError::UnsupportedDocument(format!("mmd bundle member {index}: {err}"))
+        })?;
+        if member.is_dir() {
+            continue;
+        }
+        // Sanitized relative path: no absolute prefix, no `..` escape.
+        let raw = member
+            .name()
+            .map_err(|err| {
+                MmdNativeError::UnsupportedDocument(format!("mmd bundle member {index}: {err}"))
+            })?
+            .replace('\\', "/");
+        let mut parts: Vec<&str> = Vec::new();
+        let mut escape = false;
+        for part in raw.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    escape = true;
+                    break;
+                }
+                other => parts.push(other),
+            }
+        }
+        if escape || parts.is_empty() {
+            continue;
+        }
+        let target = dest.join(parts.join("/"));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                MmdNativeError::UnsupportedDocument(format!(
+                    "failed to create {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let mut out = std::fs::File::create(&target).map_err(|err| {
+            MmdNativeError::UnsupportedDocument(format!(
+                "failed to extract {}: {err}",
+                target.display()
+            ))
+        })?;
+        std::io::copy(&mut member, &mut out).map_err(|err| {
+            MmdNativeError::UnsupportedDocument(format!(
+                "failed to extract {}: {err}",
+                target.display()
+            ))
+        })?;
+    }
+    pmx_rel(&dest).ok_or_else(|| {
+        MmdNativeError::UnsupportedDocument(format!(
+            "mmd bundle {} contains no .pmx",
+            zip_path.display()
+        ))
+    })
+}
+
+/// Resolve the `.pmx` to load for `asset_path`: a zip bundle is extracted
+/// (see [`extract_zip_bundle`]) and its first `.pmx` used; anything else is
+/// loaded in place.
+fn resolve_load_pmx_path(asset_path: &str) -> Result<PathBuf, MmdNativeError> {
+    let path = Path::new(asset_path);
+    if looks_like_zip(path) {
+        return extract_zip_bundle(path);
+    }
+    Ok(path.to_path_buf())
+}
+
+/// Discover the companion `.vmd` for a `.pmx` in `pmx_path.parent()`, in
+/// priority order: `<pmx_stem>.vmd` (exact stem match), `idle.vmd`
+/// (case-insensitive filename match), then the first sorted `*.vmd`.
+fn discover_companion_vmd(pmx_path: &Path) -> Option<PathBuf> {
+    let dir = pmx_path.parent()?;
+    if let Some(stem) = pmx_path.file_stem().and_then(|stem| stem.to_str()) {
+        let candidate = dir.join(format!("{stem}.vmd"));
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let mut vmds: Vec<PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("vmd"))
+        {
+            vmds.push(path);
+        }
+    }
+    if let Some(idle) = vmds.iter().find(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("idle.vmd"))
+    }) {
+        return Some(idle.clone());
+    }
+    vmds.sort();
+    vmds.into_iter().next()
+}
+
+/// Duration of a VMD in seconds: the max frame across all bone and morph
+/// keys (30 fps) — the loop period for an auto-discovered idle motion.
+fn motion_duration_seconds(motion: &VmdMotion) -> f32 {
+    let max_frame = motion
+        .bones
+        .iter()
+        .map(|key| key.frame)
+        .chain(motion.morphs.iter().map(|key| key.frame))
+        .max()
+        .unwrap_or(0);
+    max_frame as f32 / VMD_FPS
+}
 
 /// Frames per second a VMD is authored at.
 const VMD_FPS: f32 = 30.0;
@@ -577,6 +852,15 @@ pub(crate) struct Model {
     morph_by_name: HashMap<String, usize>,
     /// The motion bound to this model, if any.
     motion: Option<VmdMotion>,
+    /// Looping is on only for an auto-discovered companion idle VMD; a
+    /// motion assigned directly (tests/tools) defaults to false so sampling
+    /// past the last key keeps the historical clamp instead of wrapping.
+    loop_motion: bool,
+    /// Whether the bound motion is sampled. When false the VMD pose is
+    /// frozen and only emotion/lip-sync channels animate.
+    idle_animation_enabled: bool,
+    /// Edge length of this model's shaded output surface (`mmdRenderScale`).
+    output_size: u32,
     /// VMD channels sampled at `time_seconds`.
     pose: Pose,
     /// Current VMD time in seconds.
@@ -619,13 +903,21 @@ impl Model {
     fn tick(&mut self, delta_seconds: f32) {
         let dt = delta_seconds.max(0.0);
         self.time_seconds += dt;
-        if let Some(motion) = &self.motion {
-            self.pose = Pose::sample(
-                motion,
-                self.time_seconds,
-                &self.bone_by_name,
-                &self.morph_by_name,
-            );
+        if self.idle_animation_enabled {
+            if let Some(motion) = &self.motion {
+                let sample_time = if self.loop_motion {
+                    let duration = motion_duration_seconds(motion);
+                    if duration > 0.0 {
+                        self.time_seconds % duration
+                    } else {
+                        self.time_seconds
+                    }
+                } else {
+                    self.time_seconds
+                };
+                self.pose =
+                    Pose::sample(motion, sample_time, &self.bone_by_name, &self.morph_by_name);
+            }
         }
         self.advance_emotion(dt);
         self.reassert_lip_sync();
@@ -875,9 +1167,9 @@ impl Model {
         let height = (max_y - min_y).max(0.001);
         self.camera = Camera {
             center: [(min_x + max_x) * 0.5, (min_y + max_y) * 0.5],
-            scale: self.output.height as f32 / height,
+            scale: self.output_size as f32 / height,
         };
-        let mut target = RasterTarget::new(self.output.width, self.output.height);
+        let mut target = RasterTarget::new(self.output_size, self.output_size);
         raster::rasterize(self, &mut target, &self.camera);
         self.output = target.into_image();
     }
@@ -1070,12 +1362,28 @@ impl MmdNativeRenderer {
         &mut self,
         asset_path: &str,
     ) -> Result<(airi_render_handle, RenderFrame), MmdNativeError> {
+        self.load_with_options(asset_path, None)
+    }
+
+    /// Load a `.pmx` (or a `.zip` bundle containing one) with
+    /// `mmdRenderScale` / `mmdIdleAnimationEnabled` options.
+    ///
+    /// A companion `.vmd` next to the resolved `.pmx` (see
+    /// [`discover_companion_vmd`]) is bound as a looping idle motion; one
+    /// that fails to parse is ignored rather than failing the load.
+    pub fn load_with_options(
+        &mut self,
+        asset_path: &str,
+        options_json: Option<&str>,
+    ) -> Result<(airi_render_handle, RenderFrame), MmdNativeError> {
+        let options = parse_mmd_model_options(options_json);
+        let pmx_path = resolve_load_pmx_path(asset_path)?;
         // Parse the PMX once: the rest engine assembles from the parsed
         // document and resolves textures relative to the model (the same
         // resolution `RestPoseEngine::from_path` performs).
-        let document = anima_mmd::MmdModel::from_path(asset_path)?;
+        let document = anima_mmd::MmdModel::from_path(&pmx_path)?;
         let mut rest = RestPoseEngine::build(&document);
-        rest.resolve_textures(Path::new(asset_path).parent());
+        rest.resolve_textures(pmx_path.parent());
         if document.vertices.is_empty() || document.faces.is_empty() {
             return Err(MmdNativeError::UnsupportedDocument(format!(
                 "{asset_path} has no renderable geometry"
@@ -1156,7 +1464,7 @@ impl MmdNativeRenderer {
         // platform, never an id this driver invents.
         let output_texture_id = self
             .backend
-            .register_texture(OUTPUT_SIZE, OUTPUT_SIZE)
+            .register_texture(options.output_size, options.output_size)
             .map_err(|err| {
                 MmdNativeError::UnsupportedDocument(format!(
                     "{asset_path}: platform refused the output surface: {err}"
@@ -1189,6 +1497,16 @@ impl MmdNativeRenderer {
         let material_diffuse_rest: Vec<[f32; 4]> =
             rest.materials().iter().map(|m| m.base_color).collect();
 
+        // Companion idle motion: discovered next to the resolved `.pmx`
+        // (extracted tree for bundles). An unparsable candidate is ignored
+        // cleanly — the model still loads at rest.
+        let (motion, loop_motion) = match discover_companion_vmd(&pmx_path)
+            .and_then(|vmd_path| VmdMotion::from_path(&vmd_path).ok())
+        {
+            Some(motion) => (Some(motion), true),
+            None => (None, false),
+        };
+
         let mut model = Model {
             rest,
             document,
@@ -1196,11 +1514,14 @@ impl MmdNativeRenderer {
             pages,
             page_by_material,
             texture_ids: rollback.commit(),
-            output: Image::new(OUTPUT_SIZE, OUTPUT_SIZE),
+            output: Image::new(options.output_size, options.output_size),
             camera: Camera::default(),
             bone_by_name,
             morph_by_name,
-            motion: None,
+            motion,
+            loop_motion,
+            idle_animation_enabled: options.idle_animation_enabled,
+            output_size: options.output_size,
             pose: Pose::default(),
             time_seconds: 0.0,
             weights: [0.0; 14],
@@ -1322,6 +1643,23 @@ impl MmdNativeRenderer {
         model.emotion_progress = 0.0;
         model.emotion = (tag.to_string(), kind.to_string(), normalized);
         model.emotion_stamp = stamp;
+        Ok(())
+    }
+
+    /// Apply `mmdIdleAnimationEnabled` from an options JSON to a live model.
+    ///
+    /// Only the idle flag is dynamic: `mmdRenderScale` is an output-surface
+    /// size fixed at load. A missing/invalid field keeps the current value;
+    /// when idle is disabled the VMD pose freezes while emotion/lip-sync
+    /// keep animating.
+    pub fn set_options(
+        &mut self,
+        handle: airi_render_handle,
+        options_json: Option<&str>,
+    ) -> anyhow::Result<()> {
+        if let Some(enabled) = parse_idle_animation_enabled(options_json) {
+            self.model_mut(handle)?.idle_animation_enabled = enabled;
+        }
         Ok(())
     }
 
@@ -1530,11 +1868,42 @@ pub unsafe extern "C" fn anima_mmd_load(
     out_id: *mut u64,
     out_texture_id: *mut u32,
 ) -> i32 {
+    anima_mmd_load_with_options(
+        renderer,
+        asset_path,
+        std::ptr::null(),
+        out_id,
+        out_texture_id,
+    )
+}
+
+/// Load a `.pmx`, returning its handle and output texture id, with the
+/// `mmdRenderScale` / `mmdIdleAnimationEnabled` options from `options_json`.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create; `asset_path` must be non-null and point to a valid NUL-terminated string for the call; `options_json` may be null (defaults), otherwise likewise valid. `out_id` must be non-null and writable; `out_texture_id` may be null, otherwise writable. The returned `id` must be passed back verbatim to later calls.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_load_with_options(
+    renderer: *mut MmdCInstance,
+    asset_path: *const c_char,
+    options_json: *const c_char,
+    out_id: *mut u64,
+    out_texture_id: *mut u32,
+) -> i32 {
     if renderer.is_null() || asset_path.is_null() || out_id.is_null() {
         return MMD_ERR;
     }
     let path = CStr::from_ptr(asset_path).to_string_lossy();
-    match (*renderer).renderer.load(&path) {
+    let options = if options_json.is_null() {
+        None
+    } else {
+        Some(CStr::from_ptr(options_json).to_string_lossy().into_owned())
+    };
+    match (*renderer)
+        .renderer
+        .load_with_options(&path, options.as_deref())
+    {
         Ok((handle, _frame)) => {
             *out_id = handle.id;
             if !out_texture_id.is_null() {
@@ -1542,6 +1911,35 @@ pub unsafe extern "C" fn anima_mmd_load(
             }
             MMD_OK
         }
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            MMD_ERR
+        }
+    }
+}
+
+/// Update a live model's `mmdIdleAnimationEnabled` flag from `options_json`.
+///
+/// # Safety
+///
+/// `renderer` must be a live instance from the matching create and `id` a handle it returned; `options_json` may be null (no-op), otherwise must point to a valid NUL-terminated string for the call.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_set_options(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    options_json: *const c_char,
+) -> i32 {
+    if renderer.is_null() {
+        return MMD_ERR;
+    }
+    let options = if options_json.is_null() {
+        None
+    } else {
+        Some(CStr::from_ptr(options_json).to_string_lossy().into_owned())
+    };
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer).renderer.set_options(handle, options.as_deref()) {
+        Ok(()) => MMD_OK,
         Err(err) => {
             store_error(renderer, &err.to_string());
             MMD_ERR

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-// The Live2D legal gate (`docs/design-live2d-legal-gate.md`) as executable
-// policy: the kind stays loud and unavailable, and no other kind is blocked by
-// licensing. No GPU, no daemon, no Cubism Core on disk.
+// Live2D Linux availability (`docs/design-live2d-legal-gate.md`): on Linux
+// the kind loads through the user-fetched C++ Cubism SDK, so it is no longer
+// hard-blocked; Cubism Core is user-fetched after accepting Live2D terms and
+// never committed or bundled. `UnavailableModelBackend` with the
+// `cubismLicense` blocker still fails loudly when constructed directly.
+// No GPU, no daemon, no Cubism Core on disk.
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,32 +23,88 @@ void main() {
     expect(kLive2DLegalGateNote, contains('never committed'));
   });
 
-  test('Live2D is the only licensing-blocked kind and stays unavailable', () {
+  test('Live2D is available on Linux through the user-fetched Cubism SDK', () {
     final live2d = runtimeFor(ModelKind.live2d);
-    expect(live2d.blocker, ModelRuntimeBlocker.cubismLicense);
-    expect(live2d.isAvailable, isFalse);
+    expect(live2d.blocker, isNull);
+    expect(live2d.isAvailable, isTrue);
+    expect(live2d.licenseNote, contains('user-fetched'));
     expect(live2d.licenseNote, contains('never committed'));
 
     for (final info in kModelRuntimes) {
-      if (info.kind == ModelKind.live2d) continue;
       expect(
         info.blocker,
         isNull,
-        reason: '${info.kind.name} must not be licensing-blocked',
+        reason: '${info.kind.name} must not be blocked',
+      );
+      expect(info.isAvailable, isTrue);
+    }
+  });
+
+  test('supportedModelKinds on Linux includes all four kinds', () {
+    expect(
+      supportedModelKinds(TargetPlatform.linux).toSet(),
+      <ModelKind>{
+        ModelKind.vrm,
+        ModelKind.spine,
+        ModelKind.mmd,
+        ModelKind.live2d,
+      },
+    );
+    for (final kind in <ModelKind>[
+      ModelKind.vrm,
+      ModelKind.spine,
+      ModelKind.mmd,
+      ModelKind.live2d,
+    ]) {
+      expect(modelKindSupported(TargetPlatform.linux, kind), isTrue);
+    }
+  });
+
+  test('supportedModelKinds on non-Linux platforms is empty', () {
+    for (final platform in <TargetPlatform>[
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+    ]) {
+      expect(
+        supportedModelKinds(platform),
+        isEmpty,
+        reason: '${platform.name} has no registered native renderer',
       );
     }
   });
 
-  test('the default registry turns the gate into a loud unavailable backend', () {
-    final backend = ModelBackendRegistry.fromRuntimes().backendFor(
-      ModelKind.live2d,
-    );
-    expect(backend, isA<UnavailableModelBackend>());
-    expect(
-      (backend as UnavailableModelBackend).blocker,
-      ModelRuntimeBlocker.cubismLicense,
-    );
-  });
+  test(
+    'a directly constructed cubismLicense backend still fails loudly',
+    () async {
+      const backend = UnavailableModelBackend(
+        ModelKind.live2d,
+        ModelRuntimeBlocker.cubismLicense,
+      );
+      expect(backend.blocker, ModelRuntimeBlocker.cubismLicense);
+      await expectLater(
+        backend.load(
+          const ResolvedModelAsset(
+            path: '/nonexistent/user-fetched/model.moc3',
+            source: 'file',
+            originalValue: 'model.moc3',
+            fingerprint: 'test',
+            byteLength: 0,
+          ),
+        ),
+        throwsA(
+          isA<ModelBackendException>()
+              .having((error) => error.code, 'code', 'runtime-unavailable')
+              .having(
+                (error) => error.message,
+                'message',
+                contains('Cubism Core'),
+              ),
+        ),
+      );
+    },
+  );
 
   test('runtime lookup throws for the unknown model kind', () {
     expect(() => runtimeFor(ModelKind.none), throwsStateError);
@@ -59,16 +118,21 @@ void main() {
     for (final kind in supportedModelKinds(defaultTargetPlatform)) {
       expect(registry.backendFor(kind), isA<RecordingModelBackend>());
     }
-    for (final kind in <ModelKind>[
-      ModelKind.live2d,
-      ModelKind.mmd,
-      ModelKind.spine,
-    ]) {
-      expect(
-        registry.backendFor(kind),
-        isA<UnavailableModelBackend>(),
-        reason: '${kind.name} has no renderer on this host',
-      );
+    // On Linux every kind is now registered. On any other host no kind is
+    // supported, so every kind stays an unavailable backend.
+    if (defaultTargetPlatform != TargetPlatform.linux) {
+      for (final kind in <ModelKind>[
+        ModelKind.live2d,
+        ModelKind.mmd,
+        ModelKind.spine,
+        ModelKind.vrm,
+      ]) {
+        expect(
+          registry.backendFor(kind),
+          isA<UnavailableModelBackend>(),
+          reason: '${kind.name} has no renderer on this host',
+        );
+      }
     }
   });
 

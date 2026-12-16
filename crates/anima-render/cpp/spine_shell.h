@@ -76,9 +76,17 @@ int32_t airi_spine_set_skin(airi_spine_session *session, const char *name);
 
 /* Animations ---------------------------------------------------------- */
 
-size_t airi_spine_animation_count(airi_spine_session *session);
-/** Duration in seconds written to `duration_out` (may be NULL). */
-const char *airi_spine_animation_name(airi_spine_session *session, size_t index, float *duration_out);
+size_t airi_spine_animation_count(const airi_spine_session *session);
+/** Animation name at `index` ("" when out of range), session-owned. */
+const char *airi_spine_animation_name(const airi_spine_session *session, size_t index);
+/** 1 when an animation with `name` exists (exact or case-insensitive), else 0. */
+int airi_spine_has_animation(const airi_spine_session *session, const char *name);
+/** Playback rate multiplier in [0, 16]; 0 freezes time, 1 is realtime. */
+void airi_spine_set_animation_speed(airi_spine_session *session, float speed);
+float airi_spine_get_animation_speed(const airi_spine_session *session);
+/** Raster render scale in [0.1, 4]; stored for the CPU rasterizer. */
+void airi_spine_set_render_scale(airi_spine_session *session, float scale);
+float airi_spine_get_render_scale(const airi_spine_session *session);
 /** Apply an animation by exact name. Returns 1 on success, 0 when missing. */
 int32_t airi_spine_set_animation(airi_spine_session *session, size_t track, const char *name, int32_t loop);
 /** Queue an empty animation on a track (clears it) with a mix. */
@@ -124,4 +132,12 @@ int32_t airi_spine_collect_draws(airi_spine_session *session,
 
 #ifdef __cplusplus
 } /* extern "C" */
+
+/**
+ * Duration-reporting variant kept for existing C++ includers: like the
+ * 2-arg C form, plus the animation duration in seconds written to
+ * `duration_out` (may be NULL). C++ linkage so the C symbol above stays
+ * the 2-arg form the task froze.
+ */
+const char *airi_spine_animation_name(airi_spine_session *session, size_t index, float *duration_out);
 #endif

@@ -84,3 +84,24 @@ The flow is a sequence of user actions, each of which is mandatory:
   and the absolute no-commit rule for the Core binary.
 - `apps/flutter/lib/features/stage/model_runtime.dart` — the executable form of
   this policy.
+
+## 6. Addendum 2026-12-16 — Linux Live2D channel wired behind user-fetched Core
+
+The maintainer has decided to wire the Linux Live2D channel
+(`org.moeru.airi/anima/model/live2d`, registered in
+`packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc`) and the
+C++ Cubism Core backend (`crates/anima-render/cpp/live2d_backend.{h,cpp}`,
+`crates/anima-render/cpp/live2d_cubism_abi.h`, driven by the Rust engine in
+`crates/anima-render/src/live2d_native/`) behind a user-supplied Cubism Core:
+`AIRI_CUBISM_NATIVE_DIR` at build/runtime or `AIRI_CUBISM_CORE_LIB` at runtime
+(see `docs/live2d-integration-notes.md`). This addendum records the wiring
+decision only; the §1/§3 policy below is otherwise unchanged.
+
+The absolute non-negotiable rules still apply:
+
+- **No Cubism Core binary or SDK artifact is ever committed, bundled,
+  mirrored, or auto-downloaded** — not by this repository, a build script, CI,
+  or any agent.
+- Absent the user-fetched Core, `load` fails loudly with
+  `AIRI_LIVE2D_NO_CORE` (`"Cubism Core not present"`, defined in
+  `crates/anima-render/cpp/live2d_backend.h`) and never fabricates a frame.

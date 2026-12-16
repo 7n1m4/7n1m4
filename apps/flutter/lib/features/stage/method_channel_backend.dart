@@ -6,6 +6,7 @@
 // are the cross-language contract for these methods and argument keys.
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_anima_render/flutter_anima_render.dart';
@@ -68,11 +69,23 @@ class MethodChannelModelBackend implements ModelBackend {
   }
 
   @override
-  Future<NativeModelHandle> load(ResolvedModelAsset asset) async {
-    final reply = await _call<Map<dynamic, dynamic>>('load', <String, dynamic>{
-      'path': asset.path,
-      'source': asset.source,
-    });
+  Future<NativeModelHandle> load(
+    ResolvedModelAsset asset, {
+    Map<String, dynamic>? options,
+  }) async {
+    final hasOptions = options != null && options.isNotEmpty;
+    final maxFps = hasOptions ? _maxFpsOf(options) : null;
+    final reply = await _call<Map<dynamic, dynamic>>(
+      'load',
+      <String, dynamic>{
+        'path': asset.path,
+        'source': asset.source,
+        if (hasOptions) ...<String, dynamic>{
+          'optionsJson': jsonEncode(options),
+          if (maxFps != null) 'maxFps': maxFps,
+        },
+      },
+    );
     final id = reply['handle'];
     if (id is! String || id.isEmpty) {
       throw const ModelBackendException(
@@ -120,8 +133,43 @@ class MethodChannelModelBackend implements ModelBackend {
       });
 
   @override
+  Future<void> setOptions(
+    NativeModelHandle handle,
+    Map<String, dynamic> options,
+  ) async {
+    final maxFps = _maxFpsOf(options);
+    try {
+      await _channel.invokeMethod<void>('setOptions', <String, dynamic>{
+        'handle': handle.id,
+        'optionsJson': jsonEncode(options),
+        if (maxFps != null) 'maxFps': maxFps,
+      });
+    } on MissingPluginException {
+      // No live options channel on this platform build; initial load
+      // options already applied, so a missing sink is not a failure.
+    } on PlatformException catch (error) {
+      if (error.code == 'not-implemented' || error.code == 'unimplemented') {
+        return;
+      }
+      throw ModelBackendException(
+        error.code.isEmpty ? 'native-error' : error.code,
+        error.message ?? 'The native ${kind.name} renderer failed.',
+      );
+    }
+  }
+
+  @override
   Future<void> dispose(NativeModelHandle handle) =>
       _call<void>('dispose', <String, dynamic>{'handle': handle.id});
+
+  static int? _maxFpsOf(Map<String, dynamic>? options) {
+    if (options == null) return null;
+    final direct = options['maxFps'];
+    if (direct is int) return direct;
+    final live2d = options['live2dMaxFps'];
+    if (live2d is int) return live2d;
+    return null;
+  }
 
   Future<T> _call<T>(String method, Map<String, dynamic> arguments) async {
     try {
