@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+//! Deterministic edge-case integration tests for `crates/anima-render/src/contract/ffi.rs`.
+//!
+//! Only the exact public exports of `anima_render` are exercised:
+//! `TextureRegistry`, `RenderBackend`, `airi_render_handle`, `kind`, plus the
+//! repr(C) contract types reachable through `anima_render::contract::ffi`.
+//! No private internals and no per-OS modules are referenced.
+//!
+//! Edge cases covered: null/invalid handles, buffer sizing, error codes, and
+//! zero dimensions. `unsafe` is confined to the C-style callback trampolines
+//! required by the texture registry.
+
+use std::ffi::c_void;
+
+use anima_render::{
+    airi_render_handle, kind, BackendKind, CueStamp, RenderBackend, TextureRegistry,
+};
+
+/// A stub texture registry whose callbacks never refuse and never return
+/// `u32::MAX`. Its `ctx` is null because the stubs do not touch platform state.
+fn stub_registry() -> TextureRegistry {
+    TextureRegistry::new(counting_register, counting_release, std::ptr::null_mut())
+}
+
+unsafe extern "C" fn counting_register(_ctx: *mut c_void, _width: u32, _height: u32) -> u32 {
+    1
+}
+
+unsafe extern "C" fn counting_release(_ctx: *mut c_void, _texture_id: u32) {}
+
+/// A handle that can never correspond to a loaded model in a fresh backend.
+fn bogus_handle() -> airi_render_handle {
+    airi_render_handle {
+        id: u64::MAX,
+        texture_id: 0,
+    }
+}
+
+#[test]
+fn register_texture_zero_dimensions_mints_id() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let id = backend
+        .register_texture(0, 0)
+        .expect("a 0x0 page must still mint a texture id");
+    assert_ne!(id, u32::MAX, "platform must not refuse a zero-dimension page");
+}
+
+#[test]
+fn release_texture_never_fails_even_for_unknown_id() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    backend
+        .release_texture(u32::MAX)
+        .expect("release must not fail for an unknown texture id");
+}
+
+#[test]
+fn mutating_ops_on_unknown_handle_return_error_codes() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let h = bogus_handle();
+    assert!(
+        backend.set_options(h, "{}").is_err(),
+        "set_options on unknown handle must fail"
+    );
+    assert!(
+        backend.set_lip_sync(h, 0.5).is_err(),
+        "set_lip_sync on unknown handle must fail"
+    );
+    assert!(
+        backend
+            .set_emotion(h, "happy", "emotion", 0.5, CueStamp::default())
+            .is_err(),
+        "set_emotion on unknown handle must fail"
+    );
+    assert!(
+        backend.set_ambient_phase(h, 0.5).is_err(),
+        "set_ambient_phase on unknown handle must fail"
+    );
+}
+
+#[test]
+fn query_ops_on_unknown_handle_return_error_codes() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    let h = bogus_handle();
+    assert!(
+        backend.get_lip_sync(h).is_err(),
+        "get_lip_sync on unknown handle must fail"
+    );
+    assert!(
+        backend.get_emotion(h).is_err(),
+        "get_emotion on unknown handle must fail"
+    );
+    assert!(
+        backend.get_ambient_phase(h).is_err(),
+        "get_ambient_phase on unknown handle must fail"
+    );
+    assert!(backend.pages(h).is_err(), "pages on unknown handle must fail");
+    assert!(
+        backend.render(h, 1.0 / 60.0).is_err(),
+        "render on unknown handle must fail"
+    );
+}
+
+#[test]
+fn dispose_unknown_handle_is_idempotent_ok() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    assert!(
+        backend.dispose(bogus_handle()).is_ok(),
+        "dispose of an unknown handle must be idempotent Ok"
+    );
+}
+
+#[test]
+fn load_nonexistent_path_returns_error() {
+    let mut backend = RenderBackend::create(kind::SPINE, stub_registry());
+    assert!(
+        backend.load("/nonexistent/model.bundle").is_err(),
+        "loading a missing bundle must fail"
+    );
+}
+
+#[test]
+fn live2d_is_unavailable_without_cubism_sdk() {
+    let backend = RenderBackend::create(kind::LIVE2D, stub_registry());
+    assert!(
+        !backend.is_available(),
+        "Live2D must report unavailable when the Cubism SDK is absent"
+    );
+}
+
+#[test]
+fn kind_constants_match_backend_kind() {
+    assert_eq!(kind::VRM, 0);
+    assert_eq!(kind::SPINE, 1);
+    assert_eq!(kind::MMD, 2);
+    assert_eq!(kind::LIVE2D, 3);
+    assert_eq!(BackendKind::from_wire(kind::VRM), Some(BackendKind::Vrm));
+    assert_eq!(BackendKind::from_wire(kind::SPINE), Some(BackendKind::Spine));
+    assert_eq!(BackendKind::from_wire(kind::MMD), Some(BackendKind::Mmd));
+    assert_eq!(BackendKind::from_wire(kind::LIVE2D), Some(BackendKind::Live2d));
+}
+
+#[test]
+fn zero_initialized_contract_types() {
+    let h = airi_render_handle { id: 0, texture_id: 0 };
+    assert_eq!(h.id, 0);
+    assert_eq!(h.texture_id, 0);
+
+    let v = anima_render::contract::ffi::airi_render_vertex::default();
+    assert_eq!((v.x, v.y, v.z, v.u, v.v), (0.0, 0.0, 0.0, 0.0, 0.0));
+
+    let d = anima_render::contract::ffi::airi_render_draw::default();
+    assert_eq!(
+        (
+            d.page,
+            d.blend,
+            d.alpha,
+            d.vertex_offset,
+            d.vertex_count,
+            d.index_offset,
+            d.index_count
+        ),
+        (0, 0, 0.0, 0, 0, 0, 0)
+    );
+}

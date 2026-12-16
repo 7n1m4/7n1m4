@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+
+//! Deterministic integration tests for the public exports of
+//! `crates/anima-mcp/src/types.rs`, exercised only through the crate-root
+//! re-exports (`anima_mcp::*`).
+//!
+//! These types carry no `Serialize`/`Deserialize` derives (parsing is manual
+//! in `client.rs`), so "serde round-trips" are exercised by constructing the
+//! structs from `serde_json::json!` wire-shaped values and asserting the
+//! exposed fields match the wire shape. There is no secret masking in
+//! `types.rs`, and no malformed-payload rejection (that lives in the client
+//! parsers), so those contract points are not applicable here.
+
+use anima_mcp::*;
+use serde_json::{json, Map};
+
+#[test]
+fn tool_descriptor_round_trip_matches_wire_shape() {
+    // Wire shape: { "name": ..., "description": ..., "inputSchema": {...} }
+    // (or the non-standard "input_schema" alias). Both normalise to the
+    // exposed `input_schema` field; the name is always bare (no `::`).
+    let mut schema = Map::new();
+    schema.insert("type".to_string(), json!("object"));
+    schema.insert(
+        "properties".to_string(),
+        json!({"path": {"type": "string"}}),
+    );
+
+    let desc = McpToolDescriptor {
+        name: "read_file".to_string(),
+        description: Some("Read a file".to_string()),
+        input_schema: schema.clone(),
+    };
+
+    assert_eq!(desc.name, "read_file");
+    assert!(!desc.name.contains(TOOL_NAME_SEPARATOR));
+    assert_eq!(desc.description.as_deref(), Some("Read a file"));
+    assert_eq!(desc.input_schema["type"], json!("object"));
+    assert_eq!(
+        desc.input_schema["properties"]["path"]["type"],
+        json!("string")
+    );
+}
+
+#[test]
+fn tool_descriptor_absent_fields_are_empty_and_none() {
+    let desc = McpToolDescriptor {
+        name: "ping".to_string(),
+        description: None,
+        input_schema: Map::new(),
+    };
+
+    assert_eq!(desc.name, "ping");
+    assert_eq!(desc.description, None);
+    assert!(desc.input_schema.is_empty());
+}
+
+#[test]
+fn tool_content_text_joins_edges() {
+    // Single text block: no separator.
+    let single = McpToolResult {
+        content: vec![McpToolContent::Text("solo".into())],
+        structured_content: None,
+        is_error: false,
+    };
+    assert_eq!(single.text(), "solo");
+
+    // Empty text block still participates in the join (produces a separator).
+    let with_empty = McpToolResult {
+        content: vec![
+            McpToolContent::Text("a\nb".into()),
+            McpToolContent::Text(String::new()),
+            McpToolContent::Text("c".into()),
+        ],
+        structured_content: None,
+        is_error: false,
+    };
+    assert_eq!(with_empty.text(), "a\nb\n\nc");
+
+    // Empty content yields empty string.
+    assert_eq!(
+        McpToolResult {
+            content: vec![],
+            structured_content: None,
+            is_error: false
+        }
+        .text(),
+        ""
+    );
+}
+
+#[test]
+fn tool_content_other_preserves_type_and_raw_verbatim() {
+    let raw = json!({"type": "image", "data": "abc", "mime": "image/png"});
+    let block = McpToolContent::Other {
+        content_type: "image".into(),
+        raw: raw.clone(),
+    };
+    match block {
+        McpToolContent::Other { content_type, raw } => {
+            assert_eq!(content_type, "image");
+            assert_eq!(raw, json!({"type": "image", "data": "abc", "mime": "image/png"}));
+        }
+        McpToolContent::Text(_) => panic!("expected Other variant"),
+    }
+
+    // Absent `type` is surfaced as "unknown" by the caller; here we simply
+    // confirm the field is stored verbatim as supplied.
+    let unknown = McpToolContent::Other {
+        content_type: "unknown".into(),
+        raw: json!({"foo": 1}),
+    };
+    assert!(matches!(unknown, McpToolContent::Other { .. }));
+    assert!(single_text_excludes_other(&[unknown]));
+}
+
+fn single_text_excludes_other(blocks: &[McpToolContent]) -> bool {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            McpToolContent::Text(t) => Some(t.as_str()),
+            McpToolContent::Other { .. } => None,
+        })
+        .next()
+        .is_none()
+}
+
+#[test]
+fn tool_result_is_error_and_structured_content_surfaced_verbatim() {
+    // `isError` signals a tool-level failure but is not an error for this
+    // client: text is still retrievable and structured content is verbatim.
+    let err = McpToolResult {
+        content: vec![McpToolContent::Text("boom".into())],
+        structured_content: Some(json!({"code": 42, "detail": "x"})),
+        is_error: true,
+    };
+
+    assert!(err.is_error);
+    assert_eq!(err.text(), "boom");
+    assert_eq!(
+        err.structured_content,
+        Some(json!({"code": 42, "detail": "x"}))
+    );
+
+    // is_error false carries no structured content by default.
+    let ok = McpToolResult {
+        content: vec![McpToolContent::Text("hi".into())],
+        structured_content: None,
+        is_error: false,
+    };
+    assert!(!ok.is_error);
+    assert_eq!(ok.structured_content, None);
+}
+
+#[test]
+fn mcp_constants_server_info_and_initialize_result() {
+    assert_eq!(MCP_PROTOCOL_VERSION, "2024-11-05");
+    assert_eq!(TOOL_NAME_SEPARATOR, "::");
+    assert_eq!(CLIENT_NAME, "airi-mcp");
+    assert_eq!(DEFAULT_REQUEST_TIMEOUT, std::time::Duration::from_secs(5));
+
+    let info = McpServerInfo {
+        name: "srv".into(),
+        version: "1.2.3".into(),
+    };
+    assert_eq!(format!("{}@{}", info.name, info.version), "srv@1.2.3");
+
+    let init = McpInitializeResult {
+        protocol_version: MCP_PROTOCOL_VERSION.to_string(),
+        capabilities: json!({}),
+        server_info: Some(info.clone()),
+        raw: json!({"protocolVersion": "2024-11-05"}),
+    };
+    assert_eq!(init.protocol_version, MCP_PROTOCOL_VERSION);
+    assert_eq!(init.server_info.unwrap(), info);
+    assert_eq!(init.raw, json!({"protocolVersion": "2024-11-05"}));
+
+    // server_info absent is a valid initialize result.
+    let no_info = McpInitializeResult {
+        protocol_version: MCP_PROTOCOL_VERSION.to_string(),
+        capabilities: json!({}),
+        server_info: None,
+        raw: json!({}),
+    };
+    assert_eq!(no_info.server_info, None);
+}
