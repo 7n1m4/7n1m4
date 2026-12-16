@@ -318,34 +318,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                   'Visible',
                   fallback: true,
                 ),
-                _doubleField(
-                  label: 'Window width (px)',
-                  value: _drafts['stage-window']!.values['width'],
-                  min: 200,
-                  max: 100000,
-                  fallback: 450,
-                  enabled: _enabled('stage-window'),
-                  onChanged: (v) => _edit('stage-window', 'width', v),
-                ),
-                _doubleField(
-                  label: 'Window height (px)',
-                  value: _drafts['stage-window']!.values['height'],
-                  min: 200,
-                  max: 100000,
-                  fallback: 600,
-                  enabled: _enabled('stage-window'),
-                  onChanged: (v) => _edit('stage-window', 'height', v),
-                ),
-                _optionalOffsetField(
-                  'stage-window',
-                  'x',
-                  'Window X (px, blank = unset)',
-                ),
-                _optionalOffsetField(
-                  'stage-window',
-                  'y',
-                  'Window Y (px, blank = unset)',
-                ),
               ],
             ),
             if (_error != null)
@@ -496,40 +468,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     );
   }
 
-  /// Optional pixel offset (`x`/`y`): blank writes `null` ("let the
-  /// compositor place it"), a finite numeric is clamped into range.
-  Widget _optionalOffsetField(String key, String field, String label) {
-    final raw = _drafts[key]!.values[field];
-    final initial = raw is num && raw.isFinite ? _fmt(raw.toDouble()) : '';
-    return KeyedSubtree(
-      key: ValueKey<String>('$label-$_generation'),
-      child: TextFormField(
-        key: ValueKey<String>('field-$label'),
-        enabled: _enabled(key),
-        initialValue: initial,
-        keyboardType: const TextInputType.numberWithOptions(
-          decimal: true,
-          signed: true,
-        ),
-        inputFormatters: <TextInputFormatter>[
-          FilteringTextInputFormatter.allow(RegExp(r'[0-9.\-]')),
-        ],
-        decoration: InputDecoration(labelText: label),
-        onChanged: (text) {
-          final trimmed = text.trim();
-          if (trimmed.isEmpty) {
-            _edit(key, field, null);
-            return;
-          }
-          final parsed = double.tryParse(trimmed);
-          if (parsed != null && parsed.isFinite) {
-            _edit(key, field, parsed.clamp(-100000, 100000).toDouble());
-          }
-        },
-      ),
-    );
-  }
-
   /// The nested `{x, y, scale}` placement Spine persists under [field]. Each
   /// axis is clamped independently; the other axes and unknown keys survive.
   List<Widget> _positionScaleFields(String key, String field) {
@@ -648,16 +586,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
       case 'stage-window':
         if (!_checkBool(values, 'visible')) {
           return (values: null, error: fail());
-        }
-        values['width'] = _clampNum(values['width'], 200, 100000, 450);
-        values['height'] = _clampNum(values['height'], 200, 100000, 600);
-        for (final field in const <String>['x', 'y']) {
-          final raw = values[field];
-          if (raw == null) continue;
-          if (raw is! num || !raw.isFinite) {
-            return (values: null, error: fail());
-          }
-          values[field] = raw.clamp(-100000, 100000).toDouble();
         }
       case 'positioning':
         if (values.containsKey('models') && values['models'] is! Map) {

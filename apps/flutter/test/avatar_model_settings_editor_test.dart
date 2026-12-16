@@ -48,10 +48,6 @@ void main() {
       'extra': 'keep-positioning',
     },
     'stage-window': <String, dynamic>{
-      'x': 10.0,
-      'y': null,
-      'width': 450.0,
-      'height': 600.0,
       'visible': true,
       'extra': 'keep-window',
     },
@@ -136,8 +132,6 @@ void main() {
 
     await tapSave(tester, 'Save positioning');
 
-    await editField(tester, 'Window width (px)', '500');
-    await editField(tester, 'Window X (px, blank = unset)', '100');
     await tapSave(tester, 'Save stage window');
 
     expect(
@@ -166,9 +160,6 @@ void main() {
 
     expect(writes['positioning']!['extra'], 'keep-positioning');
 
-    expect(writes['stage-window']!['width'], closeTo(500, 1e-9));
-    expect(writes['stage-window']!['x'], closeTo(100, 1e-9));
-    expect(writes['stage-window']!['y'], isNull);
     expect(writes['stage-window']!['visible'], isTrue);
     expect(writes['stage-window']!['extra'], 'keep-window');
   });
@@ -249,18 +240,6 @@ void main() {
       find.text('Some values are invalid. Check each field and try again.'),
       findsOneWidget,
     );
-  });
-
-  testWidgets('stage-window width below the daemon minimum is clamped', (
-    tester,
-  ) async {
-    final writes = <String, Map<String, dynamic>>{};
-    await pumpEditor(tester, sections: initialSections(), writes: writes);
-
-    await editField(tester, 'Window width (px)', '50');
-    await tapSave(tester, 'Save stage window');
-
-    expect(writes['stage-window']!['width'], 200.0);
   });
 
   testWidgets('a non-bool stage-window visible fails closed', (tester) async {

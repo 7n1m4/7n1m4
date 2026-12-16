@@ -875,35 +875,13 @@ impl SettingsSection for CaptionsSettings {
 // Stage window
 // ============================================================================
 
-fn default_stage_window_width() -> f64 {
-    450.0
-}
-
-fn default_stage_window_height() -> f64 {
-    600.0
-}
-
-/// Stage (pet) window geometry and visibility (`settings/stage-window`).
+/// Stage (pet) window visibility (`settings/stage-window`).
 ///
-/// `x`/`y` are optional pixel offsets for the window's top-left corner;
-/// `None` means "let the compositor place it" (first launch / after a
-/// position reset). `visible` mirrors the stage window's last show/hide
-/// state so the shell can restore it on startup.
+/// `visible` mirrors the stage window's last show/hide state so the
+/// shell can restore it on startup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageWindowSettings {
-    /// Top-left x in pixels, or `null` when unset.
-    #[serde(default)]
-    pub x: Option<f64>,
-    /// Top-left y in pixels, or `null` when unset.
-    #[serde(default)]
-    pub y: Option<f64>,
-    /// Window width in pixels (minimum 200).
-    #[serde(default = "default_stage_window_width")]
-    pub width: f64,
-    /// Window height in pixels (minimum 200).
-    #[serde(default = "default_stage_window_height")]
-    pub height: f64,
     /// Whether the stage window should be visible.
     #[serde(default = "default_true")]
     pub visible: bool,
@@ -911,13 +889,7 @@ pub struct StageWindowSettings {
 
 impl Default for StageWindowSettings {
     fn default() -> Self {
-        Self {
-            x: None,
-            y: None,
-            width: default_stage_window_width(),
-            height: default_stage_window_height(),
-            visible: true,
-        }
+        Self { visible: true }
     }
 }
 
@@ -2734,14 +2706,7 @@ mod tests {
         assert_eq!(json["docking"], "none");
 
         let window = StageWindowSettings::default();
-        assert_eq!(window.x, None);
-        assert_eq!(window.y, None);
-        assert_eq!(window.width, 450.0);
-        assert_eq!(window.height, 600.0);
         assert!(window.visible);
-        let json = serde_json::to_value(&window).unwrap();
-        assert_eq!(json["x"], serde_json::Value::Null);
-        assert_eq!(json["width"], 450.0);
 
         // Control strip enabled-buttons map round-trips and defaults on.
         let strip = ControlStripSettings::default();
@@ -2775,17 +2740,9 @@ mod tests {
         assert_eq!(captions.docking, "bottom");
 
         store
-            .save_section(&StageWindowSettings {
-                x: Some(120.0),
-                y: Some(-40.0),
-                width: 800.0,
-                height: 700.0,
-                visible: false,
-            })
+            .save_section(&StageWindowSettings { visible: false })
             .unwrap();
         let window = store.load_section::<StageWindowSettings>().unwrap();
-        assert_eq!(window.x, Some(120.0));
-        assert_eq!(window.y, Some(-40.0));
         assert!(!window.visible);
     }
 

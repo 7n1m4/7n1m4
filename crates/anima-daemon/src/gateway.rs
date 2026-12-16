@@ -8755,9 +8755,6 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_str(get_reply["settings"].as_str().unwrap()).unwrap();
         assert_eq!(stored["visible"], serde_json::json!(false));
-        // Sibling geometry survives the single-field PATCH.
-        assert_eq!(stored["width"], serde_json::json!(450.0));
-        assert_eq!(stored["height"], serde_json::json!(600.0));
         // Toggle back.
         let reply = dispatch(
             "control_strip.dispatch",
