@@ -2446,6 +2446,17 @@ impl Gateway {
                             None => svc.append_scoped(kind_enum, &content, &scope),
                         }
                         .map_err(|e| e.to_string())?;
+                        // Best-effort: stage the new entry for journal
+                        // intrusion when the active card opts in and the
+                        // entry is unscoped or scoped to that card. Never
+                        // fail the append on staging.
+                        if let Some(chat) = core.chat_service() {
+                            chat.maybe_stage_journal_intrusion(
+                                scope.character_id.as_deref(),
+                                &content,
+                                crate::audit::now_ms() as i64,
+                            );
+                        }
                         Ok(serde_json::json!({
                             "id": id,
                             "character_id": scope.character_id,
@@ -12385,6 +12396,132 @@ mod tests {
         assert!(contents.contains(&"garden herbs"), "{contents:?}");
         assert_eq!(prompt.len(), 2);
         assert_eq!(embedder.0.load(Ordering::Relaxed), 1);
+    }
+
+    /// Seed `card-1` as the active card with
+    /// `textJournal.injectJournalContext` set to `inject`, for
+    /// journal-intrusion staging tests.
+    fn seed_journal_intrusion_card(gateway: &Gateway, inject: bool) {
+        let db = gateway.core.db().unwrap();
+        anima_store::SettingsRepo::new(db.clone())
+            .set(
+                "settings/cards",
+                &serde_json::json!({ "activeCardId": "card-1" }),
+            )
+            .unwrap();
+        let document = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {
+                "name": "Aria",
+                "extensions": {
+                    "airi": {
+                        "textJournal": { "injectJournalContext": inject }
+                    }
+                }
+            }
+        });
+        anima_store::CardRepo::new(db)
+            .insert("card-1", &document.to_string(), "Aria")
+            .unwrap();
+    }
+
+    fn pending_journal_intrusion(
+        gateway: &Gateway,
+    ) -> Option<anima_core::chat::StagedJournalMoment> {
+        gateway
+            .core
+            .chat_service()
+            .expect("chat service available")
+            .pending_journal_intrusion()
+    }
+
+    // Contract: with the active card opted into journal injection, an
+    // unscoped append stages the entry, a matching-scope append restages
+    // it, a different-character append leaves staging untouched, and a
+    // blank append fails without staging.
+    #[test]
+    fn journal_append_stages_intrusion_for_unscoped_and_matching_scope() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        seed_journal_intrusion_card(&gateway, true);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+
+        let reply = append(
+            "journal.append",
+            &serde_json::json!({"content": "quiet garden thought"}),
+        )
+        .unwrap();
+        assert!(
+            reply["id"].as_str().is_some_and(|id| !id.is_empty()),
+            "{reply}"
+        );
+        let staged = pending_journal_intrusion(&gateway).expect("unscoped append stages");
+        assert_eq!(staged.entry_text, "quiet garden thought");
+        assert!(staged.timestamp > 0, "staged timestamp: {staged:?}");
+
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "matching scoped thought",
+                "character_id": "card-1"
+            }),
+        )
+        .unwrap();
+        let staged = pending_journal_intrusion(&gateway).expect("matching scope stages");
+        assert_eq!(staged.entry_text, "matching scoped thought");
+        assert!(staged.timestamp > 0, "staged timestamp: {staged:?}");
+
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "other character thought",
+                "character_id": "other-card"
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            pending_journal_intrusion(&gateway),
+            Some(staged.clone()),
+            "a different-character entry must not stage or clear staging"
+        );
+
+        let err = append("journal.append", &serde_json::json!({"content": "  "}))
+            .expect_err("blank content must fail the append");
+        assert!(err.contains("empty content"), "{err}");
+        assert_eq!(
+            pending_journal_intrusion(&gateway),
+            Some(staged),
+            "a failed append must stage nothing"
+        );
+    }
+
+    // Contract: with journal injection disabled on the active card, no
+    // append (unscoped or matching) stages an intrusion.
+    #[test]
+    fn journal_append_does_not_stage_when_injection_disabled() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        seed_journal_intrusion_card(&gateway, false);
+        let handlers = handlers(&gateway);
+        let append = handlers.get("journal.append").unwrap();
+
+        append(
+            "journal.append",
+            &serde_json::json!({"content": "unscoped thought"}),
+        )
+        .unwrap();
+        assert!(pending_journal_intrusion(&gateway).is_none());
+
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "matching scoped thought",
+                "character_id": "card-1"
+            }),
+        )
+        .unwrap();
+        assert!(pending_journal_intrusion(&gateway).is_none());
     }
 
     #[test]

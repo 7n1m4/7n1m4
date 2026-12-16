@@ -797,6 +797,38 @@ impl ChatService {
             .journal = Some(moment);
     }
 
+    /// Stage a journal entry for intrusion only when it belongs to the
+    /// active card's scope and that card opts into journal injection
+    /// (`extensions.airi.textJournal.injectJournalContext`).
+    ///
+    /// An unscoped (`character_id: None`) entry stages for the active
+    /// card; a scoped entry stages only when its `character_id` equals
+    /// the active card id. Every other case (no readable active card,
+    /// injection disabled, or an entry scoped to a different character)
+    /// leaves the pending staging slot untouched.
+    pub fn maybe_stage_journal_intrusion(
+        &self,
+        character_id: Option<&str>,
+        entry_text: &str,
+        timestamp: i64,
+    ) {
+        let Some((active_card_id, airi)) = self.active_card_and_airi() else {
+            return;
+        };
+        if character_id.is_some_and(|id| id != active_card_id) {
+            return;
+        }
+        let inject = airi
+            .text_journal
+            .as_ref()
+            .and_then(|journal| journal.inject_journal_context)
+            .unwrap_or(false);
+        if !inject {
+            return;
+        }
+        self.stage_journal_intrusion(entry_text, timestamp);
+    }
+
     /// Stage an artistry moment for intrusion into the next enabled
     /// chat turn, replacing any previously staged artistry moment.
     ///
