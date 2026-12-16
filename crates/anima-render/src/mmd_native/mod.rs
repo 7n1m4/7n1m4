@@ -1611,26 +1611,24 @@ impl MmdNativeRenderer {
 
     /// Set the continuous mouth-open weight in `[0, 1]` (the `あ` channel).
     ///
-    /// Fails loudly when the model has no vowel morph rather than silently
-    /// doing nothing.
+    /// Records the clamped level unconditionally; when the model has no vowel
+    /// morphs the morph write is a no-op rather than error-spamming every frame.
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
-        if model.mixer.resolved_vowels().is_empty() {
-            anyhow::bail!(
-                "mmd: model has no vowel mouth morphs (あ/い/う/え/お); lip-sync cannot move the mouth"
-            );
-        }
         model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
-        let index = slot_index(MorphSlot::VowelA);
-        model.weights[index] = model.lip_sync_sink * MOUTH_OPEN_CAP;
+        if !model.mixer.resolved_vowels().is_empty() {
+            let index = slot_index(MorphSlot::VowelA);
+            model.weights[index] = model.lip_sync_sink * MOUTH_OPEN_CAP;
+        }
         Ok(())
     }
 
-    /// Apply one expression/motion cue by semantic tag.
+    /// Apply one expression/motion/vfx cue by semantic tag.
     ///
-    /// Unknown tags fail loudly; the cue is additive in the sense that only the
-    /// slots the previous emotion owned are faded, so blink and lip-sync keep
-    /// running.
+    /// Only `"emotion"` (and legacy `""`) cues drive facial expression morph
+    /// weights (additively, so blink and lip-sync keep running). `"motion"`
+    /// and `"vfx"` cues record the cue metadata cleanly without mutating
+    /// facial morph weights or rejecting non-expression tags.
     pub fn set_emotion(
         &mut self,
         handle: airi_render_handle,
@@ -1640,22 +1638,29 @@ impl MmdNativeRenderer {
         stamp: CueStamp,
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
+        let normalized = clamp_finite(intensity, 0.0, 1.0);
+        if kind.eq_ignore_ascii_case("motion") || kind.eq_ignore_ascii_case("vfx") {
+            model.emotion = (tag.to_string(), kind.to_string(), normalized);
+            model.emotion_stamp = stamp;
+            return Ok(());
+        }
         let preset = emotion_preset(tag).ok_or_else(|| {
             anyhow::anyhow!("mmd: unknown emotion tag {tag:?} (the model has no such morph set)")
         })?;
-        let normalized = clamp_finite(intensity, 0.0, 1.0);
-        model.emotion_from = model.weights;
-        model.emotion_to = model.weights;
-        for slot in EXPRESSION_SLOTS {
-            model.emotion_to[slot_index(slot)] = 0.0;
+        if kind.is_empty() || kind.eq_ignore_ascii_case("emotion") {
+            model.emotion_from = model.weights;
+            model.emotion_to = model.weights;
+            for slot in EXPRESSION_SLOTS {
+                model.emotion_to[slot_index(slot)] = 0.0;
+            }
+            for slot in VOWEL_SLOTS {
+                model.emotion_to[slot_index(slot)] = 0.0;
+            }
+            for (slot, value) in preset.influences {
+                model.emotion_to[slot_index(*slot)] = value * normalized;
+            }
+            model.emotion_progress = 0.0;
         }
-        for slot in VOWEL_SLOTS {
-            model.emotion_to[slot_index(slot)] = 0.0;
-        }
-        for (slot, value) in preset.influences {
-            model.emotion_to[slot_index(*slot)] = value * normalized;
-        }
-        model.emotion_progress = 0.0;
         model.emotion = (tag.to_string(), kind.to_string(), normalized);
         model.emotion_stamp = stamp;
         Ok(())
@@ -2944,5 +2949,215 @@ mod tdd_b2_clamp_tests {
         assert_eq!(clamp_finite(1.0, 0.0, 1.0), 1.0);
         assert_eq!(clamp_finite(2.5, 0.0, 1.0), 1.0);
         assert_eq!(clamp_finite(-2.5, 0.0, 1.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tdd_tracka_a19b_tests {
+    use super::tests::common::*;
+    use super::*;
+
+    unsafe extern "C" fn reg(_ctx: *mut c_void, _w: u32, _h: u32) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn rel(_ctx: *mut c_void, _id: u32) {}
+
+    fn build_minimal_pmx(morphs: &[(&str, &str)]) -> Vec<u8> {
+        let enc = ENC_UTF8;
+        let mut buf = base_header(enc, 0);
+        w_names(&mut buf, enc);
+        w_u32(&mut buf, 3);
+        for [x, y, z] in [[-1.0_f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]] {
+            w_f32(&mut buf, x);
+            w_f32(&mut buf, y);
+            w_f32(&mut buf, z);
+            w_f32(&mut buf, 0.0);
+            w_f32(&mut buf, 1.0);
+            w_f32(&mut buf, 0.0);
+            w_f32(&mut buf, 0.0);
+            w_f32(&mut buf, 0.0);
+            w_u8(&mut buf, 0);
+            w_index_signed(&mut buf, 2, 0);
+            w_f32(&mut buf, 1.0);
+        }
+        w_u32(&mut buf, 3);
+        for i in [0_u32, 1, 2] {
+            w_index_unsigned(&mut buf, 2, i);
+        }
+        w_u32(&mut buf, 0);
+        w_u32(&mut buf, 1);
+        w_str(&mut buf, enc, "body");
+        w_str(&mut buf, enc, "body");
+        for v in [0.8_f32, 0.8, 0.8, 1.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.2, 0.2] {
+            w_f32(&mut buf, v);
+        }
+        w_u8(&mut buf, 0x10);
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 1.0] {
+            w_f32(&mut buf, v);
+        }
+        w_index_signed(&mut buf, 1, -1);
+        w_index_signed(&mut buf, 1, -1);
+        w_u8(&mut buf, 0);
+        w_u8(&mut buf, 0);
+        w_index_signed(&mut buf, 1, -1);
+        w_str(&mut buf, enc, "");
+        w_u32(&mut buf, 3);
+        w_u32(&mut buf, 1);
+        w_str(&mut buf, enc, "センター");
+        w_str(&mut buf, enc, "center");
+        for v in [0.0_f32, 0.0, 0.0] {
+            w_f32(&mut buf, v);
+        }
+        w_index_signed(&mut buf, 2, -1);
+        w_i32(&mut buf, 0);
+        w_u16(&mut buf, 0x0002u16 | 0x0010u16);
+        for v in [0.0_f32, -1.0, 0.0] {
+            w_f32(&mut buf, v);
+        }
+        w_u32(&mut buf, morphs.len() as u32);
+        for (name, global) in morphs {
+            w_str(&mut buf, enc, name);
+            w_str(&mut buf, enc, global);
+            w_u8(&mut buf, 4);
+            w_u8(&mut buf, anima_mmd::morph_types::VERTEX);
+            w_u32(&mut buf, 1);
+            w_index_unsigned(&mut buf, 2, 0);
+            for v in [0.5_f32, 0.0, 0.0] {
+                w_f32(&mut buf, v);
+            }
+        }
+        w_u32(&mut buf, 0);
+        w_u32(&mut buf, 0);
+        w_u32(&mut buf, 0);
+        buf
+    }
+
+    fn load_model(
+        dir: &std::path::Path,
+        morphs: &[(&str, &str)],
+    ) -> (MmdNativeRenderer, airi_render_handle) {
+        let path = dir.join("a19b.pmx");
+        std::fs::write(&path, build_minimal_pmx(morphs)).expect("write pmx");
+        let mut renderer = MmdNativeRenderer::create(TextureRegistry::new(
+            reg,
+            rel,
+            std::ptr::null_mut(),
+        ));
+        let (handle, _) = renderer
+            .load(path.to_str().expect("utf8"))
+            .expect("load pmx");
+        (renderer, handle)
+    }
+
+    #[test]
+    fn a19b_mmd_motion_and_vfx_cues_record_metadata_without_mutating_facial_morphs() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut renderer, handle) = load_model(
+            dir.path(),
+            &[("あ", "a"), ("笑い", "smile"), ("困る", "sad")],
+        );
+
+        // Start with an active happy facial emotion.
+        let s1 = CueStamp { seq: 1, ts_ms: 100 };
+        renderer
+            .set_emotion(handle, "happy", "emotion", 1.0, s1)
+            .expect("happy emotion");
+        for _ in 0..60 {
+            renderer.render(handle, 1.0 / 60.0).expect("render");
+        }
+        let smile_before = renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)];
+        assert!(smile_before > 0.7, "expected active smile, got {smile_before}");
+
+        // Non-expression motion cue must succeed without bailing AND leave facial morphs intact.
+        let s2 = CueStamp { seq: 2, ts_ms: 200 };
+        renderer
+            .set_emotion(handle, "wave_hand", "motion", 0.75, s2)
+            .expect("motion cue with non-expression tag must succeed");
+        for _ in 0..30 {
+            renderer.render(handle, 1.0 / 60.0).expect("render");
+        }
+        assert_eq!(
+            renderer.emotion(handle).expect("readback"),
+            ("wave_hand".into(), "motion".into(), 0.75, s2)
+        );
+        assert!(
+            (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] - smile_before)
+                .abs()
+                < 1e-4,
+            "motion cue must not alter facial expression morph weights"
+        );
+
+        // VFX cue even with an expression-matching tag ("sad") must NOT switch facial morphs.
+        let s3 = CueStamp { seq: 3, ts_ms: 300 };
+        renderer
+            .set_emotion(handle, "sad", "vfx", 1.5, s3)
+            .expect("vfx cue must succeed");
+        for _ in 0..30 {
+            renderer.render(handle, 1.0 / 60.0).expect("render");
+        }
+        assert_eq!(
+            renderer.emotion(handle).expect("readback"),
+            ("sad".into(), "vfx".into(), 1.0, s3)
+        );
+        assert!(
+            (renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)] - smile_before)
+                .abs()
+                < 1e-4,
+            "vfx cue must not clear smile morph"
+        );
+        assert_eq!(
+            renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Sad)],
+            0.0,
+            "vfx cue must not drive sad morph"
+        );
+
+        // Legacy empty kind still drives facial expression morphs.
+        let s4 = CueStamp { seq: 4, ts_ms: 400 };
+        renderer
+            .set_emotion(handle, "sad", "", 1.0, s4)
+            .expect("legacy empty kind");
+        for _ in 0..60 {
+            renderer.render(handle, 1.0 / 60.0).expect("render");
+        }
+        assert!(
+            renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Sad)] > 0.7,
+            "legacy empty kind should drive sad morph"
+        );
+    }
+
+    #[test]
+    fn a19b_mmd_vowelless_set_lip_sync_records_clamped_level_without_error() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (mut renderer, handle) = load_model(dir.path(), &[("あ", "a"), ("笑い", "smile")]);
+
+        // Replace the model's mixer with a vowel-less document mixer (no あ/い/う/え/お).
+        let vowelless_path = dir.path().join("vowelless.pmx");
+        std::fs::write(&vowelless_path, build_minimal_pmx(&[("笑い", "smile")]))
+            .expect("write vowelless pmx");
+        let vowelless_doc =
+            anima_mmd::MmdModel::from_path(&vowelless_path).expect("parse vowelless pmx");
+        renderer.model_mut(handle).unwrap().mixer = MorphMixer::resolve(&vowelless_doc);
+        assert!(renderer.resolved_vowels(handle).is_empty());
+
+        // Must record clamped lip-sync sink and return Ok(()) without mutating VowelA morph.
+        renderer
+            .set_lip_sync(handle, 0.6)
+            .expect("vowelless set_lip_sync must not error-spam");
+        assert!((renderer.lip_sync(handle).expect("readback") - 0.6).abs() < 1e-6);
+        assert_eq!(
+            renderer.model(handle).unwrap().weights[slot_index(MorphSlot::VowelA)],
+            0.0
+        );
+
+        renderer
+            .set_lip_sync(handle, 3.0)
+            .expect("clamped high weight");
+        assert!((renderer.lip_sync(handle).expect("readback") - 1.0).abs() < 1e-6);
+
+        renderer
+            .set_lip_sync(handle, f32::NAN)
+            .expect("non-finite weight sanitizes to 0");
+        assert_eq!(renderer.lip_sync(handle).expect("readback"), 0.0);
     }
 }

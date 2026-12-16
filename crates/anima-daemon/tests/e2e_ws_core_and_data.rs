@@ -653,7 +653,7 @@ async fn e2e_ws_allow_actions_false_trust_gate() {
         client
             .rpc_expect_ok("retrieval.search", json!({ "query": "test" }))
             .await["available"],
-        false
+        true
     );
     assert!(client
         .rpc_expect_ok("dating_sim.get", json!({ "character_id": "none" }))
@@ -1524,12 +1524,46 @@ async fn e2e_ws_sessions_history_memory_and_dating_sim() {
     // --- 6. Retrieval (2 verbs: retrieval.status, retrieval.search) ---
     let ret_status = client.rpc_expect_ok("retrieval.status", json!({})).await;
     assert_eq!(ret_status["available"], true);
-    let ret_search = client
+    let ret_miss = client
         .rpc_expect_ok("retrieval.search", json!({ "query": "Orion", "limit": 5 }))
         .await;
-    assert_eq!(ret_search["available"], false);
-    assert!(ret_search["entries"].as_array().unwrap().is_empty());
-    assert!(ret_search["results"].as_array().unwrap().is_empty());
+    assert_eq!(ret_miss["available"], true);
+    assert!(ret_miss["entries"].as_array().unwrap().is_empty());
+    assert!(ret_miss["results"].as_array().unwrap().is_empty());
+    let ret_hit = client
+        .rpc_expect_ok(
+            "retrieval.search",
+            json!({
+                "query": "matcha observatory",
+                "limit": 5,
+                "characterId": "char-hiyori",
+                "universeId": "univ-tokyo"
+            }),
+        )
+        .await;
+    assert_eq!(ret_hit["available"], true);
+    let ret_entries = ret_hit["entries"].as_array().unwrap();
+    assert_eq!(ret_entries.len(), 1);
+    assert_eq!(ret_entries[0]["source_id"], j2_id);
+    assert_eq!(ret_entries[0]["kind"], "journal");
+    assert_eq!(
+        ret_entries[0]["content"],
+        "Bought matcha tea for the observatory"
+    );
+    assert_eq!(ret_hit["results"].as_array().unwrap(), ret_entries);
+    let ret_other_scope = client
+        .rpc_expect_ok(
+            "retrieval.search",
+            json!({
+                "query": "matcha observatory",
+                "limit": 5,
+                "characterId": "char-other",
+                "universeId": "univ-mars"
+            }),
+        )
+        .await;
+    assert_eq!(ret_other_scope["available"], true);
+    assert!(ret_other_scope["entries"].as_array().unwrap().is_empty());
 
     // --- 7. Dating Sim (3 verbs: dating_sim.get, dating_sim.set, dating_sim.evaluate) ---
     let ds_empty = client

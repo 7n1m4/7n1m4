@@ -49,8 +49,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use anima_store::{
-    MessageRepo, ScrubRunRepo, StoredCard, StoredJournalEntry, StoredScrubRun, StoredSession,
-    StoredSummary,
+    MessageRepo, ScrubRunRepo, StoredCard, StoredEchoChip, StoredJournalEntry, StoredScrubRun,
+    StoredSession, StoredSummary,
 };
 
 // ============================================================================
@@ -459,6 +459,57 @@ fn count_card_files(dir: &Path, count: &mut u64, bytes: &mut u64) {
     }
 }
 
+fn sqlite_table_exists(conn: &rusqlite::Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "select exists(select 1 from sqlite_master where type = 'table' and name = ?1)",
+        [table],
+        |r| r.get::<_, i32>(0).map(|v| v != 0),
+    )
+}
+
+/// Whether a `settings` table key must be excluded from unencrypted vault
+/// export and import. Combines [`crate::providers::is_secret_key`] with the
+/// daemon's `settings/mcp` section (whose `env`/`headers` maps carry arbitrary
+/// credentials).
+fn is_vault_secret_setting_key(key: &str) -> bool {
+    crate::providers::is_secret_key(key) || key.eq_ignore_ascii_case("settings/mcp")
+}
+
+/// Parse a setting's JSON payload and strip any nested secret-shaped config
+/// keys (e.g. `token`, `apiKey`) before exporting or importing.
+fn sanitize_setting_value_json(raw: &str) -> Result<String> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)?;
+    let cleaned = crate::providers::strip_secret_config_keys(&parsed);
+    Ok(serde_json::to_string(&cleaned)?)
+}
+
+#[derive(Deserialize)]
+struct ArchiveMemoryEmbeddingRow {
+    id: String,
+    kind: String,
+    content: String,
+    vector: Vec<f32>,
+    created_at: i64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ArchiveSettingRow {
+    key: String,
+    value: serde_json::Value,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+fn sanitize_archive_setting_value(value: &serde_json::Value) -> Result<String> {
+    match value {
+        serde_json::Value::String(s) => sanitize_setting_value_json(s),
+        other => {
+            let cleaned = crate::providers::strip_secret_config_keys(other);
+            Ok(serde_json::to_string(&cleaned)?)
+        }
+    }
+}
+
 /// Character cards stored in the daemon's SQLite `cards` table, oldest first.
 ///
 /// Returns an empty vec when the `cards` table does not exist so pre-v7
@@ -710,6 +761,9 @@ pub fn collect_archive(
             Ok::<Vec<StoredJournalEntry>, anyhow::Error>(rows)
         })?;
         let embeddings: Vec<serde_json::Value> = db.with_connection(|conn| {
+            if !sqlite_table_exists(conn, "memory_embeddings")? {
+                return Ok(Vec::new());
+            }
             let mut stmt = conn.prepare(
                 "select id, kind, content, vector, created_at from memory_embeddings order by created_at asc",
             )?;
@@ -726,9 +780,31 @@ pub fn collect_archive(
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<Vec<serde_json::Value>, anyhow::Error>(rows)
         })?;
+        let echo_chips: Vec<StoredEchoChip> = db.with_connection(|conn| {
+            if !sqlite_table_exists(conn, "echo_chips")? {
+                return Ok(Vec::new());
+            }
+            let mut stmt = conn.prepare(
+                "select id, character_id, chip_json, created_at, universe_id
+                 from echo_chips order by created_at asc, rowid asc",
+            )?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(StoredEchoChip {
+                        id: r.get(0)?,
+                        character_id: r.get(1)?,
+                        chip_json: r.get(2)?,
+                        created_at: r.get(3)?,
+                        universe_id: r.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok::<Vec<StoredEchoChip>, anyhow::Error>(rows)
+        })?;
         counts.insert("summaries".into(), summaries.len().into());
         counts.insert("journal_entries".into(), journals.len().into());
         counts.insert("memory_embeddings".into(), embeddings.len().into());
+        counts.insert("echo_chips".into(), echo_chips.len().into());
         files.push((
             "memory/summaries.json".into(),
             serde_json::to_vec_pretty(&summaries)?,
@@ -740,6 +816,10 @@ pub fn collect_archive(
         files.push((
             "memory/memory_embeddings.json".into(),
             serde_json::to_vec_pretty(&embeddings)?,
+        ));
+        files.push((
+            "memory/echo_chips.json".into(),
+            serde_json::to_vec_pretty(&echo_chips)?,
         ));
     }
 
@@ -783,6 +863,46 @@ pub fn collect_archive(
             "characters/manifest.json".into(),
             serde_json::to_vec_pretty(&names)?,
         ));
+    }
+
+    if selection.chats || selection.memory || selection.characters {
+        let non_secret_settings: Vec<ArchiveSettingRow> = db.with_connection(|conn| {
+            if !sqlite_table_exists(conn, "settings")? {
+                return Ok(Vec::new());
+            }
+            let mut stmt = conn.prepare(
+                "select key, value, updated_at from settings order by key asc",
+            )?;
+            let raw_rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut out = Vec::new();
+            for (key, value, updated_at) in raw_rows {
+                if is_vault_secret_setting_key(&key) {
+                    continue;
+                }
+                let cleaned = sanitize_setting_value_json(&value)?;
+                out.push(ArchiveSettingRow {
+                    key,
+                    value: serde_json::Value::String(cleaned),
+                    updated_at,
+                });
+            }
+            Ok::<Vec<ArchiveSettingRow>, anyhow::Error>(out)
+        })?;
+        if !non_secret_settings.is_empty() {
+            counts.insert("settings".into(), non_secret_settings.len().into());
+            files.push((
+                "settings/settings.json".into(),
+                serde_json::to_vec_pretty(&non_secret_settings)?,
+            ));
+        }
     }
 
     let mut domain_ids: Vec<String> = Vec::new();
@@ -895,11 +1015,32 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<InspectionReport> {
         "summaries.json",
         "journal_entries.json",
         "memory_embeddings.json",
+        "echo_chips.json",
     ] {
         if let Some(m) = by_name(&format!("memory/{name}")) {
             let values: serde_json::Value = serde_json::from_slice(&m.data)?;
             let entries_n = values.as_array().map_or(0, Vec::len) as u64;
             domains.push(serde_json::json!({"id": format!("memory/{name}"), "entries": entries_n, "bytes": m.data.len()}));
+        }
+    }
+    if let Some(s) = by_name("settings/settings.json") {
+        let values: serde_json::Value = serde_json::from_slice(&s.data)?;
+        let entries_n = values.as_array().map_or(0, Vec::len) as u64;
+        domains.push(
+            serde_json::json!({"id": "settings", "entries": entries_n, "bytes": s.data.len()}),
+        );
+    } else {
+        let section_entries: Vec<&ZipEntry> = entries
+            .iter()
+            .filter(|e| e.name.starts_with("settings/") && e.name.ends_with(".json"))
+            .collect();
+        if !section_entries.is_empty() {
+            let bytes: u64 = section_entries.iter().map(|e| e.data.len() as u64).sum();
+            domains.push(serde_json::json!({
+                "id": "settings",
+                "entries": section_entries.len() as u64,
+                "bytes": bytes
+            }));
         }
     }
     if let Some(p) = by_name("providers/providers.json") {
@@ -1113,10 +1254,94 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
                     report.journal_entries_inserted += inserted as u64;
                 }
             }
+            if let Some(e) = by_name("memory/memory_embeddings.json") {
+                let embeddings: Vec<ArchiveMemoryEmbeddingRow> = serde_json::from_slice(&e.data)?;
+                if sqlite_table_exists(&tx, "memory_embeddings")? {
+                    for emb in &embeddings {
+                        let vector_json = serde_json::to_string(&emb.vector)?;
+                        tx.execute(
+                            "insert or ignore into memory_embeddings (id, kind, content, vector, created_at)
+                             values (?1, ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                emb.id,
+                                emb.kind,
+                                emb.content,
+                                vector_json,
+                                emb.created_at,
+                            ],
+                        )?;
+                    }
+                }
+            }
+            if let Some(e) = by_name("memory/echo_chips.json") {
+                let chips: Vec<StoredEchoChip> = serde_json::from_slice(&e.data)?;
+                if sqlite_table_exists(&tx, "echo_chips")? {
+                    for chip in &chips {
+                        tx.execute(
+                            "insert or ignore into echo_chips (id, character_id, chip_json, created_at, universe_id)
+                             values (?1, ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                chip.id,
+                                chip.character_id,
+                                chip.chip_json,
+                                chip.created_at,
+                                chip.universe_id,
+                            ],
+                        )?;
+                    }
+                }
+            }
             tx.commit()?;
             Ok::<(), anyhow::Error>(())
         })?;
         report.applied.push("memory".into());
+    }
+
+    if domain_names("settings/") {
+        let mut to_restore: Vec<(String, String, i64)> = Vec::new();
+        if let Some(e) = by_name("settings/settings.json") {
+            let rows: Vec<ArchiveSettingRow> = serde_json::from_slice(&e.data)?;
+            for row in rows {
+                if is_vault_secret_setting_key(&row.key) {
+                    continue;
+                }
+                let cleaned = sanitize_archive_setting_value(&row.value)?;
+                to_restore.push((row.key, cleaned, row.updated_at));
+            }
+        }
+        for e in &entries {
+            if e.name == "settings/settings.json"
+                || !e.name.starts_with("settings/")
+                || !e.name.ends_with(".json")
+            {
+                continue;
+            }
+            let Some(key) = e.name.strip_suffix(".json") else {
+                continue;
+            };
+            if is_vault_secret_setting_key(key) {
+                continue;
+            }
+            let raw_val: serde_json::Value = serde_json::from_slice(&e.data)?;
+            let cleaned = sanitize_archive_setting_value(&raw_val)?;
+            to_restore.push((key.to_string(), cleaned, 0));
+        }
+
+        db.with_connection(|conn| {
+            if sqlite_table_exists(conn, "settings")? {
+                let tx = conn.unchecked_transaction()?;
+                for (key, value, updated_at) in &to_restore {
+                    tx.execute(
+                        "insert or ignore into settings (key, value, updated_at)
+                         values (?1, ?2, ?3)",
+                        rusqlite::params![key, value, updated_at],
+                    )?;
+                }
+                tx.commit()?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })?;
+        report.applied.push("settings".into());
     }
 
     if domain_names("providers/") {
@@ -2533,5 +2758,301 @@ mod tdd_lane_b2_tests {
             "SqliteHero"
         );
         let _ = again;
+    }
+}
+
+#[cfg(test)]
+mod tdd_tracka_a3b_tests {
+    use super::*;
+    use anima_store::{
+        EchoChipRepo, MemoryEmbeddingRecord, MemoryEmbeddingRepo, SettingsRepo, StoredEchoChip,
+    };
+
+    fn a3b_db(dir: &tempfile::TempDir, name: &str) -> anima_store::Database {
+        anima_store::Database::open(&dir.path().join(name)).expect("open db")
+    }
+
+    #[test]
+    fn a3b_roundtrip_restores_embeddings_echo_chips_and_non_secret_settings() {
+        let src_dir = tempfile::tempdir().expect("src");
+        let src = a3b_db(&src_dir, "src.sqlite");
+
+        MemoryEmbeddingRepo::new(src.clone())
+            .upsert(&MemoryEmbeddingRecord {
+                id: "j-emb-1".into(),
+                kind: "journal".into(),
+                content: "remember tea preference".into(),
+                vector: vec![0.25, -0.5, 0.75],
+                created_at: 1_700_000_001,
+            })
+            .expect("upsert embedding");
+
+        EchoChipRepo::new(src.clone())
+            .insert_chip(&StoredEchoChip {
+                id: "chip-1".into(),
+                character_id: "char-a".into(),
+                universe_id: Some("uni-a".into()),
+                chip_json: r#"{"topic":"oolong","weight":0.9}"#.into(),
+                created_at: 1_700_000_002,
+            })
+            .expect("insert echo chip");
+
+        let settings = SettingsRepo::new(src.clone());
+        settings
+            .set(
+                "settings/theme",
+                &serde_json::json!({"mode": "dark", "hue": 220}),
+            )
+            .expect("set theme");
+        settings
+            .set(
+                "settings/general",
+                &serde_json::json!({"language": "en"}),
+            )
+            .expect("set general");
+        // Secret settings that MUST be excluded from export.
+        settings
+            .set(
+                "settings/credentials/openai",
+                &serde_json::json!({"apiKey": "sk-must-not-export"}),
+            )
+            .expect("set credentials");
+        settings
+            .set(
+                "settings/mcp",
+                &serde_json::json!({"srv": {"command": "npx", "token": "mcp-secret-tok", "env": {"API": "secret-env"}}}),
+            )
+            .expect("set mcp");
+        settings
+            .set(
+                "settings/discord",
+                &serde_json::json!({"enabled": true, "token": "discord-secret-tok"}),
+            )
+            .expect("set discord");
+
+        let archive = collect_archive(
+            &src,
+            &[],
+            VaultSelection {
+                characters: false,
+                chats: true,
+                memory: true,
+                providers: false,
+            },
+        )
+        .expect("collect archive");
+
+        let raw_text = String::from_utf8_lossy(&archive);
+        assert!(
+            !raw_text.contains("sk-must-not-export"),
+            "credentials setting leaked into vault archive"
+        );
+        assert!(
+            !raw_text.contains("mcp-secret-tok"),
+            "mcp token leaked into vault archive"
+        );
+        assert!(
+            !raw_text.contains("secret-env"),
+            "mcp env leaked into vault archive"
+        );
+        assert!(
+            !raw_text.contains("discord-secret-tok"),
+            "discord token leaked into vault archive"
+        );
+
+        let dst_dir = tempfile::tempdir().expect("dst");
+        let dst = a3b_db(&dst_dir, "dst.sqlite");
+        // Pre-seed one existing setting to verify INSERT OR IGNORE (existing wins).
+        SettingsRepo::new(dst.clone())
+            .set(
+                "settings/general",
+                &serde_json::json!({"language": "ja"}),
+            )
+            .expect("pre-seed general");
+
+        let report = commit_archive(&dst, &archive).expect("commit archive");
+        assert!(report.applied.contains(&"memory".to_string()));
+        assert!(report.applied.contains(&"settings".to_string()));
+
+        // Verify memory_embeddings restored losslessly.
+        let (kind, content, vec_raw, created_at): (String, String, String, i64) = dst
+            .with_connection(|conn| {
+                conn.query_row(
+                    "select kind, content, vector, created_at from memory_embeddings where id = 'j-emb-1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .map_err(anyhow::Error::from)
+            })
+            .expect("restored memory_embeddings row");
+        assert_eq!(kind, "journal");
+        assert_eq!(content, "remember tea preference");
+        assert_eq!(created_at, 1_700_000_001);
+        let parsed_vec: Vec<f32> = serde_json::from_str(&vec_raw).expect("vector json");
+        assert_eq!(parsed_vec, vec![0.25, -0.5, 0.75]);
+
+        // Verify echo_chips restored losslessly including universe_id scope.
+        let chips = EchoChipRepo::new(dst.clone())
+            .list_by_character_scoped("char-a", Some("uni-a"))
+            .expect("list echo chips");
+        assert_eq!(chips.len(), 1);
+        assert_eq!(chips[0].id, "chip-1");
+        assert_eq!(chips[0].universe_id.as_deref(), Some("uni-a"));
+        assert_eq!(chips[0].chip_json, r#"{"topic":"oolong","weight":0.9}"#);
+        assert_eq!(chips[0].created_at, 1_700_000_002);
+
+        // Verify non-secret settings restored and existing row won.
+        let dst_settings = SettingsRepo::new(dst.clone());
+        let theme: serde_json::Value = dst_settings
+            .get("settings/theme")
+            .expect("get theme")
+            .expect("theme restored");
+        assert_eq!(theme, serde_json::json!({"mode": "dark", "hue": 220}));
+        let general: serde_json::Value = dst_settings
+            .get("settings/general")
+            .expect("get general")
+            .expect("general present");
+        assert_eq!(general, serde_json::json!({"language": "ja"}));
+        let discord: serde_json::Value = dst_settings
+            .get("settings/discord")
+            .expect("get discord")
+            .expect("discord non-secret fields restored");
+        assert_eq!(discord, serde_json::json!({"enabled": true}));
+
+        // Secret keys must never have been imported.
+        assert!(dst_settings
+            .get::<serde_json::Value>("settings/credentials/openai")
+            .expect("get creds")
+            .is_none());
+        assert!(dst_settings
+            .get::<serde_json::Value>("settings/mcp")
+            .expect("get mcp")
+            .is_none());
+    }
+
+    #[test]
+    fn a3b_commit_blocks_secret_settings_even_in_handcrafted_archive() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = a3b_db(&dir, "dst.sqlite");
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "format": "airi-vault",
+            "version": 1u8,
+            "created_at": 1i64,
+            "includes_secrets": false,
+            "domains": ["settings"],
+            "counts": {},
+        }))
+        .expect("manifest");
+        let settings_rows = serde_json::to_vec(&serde_json::json!([
+            {"key": "settings/theme", "value": "{\"mode\":\"light\",\"apiKey\":\"leak-1\"}", "updated_at": 100i64},
+            {"key": "settings/credentials/openai", "value": "{\"apiKey\":\"leak-2\"}", "updated_at": 100i64},
+            {"key": "settings/free-hub/key", "value": "\"leak-3\"", "updated_at": 100i64},
+            {"key": "settings/mcp/config", "value": "{\"token\":\"leak-4\"}", "updated_at": 100i64},
+            {"key": "settings/mcp", "value": "{\"s\":{\"env\":{\"K\":\"leak-5\"}}}", "updated_at": 100i64},
+            {"key": "settings/oauth/token", "value": "\"leak-6\"", "updated_at": 100i64},
+            {"key": "local:providers", "value": "{}", "updated_at": 100i64},
+            {"key": "local:peers/device-keypair", "value": "{}", "updated_at": 100i64},
+        ]))
+        .expect("settings rows");
+        let section_file = serde_json::to_vec(&serde_json::json!({
+            "fontSize": 120,
+            "secretToken": "leak-7"
+        }))
+        .expect("captions section");
+        let secret_section_file = serde_json::to_vec(&serde_json::json!({
+            "apiKey": "leak-8"
+        }))
+        .expect("secret section");
+
+        let archive = zip_stored(&[
+            ("manifest.json", manifest.as_slice()),
+            ("settings/settings.json", settings_rows.as_slice()),
+            ("settings/captions.json", section_file.as_slice()),
+            ("settings/credentials/extra.json", secret_section_file.as_slice()),
+        ])
+        .expect("zip");
+
+        let report = commit_archive(&db, &archive).expect("commit");
+        assert!(report.applied.contains(&"settings".to_string()));
+
+        let repo = SettingsRepo::new(db);
+        assert_eq!(
+            repo.get::<serde_json::Value>("settings/theme")
+                .expect("theme")
+                .expect("theme exists"),
+            serde_json::json!({"mode": "light"})
+        );
+        assert_eq!(
+            repo.get::<serde_json::Value>("settings/captions")
+                .expect("captions")
+                .expect("captions exists"),
+            serde_json::json!({"fontSize": 120})
+        );
+        for blocked in [
+            "settings/credentials/openai",
+            "settings/credentials/extra",
+            "settings/free-hub/key",
+            "settings/mcp/config",
+            "settings/mcp",
+            "settings/oauth/token",
+            "local:providers",
+            "local:peers/device-keypair",
+        ] {
+            assert!(
+                repo.get::<serde_json::Value>(blocked)
+                    .expect("query blocked")
+                    .is_none(),
+                "secret key {blocked} must never be imported"
+            );
+        }
+    }
+
+    #[test]
+    fn a3b_commit_guards_missing_tables_on_minimal_db() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = a3b_db(&dir, "minimal.sqlite");
+        // Drop the optional tables to simulate a minimal pre-migration DB.
+        db.with_connection(|conn| {
+            conn.execute_batch(
+                "drop table if exists memory_embeddings;
+                 drop table if exists echo_chips;
+                 drop table if exists settings;",
+            )?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .expect("drop tables");
+
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "format": "airi-vault",
+            "version": 1u8,
+            "created_at": 1i64,
+            "includes_secrets": false,
+            "domains": ["memory", "settings"],
+            "counts": {},
+        }))
+        .expect("manifest");
+        let embeddings = serde_json::to_vec(&serde_json::json!([
+            {"id": "e1", "kind": "journal", "content": "hi", "vector": [1.0], "created_at": 1i64}
+        ]))
+        .expect("embeddings");
+        let chips = serde_json::to_vec(&serde_json::json!([
+            {"id": "c1", "character_id": "ch1", "chip_json": "{}", "created_at": 1i64}
+        ]))
+        .expect("chips");
+        let settings_rows = serde_json::to_vec(&serde_json::json!([
+            {"key": "settings/theme", "value": "{}", "updated_at": 1i64}
+        ]))
+        .expect("settings");
+        let archive = zip_stored(&[
+            ("manifest.json", manifest.as_slice()),
+            ("memory/memory_embeddings.json", embeddings.as_slice()),
+            ("memory/echo_chips.json", chips.as_slice()),
+            ("settings/settings.json", settings_rows.as_slice()),
+        ])
+        .expect("zip");
+
+        let report = commit_archive(&db, &archive).expect("minimal db must not error");
+        assert!(report.applied.contains(&"memory".to_string()));
+        assert!(report.applied.contains(&"settings".to_string()));
     }
 }

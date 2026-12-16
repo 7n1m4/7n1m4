@@ -31,9 +31,14 @@ double? _asFiniteDouble(Object? v) =>
 /// and persists the transcript back fail-soft. No invented choices and no
 /// local LLM calls: an error reply shows as unavailable, never as content.
 class DatingScreen extends StatefulWidget {
-  const DatingScreen({super.key, required this.client});
+  const DatingScreen({super.key, required this.client, this.characterId});
 
   final DaemonClient client;
+
+  /// Optional character id override; when null/empty, the screen discovers the
+  /// active card from `settings/cards` or falls back to the first card in
+  /// `cards.list`.
+  final String? characterId;
 
   @override
   State<DatingScreen> createState() => _DatingScreenState();
@@ -54,17 +59,76 @@ class _DatingScreenState extends State<DatingScreen> {
   @override
   void initState() {
     super.initState();
+    final initial = widget.characterId?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _characterId = initial;
+    }
     _load();
   }
 
+  @override
+  void didUpdateWidget(DatingScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client ||
+        oldWidget.characterId != widget.characterId) {
+      final next = widget.characterId?.trim();
+      _characterId = (next != null && next.isNotEmpty) ? next : null;
+      _universeId = null;
+      _mood = null;
+      _intimacy = null;
+      _transcript.clear();
+      _subtitle = '';
+      _choices = const <String>[];
+      _unavailable = null;
+      _loading = true;
+      _load();
+    }
+  }
+
+  Future<String?> _resolveCharacterId() async {
+    final existing = _characterId?.trim();
+    if (existing != null && existing.isNotEmpty) return existing;
+    try {
+      final cardsSettings = await widget.client.settingsGet('cards');
+      final active =
+          cardsSettings['activeCardId'] ?? cardsSettings['active_card_id'];
+      if (active is String && active.trim().isNotEmpty) {
+        return active.trim();
+      }
+    } on Object {
+      // Fail-soft: try cards.list next.
+    }
+    try {
+      final page = await widget.client.cardsListPage(limit: 1);
+      if (page.items.isNotEmpty) {
+        final firstId = page.items.first['id'];
+        if (firstId is String && firstId.trim().isNotEmpty) {
+          return firstId.trim();
+        }
+      }
+    } on Object {
+      // Fail-soft: render select-character prompt below.
+    }
+    return null;
+  }
+
   Future<void> _load() async {
-    String? characterId;
+    final resolvedCharacterId = await _resolveCharacterId();
+    if (resolvedCharacterId == null || resolvedCharacterId.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _characterId = null;
+        _loading = false;
+      });
+      return;
+    }
+    String? characterId = resolvedCharacterId;
     String? universeId;
     double? mood;
     double? intimacy;
     final transcript = <String>[];
     try {
-      final raw = await widget.client.datingSimGet(_characterId ?? '');
+      final raw = await widget.client.datingSimGet(resolvedCharacterId);
       if (raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is Map<String, dynamic>) {
@@ -109,9 +173,11 @@ class _DatingScreenState extends State<DatingScreen> {
   String get _context => boundedDatingContext(_transcript.join('\n'));
 
   Future<void> _persist() async {
+    final cid = _characterId?.trim() ?? '';
+    if (cid.isEmpty) return;
     try {
       await widget.client.datingSimSet(
-        _characterId ?? '',
+        cid,
         jsonEncode(<String, dynamic>{
           if (_characterId != null) 'characterId': _characterId,
           if (_universeId != null) 'universeId': _universeId,
@@ -173,6 +239,12 @@ class _DatingScreenState extends State<DatingScreen> {
             const Center(child: CircularProgressIndicator()),
             const SizedBox(height: 12),
             const Text('Loading dating sim state...'),
+          ] else if ((_characterId == null || _characterId!.isEmpty) &&
+              _transcript.isEmpty &&
+              _subtitle.isEmpty) ...<Widget>[
+            const Text('Select a character card to begin.'),
+            const SizedBox(height: 8),
+            const Text('No active character is selected for the dating sim yet.'),
           ] else if (_transcript.isEmpty && _subtitle.isEmpty) ...<Widget>[
             const Text('No dating sim transcript yet.'),
             const SizedBox(height: 8),

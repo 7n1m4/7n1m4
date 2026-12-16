@@ -345,10 +345,13 @@ void main() {
     testWidgets(
       'DatingScreen loads state, chooses option, generates narrative, and persists mood/intimacy',
       (WidgetTester tester) async {
-        // Mirror Rust gateway.rs (`dating_sim.get` accepts empty `character_id`
-        // on initial load; MockDaemonServer's default `_reqStr` rejects empty).
+        await tester.runAsync(() async {
+          await client.settingsSet('cards', <String, dynamic>{
+            'activeCardId': 'char-hana',
+          });
+        });
         final datingStates = <String, String>{
-          '': jsonEncode(<String, dynamic>{
+          'char-hana': jsonEncode(<String, dynamic>{
             'characterId': 'char-hana',
             'universeId': 'univ-tokyo',
             'mood': 0.65,

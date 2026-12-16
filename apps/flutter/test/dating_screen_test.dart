@@ -15,6 +15,10 @@ import 'package:anima_control/features/dating_sim/dating_screen.dart';
 import 'support/fakes.dart';
 
 class _DatingClient extends FakeChatClient {
+  _DatingClient() {
+    settingsToLoad = const <String, dynamic>{'activeCardId': 'char-1'};
+  }
+
   String stateJson = '';
   Object? getError;
   Object? narrativeError;

@@ -46,8 +46,10 @@
 use crate::core::CoreService;
 use crate::events::EventPublisher;
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -2303,9 +2305,22 @@ impl Gateway {
                     move |_method: &str, value: &serde_json::Value| {
                         let scope = stmm_scope(value)?;
                         let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+                        let provider_hint = value
+                            .get("provider_id")
+                            .or_else(|| value.get("providerId"))
+                            .and_then(|v| v.as_str());
+                        let model_hint = value.get("model").and_then(|v| v.as_str());
+                        let resolved = resolve_enabled_provider_for_rpc(
+                            &core,
+                            "stmm.rebuild",
+                            provider_hint,
+                            model_hint,
+                        )?;
                         let sessions = anima_store::SessionRepo::new(db.clone())
                             .list()
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| {
+                                crate::core::sanitize_provider_error(&e.to_string())
+                            })?;
                         let sessions: Vec<anima_store::StoredSession> = sessions
                             .into_iter()
                             .filter(|s| {
@@ -2319,61 +2334,6 @@ impl Gateway {
                                 messages_repo.list(id).unwrap_or_default()
                             });
 
-                        // Resolve provider/model. Optional RPC params take
-                        // precedence; fall back to the daemon's active selection,
-                        // then to the first enabled stored provider. If nothing
-                        // resolves, every day is skipped (never fabricated).
-                        let mut provider_id = value
-                            .get("provider_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mut model = value
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if provider_id.is_empty() {
-                            if let Ok(reply) = core.settings_get("chat-provider") {
-                                if let Ok(sel) = serde_json::from_str::<
-                                    anima_core::settings::ChatProviderSettings,
-                                >(&reply.settings)
-                                {
-                                    if !sel.active_provider.trim().is_empty() {
-                                        provider_id = sel.active_provider.trim().to_string();
-                                        if model.is_empty() {
-                                            model = sel.active_model.trim().to_string();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            } else {
-                                resolved_config = anima_llm::ProviderConfig::default();
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
-
                         let svc = core
                             .stmm_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
@@ -2383,9 +2343,17 @@ impl Gateway {
                         let mut updated: u32 = 0;
                         let mut skipped: u32 = 0;
 
-                        if provider_id.is_empty() {
+                        let Some(resolved) = resolved else {
                             skipped = buckets.len() as u32;
-                        } else {
+                            let pruned = svc.prune().unwrap_or(0) as u32;
+                            return Ok(serde_json::json!({
+                                "created": created,
+                                "updated": updated,
+                                "skipped": skipped,
+                                "pruned": pruned,
+                            }));
+                        };
+                        {
                             for (day, bucket) in &buckets {
                                 let had_existing = summary_repo
                                     .list_by_day(day)
@@ -2396,9 +2364,9 @@ impl Gateway {
                                 let result = chat_runtime().block_on(svc.summarize_day_scoped(
                                     day,
                                     &day_sessions,
-                                    &provider_id,
-                                    resolved_config.clone(),
-                                    &model,
+                                    &resolved.provider_id,
+                                    resolved.config.clone(),
+                                    &resolved.model,
                                     &scope,
                                 ));
                                 match result {
@@ -2801,56 +2769,25 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let scope = stmm_scope(value)?;
-                        let mut provider_id = value
+                        let provider_hint = value
                             .get("provider_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mut model = value
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if provider_id.is_empty() {
-                            if let Ok(reply) = core.settings_get("chat-provider") {
-                                if let Ok(sel) = serde_json::from_str::<
-                                    anima_core::settings::ChatProviderSettings,
-                                >(&reply.settings)
-                                {
-                                    if !sel.active_provider.trim().is_empty() {
-                                        provider_id = sel.active_provider.trim().to_string();
-                                        if model.is_empty() {
-                                            model = sel.active_model.trim().to_string();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            } else {
-                                resolved_config = anima_llm::ProviderConfig::default();
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
+                            .or_else(|| value.get("providerId"))
+                            .and_then(|v| v.as_str());
+                        let model_hint = value.get("model").and_then(|v| v.as_str());
+                        let (provider_id, resolved_config, model) =
+                            match resolve_enabled_provider_for_rpc(
+                                &core,
+                                "stmm.rebuild_today",
+                                provider_hint,
+                                model_hint,
+                            )? {
+                                Some(r) => (r.provider_id, r.config, r.model),
+                                None => (
+                                    String::new(),
+                                    anima_llm::ProviderConfig::default(),
+                                    String::new(),
+                                ),
+                            };
                         let svc = core
                             .stmm_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
@@ -2861,7 +2798,11 @@ impl Gateway {
                                 &model,
                                 &scope,
                             ))
-                            .map_err(|e| e.to_string())?;
+                            .map_err(|e| {
+                                crate::core::sanitize_provider_error(&format!(
+                                    "stmm.rebuild_today: {e:#}"
+                                ))
+                            })?;
                         Ok(serde_json::json!({
                             "created": result.created,
                             "updated": result.updated,
@@ -2881,56 +2822,25 @@ impl Gateway {
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
                         let scope = stmm_scope(value)?;
-                        let mut provider_id = value
+                        let provider_hint = value
                             .get("provider_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mut model = value
-                            .get("model")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if provider_id.is_empty() {
-                            if let Ok(reply) = core.settings_get("chat-provider") {
-                                if let Ok(sel) = serde_json::from_str::<
-                                    anima_core::settings::ChatProviderSettings,
-                                >(&reply.settings)
-                                {
-                                    if !sel.active_provider.trim().is_empty() {
-                                        provider_id = sel.active_provider.trim().to_string();
-                                        if model.is_empty() {
-                                            model = sel.active_model.trim().to_string();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            } else {
-                                resolved_config = anima_llm::ProviderConfig::default();
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
+                            .or_else(|| value.get("providerId"))
+                            .and_then(|v| v.as_str());
+                        let model_hint = value.get("model").and_then(|v| v.as_str());
+                        let (provider_id, resolved_config, model) =
+                            match resolve_enabled_provider_for_rpc(
+                                &core,
+                                "stmm.ensure_yesterday",
+                                provider_hint,
+                                model_hint,
+                            )? {
+                                Some(r) => (r.provider_id, r.config, r.model),
+                                None => (
+                                    String::new(),
+                                    anima_llm::ProviderConfig::default(),
+                                    String::new(),
+                                ),
+                            };
                         let svc = core
                             .stmm_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
@@ -3059,52 +2969,24 @@ impl Gateway {
                                     .to_string(),
                             );
                         }
-                        let mut provider_id = String::new();
-                        let mut model = String::new();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if let Ok(reply) = core.settings_get("chat-provider") {
-                            if let Ok(sel) = serde_json::from_str::<
-                                anima_core::settings::ChatProviderSettings,
-                            >(&reply.settings)
-                            {
-                                if !sel.active_provider.trim().is_empty() {
-                                    provider_id = sel.active_provider.trim().to_string();
-                                    model = sel.active_model.trim().to_string();
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
-                        if provider_id.is_empty() {
-                            return Err(
-                                "dating_sim.generate_narrative: no provider configured"
-                                    .to_string(),
-                            );
-                        }
+                        let resolved = resolve_enabled_provider_for_rpc(
+                            &core,
+                            "dating_sim.generate_narrative",
+                            None,
+                            None,
+                        )?
+                        .ok_or_else(|| {
+                            "dating_sim.generate_narrative: no provider configured".to_string()
+                        })?;
                         let svc = core
                             .chat_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
                         let result = chat_runtime()
                             .block_on(svc.generate_narrative(
-                                &provider_id, resolved_config, &model, req,
+                                &resolved.provider_id,
+                                resolved.config,
+                                &resolved.model,
+                                req,
                             ))
                             .map_err(|e| {
                                 crate::core::sanitize_provider_error(&format!(
@@ -3275,16 +3157,62 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "retrieval.search".to_string(),
-                handler(move |_method: &str, _value: &serde_json::Value| {
-                    // The daemon does not currently wire an embeddings backend,
-                    // so Rust retrieval cannot run here. Acknowledge the verb
-                    // with a clear "not available" reply instead of crashing.
+                handler(move |_method: &str, value: &serde_json::Value| {
+                    let Some(db) = core.db() else {
+                        return Ok(serde_json::json!({
+                            "available": false,
+                            "entries": [],
+                            "results": [],
+                        }));
+                    };
+                    let query = value
+                        .get("query")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let limit = rpc_limit(value, 20);
+                    let scope = stmm_scope(value)?;
+                    let kind = value
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let embedder = retrieval_embedder_for_rpc(&core);
+                    let retrieval =
+                        anima_core::memory::retrieval::MemoryRetrieval::new(db, embedder);
+                    let hits = chat_runtime()
+                        .block_on(retrieval.search_scoped(
+                            &query,
+                            kind.as_deref(),
+                            limit,
+                            &scope,
+                        ))
+                        .map_err(|e| {
+                            crate::core::sanitize_provider_error(&format!(
+                                "retrieval.search: {e:#}"
+                            ))
+                        })?;
+                    let items: Vec<serde_json::Value> = hits
+                        .into_iter()
+                        .filter(|hit| hit.score > 0.0)
+                        .map(|hit| {
+                            serde_json::json!({
+                                "source_id": hit.source_id,
+                                "kind": hit.kind,
+                                "content": hit.content,
+                                "score": hit.score,
+                            })
+                        })
+                        .collect();
                     Ok(serde_json::json!({
-                        "available": false,
-                        "entries": [],
-                        "results": [],
+                        "available": true,
+                        "entries": &items,
+                        "results": items,
                     }))
                 }),
             );
@@ -5398,59 +5326,22 @@ impl Gateway {
                                 .unwrap_or(30_000),
                         );
 
-                        let mut provider_id = req
-                            .provider_id
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mut model = req.model.as_deref().unwrap_or("").trim().to_string();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if provider_id.is_empty() {
-                            if let Ok(reply) = core.settings_get("chat-provider") {
-                                if let Ok(sel) = serde_json::from_str::<
-                                    anima_core::settings::ChatProviderSettings,
-                                >(&reply.settings)
-                                {
-                                    if !sel.active_provider.trim().is_empty() {
-                                        provider_id = sel.active_provider.trim().to_string();
-                                        if model.is_empty() {
-                                            model = sel.active_model.trim().to_string();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
-                        if provider_id.is_empty() {
-                            return Err(
-                                "llm.complete: no provider configured".to_string()
-                            );
-                        }
+                        let resolved = resolve_enabled_provider_for_rpc(
+                            &core,
+                            "llm.complete",
+                            req.provider_id.as_deref(),
+                            req.model.as_deref(),
+                        )?
+                        .ok_or_else(|| "llm.complete: no provider configured".to_string())?;
                         let svc = core
                             .chat_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
-                        let result = chat_runtime()
-                            .block_on(svc.complete(&provider_id, resolved_config, &model, req))
+                        let result = chat_runtime().block_on(svc.complete(
+                            &resolved.provider_id,
+                            resolved.config,
+                            &resolved.model,
+                            req,
+                        ))
                             .map_err(|e| {
                                 crate::core::sanitize_provider_error(&format!("llm.complete: {e:#}"))
                             })?;
@@ -5522,64 +5413,22 @@ impl Gateway {
                                 .map(|n| n.min(120_000))
                                 .unwrap_or(30_000),
                         );
-                        let mut provider_id = req
-                            .provider_id
-                            .as_deref()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                        let mut model = req.model.as_deref().unwrap_or("").trim().to_string();
-                        let rows = core.provider_rows().unwrap_or_default();
-                        if provider_id.is_empty() {
-                            if let Ok(reply) = core.settings_get("chat-provider") {
-                                if let Ok(sel) = serde_json::from_str::<
-                                    anima_core::settings::ChatProviderSettings,
-                                >(&reply.settings)
-                                {
-                                    if !sel.active_provider.trim().is_empty() {
-                                        provider_id = sel.active_provider.trim().to_string();
-                                        if model.is_empty() {
-                                            model = sel.active_model.trim().to_string();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let mut resolved_config = anima_llm::ProviderConfig::default();
-                        if provider_id.is_empty() {
-                            if let Some(res) = anima_core::providers::resolve_provider(
-                                |k| std::env::var(k).ok(),
-                                &rows,
-                            ) {
-                                provider_id = res.id;
-                                resolved_config = res.config;
-                                if model.is_empty() {
-                                    model = res.model;
-                                }
-                            }
-                        } else if let Some(row) = rows.iter().find(|r| r.id == provider_id) {
-                            if let Ok(cfg) = serde_json::from_value(row.config.clone()) {
-                                resolved_config = cfg;
-                            }
-                            if model.is_empty() {
-                                model = resolved_config.model.clone().unwrap_or_default();
-                            }
-                        }
-                        if provider_id.is_empty() {
-                            return Err(
-                                "vision.describe: no provider configured".to_string()
-                            );
-                        }
+                        let resolved = resolve_enabled_provider_for_rpc(
+                            &core,
+                            "vision.describe",
+                            req.provider_id.as_deref(),
+                            req.model.as_deref(),
+                        )?
+                        .ok_or_else(|| "vision.describe: no provider configured".to_string())?;
                         let svc = core
                             .chat_service()
                             .ok_or_else(|| "core unavailable".to_string())?;
-                        let result = chat_runtime()
-                            .block_on(svc.describe_vision(
-                                &provider_id,
-                                resolved_config,
-                                &model,
-                                req,
-                            ))
+                        let result = chat_runtime().block_on(svc.describe_vision(
+                            &resolved.provider_id,
+                            resolved.config,
+                            &resolved.model,
+                            req,
+                        ))
                             .map_err(|e| {
                                 crate::core::sanitize_provider_error(&format!(
                                     "vision.describe: {e:#}"
@@ -6075,6 +5924,156 @@ fn stmm_clamp_i64(value: Option<&serde_json::Value>) -> i64 {
         }
         None => 0,
     }
+}
+
+struct ResolvedRpcProvider {
+    provider_id: String,
+    config: anima_llm::ProviderConfig,
+    model: String,
+}
+
+/// Resolve an enabled provider + config + model for non-chat daemon RPCs
+/// (`llm.complete`, `vision.describe`, `dating_sim.generate_narrative`,
+/// `stmm.rebuild`, `stmm.rebuild_today`, `stmm.ensure_yesterday`, and
+/// `retrieval.search` embeddings).
+///
+/// Precedence: explicit RPC hint > `chat-provider` settings > env / first
+/// enabled row. Composite `providerId:instanceId` keys are parsed with
+/// [`crate::core::split_instance_key`] and resolved via
+/// [`crate::core::lookup_instance`]. Disabled rows are rejected with a
+/// sanitized error instead of being invoked; missing explicit named instances
+/// also fail closed.
+fn resolve_enabled_provider_for_rpc(
+    core: &CoreService,
+    verb: &str,
+    explicit_provider_id: Option<&str>,
+    explicit_model: Option<&str>,
+) -> Result<Option<ResolvedRpcProvider>, String> {
+    let mut requested = explicit_provider_id.unwrap_or("").trim().to_string();
+    let mut model = explicit_model.unwrap_or("").trim().to_string();
+
+    if requested.is_empty() {
+        if let Ok(reply) = core.settings_get("chat-provider") {
+            if let Ok(sel) =
+                serde_json::from_str::<anima_core::settings::ChatProviderSettings>(&reply.settings)
+            {
+                if !sel.active_provider.trim().is_empty() {
+                    requested = sel.active_provider.trim().to_string();
+                    if model.is_empty() {
+                        model = sel.active_model.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    if requested.is_empty() {
+        let rows = core.provider_rows().unwrap_or_default();
+        return Ok(
+            anima_core::providers::resolve_provider(|k| std::env::var(k).ok(), &rows).map(|res| {
+                let resolved_model = if model.is_empty() { res.model } else { model };
+                ResolvedRpcProvider {
+                    provider_id: res.id,
+                    config: res.config,
+                    model: resolved_model,
+                }
+            }),
+        );
+    }
+
+    let (base_id, instance_id) = crate::core::split_instance_key(&requested, None);
+    if base_id.is_empty() {
+        return Err(crate::core::sanitize_provider_error(&format!(
+            "{verb}: invalid provider `{requested}`"
+        )));
+    }
+
+    let db = core.db().ok_or_else(|| "core unavailable".to_string())?;
+    let repo = anima_store::ProviderRepo::new(db);
+    let row = crate::core::lookup_instance(&repo, &base_id, instance_id.as_deref()).map_err(
+        |e| crate::core::sanitize_provider_error(&format!("{verb}: {e}")),
+    )?;
+
+    match row {
+        Some(row) => {
+            if !row.enabled {
+                return Err(crate::core::sanitize_provider_error(&format!(
+                    "{verb}: provider `{requested}` is disabled"
+                )));
+            }
+            let config: anima_llm::ProviderConfig =
+                serde_json::from_value(row.config).unwrap_or_default();
+            if model.is_empty() {
+                model = config.model.clone().unwrap_or_default();
+            }
+            Ok(Some(ResolvedRpcProvider {
+                provider_id: row.id,
+                config,
+                model,
+            }))
+        }
+        None => {
+            if instance_id.is_some() {
+                return Err(crate::core::sanitize_provider_error(&format!(
+                    "{verb}: provider instance `{requested}` not found"
+                )));
+            }
+            // No stored row for a bare provider id (e.g. test-registered mock
+            // client or env-only provider): pass base id with default config.
+            Ok(Some(ResolvedRpcProvider {
+                provider_id: base_id,
+                config: anima_llm::ProviderConfig::default(),
+                model,
+            }))
+        }
+    }
+}
+
+/// Lexical-only fallback embedder used by `retrieval.search` when no enabled
+/// embedding-capable provider is configured, so `MemoryRetrieval` runs pure
+/// lexical ranking over SQLite without network calls or warning spam.
+struct LexicalOnlyEmbedder;
+
+impl anima_core::memory::embedding::Embedder for LexicalOnlyEmbedder {
+    fn embed<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _texts: &'life1 [String],
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        Vec<Vec<f32>>,
+                        anima_core::memory::embedding::EmbeddingError,
+                    >,
+                > + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+fn retrieval_embedder_for_rpc(
+    core: &CoreService,
+) -> Arc<dyn anima_core::memory::embedding::Embedder> {
+    if let Ok(Some(resolved)) =
+        resolve_enabled_provider_for_rpc(core, "retrieval.search", None, None)
+    {
+        if let Ok(client) =
+            anima_core::memory::embedding::EmbeddingClient::from_provider_config(
+                &resolved.config,
+                "",
+            )
+        {
+            return Arc::new(client);
+        }
+    }
+    Arc::new(LexicalOnlyEmbedder)
 }
 
 /// Hard cap on one scope id (`character_id`/`universe_id`) from a client.
@@ -13737,6 +13736,511 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         let _ = server.join();
     }
+
+    struct TinyOpenAiMock {
+        base_url: String,
+        captured: Arc<Mutex<Vec<(String, String)>>>,
+        handle: std::thread::JoinHandle<()>,
+    }
+
+    fn spawn_tiny_openai_mock(reply_content: &str, expected_requests: usize) -> TinyOpenAiMock {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
+        let port = listener.local_addr().unwrap().port();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured_bg = captured.clone();
+        let reply_content = reply_content.to_string();
+
+        let handle = std::thread::spawn(move || {
+            for _ in 0..expected_requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    header_end = Some(pos + 4);
+                                    let head = String::from_utf8_lossy(&buf[..pos]);
+                                    for line in head.lines() {
+                                        if let Some((k, v)) = line.split_once(':') {
+                                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                                content_len = v.trim().parse().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end {
+                                if buf.len() >= end + content_len {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let head = header_end
+                    .map(|e| String::from_utf8_lossy(&buf[..e]).to_string())
+                    .unwrap_or_default();
+                let body = header_end
+                    .map(|e| String::from_utf8_lossy(&buf[e..]).to_string())
+                    .unwrap_or_default();
+                captured_bg.lock().unwrap().push((head, body));
+
+                let chunk = serde_json::json!({
+                    "id": "chatcmpl-mock",
+                    "object": "chat.completion.chunk",
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "role": "assistant", "content": reply_content },
+                        "finish_reason": serde_json::Value::Null
+                    }]
+                });
+                let done = serde_json::json!({
+                    "id": "chatcmpl-mock",
+                    "object": "chat.completion.chunk",
+                    "choices": [{
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop"
+                    }]
+                });
+                let sse = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    chunk, done
+                );
+                let _ = stream.write_all(sse.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        TinyOpenAiMock {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            captured,
+            handle,
+        }
+    }
+
+    #[test]
+    fn a11_disabled_provider_rejected_on_all_six_non_chat_rpcs() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+
+        // Save a disabled OpenAI provider and set it as active chat-provider.
+        handlers.get("providers.save").unwrap()(
+            "providers.save",
+            &serde_json::json!({
+                "id": "openai",
+                "kind": "open-ai-compatible",
+                "enabled": false,
+                "apiKey": "sk-disabled-secret-value",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": "gpt-4o-disabled"
+            }),
+        )
+        .unwrap();
+        handlers.get("settings.set").unwrap()(
+            "settings.set",
+            &serde_json::json!({
+                "section": "chat-provider",
+                "settings": { "activeProvider": "openai", "activeModel": "gpt-4o-disabled" }
+            }),
+        )
+        .unwrap();
+
+        // 1. llm.complete (both active setting and explicit hint)
+        for payload in [
+            serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }] }),
+            serde_json::json!({ "providerId": "openai", "messages": [{ "role": "user", "content": "hi" }] }),
+        ] {
+            let err = handlers.get("llm.complete").unwrap()("llm.complete", &payload)
+                .expect_err("disabled provider must be rejected on llm.complete");
+            assert!(
+                err.to_ascii_lowercase().contains("disabled"),
+                "llm.complete expected disabled error, got: {err}"
+            );
+            assert!(!err.contains("sk-disabled-secret-value"), "{err}");
+        }
+
+        // 2. vision.describe
+        for payload in [
+            serde_json::json!({ "imageB64": "aGVsbG8=", "mimeType": "image/png" }),
+            serde_json::json!({ "providerId": "openai", "imageB64": "aGVsbG8=", "mimeType": "image/png" }),
+        ] {
+            let err = handlers.get("vision.describe").unwrap()("vision.describe", &payload)
+                .expect_err("disabled provider must be rejected on vision.describe");
+            assert!(
+                err.to_ascii_lowercase().contains("disabled"),
+                "vision.describe expected disabled error, got: {err}"
+            );
+            assert!(!err.contains("sk-disabled-secret-value"), "{err}");
+        }
+
+        // 3. dating_sim.generate_narrative
+        let err = handlers.get("dating_sim.generate_narrative").unwrap()(
+            "dating_sim.generate_narrative",
+            &serde_json::json!({ "context": "User: Hello!" }),
+        )
+        .expect_err("disabled provider must be rejected on dating_sim.generate_narrative");
+        assert!(
+            err.to_ascii_lowercase().contains("disabled"),
+            "dating_sim.generate_narrative expected disabled error, got: {err}"
+        );
+        assert!(!err.contains("sk-disabled-secret-value"), "{err}");
+
+        // 4, 5, 6. stmm.rebuild, stmm.rebuild_today, stmm.ensure_yesterday
+        for verb in ["stmm.rebuild", "stmm.rebuild_today", "stmm.ensure_yesterday"] {
+            for payload in [
+                serde_json::json!({}),
+                serde_json::json!({ "provider_id": "openai" }),
+            ] {
+                let err = handlers.get(verb).unwrap()(verb, &payload)
+                    .expect_err(&format!("disabled provider must be rejected on {verb}"));
+                assert!(
+                    err.to_ascii_lowercase().contains("disabled"),
+                    "{verb} expected disabled error, got: {err}"
+                );
+                assert!(!err.contains("sk-disabled-secret-value"), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn a11_composite_provider_instance_resolves_specific_named_instance() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+
+        let narrative = r#"{"subtitle":"Stargazing under clear skies.","topics":["Look north","Pour tea"]}"#;
+        let TinyOpenAiMock {
+            base_url,
+            captured,
+            handle,
+        } = spawn_tiny_openai_mock(narrative, 7);
+
+        // Default instance is disabled; named "prod" instance is enabled and points at our mock.
+        handlers.get("providers.save").unwrap()(
+            "providers.save",
+            &serde_json::json!({
+                "id": "openai",
+                "instanceId": "",
+                "kind": "open-ai-compatible",
+                "enabled": false,
+                "apiKey": "sk-default-disabled",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "model": "disabled-model"
+            }),
+        )
+        .unwrap();
+        handlers.get("providers.save").unwrap()(
+            "providers.save",
+            &serde_json::json!({
+                "id": "openai",
+                "instanceId": "prod",
+                "kind": "open-ai-compatible",
+                "enabled": true,
+                "apiKey": "sk-prod-instance-key",
+                "baseUrl": base_url,
+                "model": "prod-model"
+            }),
+        )
+        .unwrap();
+
+        // Missing composite instance must fail cleanly instead of falling back.
+        let missing_err = handlers.get("llm.complete").unwrap()(
+            "llm.complete",
+            &serde_json::json!({
+                "providerId": "openai:missing",
+                "messages": [{ "role": "user", "content": "hi" }]
+            }),
+        )
+        .expect_err("missing named instance must error");
+        assert!(
+            missing_err.to_ascii_lowercase().contains("not found"),
+            "expected not found error, got: {missing_err}"
+        );
+
+        // 1. llm.complete with explicit composite providerId:instanceId
+        let comp = handlers.get("llm.complete").unwrap()(
+            "llm.complete",
+            &serde_json::json!({
+                "providerId": "openai:prod",
+                "messages": [{ "role": "user", "content": "hi" }]
+            }),
+        )
+        .expect("composite openai:prod must resolve on llm.complete");
+        assert_eq!(comp["providerId"], "openai");
+        assert_eq!(comp["model"], "prod-model");
+
+        // 2. vision.describe with explicit composite providerId:instanceId
+        let vis = handlers.get("vision.describe").unwrap()(
+            "vision.describe",
+            &serde_json::json!({
+                "providerId": "openai:prod",
+                "imageB64": "aGVsbG8=",
+                "mimeType": "image/png"
+            }),
+        )
+        .expect("composite openai:prod must resolve on vision.describe");
+        assert_eq!(vis["providerId"], "openai");
+        assert_eq!(vis["model"], "prod-model");
+
+        // 3. dating_sim.generate_narrative via composite activeProvider in settings
+        handlers.get("settings.set").unwrap()(
+            "settings.set",
+            &serde_json::json!({
+                "section": "chat-provider",
+                "settings": { "activeProvider": "openai:prod", "activeModel": "" }
+            }),
+        )
+        .unwrap();
+        let narr = handlers.get("dating_sim.generate_narrative").unwrap()(
+            "dating_sim.generate_narrative",
+            &serde_json::json!({ "context": "User: Shall we stargaze?" }),
+        )
+        .expect("composite openai:prod must resolve on dating_sim.generate_narrative");
+        assert_eq!(narr["providerId"], "openai");
+        assert_eq!(narr["subtitle"], "Stargazing under clear skies.");
+
+        // 4, 5, 6. stmm.rebuild_today, stmm.ensure_yesterday, stmm.rebuild with composite openai:prod
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let yesterday_ms = now_ms - 24 * 60 * 60 * 1000;
+        for (sid, ts) in [("sess-comp-today", now_ms), ("sess-comp-yday", yesterday_ms)] {
+            let jsonl = format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "type": "session",
+                    "session": { "id": sid, "title": sid, "created_at": ts, "updated_at": ts + 1000, "metadata": {} }
+                }),
+                serde_json::json!({
+                    "type": "message",
+                    "message": { "id": format!("{sid}-m1"), "session_id": sid, "role": "user", "content": "Watched the stars.", "created_at": ts + 500, "metadata": {} }
+                }),
+            );
+            handlers.get("sessions.import").unwrap()(
+                "sessions.import",
+                &serde_json::json!({ "jsonl": jsonl }),
+            )
+            .unwrap();
+        }
+        let today_res = handlers.get("stmm.rebuild_today").unwrap()(
+            "stmm.rebuild_today",
+            &serde_json::json!({ "provider_id": "openai:prod" }),
+        )
+        .expect("composite openai:prod must resolve on stmm.rebuild_today");
+        assert_eq!(today_res["created"], serde_json::json!(1));
+
+        let yday_res = handlers.get("stmm.ensure_yesterday").unwrap()(
+            "stmm.ensure_yesterday",
+            &serde_json::json!({ "provider_id": "openai:prod" }),
+        )
+        .expect("composite openai:prod must resolve on stmm.ensure_yesterday");
+        assert_eq!(yday_res["created"], serde_json::json!(true));
+
+        let rebuild_res = handlers.get("stmm.rebuild").unwrap()(
+            "stmm.rebuild",
+            &serde_json::json!({ "provider_id": "openai:prod" }),
+        )
+        .expect("composite openai:prod must resolve on stmm.rebuild");
+        assert_eq!(rebuild_res["updated"], serde_json::json!(2));
+
+        handle.join().unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 7);
+        for (head, body) in reqs.iter() {
+            assert!(
+                head.contains("sk-prod-instance-key"),
+                "expected prod instance key header, got: {head}"
+            );
+            assert!(
+                body.contains("prod-model"),
+                "expected prod-model in request body, got: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a11_stmm_rebuild_today_sanitizes_secret_bearing_errors() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+
+        // Multi-secret error string must have every secret scrubbed without offset corruption.
+        let scrubbed = crate::core::sanitize_provider_error(
+            "POST https://api.example.com/v1?key=sk-super-secret-one&token=tok-secret-two Authorization: Bearer sk-bearer-three",
+        );
+        assert!(!scrubbed.contains("sk-super-secret-one"), "{scrubbed}");
+        assert!(!scrubbed.contains("tok-secret-two"), "{scrubbed}");
+        assert!(!scrubbed.contains("sk-bearer-three"), "{scrubbed}");
+        assert!(scrubbed.contains("key=***"), "{scrubbed}");
+        assert!(scrubbed.contains("token=***"), "{scrubbed}");
+        assert!(scrubbed.contains("Bearer ***"), "{scrubbed}");
+
+        // stmm.rebuild_today error path must sanitize secrets in returned error strings.
+        let err = handlers.get("stmm.rebuild_today").unwrap()(
+            "stmm.rebuild_today",
+            &serde_json::json!({
+                "provider_id": "openai:key=sk-rebuild-secret-1&token=tok-rebuild-secret-2"
+            }),
+        )
+        .expect_err("missing composite instance on stmm.rebuild_today must fail");
+        assert!(!err.contains("sk-rebuild-secret-1"), "secret leaked: {err}");
+        assert!(!err.contains("tok-rebuild-secret-2"), "token leaked: {err}");
+    }
+
+    #[test]
+    fn a12_retrieval_search_returns_live_scoped_journal_hits_matching_retrieval_status() {
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+
+        let status = handlers.get("retrieval.status").unwrap()(
+            "retrieval.status",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        assert_eq!(status["available"], serde_json::json!(true));
+
+        let append = handlers.get("journal.append").unwrap();
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "Miso the cat napped near the warm radiator",
+                "kind": "note"
+            }),
+        )
+        .unwrap();
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "Orion nebula sketching session on the rooftop",
+                "kind": "milestone",
+                "characterId": "char-hiyori",
+                "universeId": "univ-tokyo"
+            }),
+        )
+        .unwrap();
+        append(
+            "journal.append",
+            &serde_json::json!({
+                "content": "Orion constellation notes for another universe",
+                "kind": "note",
+                "characterId": "char-other",
+                "universeId": "univ-mars"
+            }),
+        )
+        .unwrap();
+
+        let search = handlers.get("retrieval.search").unwrap();
+
+        // 1. Global lexical retrieval matches unscoped journal entry.
+        let global_res = search(
+            "retrieval.search",
+            &serde_json::json!({ "query": "Miso cat", "limit": 5 }),
+        )
+        .unwrap();
+        assert_eq!(global_res["available"], serde_json::json!(true));
+        let entries = global_res["entries"].as_array().expect("entries array");
+        let results = global_res["results"].as_array().expect("results array");
+        assert_eq!(entries.len(), 1, "expected 1 global hit, got: {entries:?}");
+        assert_eq!(entries, results);
+        assert_eq!(
+            entries[0]["content"],
+            "Miso the cat napped near the warm radiator"
+        );
+        assert_eq!(entries[0]["kind"], "journal");
+        assert!(entries[0]["source_id"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(entries[0]["score"].as_f64().is_some_and(|s| s > 0.0));
+
+        // 2. Scoped retrieval isolates characterId/universeId and drops zero-score rows.
+        let scoped_res = search(
+            "retrieval.search",
+            &serde_json::json!({
+                "query": "Orion",
+                "limit": 5,
+                "characterId": "char-hiyori",
+                "universeId": "univ-tokyo"
+            }),
+        )
+        .unwrap();
+        assert_eq!(scoped_res["available"], serde_json::json!(true));
+        let scoped_entries = scoped_res["entries"].as_array().expect("entries array");
+        assert_eq!(
+            scoped_entries.len(),
+            1,
+            "expected only char-hiyori/univ-tokyo Orion hit, got: {scoped_entries:?}"
+        );
+        assert_eq!(
+            scoped_entries[0]["content"],
+            "Orion nebula sketching session on the rooftop"
+        );
+
+        // 3. Unmatched query returns available: true with empty arrays.
+        let miss = search(
+            "retrieval.search",
+            &serde_json::json!({ "query": "nonexistentxyz", "limit": 5 }),
+        )
+        .unwrap();
+        assert_eq!(miss["available"], serde_json::json!(true));
+        assert!(miss["entries"].as_array().unwrap().is_empty());
+        assert!(miss["results"].as_array().unwrap().is_empty());
+
+        // 4. Unavailable core keeps retrieval.status and retrieval.search aligned at false.
+        let bad_tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(bad_tmp.path().join("airi.sqlite")).unwrap();
+        let bad_dir = bad_tmp.path().join("server-channel");
+        let bad_gateway = Gateway {
+            config_path: bad_dir.join(CONFIG_FILE),
+            cert_dir: bad_dir.join(CERTS_DIR),
+            port_override: Some(0),
+            core: CoreService::open(Some(bad_tmp.path().to_path_buf())),
+            publisher: EventPublisher::new(anima_channel::EventBus::with_defaults()),
+            acp_registry: Arc::new(anima_acp::AcpClientRegistry::new()),
+            inner: Mutex::new(Inner {
+                hostname: DEFAULT_HOSTNAME_PLACEHOLDER.to_string(),
+                auth_token: String::new(),
+                tls_flag: false,
+                bound_tls: false,
+                bound: false,
+                last_error: None,
+                adopted_from: None,
+                server: None,
+                last_attempt: Instant::now() - RETRY_INTERVAL,
+            }),
+        };
+        let bad_handlers = self::handlers(&bad_gateway);
+        assert_eq!(
+            bad_handlers.get("retrieval.status").unwrap()(
+                "retrieval.status",
+                &serde_json::json!({})
+            )
+            .unwrap()["available"],
+            serde_json::json!(false)
+        );
+        let bad_search = bad_handlers.get("retrieval.search").unwrap()(
+            "retrieval.search",
+            &serde_json::json!({ "query": "Miso" }),
+        )
+        .unwrap();
+        assert_eq!(bad_search["available"], serde_json::json!(false));
+        assert!(bad_search["entries"].as_array().unwrap().is_empty());
+        assert!(bad_search["results"].as_array().unwrap().is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -14143,4 +14647,5 @@ mod tdd_w044_tests {
         let scalar = serde_json::json!("text");
         assert_eq!(normalize_settings_shape("hearing", scalar.clone()), scalar);
     }
+
 }

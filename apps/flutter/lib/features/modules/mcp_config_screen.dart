@@ -155,12 +155,13 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
     final names = _config.keys.toList()..sort();
     return <_ServerConfig>[
       for (final name in names)
-        _ServerConfig(
-          name: name,
-          config: _config[name] is Map<String, dynamic>
-              ? _config[name] as Map<String, dynamic>
-              : const <String, dynamic>{},
-        ),
+        if (_config[name] != null)
+          _ServerConfig(
+            name: name,
+            config: _config[name] is Map<String, dynamic>
+                ? _config[name] as Map<String, dynamic>
+                : const <String, dynamic>{},
+          ),
     ];
   }
 
@@ -177,9 +178,21 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
-          const Text(
-            'Configured by the daemon',
-            style: TextStyle(fontWeight: FontWeight.bold),
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'Configured by the daemon',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('mcp-add-server'),
+                onPressed: _loading ? null : _addServer,
+                icon: const Icon(Icons.add),
+                label: const Text('Add server'),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           if (_loading)
@@ -289,6 +302,13 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: <Widget>[
+                TextButton.icon(
+                  key: Key('mcp-delete-${server.name}'),
+                  onPressed: _loading ? null : () => _deleteServer(server),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete'),
+                ),
+                const SizedBox(width: 8),
                 FilledButton.tonalIcon(
                   onPressed: _loading
                       ? null
@@ -334,6 +354,60 @@ class _McpConfigScreenState extends State<McpConfigScreen> {
     );
     if (saved == true && mounted) {
       await _load();
+    }
+  }
+
+  Future<void> _addServer() async {
+    final added = await showDialog<bool>(
+      context: context,
+      builder: (context) => _McpAddDialog(
+        client: widget.client,
+        existingNames: _servers.map((s) => s.name).toSet(),
+      ),
+    );
+    if (added == true && mounted) {
+      await _load();
+    }
+  }
+
+  Future<void> _deleteServer(_ServerConfig server) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Delete ${server.name}?'),
+        content: Text(
+          'Remove "${server.name}" from the daemon MCP configuration?',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _error = null);
+    try {
+      final ok = await widget.client.mcpConfigSet(<String, dynamic>{
+        server.name: null,
+      });
+      if (!mounted) return;
+      if (ok) {
+        await _load();
+      } else {
+        setState(() => _error = 'Delete failed.');
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = userSafeConnectionError(error, context: 'mcp.config.set');
+        });
+      }
     }
   }
 }
@@ -769,6 +843,177 @@ class _McpEditDialogState extends State<_McpEditDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Text('Save'),
+        ),
+      ],
+    );
+    return PopScope<bool>(canPop: !_saving, child: dialog);
+  }
+}
+
+/// Adds one new MCP server to the daemon-owned config via `mcp.config.set`.
+class _McpAddDialog extends StatefulWidget {
+  const _McpAddDialog({
+    required this.client,
+    required this.existingNames,
+  });
+
+  final DaemonClient client;
+  final Set<String> existingNames;
+
+  @override
+  State<_McpAddDialog> createState() => _McpAddDialogState();
+}
+
+class _McpAddDialogState extends State<_McpAddDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _target;
+  String _transport = 'stdio';
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController();
+    _target = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _target.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _name.text.trim();
+    final target = _target.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Server name is required.');
+      return;
+    }
+    if (widget.existingNames.contains(name)) {
+      setState(() => _error = 'A server named "$name" already exists.');
+      return;
+    }
+    if (target.isEmpty) {
+      setState(
+        () => _error =
+            _transport == 'stdio' ? 'Command is required.' : 'URL is required.',
+      );
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final payload = <String, dynamic>{
+      name: <String, dynamic>{
+        'transport': _transport,
+        if (_transport == 'stdio') 'command': target else 'url': target,
+        'enabled': true,
+      },
+    };
+    try {
+      final ok = await widget.client.mcpConfigSet(payload);
+      if (!mounted) return;
+      if (ok) {
+        Navigator.of(context).pop(true);
+      } else {
+        setState(() {
+          _error = 'Save failed.';
+          _saving = false;
+        });
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _error = userSafeConnectionError(error, context: 'mcp.config.set');
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isStdio = _transport == 'stdio';
+    final dialog = AlertDialog(
+      title: const Text('Add MCP server'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              TextField(
+                key: const Key('mcp-add-name'),
+                controller: _name,
+                decoration: const InputDecoration(
+                  labelText: 'Server name',
+                  hintText: 'filesystem',
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                children: <Widget>[
+                  ChoiceChip(
+                    key: const Key('mcp-add-transport-stdio'),
+                    label: const Text('stdio'),
+                    selected: isStdio,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _transport = 'stdio'),
+                  ),
+                  ChoiceChip(
+                    key: const Key('mcp-add-transport-http'),
+                    label: const Text('http'),
+                    selected: !isStdio,
+                    onSelected: _saving
+                        ? null
+                        : (_) => setState(() => _transport = 'http'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('mcp-add-target'),
+                controller: _target,
+                decoration: InputDecoration(
+                  labelText: isStdio ? 'Command' : 'URL',
+                  hintText: isStdio ? 'npx' : 'https://example.invalid/mcp',
+                ),
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Add'),
         ),
       ],
     );

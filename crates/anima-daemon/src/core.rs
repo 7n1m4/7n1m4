@@ -701,7 +701,7 @@ fn redacted_config(config: &serde_json::Value) -> serde_json::Value {
 /// `providerId:instanceId` request must filter the row's `instance_id`
 /// after the primary lookup; `get_instance(id, instance)` alone misses the
 /// legacy `""` row that `clean_instance_infix`-style callers address as `*`.
-fn lookup_instance(
+pub fn lookup_instance(
     repo: &anima_store::ProviderRepo,
     provider_id: &str,
     instance_id: Option<&str>,
@@ -774,7 +774,10 @@ fn merge_provider_config_overlay(
 /// An explicit `instance_id` wins over a composite suffix. Repeated provider
 /// prefixes are peeled once each (`openai:openai:prod` → `openai` + `prod`),
 /// mirroring TS `cleanProviderKey` so double-prefixed aliases resolve.
-fn split_instance_key(provider_id: &str, instance_id: Option<&str>) -> (String, Option<String>) {
+pub fn split_instance_key(
+    provider_id: &str,
+    instance_id: Option<&str>,
+) -> (String, Option<String>) {
     let pid = provider_id.trim();
     let explicit = instance_id
         .map(str::trim)
@@ -842,11 +845,14 @@ pub fn sanitize_provider_error(err: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let lower = cleaned.to_ascii_lowercase();
-    let mut scrubbed = cleaned.clone();
+    let mut scrubbed = cleaned;
     for marker in ["key=", "apikey=", "api_key=", "token=", "access_token="] {
         let mut from = 0;
-        while let Some(pos) = lower[from..].find(marker) {
+        while from < scrubbed.len() {
+            let lower = scrubbed.to_ascii_lowercase();
+            let Some(pos) = lower[from..].find(marker) else {
+                break;
+            };
             let start = from + pos + marker.len();
             let mut end = start;
             for (i, ch) in scrubbed[start..].char_indices() {
@@ -858,21 +864,28 @@ pub fn sanitize_provider_error(err: &str) -> String {
             }
             if end > start {
                 scrubbed.replace_range(start..end, "***");
-            }
-            from = start + 3;
-            if from >= scrubbed.len() {
-                break;
+                from = start + 3;
+            } else {
+                from = start;
             }
         }
     }
-    if let Some(bearer) = scrubbed.to_ascii_lowercase().find("bearer ") {
-        let start = bearer + "bearer ".len();
+    let mut bearer_from = 0;
+    while bearer_from < scrubbed.len() {
+        let lower = scrubbed.to_ascii_lowercase();
+        let Some(pos) = lower[bearer_from..].find("bearer ") else {
+            break;
+        };
+        let start = bearer_from + pos + "bearer ".len();
         let end = scrubbed[start..]
             .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
             .map(|i| start + i)
             .unwrap_or(scrubbed.len());
         if end > start {
             scrubbed.replace_range(start..end, "***");
+            bearer_from = start + 3;
+        } else {
+            bearer_from = start;
         }
     }
     let collapsed: String = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");

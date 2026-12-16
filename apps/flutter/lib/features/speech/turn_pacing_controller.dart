@@ -157,6 +157,52 @@ FillerPlayer pcmFillerPlayer(PcmPlayer player) {
   };
 }
 
+/// Default upper bound for one filler clip's playback before the controller
+/// aborts the device and releases any deferred answer.
+const Duration defaultFillerPlaybackTimeout = Duration(seconds: 10);
+
+/// Resolve a filler's spoken text with category alignment: prefer the
+/// selection's own index if enabled/matching/non-blank, then any enabled
+/// non-blank filler in the committed [FillerSelection.category], then
+/// [ThinkingFillerCategory.generic], and only then any remaining enabled
+/// non-blank filler.
+String? resolveFillerText(
+  List<ThinkingFiller> fillers,
+  FillerSelection selection,
+) {
+  final index = selection.fillerIndex;
+  if (index != null && index >= 0 && index < fillers.length) {
+    final filler = fillers[index];
+    if (filler.enabled && filler.category == selection.category) {
+      final text = filler.text.trim();
+      if (text.isNotEmpty) return text;
+    }
+  }
+  String? firstFor(ThinkingFillerCategory category) {
+    for (final filler in fillers) {
+      if (filler.enabled && filler.category == category) {
+        final text = filler.text.trim();
+        if (text.isNotEmpty) return text;
+      }
+    }
+    return null;
+  }
+
+  final byCategory = firstFor(selection.category);
+  if (byCategory != null) return byCategory;
+  if (selection.category != ThinkingFillerCategory.generic) {
+    final generic = firstFor(ThinkingFillerCategory.generic);
+    if (generic != null) return generic;
+  }
+  for (final filler in fillers) {
+    if (filler.enabled) {
+      final text = filler.text.trim();
+      if (text.isNotEmpty) return text;
+    }
+  }
+  return null;
+}
+
 /// Drives one chat turn's thinking fillers through the pure [TurnPacing]
 /// core: start on send, arm at the core's deadlines, cancel an armed filler
 /// when the first answer token arrives, and never queue a filler behind or
@@ -168,6 +214,7 @@ final class TurnPacingController {
     required FillerPlayer play,
     int Function()? nowMs,
     Timer Function(Duration, void Function())? scheduleTimer,
+    Duration maxPlaybackDuration = defaultFillerPlaybackTimeout,
   }) :
        // ignore: prefer_initializing_formals — public seam names stay readable.
        _synthesize = synthesize,
@@ -176,16 +223,20 @@ final class TurnPacingController {
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        _scheduleTimer =
            scheduleTimer ??
-           ((duration, callback) => Timer(duration, callback));
+           ((duration, callback) => Timer(duration, callback)),
+       // ignore: prefer_initializing_formals — public seam names stay readable.
+       _maxPlaybackDuration = maxPlaybackDuration;
 
   final FillerSynthesizer _synthesize;
   final FillerPlayer _play;
   final int Function() _nowMs;
   final Timer Function(Duration, void Function()) _scheduleTimer;
+  final Duration _maxPlaybackDuration;
 
   TurnPacing? _turn;
   TtftWindow? _ttft;
   Timer? _timer;
+  Timer? _playbackTimer;
   int _generation = 0;
   AbortHandle? _activeAbort;
   void Function()? _pendingAnswerRelease;
@@ -309,14 +360,24 @@ final class TurnPacingController {
     final (pcm, sampleRate) = prepared;
     _turn!.fire(_nowMs());
     _playing = true;
+    var played = false;
     try {
-      await _play(pcm, sampleRate, abort);
+      played = await _playBounded(pcm, sampleRate, abort);
     } on Object {
-      // A playback failure ends the clip either way; disarm below.
+      played = false;
+    } finally {
+      if (!_disposed && generation == _generation) {
+        _playing = false;
+        if (identical(_activeAbort, abort)) _activeAbort = null;
+      }
     }
     if (_disposed || generation != _generation) return;
-    _playing = false;
-    if (identical(_activeAbort, abort)) _activeAbort = null;
+    if (!played) {
+      abort.abort();
+      turn.settle(_nowMs());
+      _releaseAnswer();
+      return;
+    }
     if (turn.disarm(_nowMs()) != DisarmOutcome.rearmed) {
       _releaseAnswer();
     } else {
@@ -327,28 +388,53 @@ final class TurnPacingController {
     }
   }
 
+  Future<bool> _playBounded(
+    List<int> pcm,
+    int sampleRate,
+    AbortHandle abort,
+  ) async {
+    Future<bool> playFuture;
+    try {
+      playFuture = _play(pcm, sampleRate, abort).then<bool>(
+        (_) => true,
+        onError: (Object _) => false,
+      );
+    } on Object {
+      return false;
+    }
+    if (_maxPlaybackDuration <= Duration.zero) {
+      return playFuture;
+    }
+    var timedOut = false;
+    final deadline = Completer<void>();
+    final timer = _scheduleTimer(_maxPlaybackDuration, () {
+      timedOut = true;
+      abort.abort();
+      if (!deadline.isCompleted) deadline.complete();
+    });
+    _playbackTimer?.cancel();
+    _playbackTimer = timer;
+    try {
+      final ok = await Future.any<bool>(<Future<bool>>[
+        playFuture,
+        deadline.future.then((_) => false),
+      ]);
+      if (timedOut) return false;
+      return ok;
+    } finally {
+      timer.cancel();
+      if (identical(_playbackTimer, timer)) {
+        _playbackTimer = null;
+      }
+    }
+  }
 
   List<ThinkingFiller> _fillers = const <ThinkingFiller>[];
 
   String? _resolveText(
     List<ThinkingFiller> fillers,
     FillerSelection selection,
-  ) {
-    final index = selection.fillerIndex;
-    if (index != null && index >= 0 && index < fillers.length) {
-      final text = fillers[index].text.trim();
-      if (text.isNotEmpty) return text;
-    }
-    // No enabled filler at the selected category: TS resolves
-    // category -> generic -> any enabled. The core already fell back
-    // category -> generic for its index; mirror the last step here.
-    for (final filler in fillers) {
-      if (filler.enabled && filler.text.trim().isNotEmpty) {
-        return filler.text.trim();
-      }
-    }
-    return null;
-  }
+  ) => resolveFillerText(fillers, selection);
 
   Future<(List<int>, int)?> _synthesizeBudgeted(
     String text,
@@ -436,6 +522,8 @@ final class TurnPacingController {
     _generation++;
     _timer?.cancel();
     _timer = null;
+    _playbackTimer?.cancel();
+    _playbackTimer = null;
     final turn = _turn;
     _activeAbort?.abort();
     _activeAbort = null;
@@ -475,6 +563,8 @@ final class TurnPacingController {
     _generation++;
     _timer?.cancel();
     _timer = null;
+    _playbackTimer?.cancel();
+    _playbackTimer = null;
     _activeAbort?.abort();
     _activeAbort = null;
     _turn = null;

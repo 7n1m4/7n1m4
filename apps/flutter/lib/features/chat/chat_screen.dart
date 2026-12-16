@@ -177,6 +177,7 @@ class ChatScreenState extends State<ChatScreen> {
   String? _activeMessageId;
   final StringBuffer _deltaBuffer = StringBuffer();
   bool _assistantStreaming = false;
+  String? _streamError;
   bool _historyUnavailable = false;
   Object? _historyCursor;
   int? _olderPageGeneration;
@@ -702,11 +703,13 @@ class ChatScreenState extends State<ChatScreen> {
     // A missing reason means `complete` on older daemons. Cancelled/error
     // turns must not be displayed, parsed or spoken (mirrors main.dart).
     final failedTurn = terminal && reason != null && reason != 'complete';
+    final errorTurn = terminal && reason == 'error';
     _applyTokenFrame(
       mid: mid,
       delta: delta,
       terminal: terminal,
       failedTurn: failedTurn,
+      errorTurn: errorTurn,
     );
   }
 
@@ -760,6 +763,7 @@ class ChatScreenState extends State<ChatScreen> {
     required String delta,
     required bool terminal,
     required bool failedTurn,
+    bool errorTurn = false,
   }) {
     if (!mounted) return;
     _notePacingToken(delta, terminal, failedTurn);
@@ -778,6 +782,7 @@ class ChatScreenState extends State<ChatScreen> {
         _messages.add(_ChatMessage.assistant(''));
         _deltaBuffer.clear();
         _assistantStreaming = true;
+        _streamError = null;
       }
       if (mid.isNotEmpty) _activeMessageId = mid;
       if (delta.isNotEmpty) {
@@ -798,6 +803,9 @@ class ChatScreenState extends State<ChatScreen> {
           final idx = _lastAssistantIndex();
           if (idx != null) _messages.removeAt(idx);
         }
+        _streamError = errorTurn
+            ? 'Chat response failed. Please try again.'
+            : null;
       }
     });
     if (terminal) {
@@ -824,11 +832,13 @@ class ChatScreenState extends State<ChatScreen> {
     final delta = data['delta'] as String? ?? '';
     final reason = data['reason'];
     final failedTurn = terminal && reason != null && reason != 'complete';
+    final errorTurn = terminal && reason == 'error';
     _applyTokenFrame(
       mid: mid,
       delta: delta,
       terminal: terminal,
       failedTurn: failedTurn,
+      errorTurn: errorTurn,
     );
   }
 
@@ -1257,6 +1267,7 @@ class ChatScreenState extends State<ChatScreen> {
       _assistantStreaming = false;
       _activeMessageId = null;
       _deltaBuffer.clear();
+      _streamError = null;
     });
   }
 
@@ -1271,8 +1282,15 @@ class ChatScreenState extends State<ChatScreen> {
     // suggestion request; a Stop press just cancels the turn (suggestions
     // were already cleared when that turn's send started).
     if (!_composer.canStop) {
-      if (_producerPanelVisible) {
-        setState(_clearProducerPanel);
+      if (_producerPanelVisible || _streamError != null) {
+        setState(() {
+          if (_producerPanelVisible) {
+            _clearProducerPanel();
+          } else {
+            _producerGeneration++;
+          }
+          _streamError = null;
+        });
       } else {
         _producerGeneration++;
       }
@@ -1697,6 +1715,7 @@ class ChatScreenState extends State<ChatScreen> {
     _deltaBuffer.clear();
     _activeMessageId = null;
     _assistantStreaming = false;
+    _streamError = null;
     _historyUnavailable = false;
     _cue = null;
     _cueSeqByActor.clear();
@@ -2218,6 +2237,15 @@ class ChatScreenState extends State<ChatScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Text(
                 error,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_streamError != null)
+            Padding(
+              key: const Key('chat-stream-error'),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Text(
+                _streamError!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),

@@ -119,6 +119,10 @@ class _StageScreenState extends State<StageScreen> {
   late StageControlStripState _strip;
   StageRenderStateBinding? _binding;
   StreamSubscription<LipSyncRmsData>? _frameSubscription;
+  void Function()? _stripEventUnsubscribe;
+  StreamSubscription<DaemonStatus>? _stripStatusSub;
+  bool _wasStripConnected = false;
+  int _stripLoadGen = 0;
   late ModelStageStatus _resourceStatus;
   late final StickerPlacementStore _stickers;
   Size _stickerViewport = const Size(1000, 1000);
@@ -173,8 +177,56 @@ class _StageScreenState extends State<StageScreen> {
       state: _render,
       boundSessionId: widget.boundSessionId,
     );
+    _attachStripListeners();
+    if (widget.stripState == null && _wasStripConnected) {
+      unawaited(_hydrateControlStrip());
+    }
     final frames = widget.frames;
     if (frames != null) _frameSubscription = frames.listen(_render.applyFrame);
+  }
+
+  void _attachStripListeners() {
+    _stripEventUnsubscribe?.call();
+    _stripStatusSub?.cancel();
+    _wasStripConnected = widget.client.snapshot.isConnected;
+    _stripEventUnsubscribe = widget.client.onEvent(_onStripEvent);
+    _stripStatusSub = widget.client.statusStream.listen(_onStripStatus);
+  }
+
+  void _onStripEvent(GatewayEventFrame event) {
+    if (event.topic == EventTopic.settingsChanged &&
+        event.data['section'] == 'control-strip' &&
+        widget.stripState == null) {
+      unawaited(_hydrateControlStrip());
+    }
+  }
+
+  void _onStripStatus(DaemonStatus status) {
+    final connected = status.state == DaemonConnectionState.connected;
+    if (connected && !_wasStripConnected && widget.stripState == null) {
+      unawaited(_hydrateControlStrip());
+    }
+    _wasStripConnected = connected;
+  }
+
+  Future<void> _hydrateControlStrip() async {
+    if (widget.stripState != null) return;
+    final gen = ++_stripLoadGen;
+    try {
+      final raw = await widget.client.settingsGet('control-strip');
+      if (!mounted || widget.stripState != null || gen != _stripLoadGen) return;
+      final parsed = StageControlStripSettings.fromSettings(raw);
+      setState(() {
+        _strip.setEdge(parsed.strip.edge);
+        _strip.setCollapsed(parsed.strip.collapsed);
+        _strip.enabledButtons = Set<String>.of(parsed.strip.enabledButtons);
+        if (_strip.openPanel != null && !_strip.isEnabled(_strip.openPanel!)) {
+          _strip.closePanel();
+        }
+      });
+    } on Object {
+      // Fail-soft: keep existing or default strip state when unreadable.
+    }
   }
 
   /// Retarget the caption session filter in place. The stage mounts before a
@@ -247,8 +299,16 @@ class _StageScreenState extends State<StageScreen> {
     if (oldWidget.captionStyle != widget.captionStyle) {
       _render.setCaptionStyle(widget.captionStyle ?? const StageCaptionStyle());
     }
+    if (clientChanged) {
+      _attachStripListeners();
+    }
     if (oldWidget.stripState != widget.stripState) {
       _strip = widget.stripState ?? StageControlStripState();
+    }
+    if ((clientChanged || oldWidget.stripState != widget.stripState) &&
+        widget.stripState == null &&
+        _wasStripConnected) {
+      unawaited(_hydrateControlStrip());
     }
     if (oldWidget.frames != widget.frames) {
       _frameSubscription?.cancel();
@@ -258,6 +318,10 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   void dispose() {
+    _stripEventUnsubscribe?.call();
+    _stripEventUnsubscribe = null;
+    _stripStatusSub?.cancel();
+    _stripStatusSub = null;
     _boundRender?.removeListener(_onRenderChanged);
     if (_boundRender != widget.render) _boundRender?.dispose();
     _frameSubscription?.cancel();

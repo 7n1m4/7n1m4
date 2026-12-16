@@ -509,30 +509,37 @@ no new features, each independently shippable. **Track B** is upstream ports, or
 by value-per-effort. Do not start B2+ before A1–A3 land: ports built on a gated-off
 chat path inherit the gate.
 
+## Track-A Resolution Status (2026-12-16)
+
+- **Resolved (18 / 20 — A1–A14, A16–A19)** via Red→Green TDD across two commits:
+  - **Wave 1 (`f94e8cf89`):** A1, A2, A4, A5, A6, A7, A10, A13, A16; plus Wave-1 foundations for A3 (SQLite card export + scoped journal/summaries), A8 (daemon-side MCP secret resolution), A9 (attachments-only send), A17 (abort-raced synth, duplicate-ID cancel, chat Stop `stopAll()`), and A19 (Rust NaN sanitization).
+  - **Wave 2 (Track-A completion commit):** A3 (full restore of `memory_embeddings`, `echo_chips`, `settings`, `characters`), A8 (MCP Add/Delete UI + masked-secret guard), A9 (chat stream error banner), A11 (`enabled` + composite `provider:instance` enforcement across all 6 non-chat RPCs + sanitized `stmm.rebuild_today` errors), A12 (live `retrieval.search` wired to `MemoryRetrieval`), A14 (`DatingScreen` character resolution/guard), A17 (`PcmPlayer` generation guard on `play`/`playToEnd`), A18 (pacing filler resolution before commit + play-timeout release), A19 (VRM/MMD `kind` branching, vowelless MMD lip-sync, `textureId == 0` rejection), and A20 partial (`StageScreen` wired to `StageControlStripSettings.fromSettings`).
+- **Open (2 / 20):** **A15** (local GGUF `req.tools` injection + `finish_reason: "tool_calls"` emission) and **A20** (product decision on remaining write-only settings fields/surfaces: outfits/VFX, vision, and P2-1 dead fields).
+
 ### Track A — Immediate runtime bugfixes (Red→Green)
 
-| # | Fix | Where | ~Effort |
-|---|---|---|---|
-| A1 | Pass `toolsEnabled` (and `sceneHint`/`triggerOnly`) from Flutter chat; default-on when tools configured | `daemon_client.dart:998-1015`, `chat_composer_controller.dart:804-810`, `gateway.rs:1825` | <30 min |
-| A2 | Drop `'local-llm'` from Audio/LLM load loop (or per-section try/catch) | `audio_llm_settings_screen.dart:73` | <2 min |
-| A3 | Vault: read SQLite `cards` in `collect_archive`; carry `character_id`/`universe_id` both ways; restore `memory_embeddings`/`echo_chips`/`settings`/`characters` | `gateway.rs:1686,1778`, `vault.rs:630-648,692-715,985-1015` | ~1–2 h |
-| A4 | Add `require_actions` to `mcp.config.get` | `gateway.rs:4066` (mirror `:1344-1346`) | <2 min |
-| A5 | Subscription ref-counting on shared `DaemonClient` (unsubscribe only at zero) | `stage_overlay_state.dart:656-664,693-705`, `chat_screen.dart:581,627-637` | ~30 min |
-| A6 | Fix `emotion.tag` actor filter (accept `"default"` when a card is selected, or publish the selected card id) | `chat_screen.dart:649-653`, `events.rs:25,135` | <15 min |
-| A7 | Providers PK → composite `(id, instance_id)`; preserve `accountId`/`extra_json`; scope secret fetch by instance | `anima-store/src/lib.rs:88-94,315-343,871-873`, `core.rs:1480,1512-1525,1543` | ~1 h |
-| A8 | MCP screen: resolve stored unmasked secrets daemon-side; add Add/Delete server UI; stop forwarding `"********"` | `mcp_config_screen.dart:175-280,382-480`, `gateway.rs:3965-4060,4150,5798-5845` | ~2 h |
-| A9 | Image-only send: daemon accepts attachments-only (or Flutter sends `triggerOnly`); surface stream errors in UI | `gateway.rs:1814-1816,2051-2065`, `chat_composer_controller.dart:759-762,797`, `chat_screen.dart:799-807` | ~30 min |
-| A10 | Per-turn cancel token (don't remove sibling turn's registration) | `gateway.rs:1849`, `chat.rs:2125-2130` | ~30 min |
-| A11 | `enabled`/composite-id enforcement on 6 non-chat RPCs; sanitize `rebuild_today` errors | `gateway.rs:2357,2834,2852,2914,3080,5416,5540` | ~30 min |
-| A12 | `retrieval.search`: wire real `MemoryRetrieval` (chat already does) or report honestly in both verbs | `gateway.rs:3261,3269-3281` | ~30 min |
-| A13 | Memory scope + ms timestamps in `MemoryScreen` | `memory_screen.dart:158,166,335,354,389` | <15 min |
-| A14 | Dating: resolve/guard `characterId` before `datingSimGet`; wire a chat entry point or remove the dead prompt; fix catalog misroute | `dating_screen.dart:67,113`, `gateway.rs:2977`, `settings_catalog.dart:405-412`, `settings_screen.dart:529` | ~30 min |
-| A15 | Local GGUF: inject `req.tools`, emit `finish_reason: "tool_calls"` | `anima-local-llm/src/lib.rs:365-415,509-565` | ~1 h |
-| A16 | Forward MCP `headers` + `cwd` on both client builders | `chat.rs:565-605`, `gateway.rs:5798-5845`, `settings.rs:1615-1630` | ~30 min |
-| A17 | Speech: race synthesis against abort; fix duplicate-ID orphan; `speechQueue.stopAll()` + `player.stop()` on chat Stop; generation guard on `play`/`playToEnd` | `main.dart:233-239,282-292`, `speech_intent_queue.dart:120,140-160,208-225`, `chat_screen.dart:1247-1255`, `pcm_player.dart:74-171` | ~1–2 h |
-| A18 | Pacing: feed `observeReasoning` (or delete the classifier); resolve filler text before committing category; don't settle silently on hang | `pacing_decisions.dart:548-660,821-825,862-876`, `turn_pacing_controller.dart:311-420` | ~1 h |
-| A19 | Native cues: branch on `kind` (motion→animation, vfx→effect, emotion→expression) or drop `kind` from the Dart model; sanitize NaN in Rust sinks; reject `textureId=0` | `vrm_native/mod.rs:340,357-360,897`, `mmd_native/mod.rs:1608,1631,1644,1672`, `cpp/render_contract.cpp:131-132,654-655`, `live2d_native/mod.rs:355-369`, `method_channel_backend.dart:94-105` | ~1–2 h |
-| A20 | Wire-or-label every write-only surface: outfits/VFX (P1-14), control-strip (P1-15), vision (P1-13), and each P2-1 dead field — plumb a reader or remove the editor/section | see P1-14/15/13, P2-1 | per surface |
+| # | Status | Fix | Where | ~Effort |
+|---|---|---|---|---|
+| A1 | Resolved (`f94e8cf89`) | Pass `toolsEnabled` (and `sceneHint`/`triggerOnly`) from Flutter chat; default-on when tools configured | `daemon_client.dart:998-1015`, `chat_composer_controller.dart:804-810`, `gateway.rs:1825` | <30 min |
+| A2 | Resolved (`f94e8cf89`) | Drop `'local-llm'` from Audio/LLM load loop (or per-section try/catch) | `audio_llm_settings_screen.dart:73` | <2 min |
+| A3 | Resolved (`f94e8cf89` + Wave 2) | Vault: read SQLite `cards` in `collect_archive`; carry `character_id`/`universe_id` both ways; restore `memory_embeddings`/`echo_chips`/`settings`/`characters` | `gateway.rs:1686,1778`, `vault.rs:630-648,692-715,985-1015` | ~1–2 h |
+| A4 | Resolved (`f94e8cf89`) | Add `require_actions` to `mcp.config.get` | `gateway.rs:4066` (mirror `:1344-1346`) | <2 min |
+| A5 | Resolved (`f94e8cf89`) | Subscription ref-counting on shared `DaemonClient` (unsubscribe only at zero) | `stage_overlay_state.dart:656-664,693-705`, `chat_screen.dart:581,627-637` | ~30 min |
+| A6 | Resolved (`f94e8cf89`) | Fix `emotion.tag` actor filter (accept `"default"` when a card is selected, or publish the selected card id) | `chat_screen.dart:649-653`, `events.rs:25,135` | <15 min |
+| A7 | Resolved (`f94e8cf89`) | Providers PK → composite `(id, instance_id)`; preserve `accountId`/`extra_json`; scope secret fetch by instance | `anima-store/src/lib.rs:88-94,315-343,871-873`, `core.rs:1480,1512-1525,1543` | ~1 h |
+| A8 | Resolved (`f94e8cf89` + Wave 2) | MCP screen: resolve stored unmasked secrets daemon-side; add Add/Delete server UI; stop forwarding `"********"` | `mcp_config_screen.dart:175-280,382-480`, `gateway.rs:3965-4060,4150,5798-5845` | ~2 h |
+| A9 | Resolved (`f94e8cf89` + Wave 2) | Image-only send: daemon accepts attachments-only (or Flutter sends `triggerOnly`); surface stream errors in UI | `gateway.rs:1814-1816,2051-2065`, `chat_composer_controller.dart:759-762,797`, `chat_screen.dart:799-807` | ~30 min |
+| A10 | Resolved (`f94e8cf89`) | Per-turn cancel token (don't remove sibling turn's registration) | `gateway.rs:1849`, `chat.rs:2125-2130` | ~30 min |
+| A11 | Resolved (Wave 2) | `enabled`/composite-id enforcement on 6 non-chat RPCs; sanitize `rebuild_today` errors | `gateway.rs:2357,2834,2852,2914,3080,5416,5540` | ~30 min |
+| A12 | Resolved (Wave 2) | `retrieval.search`: wire real `MemoryRetrieval` (chat already does) or report honestly in both verbs | `gateway.rs:3261,3269-3281` | ~30 min |
+| A13 | Resolved (`f94e8cf89`) | Memory scope + ms timestamps in `MemoryScreen` | `memory_screen.dart:158,166,335,354,389` | <15 min |
+| A14 | Resolved (Wave 2) | Dating: resolve/guard `characterId` before `datingSimGet`; wire a chat entry point or remove the dead prompt; fix catalog misroute | `dating_screen.dart:67,113`, `gateway.rs:2977`, `settings_catalog.dart:405-412`, `settings_screen.dart:529` | ~30 min |
+| A15 | Open | Local GGUF: inject `req.tools`, emit `finish_reason: "tool_calls"` | `anima-local-llm/src/lib.rs:365-415,509-565` | ~1 h |
+| A16 | Resolved (`f94e8cf89`) | Forward MCP `headers` + `cwd` on both client builders | `chat.rs:565-605`, `gateway.rs:5798-5845`, `settings.rs:1615-1630` | ~30 min |
+| A17 | Resolved (`f94e8cf89` + Wave 2) | Speech: race synthesis against abort; fix duplicate-ID orphan; `speechQueue.stopAll()` + `player.stop()` on chat Stop; generation guard on `play`/`playToEnd` | `main.dart:233-239,282-292`, `speech_intent_queue.dart:120,140-160,208-225`, `chat_screen.dart:1247-1255`, `pcm_player.dart:74-171` | ~1–2 h |
+| A18 | Resolved (Wave 2) | Pacing: feed `observeReasoning` (or delete the classifier); resolve filler text before committing category; don't settle silently on hang | `pacing_decisions.dart:548-660,821-825,862-876`, `turn_pacing_controller.dart:311-420` | ~1 h |
+| A19 | Resolved (`f94e8cf89` + Wave 2) | Native cues: branch on `kind` (motion→animation, vfx→effect, emotion→expression) or drop `kind` from the Dart model; sanitize NaN in Rust sinks; reject `textureId=0` | `vrm_native/mod.rs:340,357-360,897`, `mmd_native/mod.rs:1608,1631,1644,1672`, `cpp/render_contract.cpp:131-132,654-655`, `live2d_native/mod.rs:355-369`, `method_channel_backend.dart:94-105` | ~1–2 h |
+| A20 | Open (partial: `control-strip` wired in Wave 2) | Wire-or-label every write-only surface: outfits/VFX (P1-14), control-strip (P1-15), vision (P1-13), and each P2-1 dead field — plumb a reader or remove the editor/section | see P1-14/15/13, P2-1 | per surface |
 
 ### Track B — Upstream ports (longer-term, value-ordered)
 

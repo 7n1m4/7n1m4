@@ -65,6 +65,16 @@ class _HomeClient extends FakeChatClient {
 
   RpcReply _handle(String action, Map<String, dynamic>? payload) {
     switch (action) {
+      case 'settings.get':
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'settings': payload?['section'] == 'cards'
+                ? const <String, dynamic>{'activeCardId': 'char-1'}
+                : const <String, dynamic>{},
+          },
+        );
       case 'dating_sim.get':
         getPayloads.add(payload);
         final error = getError;
@@ -223,7 +233,10 @@ void main() {
     expect(find.byType(HomeScreen, skipOffstage: false), findsOneWidget);
 
     expect(client.getPayloads, hasLength(1));
-    expect(client.getPayloads.single, <String, dynamic>{'character_id': ''});
+    expect(
+      client.getPayloads.single,
+      <String, dynamic>{'character_id': 'char-1'},
+    );
     expect(find.text('Opening line'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Approach'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Wait'), findsOneWidget);
@@ -366,7 +379,7 @@ void main() {
     await tester.pump();
 
     expect(find.byType(DatingScreen), findsOneWidget);
-    expect(client.getCharacterIds, <String>['']);
+    expect(client.getCharacterIds, <String>['char-1']);
     expect(
       find.descendant(
         of: find.byType(DatingScreen),

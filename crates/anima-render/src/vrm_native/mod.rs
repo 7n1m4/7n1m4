@@ -357,10 +357,12 @@ impl VrmNativeRenderer {
         Ok(())
     }
 
-    /// Apply one expression/motion cue by semantic tag.
+    /// Apply one expression/motion/vfx cue by semantic tag.
     ///
-    /// The cue is additive: the engine fades only the presets the previous
-    /// emotion owned, so blink and lip-sync keep running.
+    /// Only `"emotion"` (and legacy `""`) cues drive facial expression morph
+    /// weights (additively, so blink and lip-sync keep running). `"motion"`
+    /// and `"vfx"` cues record the cue metadata cleanly without mutating
+    /// facial expression morph weights.
     pub fn set_emotion(
         &mut self,
         handle: airi_render_handle,
@@ -371,7 +373,9 @@ impl VrmNativeRenderer {
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         let normalized = clamp_finite(intensity, 0.0, 1.0);
-        model.engine.set_expression_weight(tag, normalized);
+        if kind.is_empty() || kind.eq_ignore_ascii_case("emotion") {
+            model.engine.set_expression_weight(tag, normalized);
+        }
         model.emotion = (tag.to_string(), kind.to_string(), normalized);
         model.emotion_stamp = stamp;
         Ok(())
@@ -1981,5 +1985,173 @@ mod tdd_b2_clamp_tests {
         assert_eq!(clamp_finite(1.0, 0.0, 1.0), 1.0);
         assert_eq!(clamp_finite(2.5, 0.0, 1.0), 1.0);
         assert_eq!(clamp_finite(-2.5, 0.0, 1.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tdd_tracka_a19b_tests {
+    use super::*;
+
+    unsafe extern "C" fn reg(_ctx: *mut c_void, _w: u32, _h: u32) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn rel(_ctx: *mut c_void, _id: u32) {}
+
+    fn build_expression_vrm() -> tempfile::NamedTempFile {
+        let mut bin = Vec::new();
+        for value in [
+            0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("png");
+        bin.extend_from_slice(png.get_ref());
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 72, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 108, "byteLength": png.get_ref().len()}
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0]},
+                {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [0.25,0,0]},
+                {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [0,0.5,0]}
+            ],
+            "images": [{"bufferView": 3, "mimeType": "image/png"}],
+            "textures": [{"source": 0}],
+            "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0}, "material": 0, "targets": [{"POSITION": 1}, {"POSITION": 2}]
+            }]}],
+            "extensionsUsed": ["VRMC_vrm"],
+            "extensions": {"VRMC_vrm": {"expressions": {"preset": {
+                "happy": {"morphTargetBinds": [{"node": 0, "index": 0, "weight": 1}]},
+                "aa": {"morphTargetBinds": [{"node": 0, "index": 1, "weight": 1}]}
+            }}}}
+        });
+        let glb = gltf::binary::Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: serde_json::to_vec(&json).expect("json").into(),
+            bin: Some(bin.into()),
+        };
+        let file = tempfile::Builder::new().suffix(".vrm").tempfile().expect("tmp");
+        std::fs::write(file.path(), glb.to_vec().expect("glb")).expect("write vrm");
+        file
+    }
+
+    #[test]
+    fn a19b_vrm_motion_and_vfx_cues_record_metadata_without_mutating_facial_morphs() {
+        let file = build_expression_vrm();
+        let mut renderer = VrmNativeRenderer::create(TextureRegistry::new(
+            reg,
+            rel,
+            std::ptr::null_mut(),
+        ));
+        let (handle, _) = renderer
+            .load(file.path().to_str().expect("utf8"))
+            .expect("load synthetic vrm");
+
+        // Motion cue even with a known facial tag ("happy") must NOT drive facial morphs.
+        let s1 = CueStamp { seq: 1, ts_ms: 100 };
+        renderer
+            .set_emotion(handle, "happy", "motion", 0.9, s1)
+            .expect("motion cue");
+        for _ in 0..30 {
+            renderer.render(handle, 1.0 / 60.0).expect("tick");
+        }
+        assert_eq!(
+            renderer.model(handle).unwrap().engine.expressions().weight("happy"),
+            0.0,
+            "motion cue must not mutate facial expression weight"
+        );
+        assert_eq!(
+            renderer.emotion(handle).expect("readback"),
+            ("happy".into(), "motion".into(), 0.9, s1)
+        );
+
+        // VFX cue with unknown tag must record metadata cleanly without injecting unmanaged weights.
+        let s2 = CueStamp { seq: 2, ts_ms: 200 };
+        renderer
+            .set_emotion(handle, "sparkle_burst", "vfx", 1.5, s2)
+            .expect("vfx cue");
+        for _ in 0..10 {
+            renderer.render(handle, 1.0 / 60.0).expect("tick");
+        }
+        assert_eq!(
+            renderer
+                .model(handle)
+                .unwrap()
+                .engine
+                .expressions()
+                .weight("sparkle_burst"),
+            0.0,
+            "vfx cue must not inject unmanaged facial expression weight"
+        );
+        assert_eq!(
+            renderer.emotion(handle).expect("readback"),
+            ("sparkle_burst".into(), "vfx".into(), 1.0, s2)
+        );
+
+        // Emotion cue drives facial morphs normally, and a following motion cue preserves them.
+        let s3 = CueStamp { seq: 3, ts_ms: 300 };
+        renderer
+            .set_emotion(handle, "happy", "emotion", 1.0, s3)
+            .expect("emotion cue");
+        for _ in 0..45 {
+            renderer.render(handle, 1.0 / 60.0).expect("tick");
+        }
+        let happy_weight = renderer
+            .model(handle)
+            .unwrap()
+            .engine
+            .expressions()
+            .weight("happy");
+        assert!(happy_weight > 0.7, "emotion cue should drive happy, got {happy_weight}");
+
+        let s4 = CueStamp { seq: 4, ts_ms: 400 };
+        renderer
+            .set_emotion(handle, "wave", "motion", 0.6, s4)
+            .expect("motion after emotion");
+        for _ in 0..20 {
+            renderer.render(handle, 1.0 / 60.0).expect("tick");
+        }
+        assert!(
+            renderer.model(handle).unwrap().engine.expressions().weight("happy") > 0.7,
+            "motion cue must not clear active facial expression"
+        );
+        assert_eq!(
+            renderer.model(handle).unwrap().engine.expressions().weight("wave"),
+            0.0
+        );
+        assert_eq!(
+            renderer.emotion(handle).expect("readback"),
+            ("wave".into(), "motion".into(), 0.6, s4)
+        );
+
+        // Legacy empty kind still drives facial expression morphs.
+        let s5 = CueStamp { seq: 5, ts_ms: 500 };
+        renderer
+            .set_emotion(handle, "happy", "", 0.0, s5)
+            .expect("legacy empty kind");
+        for _ in 0..60 {
+            renderer.render(handle, 1.0 / 60.0).expect("tick");
+        }
+        assert!(
+            renderer.model(handle).unwrap().engine.expressions().weight("happy") < 0.05,
+            "legacy empty kind should drive facial expression morphs"
+        );
     }
 }

@@ -3,7 +3,7 @@
 ## Executive Totals
 
 - **WS RPC Verbs:** **117** (`111` registered in `gateway.rs` + `6` built-in in `dispatch.rs`)
-  - By gate: `gated`: **75**, `handler`: **35**, `conditional`: **1** (`settings.get`), `builtin`: **6**; deferred non-blocking: **2** (`acp.run`, `acp.prompt`)
+  - By gate: `gated`: **76**, `handler`: **34**, `conditional`: **1** (`settings.get`), `builtin`: **6**; deferred non-blocking: **2** (`acp.run`, `acp.prompt`)
   - By Flutter usage: `live-feature`: **107**, `wrapper-only`: **6**, `none`: **4**, `flutter-without-rust`: **0**
   - By current E2E coverage: `real-ws-e2e`: **8**, `handler-inproc`: **85**, `flutter-scripted-mock` only: **24**, `none`: **0**
 - **Server→Client `EventTopic`s:** **9** (`5` auto-subscribed on connect by `DaemonClient`)
@@ -132,7 +132,7 @@
 | `echo.delete` | `gated` | L3208 | `sqlite` | — | `live` (1: `memory_screen.dart`) | `handler-inproc` |
 | `journal.delete` | `gated` | L3233 | `sqlite` | — | `live` (1: `memory_screen.dart`) | `handler-inproc` |
 | `retrieval.status` | `handler` | L3261 | `memory-only` | — | `live` (1: `memory_screen.dart`) | `handler-inproc` |
-| `retrieval.search` | `handler` | L3269 | `memory-only` | — | `live` (1: `memory_screen.dart`) | `flutter-scripted-mock` |
+| `retrieval.search` | `handler` | L3162 | `sqlite` | — | `live` (1: `memory_screen.dart`) | `real-ws-e2e` |
 | `sessions.list` | `handler` | L3536 | `sqlite` | — | `live` (3: `chat_screen.dart`, `data_screen.dart`, `sessions_screen.dart`) | `handler-inproc` |
 | `sessions.export` | `handler` | L3623 | `sqlite` | — | `live` (2: `data_screen.dart`, `sessions_screen.dart`) | `handler-inproc` |
 | `sessions.import` | `gated` | L3647 | `sqlite` | — | `live` (2: `data_screen.dart`, `sessions_screen.dart`) | `handler-inproc` |
@@ -173,7 +173,7 @@
 | `mcp.list_servers` | `gated` | L3934 | `mcp` | — | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
 | `mcp.tools_list` | `gated` | L3965 | `mcp` | — | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
 | `mcp.tools_call` | `gated` | L4010 | `mcp` | — | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
-| `mcp.config.get` | `handler` | L4066 | `sqlite` | — | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
+| `mcp.config.get` | `gated` | L4008 | `sqlite` | — | `live` (1: `mcp_config_screen.dart`) | `real-ws-e2e` |
 | `mcp.config.set` | `gated` | L4075 | `sqlite` | `settings.changed` | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
 | `mcp.status` | `handler` | L4091 | `sqlite` | — | `live` (1: `mcp_config_screen.dart`) | `handler-inproc` |
 | `discord.status` | `handler` | L4104 | `sqlite` | — | `live` (1: `modules_screen.dart`) | `handler-inproc` |
@@ -260,7 +260,7 @@
 - **Verbs with 0 Rust gateway-handler tests (24, Flutter-mock-only):** `providers.get_instance`, `providers.validate`, `providers.voices`, `providers.capabilities`, `providers.load_model`, `providers.dispose_instance`, `providers.voice_designs.list`, `providers.voice_designs.save`, `providers.voice_designs.delete`, `providers.catalog`, `providers.registry`, `display-model.list`, `gaming.ping`, `stickers.list`, `stickers.put`, `stickers.get`, `stickers.delete`, `event_log.append`, `event_log.recent`, `event_log.clear`, `retrieval.search`, `sessions.auto_title`, `speech.synthesize`, `stt.transcribe`
 - **Verbs lacking real-WS E2E tests:** **109 / 117** (only 8 verbs currently traverse a real TCP/WS socket in tests).
 - **Events lacking real-WS E2E tests (7 / 9):** `emotion.tag`, `token.delta`, `presence.changed`, `status.changed`, `settings.changed`, `live_session.frame`, `stt_session.frame`
-- **Retired / Honest-Unavailable / Stub verbs:** `i18n.translate` (retired error), `retrieval.search` (honest unavailable), `discord.start` & `discord.stop` (local stub flag).
+- **Retired / Honest-Unavailable / Stub verbs:** `i18n.translate` (retired error), `discord.start` & `discord.stop` (local stub flag). (`retrieval.search` wired live via `MemoryRetrieval` in Track-A Wave 2.)
 - **Client-only event topic:** `lip_sync.rms` is never emitted by the daemon in production; Flutter measures local PCM amplitude directly.
 
 ## Recommended E2E Lane Breakdown

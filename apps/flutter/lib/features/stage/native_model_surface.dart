@@ -176,13 +176,23 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     if (!mounted || generation != _loadGeneration) return;
     final config = _configFor(kind, kindJson, positioningJson);
     setState(() => _placement = config.placement);
-    await _runtime.setOptions(config.nativeOptions);
+    try {
+      await _runtime.setOptions(config.nativeOptions);
+    } on Object catch (error) {
+      debugPrint('NativeModelSurface setOptions error: $error');
+    }
   }
 
   void _onAmbientTick(Duration elapsed) {
     _runtimeElapsed = _elapsedAtStart + elapsed;
     _render.tickAmbient(_runtimeElapsed);
-    _runtime.ambient(_render.idlePhase, elapsed: _runtimeElapsed);
+    unawaited(
+      _runtime
+          .ambient(_render.idlePhase, elapsed: _runtimeElapsed)
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('NativeModelSurface ambient error: $error');
+          }),
+    );
   }
 
   void _syncAmbientTicker() {
@@ -236,7 +246,11 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     _ambientTicker = null;
     _frameSubscription?.cancel();
     _unsubscribe?.call();
-    _runtime.dispose();
+    unawaited(
+      _runtime.dispose().catchError((Object error, StackTrace stack) {
+        debugPrint('NativeModelSurface dispose error: $error');
+      }),
+    );
     // The shared render state belongs to the stage shell; only a private one
     // is owned here.
     _privateRender?.dispose();
@@ -252,7 +266,13 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
 
   void _onFrame(LipSyncRmsData frame) {
     _render.applyFrame(frame);
-    _runtime.lipSync(frame, actorId: widget.actorId);
+    unawaited(
+      _runtime
+          .lipSync(frame, actorId: widget.actorId)
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('NativeModelSurface lipSync error: $error');
+          }),
+    );
   }
 
   void _onEvent(GatewayEventFrame event) {
@@ -269,7 +289,11 @@ class _NativeModelSurfaceState extends State<NativeModelSurface>
     final cue = parseExpressionCue(event.data, actorId: widget.actorId);
     if (cue == null) return;
     _render.applyCue(cue);
-    _runtime.emotion(cue);
+    unawaited(
+      _runtime.emotion(cue).catchError((Object error, StackTrace stack) {
+        debugPrint('NativeModelSurface emotion error: $error');
+      }),
+    );
   }
 
   @override

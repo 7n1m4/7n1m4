@@ -897,7 +897,11 @@ final class TurnPacing {
     ThinkingFillerCategory category,
   ) {
     for (var i = 0; i < fillers.length; i++) {
-      if (fillers[i].enabled && fillers[i].category == category) return i;
+      if (fillers[i].enabled &&
+          fillers[i].category == category &&
+          fillers[i].text.trim().isNotEmpty) {
+        return i;
+      }
     }
     return null;
   }

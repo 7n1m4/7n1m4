@@ -94,11 +94,11 @@ class MethodChannelModelBackend implements ModelBackend {
       );
     }
     final texture = reply['textureId'];
-    // The native load always mints an output texture and reports it as an
-    // int; `AIRI_RENDER_NO_TEXTURE` (UINT32_MAX) means none was minted. A
-    // missing, malformed, or sentinel id is a failed load, not a blank
-    // surface: fail loudly instead of handing the stage a null texture.
-    if (texture is! int || texture == kAnimaRenderNoTexture) {
+    // The native load always mints a positive output texture id and reports it
+    // as an int; `<= 0` or `AIRI_RENDER_NO_TEXTURE` (UINT32_MAX) means none was
+    // minted. A missing, non-positive, or sentinel id is a failed load, not a
+    // blank surface: fail loudly instead of handing the stage an invalid texture.
+    if (texture is! int || texture <= 0 || texture == kAnimaRenderNoTexture) {
       throw const ModelBackendException(
         'invalid-texture',
         'The native renderer returned no texture id.',

@@ -24,12 +24,7 @@ class PcmPlayer {
         _queuedPlay = queuedPlay {
     final p = _injected;
     if (queuedPlay == null && p != null) {
-      _queueSub = p.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.completed) {
-          _queuePlaying = false;
-          unawaited(_playNextQueued());
-        }
-      });
+      _queueSub = p.onPlayerStateChanged.listen(_onPlayerStateChanged);
     }
   }
 
@@ -40,14 +35,16 @@ class PcmPlayer {
     if (injected != null) return injected;
     final created = _lazy ??= AudioPlayer();
     if (_queuedPlay == null && _queueSub == null) {
-      _queueSub = created.onPlayerStateChanged.listen((state) {
-        if (state == PlayerState.completed) {
-          _queuePlaying = false;
-          unawaited(_playNextQueued());
-        }
-      });
+      _queueSub = created.onPlayerStateChanged.listen(_onPlayerStateChanged);
     }
     return created;
+  }
+
+  void _onPlayerStateChanged(PlayerState state) {
+    if (state == PlayerState.completed && _queuePlaying) {
+      _queuePlaying = false;
+      unawaited(_playNextQueued());
+    }
   }
 
   bool get _hasRealPlayer => _injected != null || _queuedPlay == null;
@@ -78,8 +75,15 @@ class PcmPlayer {
     if (pcm16Bytes.isEmpty) {
       throw ArgumentError('pcm16Bytes must not be empty');
     }
+    _preemptQueue();
     _endClip();
     return _inFlight = _run(_wavBytes(pcm16Bytes, sampleRate));
+  }
+
+  void _preemptQueue() {
+    _queue.clear();
+    _queueGeneration++;
+    _queuePlaying = false;
   }
 
   void _endClip() {
@@ -91,6 +95,7 @@ class PcmPlayer {
   /// Hold the filler handoff until the device completes, stops or fails.
   Future<void> playToEnd(Uint8List pcm16Bytes, {required int sampleRate}) async {
     if (sampleRate <= 0 || pcm16Bytes.isEmpty) return;
+    _preemptQueue();
     _endClip();
     final end = _clipEnd = Completer<void>();
     StreamSubscription<void>? completion;
@@ -139,6 +144,7 @@ class PcmPlayer {
 
   /// Release the underlying platform player.
   Future<void> dispose() async {
+    _preemptQueue();
     _endClip();
     await _queueSub?.cancel();
     final p = _injected ?? _lazy;
@@ -161,9 +167,7 @@ class PcmPlayer {
   /// late chunks arriving after the stop are dropped by the caller guard
   /// in [LiveSessionController] (frames are session-filtered there).
   Future<void> stopQueue() async {
-    _queue.clear();
-    _queueGeneration++;
-    _queuePlaying = false;
+    _preemptQueue();
     await stop();
   }
 
