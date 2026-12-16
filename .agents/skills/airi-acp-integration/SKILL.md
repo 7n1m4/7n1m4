@@ -21,7 +21,7 @@ ACP = Agent Client Protocol. The daemon is the client, spawning an external agen
 
 ## Gating and policy default
 
-All ACP verbs except `acp.list_agents` use `gated(...)`/`require_actions`: live `allowActions` check, plus `allowRemoteActions` on a non-loopback bind; disabled verbs stay registered and reply `rpc_actions_disabled`. `acp.list_agents` uses plain ungated `handler` (read-only registry read) and masks secret-shaped argv values for equals (`--token=…`) and two-token (`--token`, `…`) forms via `mask_argv`; it never returns `env`, and the raw `acp.json` registry file is untouched. `acp_agent_spec` defaults `permission_policy` to `auto-all`: only exact `prompt` or `auto-read` select otherwise — unknown/missing means `AutoAll`. Human approval requires explicitly sending `permission_policy: "prompt"` (the Flutter screen does, selector default `prompt`).
+All ACP verbs except `acp.list_agents` use `gated(...)`/`require_actions`: live `allowActions` check, plus `allowRemoteActions` on a non-loopback bind; disabled verbs stay registered and reply `rpc_actions_disabled`. `acp.list_agents` uses plain ungated `handler` (read-only registry read) and masks secret-shaped argv values for equals (`--token=…`) and two-token (`--token`, `…`) forms via `mask_argv` (shared masker in `anima-core::providers`; exact `${VAR}` values pass through unmasked); it never returns `env`, and the raw `acp.json` registry file is untouched. `acp_agent_spec` defaults `permission_policy` to `auto-all`: only exact `prompt` or `auto-read` select otherwise — unknown/missing means `AutoAll`. Human approval requires explicitly sending `permission_policy: "prompt"` (the Flutter screen does, selector default `prompt`).
 
 ## Lifecycle (explicit verified behavior only)
 

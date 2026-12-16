@@ -1601,9 +1601,9 @@ impl Gateway {
                 "vault.secret_key_policy".to_string(),
                 handler(move |_method: &str, _value: &serde_json::Value| {
                     use anima_core::providers::{
-                        is_secret_key, SECRET_CONFIG_KEY_SUBSTRINGS,
-                        SECRET_CONFIG_KEY_SUFFIXES, SECRET_STORAGE_KEY_PREFIXES,
-                        SECRET_STORAGE_KEY_SUBSTRINGS,
+                        is_secret_argv_flag, is_secret_key, SECRET_ARGV_FLAG_SUBSTRINGS,
+                        SECRET_CONFIG_KEY_SUBSTRINGS, SECRET_CONFIG_KEY_SUFFIXES,
+                        SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS,
                     };
                     // Synthetic shapes only: the reply never enumerates stored
                     // keys, values or config blobs.
@@ -1635,11 +1635,33 @@ impl Gateway {
                         })
                     })
                     .collect::<Vec<_>>();
+                    let argv_examples = [
+                        "--token",
+                        "--api-key",
+                        "--auth",
+                        "--authorization",
+                        "--bearer",
+                        "--port",
+                        "--verbose",
+                    ]
+                    .iter()
+                    .map(|flag| {
+                        serde_json::json!({
+                            "flag": flag,
+                            "is_secret": is_secret_argv_flag(flag),
+                        })
+                    })
+                    .collect::<Vec<_>>();
                     Ok(serde_json::json!({
                         "substrings": SECRET_CONFIG_KEY_SUBSTRINGS,
                         "suffixes": SECRET_CONFIG_KEY_SUFFIXES,
                         "storage_substrings": SECRET_STORAGE_KEY_SUBSTRINGS,
                         "storage_prefixes": SECRET_STORAGE_KEY_PREFIXES,
+                        "argv_secret_flags": {
+                            "substrings": SECRET_ARGV_FLAG_SUBSTRINGS,
+                            "examples": argv_examples,
+                            "rule": "An argv flag is secret when is_secret_config_key(flag) matches or its normalized form contains an argv substring. The flag value is scrubbed value-aware at export (mask_argv); settings/mcp/server-args stays a syncable key. A value that is exactly ${VAR} passes through unmasked.",
+                        },
                         "rule": "Normalize by keeping ASCII alphanumerics and lowercasing; a key is secret when its normalized form contains a config or storage substring or ends with a config suffix, or its lowercase form starts with a storage prefix. Patterns and example keys are synthetic shapes, never stored keys.",
                         "examples": examples,
                     }))
@@ -8960,8 +8982,8 @@ mod tests {
         let reply = h("vault.secret_key_policy", &serde_json::json!({})).expect("policy Ok");
 
         use anima_core::providers::{
-            SECRET_CONFIG_KEY_SUBSTRINGS, SECRET_CONFIG_KEY_SUFFIXES, SECRET_STORAGE_KEY_PREFIXES,
-            SECRET_STORAGE_KEY_SUBSTRINGS,
+            is_secret_argv_flag, SECRET_ARGV_FLAG_SUBSTRINGS, SECRET_CONFIG_KEY_SUBSTRINGS,
+            SECRET_CONFIG_KEY_SUFFIXES, SECRET_STORAGE_KEY_PREFIXES, SECRET_STORAGE_KEY_SUBSTRINGS,
         };
         assert_eq!(
             reply["substrings"],
@@ -8979,6 +9001,30 @@ mod tests {
             reply["storage_prefixes"],
             serde_json::json!(SECRET_STORAGE_KEY_PREFIXES)
         );
+        // The argv flag rule is published from the same constants the
+        // masker uses; its examples agree with the live predicate.
+        assert_eq!(
+            reply["argv_secret_flags"]["substrings"],
+            serde_json::json!(SECRET_ARGV_FLAG_SUBSTRINGS)
+        );
+        for example in reply["argv_secret_flags"]["examples"].as_array().unwrap() {
+            let flag = example["flag"].as_str().unwrap();
+            assert_eq!(
+                example["is_secret"].as_bool().unwrap(),
+                is_secret_argv_flag(flag),
+                "argv example check for {flag}"
+            );
+        }
+        assert!(reply["argv_secret_flags"]["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["flag"] == "--token" && e["is_secret"] == true));
+        assert!(reply["argv_secret_flags"]["examples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["flag"] == "--port" && e["is_secret"] == false));
 
         // Only the policy itself: no stored key names, values or config blobs.
         let obj = reply.as_object().unwrap();
@@ -8987,6 +9033,7 @@ mod tests {
         assert_eq!(
             fields,
             [
+                "argv_secret_flags",
                 "examples",
                 "rule",
                 "storage_prefixes",

@@ -51,6 +51,11 @@ Local vault only; remote/cloud sync is separate and unstarted.
 - `collect` passes `&[]` card_dirs: gateway `characters` carries no card bytes — do not
   overclaim character file export.
 - `collect`/`apply` are `gated(...)`; `status`/`inspect`/`secret_key_policy` read-only.
+  `secret_key_policy` also publishes `argv_secret_flags` (from `SECRET_ARGV_FLAG_SUBSTRINGS` in
+  `anima-core::providers`, the same constant the shared argv masker uses). `settings/mcp/server-args`
+  stays a syncable key; secret-flag argv values are scrubbed value-aware at export via `mask_argv`
+  (exact `${VAR}` values pass through unmasked). No settings/sync export exists yet, so the scrub
+  call-site lands with that future feature.
   `apply` rejects archives whose manifest advertises `includes_secrets`
   (`archive contains provider credentials`) before `commit_archive` runs.
 - `VAULT_ARCHIVE_MAX_BYTES` (channel `MAX_WS_PAYLOAD_BYTES` − 8192, ×3/4) enforced pre-parse.

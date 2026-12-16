@@ -36,9 +36,13 @@ type SettingsLoadFn = fn(&anima_core::settings::SettingsStore) -> Result<serde_j
 type SettingsSaveFn =
     fn(&anima_core::settings::SettingsStore, serde_json::Value) -> Result<(), String>;
 
-/// Placeholder returned instead of MCP secret values. Sending it back in a
-/// `settings.set` PATCH keeps the stored credential instead of rotating it.
-pub const MCP_SECRET_MASK: &str = "********";
+/// The masker lives in `anima-core::providers` (shared with the vault
+/// secret-key policy); this module only re-exports the names its call
+/// sites and tests already use.
+pub use anima_core::providers::{
+    is_bare_secret_flag, leading_flag_arg, mask_argv, mask_secret_arg, secret_arg_flag,
+    MCP_SECRET_MASK,
+};
 
 /// File name of the daemon-owned ACP agent registry, kept beside the
 /// store (`airi.sqlite`). Mirrors the Electrobun `<appData>/airi/acp.json`
@@ -59,129 +63,6 @@ fn mask_secret_map(value: &serde_json::Value) -> serde_json::Value {
         serde_json::Value::String(_) => serde_json::Value::String(MCP_SECRET_MASK.to_string()),
         other => other.clone(),
     }
-}
-
-/// Mask the credential half of a secret-shaped CLI argument (`--token=…`,
-/// `--api-key=…`). The flag name is kept so the argument stays recognizable
-/// for editing; only the value is replaced.
-///
-/// A bare positional value has no flag to key on and is left alone: masking
-/// every string would also wipe paths, subcommands and tool names.
-/// Whether a CLI flag name is credential-bearing. Broader than
-/// [`is_secret_config_key`] because MCP args may use `--auth` / `--bearer`
-/// spellings that are not config keys, but inline credentials still leak.
-fn secret_arg_flag(flag: &str) -> bool {
-    if anima_core::providers::is_secret_config_key(flag) {
-        return true;
-    }
-    let normalized: String = flag
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
-    // Keep this list in sync with the secret-like shapes masked below.
-    [
-        "auth",
-        "authorization",
-        "bearer",
-        "token",
-        "secret",
-        "password",
-        "credential",
-        "apikey",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
-}
-
-/// Whether a whole argv element is a credential-bearing flag waiting for
-/// its value (`--token`, `--api-key`, ...). The flag itself is kept so the
-/// config stays recognizable; the following element carries the secret.
-fn is_bare_secret_flag(arg: &str) -> bool {
-    arg.starts_with('-')
-        && arg.len() > 1
-        && !arg.contains('=')
-        && !arg.chars().any(char::is_whitespace)
-        && secret_arg_flag(arg)
-}
-
-/// Split a leading flag token from the rest of a single-string argument
-/// (`--auth secret` -> (`--auth`, `secret`)). Only a leading dash flag is
-/// considered, so paths and subcommands are never mistaken for flags.
-fn leading_flag_arg(arg: &str) -> Option<(&str, &str)> {
-    if !arg.starts_with('-') {
-        return None;
-    }
-    let idx = arg.find(char::is_whitespace)?;
-    let (flag, rest) = arg.split_at(idx);
-    if flag.len() < 2 {
-        return None;
-    }
-    Some((flag, rest.trim_start()))
-}
-
-fn mask_secret_arg(arg: &str) -> String {
-    // `key=value` (or `--flag=value`) form: keep the flag, mask the value.
-    if let Some((flag, value)) = arg.split_once('=') {
-        if !value.is_empty() && secret_arg_flag(flag) {
-            let mut masked = String::with_capacity(flag.len() + 1 + MCP_SECRET_MASK.len());
-            masked.push_str(flag);
-            masked.push('=');
-            masked.push_str(MCP_SECRET_MASK);
-            return masked;
-        }
-        // Even when the flag is not itself secret-shaped, a `bearer …` value
-        // is credential material.
-        let lower_value = value.to_ascii_lowercase();
-        if lower_value.starts_with("bearer ") || lower_value == "bearer" {
-            return format!("{}={}", flag, MCP_SECRET_MASK);
-        }
-        return arg.to_string();
-    }
-    // Space-separated bearer token, e.g. `Authorization: Bearer abc`.
-    let lower = arg.to_ascii_lowercase();
-    if let Some(idx) = lower.find("bearer ") {
-        let end = idx + "bearer ".len();
-        if end < arg.len() {
-            return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
-        }
-    }
-    // Space-separated secret flag in one string, e.g. `--api-key secret`.
-    if let Some((flag, value)) = leading_flag_arg(arg) {
-        if !value.is_empty() && secret_arg_flag(flag) {
-            return format!("{flag} {MCP_SECRET_MASK}");
-        }
-    }
-    arg.to_string()
-}
-
-/// Stateful argv masking shared by MCP `args` and ACP agent args: a bare
-/// credential flag (`--token`) masks the following element, secret-shaped
-/// single elements mask via [`mask_secret_arg`], everything else (including
-/// non-strings, delegated to `non_string`) passes through untouched.
-fn mask_argv<F>(items: &[serde_json::Value], non_string: F) -> Vec<serde_json::Value>
-where
-    F: Fn(&serde_json::Value) -> serde_json::Value,
-{
-    let mut masked = Vec::with_capacity(items.len());
-    let mut mask_next = false;
-    for item in items {
-        if mask_next && item.as_str().is_some() {
-            mask_next = false;
-            masked.push(serde_json::Value::String(MCP_SECRET_MASK.to_string()));
-            continue;
-        }
-        mask_next = false;
-        match item.as_str() {
-            Some(arg) if is_bare_secret_flag(arg) => {
-                mask_next = true;
-                masked.push(item.clone());
-            }
-            Some(arg) => masked.push(serde_json::Value::String(mask_secret_arg(arg))),
-            None => masked.push(non_string(item)),
-        }
-    }
-    masked
 }
 
 /// Restore masked secrets in incoming MCP `args` from the stored args,

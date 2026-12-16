@@ -76,6 +76,11 @@ pub const SECRET_STORAGE_KEY_SUBSTRINGS: &[&str] = &[
 pub const SECRET_STORAGE_KEY_PREFIXES: &[&str] = &[
     // Only the credential-bearing leaves of these branches are secret: a
     // whole-branch rule would drop ordinary roster/server-args on backup.
+    // `settings/mcp/server-args` therefore stays syncable as a key. Its
+    // *values* are handled value-aware, not key-excluded: secret-flag argv
+    // values are scrubbed at export via [`mask_argv`] (daemon read masking
+    // uses the same masker), so only the credential half is redacted while
+    // the flag, command, ports and paths survive.
     "local:peers/device-keypair",
     "local:providers",
     "settings/credentials/",
@@ -169,6 +174,156 @@ pub fn merge_config_rotating_secrets(
         }
     }
     serde_json::Value::Object(merged)
+}
+
+/// Placeholder returned instead of secret argv values. Sending it back in a
+/// `settings.set` PATCH keeps the stored credential instead of rotating it.
+pub const MCP_SECRET_MASK: &str = "********";
+
+/// Normalized substrings that mark a CLI flag name as credential-bearing
+/// beyond the config-key policy (e.g. `--auth`, `--bearer`). Patterns only —
+/// never stored values. Public so `vault.secret_key_policy` can publish the
+/// exact rule the masker uses.
+pub const SECRET_ARGV_FLAG_SUBSTRINGS: &[&str] = &[
+    "auth",
+    "authorization",
+    "bearer",
+    "token",
+    "secret",
+    "password",
+    "credential",
+    "apikey",
+];
+
+/// Whether a CLI flag name is credential-bearing. Broader than
+/// [`is_secret_config_key`] because MCP/ACP args may use `--auth` /
+/// `--bearer` spellings that are not config keys, but inline credentials
+/// still leak. The single implementation shared by daemon read masking and
+/// the published policy reply.
+pub fn secret_arg_flag(flag: &str) -> bool {
+    if is_secret_config_key(flag) {
+        return true;
+    }
+    let normalized = normalize_config_key(flag);
+    SECRET_ARGV_FLAG_SUBSTRINGS
+        .iter()
+        .any(|needle| normalized.contains(needle))
+}
+
+/// Alias under the policy verb's vocabulary: same predicate as
+/// [`secret_arg_flag`], named for `argv_secret_flags` readers.
+pub fn is_secret_argv_flag(flag: &str) -> bool {
+    secret_arg_flag(flag)
+}
+
+/// Whether a whole argv element is a credential-bearing flag waiting for
+/// its value (`--token`, `--api-key`, ...). The flag itself is kept so the
+/// config stays recognizable; the following element carries the secret.
+pub fn is_bare_secret_flag(arg: &str) -> bool {
+    arg.starts_with('-')
+        && arg.len() > 1
+        && !arg.contains('=')
+        && !arg.chars().any(char::is_whitespace)
+        && secret_arg_flag(arg)
+}
+
+/// Split a leading flag token from the rest of a single-string argument
+/// (`--auth secret` -> (`--auth`, `secret`)). Only a leading dash flag is
+/// considered, so paths and subcommands are never mistaken for flags.
+pub fn leading_flag_arg(arg: &str) -> Option<(&str, &str)> {
+    if !arg.starts_with('-') {
+        return None;
+    }
+    let idx = arg.find(char::is_whitespace)?;
+    let (flag, rest) = arg.split_at(idx);
+    if flag.len() < 2 {
+        return None;
+    }
+    Some((flag, rest.trim_start()))
+}
+
+/// Whether `value` is exactly an env-var reference (`${NAME}`: starts `${`,
+/// ends `}`, non-empty inner, no nested `}`). No in-tree expansion exists,
+/// so the literal reference is non-secret and passes through the masker.
+fn is_env_var_ref(value: &str) -> bool {
+    value.len() > 3
+        && value.starts_with("${")
+        && value.ends_with('}')
+        && !value[2..value.len() - 1].contains('}')
+}
+
+/// Mask the credential half of a secret-shaped CLI argument (`--token=…`,
+/// `--api-key=…`). The flag name is kept so the argument stays recognizable
+/// for editing; only the value is replaced.
+///
+/// A bare positional value has no flag to key on and is left alone: masking
+/// every string would also wipe paths, subcommands and tool names. A value
+/// that is exactly `${VAR}` is never masked, in any form.
+pub fn mask_secret_arg(arg: &str) -> String {
+    // `key=value` (or `--flag=value`) form: keep the flag, mask the value.
+    if let Some((flag, value)) = arg.split_once('=') {
+        if !value.is_empty() && !is_env_var_ref(value) && secret_arg_flag(flag) {
+            return format!("{flag}={MCP_SECRET_MASK}");
+        }
+        // Even when the flag is not itself secret-shaped, a `bearer …` value
+        // is credential material.
+        let lower_value = value.to_ascii_lowercase();
+        if lower_value.starts_with("bearer ") || lower_value == "bearer" {
+            return format!("{}={}", flag, MCP_SECRET_MASK);
+        }
+        return arg.to_string();
+    }
+    // Space-separated bearer token, e.g. `Authorization: Bearer abc`.
+    let lower = arg.to_ascii_lowercase();
+    if let Some(idx) = lower.find("bearer ") {
+        let end = idx + "bearer ".len();
+        if end < arg.len() {
+            return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
+        }
+    }
+    // Space-separated secret flag in one string, e.g. `--api-key secret`.
+    if let Some((flag, value)) = leading_flag_arg(arg) {
+        if !value.is_empty() && !is_env_var_ref(value) && secret_arg_flag(flag) {
+            return format!("{flag} {MCP_SECRET_MASK}");
+        }
+    }
+    arg.to_string()
+}
+
+/// Stateful argv masking shared by MCP `args` and ACP agent args: a bare
+/// credential flag (`--token`) masks the following element, secret-shaped
+/// single elements mask via [`mask_secret_arg`], everything else (including
+/// non-strings, delegated to `non_string`) passes through untouched. A
+/// following element that is exactly `${VAR}` stays verbatim.
+pub fn mask_argv<F>(items: &[serde_json::Value], non_string: F) -> Vec<serde_json::Value>
+where
+    F: Fn(&serde_json::Value) -> serde_json::Value,
+{
+    let mut masked = Vec::with_capacity(items.len());
+    let mut mask_next = false;
+    for item in items {
+        if mask_next {
+            if let Some(arg) = item.as_str() {
+                mask_next = false;
+                masked.push(serde_json::Value::String(if is_env_var_ref(arg) {
+                    arg.to_string()
+                } else {
+                    MCP_SECRET_MASK.to_string()
+                }));
+                continue;
+            }
+        }
+        mask_next = false;
+        match item.as_str() {
+            Some(arg) if is_bare_secret_flag(arg) => {
+                mask_next = true;
+                masked.push(item.clone());
+            }
+            Some(arg) => masked.push(serde_json::Value::String(mask_secret_arg(arg))),
+            None => masked.push(non_string(item)),
+        }
+    }
+    masked
 }
 
 /// Infix of the single primary instance every provider has (`providerId:*`).
@@ -607,6 +762,55 @@ mod tests {
         assert_eq!(merged["api_key"], "NEW-KEY");
         assert!(merged.get("authHeader").is_none());
         assert_eq!(merged["baseUrl"], "https://new.test/v1");
+    }
+
+    #[test]
+    fn argv_masker_scrubs_secrets_and_passes_env_refs() {
+        let masked = |args: &[&str]| -> Vec<String> {
+            mask_argv(
+                &args
+                    .iter()
+                    .map(|a| serde_json::json!(a))
+                    .collect::<Vec<_>>(),
+                |v| v.clone(),
+            )
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+        };
+        // Equals, two-token, and one-string secret forms are masked; the
+        // flag is kept so the argument stays recognizable for editing.
+        assert_eq!(
+            masked(&["--token=SECRET"]),
+            [format!("--token={MCP_SECRET_MASK}")]
+        );
+        assert_eq!(masked(&["--token", "SECRET"]), ["--token", MCP_SECRET_MASK]);
+        assert_eq!(
+            masked(&["--auth SECRET"]),
+            [format!("--auth {MCP_SECRET_MASK}")]
+        );
+        // A value that is exactly `${VAR}` is a non-secret literal reference
+        // in every form and stays verbatim.
+        assert_eq!(masked(&["--token=${MY_TOKEN}"]), ["--token=${MY_TOKEN}"]);
+        assert_eq!(
+            masked(&["--token", "${MY_TOKEN}"]),
+            ["--token", "${MY_TOKEN}"]
+        );
+        assert_eq!(masked(&["--auth ${MY_TOKEN}"]), ["--auth ${MY_TOKEN}"]);
+        // Non-secret flags and positionals are never masked.
+        assert_eq!(
+            masked(&["--port=8080", "--port", "8080", "--verbose", "server.js"]),
+            ["--port=8080", "--port", "8080", "--verbose", "server.js"]
+        );
+        // A nested or empty reference is not the passthrough shape.
+        assert_eq!(
+            masked(&["--token=${}"]),
+            [format!("--token={MCP_SECRET_MASK}")]
+        );
+        assert_eq!(
+            masked(&["--token=${A}B}"]),
+            [format!("--token={MCP_SECRET_MASK}")]
+        );
     }
 
     #[test]
