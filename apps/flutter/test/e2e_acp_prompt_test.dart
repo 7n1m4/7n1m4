@@ -113,6 +113,113 @@ void main() {
     expect(await result, data);
   });
 
+  test('acpPrompt(sessionId:) sends session_id without command', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final sentBefore = fake.sent.length;
+    final result = client.acpPrompt(
+      sessionId: 'sess-42',
+      prompt: 'Continue this session',
+      permissionPolicy: 'auto-read',
+    );
+    await _pump();
+
+    expect(fake.sent, hasLength(sentBefore + 1));
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['type'], 'rpc');
+    expect(frame['action'], 'acp.prompt');
+    expect(frame['payload'], <String, dynamic>{
+      'session_id': 'sess-42',
+      'prompt': 'Continue this session',
+      'permission_policy': 'auto-read',
+    });
+    expect(
+      (frame['payload'] as Map<String, dynamic>),
+      isNot(contains('command')),
+    );
+
+    final data = <String, dynamic>{
+      'sessionId': 'sess-42',
+      'stopReason': 'end_turn',
+      'finalText': 'continued',
+      'updateCount': 1,
+    };
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.prompt',
+        'ok': true,
+        'data': data,
+        'id': frame['id'],
+      }),
+    );
+    expect(await result, data);
+  });
+
+  test('acpPrompt(sessionId:) wins over a supplied command', () async {
+    final fake = ScriptedTransport();
+    final client = DaemonClient(
+      transportFactory: () => fake,
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+    await _connect(client, fake);
+
+    final result = client.acpPrompt(
+      sessionId: 'sess-42',
+      command: 'opencode',
+      prompt: 'next turn',
+    );
+    await _pump();
+
+    final frame = jsonDecode(fake.sent.last) as Map<String, dynamic>;
+    expect(frame['action'], 'acp.prompt');
+    expect(frame['payload'], <String, dynamic>{
+      'session_id': 'sess-42',
+      'prompt': 'next turn',
+      'permission_policy': 'auto-all',
+    });
+
+    fake.receive(
+      jsonEncode(<String, dynamic>{
+        'type': 'rpc',
+        'action': 'acp.prompt',
+        'ok': true,
+        'data': <String, dynamic>{
+          'sessionId': 'sess-42',
+          'stopReason': 'end_turn',
+          'finalText': 'ok',
+          'updateCount': 1,
+        },
+        'id': frame['id'],
+      }),
+    );
+    await result;
+  });
+
+  test('acpPrompt without sessionId or command fails closed locally', () async {
+    final client = DaemonClient(
+      transportFactory: () => ScriptedTransport(),
+      authTimeout: const Duration(seconds: 2),
+      rpcTimeout: const Duration(seconds: 2),
+    );
+    addTearDown(client.dispose);
+
+    await expectLater(client.acpPrompt(prompt: 'hello'), throwsArgumentError);
+    await expectLater(
+      client.acpPrompt(sessionId: '', command: '', prompt: 'hello'),
+      throwsArgumentError,
+    );
+  });
+
   test('Sequential prompts preserve session and scope policy', () async {
     final fake = ScriptedTransport();
     final client = DaemonClient(

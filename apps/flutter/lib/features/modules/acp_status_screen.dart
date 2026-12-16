@@ -45,6 +45,9 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
   String? _status;
   String? _runError;
   String? _runResult;
+  bool _promptingSession = false;
+  String? _promptSessionError;
+  String? _promptSessionResult;
   bool _creating = false;
   bool _cancelling = false;
   String? _createResult;
@@ -642,6 +645,51 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
     );
   }
 
+  Future<void> _promptSession() async {
+    if (_promptingSession) return;
+    final sessionId = _sessionId.text.trim();
+    if (sessionId.isEmpty) {
+      setState(() => _promptSessionError = 'Enter a session id first.');
+      return;
+    }
+    final prompt = _prompt.text.trim();
+    if (prompt.isEmpty) {
+      setState(() => _promptSessionError = 'Enter a prompt first.');
+      return;
+    }
+    setState(() {
+      _promptingSession = true;
+      _promptSessionError = null;
+      _promptSessionResult = null;
+    });
+    try {
+      final result = await widget.client.acpPrompt(
+        sessionId: sessionId,
+        prompt: prompt,
+        permissionPolicy: _permissionPolicy,
+      );
+      if (!mounted) return;
+      setState(() {
+        _promptingSession = false;
+        _promptSessionResult =
+            (result['finalText'] ?? result['stopReason'] ?? '').toString();
+        if (_promptSessionResult!.isEmpty) {
+          _promptSessionResult = result.toString();
+        }
+      });
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() {
+          _promptSessionError = userSafeConnectionError(
+            error,
+            context: 'acp.prompt',
+          );
+          _promptingSession = false;
+        });
+      }
+    }
+  }
+
   Future<void> _cancel() async {
     final sessionId = _sessionId.text.trim();
     if (sessionId.isEmpty) {
@@ -832,6 +880,24 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(_runResult!),
             ),
+          if (_promptSessionError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                _promptSessionError!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          if (_promptingSession)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (_promptSessionResult != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(_promptSessionResult!),
+            ),
           const Divider(),
           const Text(
             'Session management',
@@ -850,6 +916,13 @@ class _AcpStatusScreenState extends State<AcpStatusScreen> {
             spacing: 8,
             runSpacing: 8,
             children: <Widget>[
+              FilledButton(
+                onPressed:
+                    _promptingSession || _lifecycleInFlight() || !_connected
+                    ? null
+                    : _promptSession,
+                child: const Text('Prompt session'),
+              ),
               FilledButton(
                 onPressed: _creating || _lifecycleBusy.isNotEmpty
                     ? null

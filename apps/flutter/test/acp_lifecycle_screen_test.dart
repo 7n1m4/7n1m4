@@ -185,6 +185,10 @@ Future<void> _enterSessionId(WidgetTester tester, String id) async {
   await tester.enterText(find.byType(TextField).at(3), id);
 }
 
+Future<void> _enterPrompt(WidgetTester tester, String text) async {
+  await tester.enterText(find.byType(TextField).at(2), text);
+}
+
 void main() {
   testWidgets('Load invokes acp.load_session and shows the loaded session', (
     tester,
@@ -565,6 +569,137 @@ void main() {
 
     expect(_framesForAction(fake, 'acp.set_config_option'), isEmpty);
     expect(find.text('Enter a config value first.'), findsOneWidget);
+  });
+
+  testWidgets('Prompt session sends acp.prompt on the session id', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    await _enterPrompt(tester, 'hello session');
+    await _enterSessionId(tester, 'sess-9');
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+
+    final frame = _lastFrameForAction(fake, 'acp.prompt');
+    expect(frame, isNotNull);
+    expect(frame!['payload'], <String, dynamic>{
+      'session_id': 'sess-9',
+      'prompt': 'hello session',
+      'permission_policy': 'prompt',
+    });
+    expect(_framesForAction(fake, 'acp.run'), isEmpty);
+
+    _replyOk(fake, frame, <String, dynamic>{
+      'sessionId': 'sess-9',
+      'stopReason': 'end_turn',
+      'finalText': 'session answer',
+      'updateCount': 1,
+    });
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('session answer'), findsOneWidget);
+  });
+
+  testWidgets('Prompt session error surfaces inline and re-enables', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    await _enterPrompt(tester, 'hello session');
+    await _enterSessionId(tester, 'sess-9');
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+
+    final frame = _lastFrameForAction(fake, 'acp.prompt');
+    expect(frame, isNotNull);
+    _replyError(fake, frame!, 'boom');
+    await tester.pump();
+    await tester.pump();
+
+    expect(
+      find.text('Connection failed. Check the daemon and retry.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Prompt session'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+  });
+
+  testWidgets('empty prompt blocks Prompt session locally', (tester) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    await _enterSessionId(tester, 'sess-9');
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+
+    expect(_framesForAction(fake, 'acp.prompt'), isEmpty);
+    expect(_framesForAction(fake, 'acp.run'), isEmpty);
+    expect(find.text('Enter a prompt first.'), findsOneWidget);
+  });
+
+  testWidgets('empty session id blocks Prompt session locally', (tester) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    await _enterPrompt(tester, 'hello session');
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+
+    expect(_framesForAction(fake, 'acp.prompt'), isEmpty);
+    expect(_framesForAction(fake, 'acp.run'), isEmpty);
+    expect(find.text('Enter a session id first.'), findsOneWidget);
+  });
+
+  testWidgets('Prompt session busy state blocks a duplicate call', (
+    tester,
+  ) async {
+    final (client, fake) = await _widgetClient(tester);
+    addTearDown(() => _disposeClient(tester, client));
+    await _pumpScreen(tester, client, fake);
+
+    await _enterPrompt(tester, 'hello session');
+    await _enterSessionId(tester, 'sess-9');
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+
+    expect(_framesForAction(fake, 'acp.prompt'), hasLength(1));
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Prompt session'),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Prompt session'));
+    await tester.pump();
+    expect(_framesForAction(fake, 'acp.prompt'), hasLength(1));
+
+    final frame = _lastFrameForAction(fake, 'acp.prompt');
+    _replyOk(fake, frame!, <String, dynamic>{
+      'sessionId': 'sess-9',
+      'stopReason': 'end_turn',
+      'finalText': 'done',
+      'updateCount': 1,
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('done'), findsOneWidget);
   });
 
   testWidgets('lifecycle RPC errors surface a user-safe message', (

@@ -2898,18 +2898,32 @@ class DaemonClient {
 
   /// Prompt an ACP agent (`acp.prompt`): send [prompt] and return the
   /// daemon's result (`sessionId`, `stopReason`, `finalText`, `updateCount`).
+  ///
+  /// With a non-empty [sessionId], the daemon routes the turn to that
+  /// existing live registry handle — [command] is omitted (and ignored
+  /// there) and no session is respawned. Without one, the legacy
+  /// fresh-session spawn needs a non-empty [command]. Supplying neither
+  /// fails closed locally with an [ArgumentError] instead of sending a
+  /// payload the daemon could only reject.
   Future<Map<String, dynamic>> acpPrompt({
-    required String command,
+    String? command,
+    String? sessionId,
     required String prompt,
     List<String> args = const <String>[],
     Map<String, String>? env,
     String? cwd,
     String permissionPolicy = 'auto-all',
   }) async {
+    final hasSession = sessionId != null && sessionId.isNotEmpty;
+    final hasCommand = command != null && command.isNotEmpty;
+    if (!hasSession && !hasCommand) {
+      throw ArgumentError('acpPrompt requires a sessionId or a command');
+    }
     final reply = await _callOk(
       'acp.prompt',
       payload: <String, dynamic>{
-        'command': command,
+        if (hasSession) 'session_id': sessionId,
+        if (!hasSession && hasCommand) 'command': command,
         'prompt': prompt,
         if (args.isNotEmpty) 'args': args,
         if (env != null && env.isNotEmpty) 'env': env,
@@ -2918,9 +2932,7 @@ class DaemonClient {
       },
     );
     final data = reply.data;
-    return data is Map<String, dynamic>
-        ? data
-        : const <String, dynamic>{};
+    return data is Map<String, dynamic> ? data : const <String, dynamic>{};
   }
 
   /// Cancel an in-flight ACP turn (`acp.cancel`) for the live session
