@@ -39,7 +39,9 @@ class ModelStageRuntime {
   ModelBackend? _backend;
   final LipSyncSmoother _smoother = LipSyncSmoother();
   Duration _ambientElapsed = Duration.zero;
+  String? _lastFrameActorId;
   int? _lastFrameSeq;
+  String? _lastCueActorId;
   int? _lastCueSeq;
   double? _lastAmbientPhase;
 
@@ -55,7 +57,9 @@ class ModelStageRuntime {
   /// an unhandled future.
   Future<void> load(DisplayModel model, {Map<String, dynamic>? options}) async {
     final generation = ++_generation;
+    _lastFrameActorId = null;
     _lastFrameSeq = null;
+    _lastCueActorId = null;
     _lastCueSeq = null;
     _lastAmbientPhase = null;
     _smoother.reset();
@@ -99,10 +103,15 @@ class ModelStageRuntime {
   /// mouth. The native backend receives a continuous weight in `[0, 1]`.
   Future<void> lipSync(LipSyncRmsData frame, {String? actorId}) async {
     if (actorId != null && frame.actorId != actorId) return;
-    final last = _lastFrameSeq;
-    if (last != null && frame.seq <= last) return;
     final handle = _handle;
     if (handle == null || _snapshot.status != ModelStageStatus.ready) return;
+    final sameActor = _lastFrameActorId == frame.actorId;
+    final last = _lastFrameSeq;
+    if (sameActor && last != null && frame.seq <= last) return;
+    if (!sameActor && _lastFrameActorId != null) {
+      _smoother.reset();
+    }
+    _lastFrameActorId = frame.actorId;
     _lastFrameSeq = frame.seq;
     final weight = _smoother.tick(frame.level, 1 / 30);
     await _backend!.setLipSync(handle, weight);
@@ -121,10 +130,12 @@ class ModelStageRuntime {
   /// backend decides how to blend expressions so unmanaged mouth/blink morphs
   /// survive an emotion switch.
   Future<void> emotion(StageExpressionCue cue) async {
-    final last = _lastCueSeq;
-    if (last != null && cue.seq <= last) return;
     final handle = _handle;
     if (handle == null || _snapshot.status != ModelStageStatus.ready) return;
+    final sameActor = _lastCueActorId == cue.actorId;
+    final last = _lastCueSeq;
+    if (sameActor && last != null && cue.seq <= last) return;
+    _lastCueActorId = cue.actorId;
     _lastCueSeq = cue.seq;
     await _backend!.setEmotion(handle, cue);
     _publish(
@@ -174,9 +185,12 @@ class ModelStageRuntime {
   Future<void> clear() async {
     _generation++;
     await _clearHandle();
+    _lastFrameActorId = null;
     _lastFrameSeq = null;
+    _lastCueActorId = null;
     _lastCueSeq = null;
     _ambientElapsed = Duration.zero;
+
     _lastAmbientPhase = null;
     _smoother.reset();
     _publish(const ModelStageSnapshot(status: ModelStageStatus.none));

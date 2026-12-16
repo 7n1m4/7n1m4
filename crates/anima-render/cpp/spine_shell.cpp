@@ -194,6 +194,273 @@ void buildSessionDraws(airi_spine_session *session, SessionDraw *out) {
     }
 }
 
+// Strict RFC 8259 JSON pre-validator run before spine-cpp's `Json` parser.
+// Vendored spine-cpp calls `assert(value)` inside `Json::Json(const char*)`
+// on any syntax error (aborting the process) and dereferences `bones->_size`
+// without checking whether `"bones"` is present. Validating here lets
+// malformed/non-JSON/truncated skeleton input fail gracefully with rc=0 and a
+// descriptive `lastError`.
+class SpineJsonValidator {
+public:
+    SpineJsonValidator(const char *data, size_t len) : data_(data), len_(len) {}
+
+    bool validate(std::string &error) {
+        for (size_t i = 0; i < len_; ++i) {
+            if (data_[i] == '\0') {
+                error = "Invalid skeleton JSON: embedded NUL byte";
+                return false;
+            }
+        }
+        skipWs();
+        if (pos_ >= len_) {
+            error = "Invalid skeleton JSON: empty input";
+            return false;
+        }
+        if (data_[pos_] != '{') {
+            error = "Invalid skeleton JSON: root must be a JSON object";
+            return false;
+        }
+        bool hasBonesArray = false;
+        if (!parseObject(0, &hasBonesArray, error)) {
+            return false;
+        }
+        skipWs();
+        if (pos_ != len_) {
+            error = "Invalid skeleton JSON: trailing content after root object";
+            return false;
+        }
+        if (!hasBonesArray) {
+            error = "Invalid skeleton JSON: missing required 'bones' array";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    static constexpr int kMaxDepth = 128;
+
+    const char *data_;
+    size_t len_;
+    size_t pos_ = 0;
+
+    void skipWs() {
+        while (pos_ < len_) {
+            unsigned char c = static_cast<unsigned char>(data_[pos_]);
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    static bool isHex(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    bool parseString(std::string *outRawKey, std::string &error) {
+        if (pos_ >= len_ || data_[pos_] != '"') {
+            error = "Invalid skeleton JSON: expected string";
+            return false;
+        }
+        ++pos_;
+        size_t start = pos_;
+        bool hasEscape = false;
+        while (pos_ < len_) {
+            unsigned char c = static_cast<unsigned char>(data_[pos_]);
+            if (c == '"') {
+                if (outRawKey) {
+                    if (!hasEscape) {
+                        outRawKey->assign(data_ + start, pos_ - start);
+                    } else {
+                        outRawKey->clear();
+                    }
+                }
+                ++pos_;
+                return true;
+            }
+            if (c < 0x20) {
+                error = "Invalid skeleton JSON: unescaped control character in string";
+                return false;
+            }
+            if (c == '\\') {
+                hasEscape = true;
+                ++pos_;
+                if (pos_ >= len_) {
+                    error = "Invalid skeleton JSON: unterminated escape sequence";
+                    return false;
+                }
+                char esc = data_[pos_];
+                switch (esc) {
+                    case '"': case '\\': case '/': case 'b':
+                    case 'f': case 'n': case 'r': case 't':
+                        ++pos_;
+                        break;
+                    case 'u':
+                        if (pos_ + 4 >= len_) {
+                            error = "Invalid skeleton JSON: truncated unicode escape";
+                            return false;
+                        }
+                        for (int k = 1; k <= 4; ++k) {
+                            if (!isHex(data_[pos_ + k])) {
+                                error = "Invalid skeleton JSON: invalid unicode escape";
+                                return false;
+                            }
+                        }
+                        pos_ += 5;
+                        break;
+                    default:
+                        error = "Invalid skeleton JSON: invalid escape character";
+                        return false;
+                }
+            } else {
+                ++pos_;
+            }
+        }
+        error = "Invalid skeleton JSON: unterminated string";
+        return false;
+    }
+
+    bool parseNumber(std::string &error) {
+        if (pos_ < len_ && data_[pos_] == '-') ++pos_;
+        if (pos_ >= len_ || data_[pos_] < '0' || data_[pos_] > '9') {
+            error = "Invalid skeleton JSON: malformed number";
+            return false;
+        }
+        while (pos_ < len_ && data_[pos_] >= '0' && data_[pos_] <= '9') ++pos_;
+        if (pos_ < len_ && data_[pos_] == '.') {
+            ++pos_;
+            if (pos_ >= len_ || data_[pos_] < '0' || data_[pos_] > '9') {
+                error = "Invalid skeleton JSON: malformed fractional number";
+                return false;
+            }
+            while (pos_ < len_ && data_[pos_] >= '0' && data_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < len_ && (data_[pos_] == 'e' || data_[pos_] == 'E')) {
+            ++pos_;
+            if (pos_ < len_ && (data_[pos_] == '+' || data_[pos_] == '-')) ++pos_;
+            if (pos_ >= len_ || data_[pos_] < '0' || data_[pos_] > '9') {
+                error = "Invalid skeleton JSON: malformed exponent";
+                return false;
+            }
+            while (pos_ < len_ && data_[pos_] >= '0' && data_[pos_] <= '9') ++pos_;
+        }
+        return true;
+    }
+
+    bool parseLiteral(const char *lit, size_t litLen, std::string &error) {
+        if (pos_ + litLen > len_ || std::memcmp(data_ + pos_, lit, litLen) != 0) {
+            error = "Invalid skeleton JSON: invalid token";
+            return false;
+        }
+        pos_ += litLen;
+        return true;
+    }
+
+    bool parseArray(int depth, std::string &error) {
+        if (depth >= kMaxDepth) {
+            error = "Invalid skeleton JSON: nesting depth exceeded";
+            return false;
+        }
+        ++pos_; // consume '['
+        skipWs();
+        if (pos_ < len_ && data_[pos_] == ']') {
+            ++pos_;
+            return true;
+        }
+        for (;;) {
+            if (!parseValue(depth + 1, error)) return false;
+            skipWs();
+            if (pos_ >= len_) {
+                error = "Invalid skeleton JSON: unterminated array";
+                return false;
+            }
+            if (data_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            if (data_[pos_] != ',') {
+                error = "Invalid skeleton JSON: expected ',' or ']' in array";
+                return false;
+            }
+            ++pos_;
+            skipWs();
+        }
+    }
+
+    bool parseObject(int depth, bool *outHasBonesArray, std::string &error) {
+        if (depth >= kMaxDepth) {
+            error = "Invalid skeleton JSON: nesting depth exceeded";
+            return false;
+        }
+        ++pos_; // consume '{'
+        skipWs();
+        if (pos_ < len_ && data_[pos_] == '}') {
+            ++pos_;
+            return true;
+        }
+        std::string key;
+        for (;;) {
+            if (!parseString(outHasBonesArray ? &key : nullptr, error)) return false;
+            skipWs();
+            if (pos_ >= len_ || data_[pos_] != ':') {
+                error = "Invalid skeleton JSON: expected ':' after object key";
+                return false;
+            }
+            ++pos_;
+            skipWs();
+            bool isBonesKey = outHasBonesArray && key == "bones";
+            if (isBonesKey && pos_ < len_ && data_[pos_] == '[') {
+                *outHasBonesArray = true;
+            }
+            if (!parseValue(depth + 1, error)) return false;
+            skipWs();
+            if (pos_ >= len_) {
+                error = "Invalid skeleton JSON: unterminated object";
+                return false;
+            }
+            if (data_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            if (data_[pos_] != ',') {
+                error = "Invalid skeleton JSON: expected ',' or '}' in object";
+                return false;
+            }
+            ++pos_;
+            skipWs();
+        }
+    }
+
+    bool parseValue(int depth, std::string &error) {
+        skipWs();
+        if (pos_ >= len_) {
+            error = "Invalid skeleton JSON: unexpected end of input";
+            return false;
+        }
+        switch (data_[pos_]) {
+            case '{': return parseObject(depth, nullptr, error);
+            case '[': return parseArray(depth, error);
+            case '"': return parseString(nullptr, error);
+            case 't': return parseLiteral("true", 4, error);
+            case 'f': return parseLiteral("false", 5, error);
+            case 'n': return parseLiteral("null", 4, error);
+            case '-':
+            case '0': case '1': case '2': case '3': case '4':
+            case '5': case '6': case '7': case '8': case '9':
+                return parseNumber(error);
+            default:
+                error = "Invalid skeleton JSON: unexpected token";
+                return false;
+        }
+    }
+};
+
+bool validateSpineSkeletonJson(const uint8_t *skel, size_t skel_len, std::string &error) {
+    SpineJsonValidator validator(reinterpret_cast<const char *>(skel), skel_len);
+    return validator.validate(error);
+}
+
 } // namespace
 
 static std::string toStdString(const spine::String &s) {
@@ -256,6 +523,11 @@ extern "C" int32_t airi_spine_load(airi_spine_session *session,
             return 0;
         }
     } else {
+        std::string jsonErr;
+        if (!validateSpineSkeletonJson(skel, skel_len, jsonErr)) {
+            session->lastError = jsonErr;
+            return 0;
+        }
         // SkeletonJson requires NUL-terminated input.
         std::string json((const char *) skel, skel_len);
         spine::SkeletonJson jsonReader(&attachmentLoader);
@@ -335,7 +607,7 @@ extern "C" const char *airi_spine_skin_name(airi_spine_session *session, size_t 
 }
 
 extern "C" int32_t airi_spine_set_skin(airi_spine_session *session, const char *name) {
-    if (!session || !session->skeleton || !session->skeletonData || !name) return 0;
+    if (!session || !session->skeleton || !session->skeletonData || !name || !*name) return 0;
     spine::String skinName(name);
     // Skeleton::setSkin silently no-ops on unknown names; validate first so
     // the bridge can report honestly.
@@ -413,7 +685,7 @@ extern "C" float airi_spine_get_render_scale(const airi_spine_session *session) 
 }
 
 extern "C" int32_t airi_spine_set_animation(airi_spine_session *session, size_t track, const char *name, int32_t loop) {
-    if (!session || !session->state || !session->skeletonData || !name) return 0;
+    if (!session || !session->state || !session->skeletonData || !name || !*name) return 0;
     if (!session->skeletonData->findAnimation(spine::String(name))) return 0;
     session->state->setAnimation(track, spine::String(name), loop != 0);
     return 1;
@@ -431,6 +703,7 @@ extern "C" void airi_spine_set_default_mix(airi_spine_session *session, float se
 
 extern "C" void airi_spine_set_lip_sync(airi_spine_session *session, float weight) {
     if (!session) return;
+    if (std::isnan(weight)) weight = 0.0f;
     if (weight < 0.0f) weight = 0.0f;
     if (weight > 1.0f) weight = 1.0f;
     session->lipSync = weight;

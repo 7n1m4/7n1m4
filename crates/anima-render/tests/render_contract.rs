@@ -501,3 +501,27 @@ fn vrm_set_options_on_loaded_model_is_ok_noop() {
     drop(backend);
     reclaim_state(state);
 }
+
+#[test]
+fn try_create_loads_and_decodes_rgba8_pages() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bundle = write_synthetic_bundle(dir.path());
+    let state = Box::into_raw(Box::new(RegistryState {
+        next: AtomicU32::new(1),
+        released: AtomicU32::new(0),
+        last_w: AtomicU32::new(0),
+        last_h: AtomicU32::new(0),
+    })) as *mut c_void;
+    let registry = TextureRegistry::new(register, release, state);
+
+    let mut backend =
+        RenderBackend::try_create(kind::SPINE, registry).expect("try_create spine backend");
+    let handle = backend.load(bundle.to_str().unwrap()).expect("load");
+    let pages = backend.pages(handle).expect("pages");
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].format, anima_render::TextureFormat::Rgba8);
+
+    backend.dispose(handle).expect("dispose");
+    drop(backend);
+    reclaim_state(state as *mut RegistryState);
+}

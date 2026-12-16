@@ -76,6 +76,10 @@ fn node_to_mesh(doc: &VrmDocument, node: u32) -> Option<u32> {
 }
 
 /// A mesh bind addresses the same target slot on each of its primitives.
+///
+/// Enforces the [`MorphTarget`] invariant that `position_deltas` and
+/// `normal_deltas` always have identical lengths: targets where both
+/// attributes are present with disagreeing counts are skipped cleanly.
 fn read_targets(
     doc: &VrmDocument,
     mesh_idx: u32,
@@ -91,22 +95,42 @@ fn read_targets(
         let Some((positions, normals, _)) = reader.read_morph_targets().nth(target_idx) else {
             continue;
         };
-        let count = match (&positions, &normals) {
-            (Some(p), _) => p.len(),
-            (_, Some(n)) => n.len(),
-            _ => continue,
+        let (position_deltas, normal_deltas) = match (positions, normals) {
+            (Some(p), Some(n)) => {
+                if p.len() != n.len() {
+                    continue;
+                }
+                let p: Vec<[f32; 3]> = p.collect();
+                let n: Vec<[f32; 3]> = n.collect();
+                if p.len() != n.len() {
+                    continue;
+                }
+                (p, n)
+            }
+            (Some(p), None) => {
+                let p: Vec<[f32; 3]> = p.collect();
+                let n = vec![[0.0; 3]; p.len()];
+                (p, n)
+            }
+            (None, Some(n)) => {
+                let n: Vec<[f32; 3]> = n.collect();
+                let p = vec![[0.0; 3]; n.len()];
+                (p, n)
+            }
+            (None, None) => continue,
         };
         out.push(MorphTarget {
             mesh: mesh_idx,
             primitive,
             target: target_idx,
             preset: preset.to_owned(),
-            position_deltas: positions.map_or_else(|| vec![[0.0; 3]; count], Iterator::collect),
-            normal_deltas: normals.map_or_else(|| vec![[0.0; 3]; count], Iterator::collect),
+            position_deltas,
+            normal_deltas,
             weight: 0.0,
         });
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -376,5 +400,67 @@ mod tdd_w141_tests {
         // Mesh index past the document's meshes.
         read_targets(&doc, 99, 0, "no_mesh", &mut out);
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn read_targets_skips_mismatched_position_and_normal_delta_counts() {
+        // Accessor 0: base POSITION (2 verts, 24 bytes)
+        // Accessor 1: target POSITION (2 verts, 24 bytes)
+        // Accessor 2: target NORMAL (1 vert, 12 bytes) -> disagrees with Accessor 1
+        // Accessor 3: target NORMAL (2 verts, 24 bytes) -> matches Accessor 1
+        let floats: Vec<f32> = vec![
+            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, // acc 0 (2 vec3)
+            0.1, 0.0, 0.0, 0.2, 0.0, 0.0, // acc 1 (2 vec3)
+            0.0, 1.0, 0.0, // acc 2 (1 vec3)
+            0.0, 0.5, 0.0, 0.0, 0.6, 0.0, // acc 3 (2 vec3)
+        ];
+        let blob: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let root: gltf::json::Root = serde_json::from_value(serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": blob.len()}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 24, "byteLength": 24},
+                {"buffer": 0, "byteOffset": 48, "byteLength": 12},
+                {"buffer": 0, "byteOffset": 60, "byteLength": 24},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                {"bufferView": 2, "componentType": 5126, "count": 1, "type": "VEC3"},
+                {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"},
+            ],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0},
+                "targets": [
+                    {"POSITION": 1, "NORMAL": 2},
+                    {"POSITION": 2, "NORMAL": 3},
+                    {"POSITION": 1, "NORMAL": 3},
+                ],
+            }]}],
+            "nodes": [{"mesh": 0}],
+        }))
+        .unwrap();
+        let doc = VrmDocument {
+            gltf: gltf::Document::from_json_without_validation(root),
+            blob,
+            extensions: VrmExtensions::default(),
+        };
+
+        let mut out = Vec::new();
+        // Mismatched (2 pos vs 1 norm) and (1 pos vs 2 norm) must both be skipped.
+        read_targets(&doc, 0, 0, "pos_longer", &mut out);
+        read_targets(&doc, 0, 1, "norm_longer", &mut out);
+        assert!(
+            out.is_empty(),
+            "mismatched pos/normal targets must be rejected, got {out:?}"
+        );
+
+        // Matching target (2 pos vs 2 norm) still succeeds and preserves the invariant.
+        read_targets(&doc, 0, 2, "matched", &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].preset, "matched");
+        assert_eq!(out[0].position_deltas.len(), 2);
+        assert_eq!(out[0].normal_deltas.len(), 2);
     }
 }

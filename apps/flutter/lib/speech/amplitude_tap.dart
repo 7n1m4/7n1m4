@@ -29,6 +29,7 @@ class AmplitudeTap {
   final int windowMs;
 
   bool _done = false;
+  int _generation = 0;
 
   /// True after the source has been fully drained and the terminal frame was
   /// produced (or suppressed because the tap was aborted).
@@ -36,9 +37,20 @@ class AmplitudeTap {
 
   /// Lazily computes and emits one [AmplitudeLevel] per window.
   ///
+  /// Calling [run] again starts a fresh generation, resetting [isDone] to
+  /// `false` and superseding any earlier in-flight run so stale callbacks
+  /// cannot emit frames or mutate [isDone].
+  ///
   /// The stream completes after exactly one [AmplitudeDone] on natural end.
   /// An aborted tap emits no levels from the point of abort and no Done.
-  Stream<AmplitudeFrame> run() async* {
+  Stream<AmplitudeFrame> run() {
+    final gen = ++_generation;
+    _done = false;
+    return _run(gen);
+  }
+
+  Stream<AmplitudeFrame> _run(int gen) async* {
+    if (gen != _generation) return;
     final windowSamples = math.max(
       1,
       source.sampleRate * math.max(windowMs, 5) ~/ 1000,
@@ -47,6 +59,7 @@ class AmplitudeTap {
     var count = 0;
 
     await for (final sample in source.open()) {
+      if (gen != _generation) return;
       if (abort.isAborted) {
         // Drain without accumulating: "silence while aborted". Drop any
         // partial window so the tail flush cannot emit post-abort audio.
@@ -58,12 +71,13 @@ class AmplitudeTap {
       count += 1;
       if (count >= windowSamples) {
         yield AmplitudeLevel(_level(acc, count));
+        if (gen != _generation) return;
         acc = 0.0;
         count = 0;
       }
     }
 
-    if (_done) return;
+    if (gen != _generation || _done) return;
     _done = true;
     if (abort.isAborted) return;
 

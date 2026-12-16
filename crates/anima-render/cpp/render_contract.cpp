@@ -51,6 +51,7 @@ void airi_spine_set_render_scale(airi_spine_session *session, float scale);
 int32_t airi_spine_has_animation(const airi_spine_session *session, const char *name);
 }
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -128,12 +129,14 @@ static bool loadSpine(airi_spine_session *session, const char *path,
 }
 
 static float clamp01(float v) {
+    if (std::isnan(v)) return 0.0f;
     if (v < 0.0f) return 0.0f;
     if (v > 1.0f) return 1.0f;
     return v;
 }
 
 static float clampRange(float v, float lo, float hi) {
+    if (std::isnan(v)) return lo;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
@@ -435,17 +438,23 @@ extern "C" void airi_render_frame_counts(airi_render_backend *backend,
                                          size_t *out_vertices,
                                          size_t *out_indices,
                                          size_t *out_draws) {
+    if (!backend) {
+        if (out_vertices) *out_vertices = 0;
+        if (out_indices) *out_indices = 0;
+        if (out_draws) *out_draws = 0;
+        return;
+    }
     // The VRM driver owns the per-model geometry, so the counters must come
     // from airi_vrm_frame_counts; only the Spine table is reachable below.
-    if (backend && backend->kind == AIRI_RENDER_KIND_VRM) {
+    if (backend->kind == AIRI_RENDER_KIND_VRM) {
         airi_vrm_frame_counts(backend, handle, out_vertices, out_indices, out_draws);
         return;
     }
-    if (backend && backend->kind == AIRI_RENDER_KIND_MMD) {
+    if (backend->kind == AIRI_RENDER_KIND_MMD) {
         airi_mmd_frame_counts(backend, handle, out_vertices, out_indices, out_draws);
         return;
     }
-    if (backend && backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
         airi_live2d_frame_counts(backend, handle, out_vertices, out_indices,
                                  out_draws);
         return;
@@ -642,7 +651,9 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
     it->second.emotionIntensity = clamp01(intensity);
     it->second.emotionSeq = seq;
     it->second.emotionTsMs = ts_ms;
-    airi_spine_set_animation(it->second.session, 1, it->second.emotionTag.c_str(), 0);
+    if (!it->second.emotionTag.empty()) {
+        airi_spine_set_animation(it->second.session, 1, it->second.emotionTag.c_str(), 0);
+    }
     return 0;
 }
 

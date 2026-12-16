@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "description": "Monotonic coverage floors and diff-coverage gate defaults. Floors only ratchet upward after verified waves.",
+  "diff_gate": {
+    "description": "Default minimum coverage required on added/modified executable lines and branches in PR diffs.",
+    "min_diff_line_pct": 90.0,
+    "min_diff_branch_pct": 80.0
+  },
+  "surfaces": {
+    "apps_flutter_prod": {
+      "include_globs": [
+        "apps/flutter/lib/**/*.dart"
+      ],
+      "exclude_globs": [
+        "apps/flutter/lib/l10n/app_localizations*.dart"
+      ],
+      "line_floor_pct": 96.0,
+      "branch_floor_pct": 90.5,
+      "measured_at_commit": "f001e30a0",
+      "measured_line_pct": 96.85,
+      "measured_branch_pct": 91.33
+    }
+  }
+}

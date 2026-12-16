@@ -348,6 +348,12 @@ void main() {
 
     testWidgets('sticker hover reveals delete and dispatch removes overlay',
         (tester) async {
+      // Give the stage a wide surface so StickerPlacementStore's 10–90%
+      // scatter always lands clear of the corner overlays and viewport edges.
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(2000, 1600);
+      addTearDown(tester.view.reset);
+
       await tester.pumpWidget(stage());
       await tester.pump();
       await tester.tap(find.byKey(const Key('sticker-spawn-button')));

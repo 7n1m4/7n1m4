@@ -274,4 +274,46 @@ void main() {
     expect(captured!.scheme, 'ws');
     expect(captured!.host, '10.0.0.5');
   });
+
+  testWidgets('host and port validators read live controller values before rebuild',
+      (tester) async {
+    final captured = <ConnectionSettings>[];
+    await tester.pumpWidget(
+      screen(onConnect: (settings) async => captured.add(settings)),
+    );
+
+    final hostController = tester
+        .widget<TextFormField>(find.widgetWithText(TextFormField, 'Host'))
+        .controller!;
+    final portController = tester
+        .widget<TextFormField>(find.widgetWithText(TextFormField, 'Port'))
+        .controller!;
+    final tokenController = tester
+        .widget<TextFormField>(find.widgetWithText(TextFormField, 'Auth token'))
+        .controller!;
+
+    // Mutate controllers to invalid host and out-of-range numeric port WITHOUT
+    // pumping a rebuild; live validation must reject them immediately.
+    hostController.text = '';
+    portController.text = '99999';
+    tokenController.text = 'tok';
+    pressConnect(tester);
+    await tester.pumpAndSettle();
+
+    expect(captured, isEmpty);
+    expect(find.text('Host is required.'), findsOneWidget);
+    expect(find.text('Port must be between 1 and 65535.'), findsOneWidget);
+
+    // Mutate back to valid values WITHOUT pumping a rebuild; live validation
+    // must accept them immediately.
+    hostController.text = '127.0.0.1';
+    portController.text = '6121';
+    pressConnect(tester);
+    await tester.pumpAndSettle();
+
+    expect(captured, hasLength(1));
+    expect(captured.single.host, '127.0.0.1');
+    expect(captured.single.port, 6121);
+  });
 }
+

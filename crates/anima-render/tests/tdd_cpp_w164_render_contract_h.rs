@@ -12,7 +12,7 @@
 //!     is_available 0; Spine-path verbs then miss the model table -> 2
 //!     (dispose stays idempotent 0).
 //!   * Model lookup keys on `handle.id` only; sink values clamp01 into
-//!     [0, 1] (+-inf clamp to the ends; NaN slips past both comparisons).
+//!     [0, 1] (+-inf clamp to the ends; NaN sanitizes to 0.0).
 //!   * `airi_render_pages` writes `*out_count = 1` before the cap check
 //!     (cap < 1 -> 3); render cap shortfall -> 3 with buffers untouched.
 //!   * Known kind wire indices: VRM 0, SPINE 1, MMD 2, LIVE2D 3 (proven by
@@ -355,13 +355,17 @@ const SKELETON_JSON: &str = r#"{
     "animations": { "idle": { "bones": { "root": { "rotate": [ { "time": 0, "value": 0 }, { "time": 1, "value": 10 } ] } } } }
 }"#;
 
-fn encode_bundle() -> Vec<u8> {
+fn encode_bundle_with_skel(skel: &[u8]) -> Vec<u8> {
     let mut out = vec![kind::SPINE as u8, 0u8];
-    out.extend_from_slice(&(SKELETON_JSON.len() as u32).to_le_bytes());
-    out.extend_from_slice(SKELETON_JSON.as_bytes());
+    out.extend_from_slice(&(skel.len() as u32).to_le_bytes());
+    out.extend_from_slice(skel);
     out.extend_from_slice(&(ATLAS.len() as u32).to_le_bytes());
     out.extend_from_slice(ATLAS.as_bytes());
     out
+}
+
+fn encode_bundle() -> Vec<u8> {
+    encode_bundle_with_skel(SKELETON_JSON.as_bytes())
 }
 
 fn write_bundle(dir: &std::path::Path) -> std::path::PathBuf {
@@ -380,8 +384,7 @@ const BOGUS: Handle = Handle {
 };
 
 // ---------------------------------------------------------------------------
-// NULL-backend safety (every entry point except frame_counts, which
-// dereferences the backend unconditionally and is not probed with NULL)
+// NULL-backend safety (every entry point, including frame_counts)
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -465,6 +468,19 @@ fn null_backend_entry_points_fail_with_1_not_crash() {
         1
     );
     assert_eq!(v.x, 42.0);
+    // frame_counts with NULL backend zeroes non-null out-params without crashing.
+    let (mut nv, mut ni, mut nd) = (99usize, 99usize, 99usize);
+    unsafe {
+        airi_render_frame_counts(NULL_BACKEND, BOGUS, &mut nv, &mut ni, &mut nd);
+        airi_render_frame_counts(
+            NULL_BACKEND,
+            BOGUS,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+    assert_eq!((nv, ni, nd), (0, 0, 0), "NULL backend zeroes frame counts");
 }
 
 #[test]
@@ -676,8 +692,32 @@ fn spine_load_failures_report_errors_mint_nothing_and_leave_backend_usable() {
     assert_eq!(be.load(&truncated), Err(1));
     assert!(be.last_error().contains("truncated"), "{}", be.last_error());
 
-    // NOTE: garbage skeleton JSON is not probed: spine-cpp Json asserts on
-    // invalid JSON and aborts (prod bug, lane report).
+    // Garbage / malformed / empty skeleton JSON must fail cleanly (rc=1) with
+    // a descriptive last_error instead of aborting inside spine-cpp.
+    for (idx, bad_skel) in [
+        &b"not json at all"[..],
+        &b"{bad"[..],
+        &b""[..],
+        &b"   "[..],
+        &b"{}"[..],
+        &b"[]"[..],
+        &b"{\"bones\": [{\"name\":\"root\"}]} trailing"[..],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let p = dir.path().join(format!("garbage-skel-{idx}.bundle"));
+        std::fs::write(&p, encode_bundle_with_skel(bad_skel)).unwrap();
+        assert_eq!(
+            be.load(&p),
+            Err(1),
+            "garbage skeleton case {idx} must return rc=1"
+        );
+        assert!(
+            !be.last_error().is_empty(),
+            "garbage skeleton case {idx} must set last_error"
+        );
+    }
     assert!(be.state().minted.is_empty(), "failed loads mint no textures");
     assert!(be.state().released.is_empty());
 
@@ -1000,21 +1040,55 @@ fn sinks_round_trip_and_clamp_into_unit_interval() {
 }
 
 #[test]
-fn sinks_clamp01_lets_nan_through() {
-    // clamp01 compares `v < 0` / `v > 1`; NaN satisfies neither, so a NaN
-    // weight is stored verbatim and read back. (Prod note: unlike the spine
-    // shell / rasterizer clamps, this one has no non-finite guard.)
+fn sinks_clamp01_sanitizes_nan_to_zero() {
+    // clamp01 sanitizes NaN to 0.0 (matching the Rust-side clamp contract)
+    // across lip-sync, ambient phase, and emotion intensity.
     let dir = tempfile::tempdir().unwrap();
     let be = TestBackend::create(kind::SPINE);
     let handle = be.load_spine(&write_bundle(dir.path()));
+
+    assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, 0.5) }, 0);
     assert_eq!(unsafe { airi_render_set_lip_sync(be.backend, handle, f32::NAN) }, 0);
-    let mut w = 0.0f32;
+    let mut w = -1.0f32;
     assert_eq!(unsafe { airi_render_get_lip_sync(be.backend, handle, &mut w) }, 0);
-    assert!(w.is_nan(), "NaN lip-sync weight round-trips through clamp01");
+    assert_eq!(w, 0.0, "NaN lip-sync weight must sanitize to 0.0");
+
+    assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, 0.5) }, 0);
     assert_eq!(unsafe { airi_render_set_ambient_phase(be.backend, handle, f32::NAN) }, 0);
-    let mut p = 0.0f32;
+    let mut p = -1.0f32;
     assert_eq!(unsafe { airi_render_get_ambient_phase(be.backend, handle, &mut p) }, 0);
-    assert!(p.is_nan(), "NaN ambient phase round-trips through clamp01");
+    assert_eq!(p, 0.0, "NaN ambient phase must sanitize to 0.0");
+
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(
+                be.backend,
+                handle,
+                c"happy".as_ptr(),
+                c"emotion".as_ptr(),
+                f32::NAN,
+                9,
+                10,
+            )
+        },
+        0
+    );
+    let mut inten = -1.0f32;
+    assert_eq!(
+        unsafe {
+            airi_render_get_emotion(
+                be.backend,
+                handle,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut inten,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    assert_eq!(inten, 0.0, "NaN emotion intensity must sanitize to 0.0");
 }
 
 #[test]
@@ -1072,18 +1146,40 @@ fn emotion_round_trips_and_clamps_and_null_strings_become_empty() {
         "intensity clamps to 1, seq/ts overwrite verbatim"
     );
 
-    // NOTE: NULL/empty tag is not probed: the C++ layer forwards "" into
-    // spine-cpp findWithName, whose `name.length() > 0` assert aborts the
-    // process (prod bug, lane report). Valid-tag overwrite to zeroed cue:
+    // NULL tag and kind map to empty strings without aborting in spine-cpp.
     assert_eq!(
         unsafe {
             airi_render_set_emotion(
-                be.backend, handle, tag.as_ptr(), ckind.as_ptr(), 0.0, 0, 0,
+                be.backend,
+                handle,
+                std::ptr::null(),
+                std::ptr::null(),
+                0.0,
+                0,
+                0,
             )
         },
         0
     );
-    assert_eq!(get(&be, handle), ("happy".into(), "emotion".into(), 0.0, 0, 0));
+    assert_eq!(get(&be, handle), (String::new(), String::new(), 0.0, 0, 0));
+
+    // Explicit empty tag and kind also succeed cleanly without aborting.
+    let empty = cstr("");
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(
+                be.backend,
+                handle,
+                empty.as_ptr(),
+                empty.as_ptr(),
+                0.25,
+                1236,
+                42,
+            )
+        },
+        0
+    );
+    assert_eq!(get(&be, handle), (String::new(), String::new(), 0.25, 1236, 42));
 }
 
 #[test]

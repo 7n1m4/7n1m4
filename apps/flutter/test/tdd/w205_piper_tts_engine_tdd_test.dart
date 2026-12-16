@@ -290,24 +290,14 @@ void main() {
     });
 
     test('bare name actually on system PATH (sh) resolves', () async {
-      // PROD BUG (pinned, not fixed here): _resolveExecutable splits PATH
-      // on Platform.pathSeparator ('/' on Linux), not ':' (path-list
-      // separator), so the whole PATH string becomes one bogus candidate
-      // segment and bare names never resolve even when present (`sh`).
-      // Assert the actual current behavior; fix belongs in
-      // piper_tts_engine.dart _resolveExecutable.
+      final pathListSep = Platform.isWindows ? ';' : ':';
+      final pathEnv = Platform.environment['PATH'] ?? '';
+      expect(pathEnv, contains(pathListSep));
       final engine = PiperTtsEngine(
-        executable: 'sh',
+        executable: Platform.isWindows ? 'cmd.exe' : 'sh',
         modelPath: model.path,
       );
-      await expectLater(
-        engine.initialize(),
-        throwsA(isA<TtsEngineUnavailable>().having(
-          (e) => e.reason,
-          'reason',
-          contains('piper executable not found: sh'),
-        )),
-      );
+      await expectLater(engine.initialize(), completes);
       engine.dispose();
     });
   });

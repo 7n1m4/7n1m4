@@ -161,7 +161,7 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
               helperText: 'Endpoint: ${settings.websocketUrl}',
               border: const OutlineInputBorder(),
             ),
-            validator: (_) => settings.validateHost(),
+            validator: (_) => _settings().validateHost(),
           ),
           const SizedBox(height: 12),
           TextFormField(
@@ -174,9 +174,10 @@ class _ConnectionSettingsScreenState extends State<ConnectionSettingsScreen> {
             ),
             validator: (_) {
               if (int.tryParse(_port.text.trim()) == null) return 'Enter a numeric port.';
-              return settings.validatePort();
+              return _settings().validatePort();
             },
           ),
+
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
             initialValue: _scheme,

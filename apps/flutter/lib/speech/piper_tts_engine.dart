@@ -156,10 +156,14 @@ class PiperTtsEngine implements TtsEngine {
       final file = File(name);
       return await file.exists() ? file.path : null;
     }
+    final pathListSeparator = Platform.isWindows ? ';' : ':';
     final pathValue = Platform.environment['PATH'] ?? '';
-    for (final segment in pathValue.split(Platform.pathSeparator)) {
+    for (final segment in pathValue.split(pathListSeparator)) {
       if (segment.isEmpty) continue;
-      final candidate = File('$segment${Platform.pathSeparator}$name');
+      final sep = segment.endsWith(Platform.pathSeparator)
+          ? ''
+          : Platform.pathSeparator;
+      final candidate = File('$segment$sep$name');
       if (await candidate.exists()) return candidate.path;
     }
     return null;

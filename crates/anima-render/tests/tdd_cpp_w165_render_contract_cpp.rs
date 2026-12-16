@@ -250,6 +250,10 @@ fn null_backend_calls_return_documented_codes_and_empty_error() {
         assert_eq!(airi_render_get_ambient_phase(std::ptr::null_mut(), h, &mut f), 1);
         assert_eq!(airi_render_is_available(std::ptr::null_mut()), 0);
         assert_eq!(txt(airi_render_last_error(std::ptr::null_mut())), "");
+        let (mut nv, mut ni, mut nd) = (9usize, 9usize, 9usize);
+        airi_render_frame_counts(std::ptr::null_mut(), h, &mut nv, &mut ni, &mut nd);
+        assert_eq!((nv, ni, nd), (0, 0, 0), "null backend zeroes frame counts");
+        airi_render_frame_counts(std::ptr::null_mut(), h, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
         airi_render_destroy(std::ptr::null_mut()); // must be a safe no-op
     }
 }
@@ -306,13 +310,27 @@ fn lip_and_ambient_clamp_to_unit_interval_on_readback() {
     let bundle = write_file(dir.path(), "m.bundle", &encode_bundle());
     let (g, state) = make_backend(KIND_SPINE);
     let h = load_good(&g, &bundle);
-    for (set, want) in [(-1.0f32, 0.0f32), (2.0, 1.0), (0.37, 0.37)] {
+    for (set, want) in [
+        (-1.0f32, 0.0f32),
+        (2.0, 1.0),
+        (0.37, 0.37),
+        (f32::NAN, 0.0),
+        (f32::NEG_INFINITY, 0.0),
+        (f32::INFINITY, 1.0),
+    ] {
         assert_eq!(unsafe { airi_render_set_lip_sync(g.0, h, set) }, 0);
         let mut lip = -1.0f32;
         assert_eq!(unsafe { airi_render_get_lip_sync(g.0, h, &mut lip) }, 0);
         assert!((lip - want).abs() < 1e-6, "lip set {set} read {lip}, want {want}");
     }
-    for (set, want) in [(-0.5f32, 0.0f32), (1.5, 1.0), (0.25, 0.25)] {
+    for (set, want) in [
+        (-0.5f32, 0.0f32),
+        (1.5, 1.0),
+        (0.25, 0.25),
+        (f32::NAN, 0.0),
+        (f32::NEG_INFINITY, 0.0),
+        (f32::INFINITY, 1.0),
+    ] {
         assert_eq!(unsafe { airi_render_set_ambient_phase(g.0, h, set) }, 0);
         let mut phase = -1.0f32;
         assert_eq!(unsafe { airi_render_get_ambient_phase(g.0, h, &mut phase) }, 0);
@@ -339,18 +357,24 @@ fn emotion_roundtrip_clamps_intensity_preserves_stamp_and_null_strings() {
         assert!((inten - 1.0).abs() < 1e-6, "intensity 1.7 must clamp to 1, got {inten}");
         assert_eq!((seq, ts), (42, -12345), "stamp must round-trip verbatim");
     }
-    // Negative intensity clamps to 0; stamp overwritten verbatim.
-    // NOTE: NULL/empty tag is NOT probed here: the C++ layer forwards the
-    // empty string into spine-cpp AnimationState::findWithName, whose
-    // `name.length() > 0` assert aborts the process (prod bug, see lane
-    // report). A valid tag keeps this test on the documented clamp path.
-    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, tag_c.as_ptr(), kind_c.as_ptr(), -0.5, 43, 100) }, 0);
+    // NULL tag and kind become empty strings; negative intensity clamps to 0.
+    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, std::ptr::null(), std::ptr::null(), -0.5, 43, 100) }, 0);
     unsafe {
         let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
         let (mut inten, mut seq, mut ts) = (9.0f32, 0u64, 0i64);
         assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
-        assert_eq!((txt(tag), txt(kind)), ("happy".to_string(), "emotion".to_string()));
+        assert_eq!((txt(tag), txt(kind)), (String::new(), String::new()));
         assert_eq!((inten, seq, ts), (0.0, 43, 100));
+    }
+    // Explicit empty tag also succeeds cleanly without aborting.
+    let empty_c = c("");
+    assert_eq!(unsafe { airi_render_set_emotion(g.0, h, empty_c.as_ptr(), kind_c.as_ptr(), 0.5, 44, 101) }, 0);
+    unsafe {
+        let (mut tag, mut kind) = (std::ptr::null(), std::ptr::null());
+        let (mut inten, mut seq, mut ts) = (9.0f32, 0u64, 0i64);
+        assert_eq!(airi_render_get_emotion(g.0, h, &mut tag, &mut kind, &mut inten, &mut seq, &mut ts), 0);
+        assert_eq!((txt(tag), txt(kind)), (String::new(), "emotion".to_string()));
+        assert_eq!((inten, seq, ts), (0.5, 44, 101));
     }
     drop(g);
     reclaim(state);
@@ -558,11 +582,23 @@ fn malformed_spine_bundles_fail_rc1_no_mint_distinct_messages_then_recover() {
         assert_eq!(minted(state), 0, "case {i} minted a texture");
     }
 
-    // NOTE: a syntactically garbage skeleton (e.g. b"not json at all") is
-    // intentionally NOT probed: spine-cpp Json::Json(const char*) asserts
-    // `value` and aborts the process on invalid JSON (prod bug, lane
-    // report). Well-framed invalid-JSON handling must be fixed in C++
-    // before it can be pinned here.
+    // Syntactically invalid / malformed / empty skeletons inside a valid
+    // bundle frame must fail with rc=1, descriptive last_error, and no mint.
+    for (idx, bad_skel) in [&b"not json at all"[..], &b"{bad"[..], &b""[..], &b"{}"[..]]
+        .into_iter()
+        .enumerate()
+    {
+        let p = write_file(
+            dir.path(),
+            &format!("bad_skel_{idx}.bundle"),
+            &encode_bundle_parts(bad_skel, ATLAS.as_bytes()),
+        );
+        let cp = c(p.to_str().unwrap());
+        let mut h = Handle { id: 0, texture_id: 0 };
+        assert_eq!(unsafe { airi_render_load(g.0, cp.as_ptr(), &mut h) }, 1, "bad_skel {idx}");
+        assert!(!err(&g).is_empty(), "bad_skel {idx} must set last_error");
+        assert_eq!(minted(state), 0, "bad_skel {idx} must not mint a texture");
+    }
 
     // Unreadable path.
     let cp = c("/nonexistent/airi-render-contract/missing.bundle");

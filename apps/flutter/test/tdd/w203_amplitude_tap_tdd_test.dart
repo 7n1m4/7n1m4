@@ -79,22 +79,29 @@ void main() {
     });
   });
 
-  group('if (_done) return guard (line 66)', () {
-    test('second run() after completion emits no second Done', () async {
+  group('restart via run()', () {
+    test('second run() after completion resets isDone and yields fresh frames',
+        () async {
       final tap = _tap(samples: [0.5, 0.5]);
       final first = await tap.run().toList();
+      expect(first.whereType<AmplitudeLevel>(), hasLength(1));
+      expect((first.first as AmplitudeLevel).level, closeTo(0.5, 1e-9));
       expect(first.whereType<AmplitudeDone>(), hasLength(1));
       expect(tap.isDone, isTrue);
 
-      final second = await tap.run().toList();
+      final secondFuture = tap.run().toList();
+      expect(tap.isDone, isFalse);
+      final second = await secondFuture;
 
-      // The guard suppresses only the terminal frame on re-run; levels
-      // from re-draining the (re-openable) source still flow.
-      expect(second.whereType<AmplitudeDone>(), isEmpty);
+      expect(second, hasLength(2));
+      expect(second.first, isA<AmplitudeLevel>());
+      expect((second.first as AmplitudeLevel).level, closeTo(0.5, 1e-9));
+      expect(second.last, isA<AmplitudeDone>());
       expect(tap.isDone, isTrue);
     });
 
-    test('second run() after aborted drain also hits guard, no Done', () async {
+    test('second run() after aborted drain still emits nothing while aborted',
+        () async {
       final abort = AbortHandle()..abort();
       final tap = _tap(samples: [0.5, 0.5], abort: abort);
 
@@ -106,14 +113,62 @@ void main() {
       expect(tap.isDone, isTrue);
     });
 
-    test('repeated runs never duplicate Done (three drains)', () async {
+    test('repeated runs each emit fresh levels and exactly one terminal Done',
+        () async {
       final tap = _tap(samples: [1.0]);
-      var doneCount = 0;
       for (var i = 0; i < 3; i++) {
         final frames = await tap.run().toList();
-        doneCount += frames.whereType<AmplitudeDone>().length;
+        expect(frames.whereType<AmplitudeLevel>(), hasLength(1));
+        expect(frames.whereType<AmplitudeDone>(), hasLength(1));
+        expect(tap.isDone, isTrue);
       }
-      expect(doneCount, 1, reason: 'at most one terminal Done per tap');
+    });
+
+    test('superseded run does not leak frames or flip isDone after restart',
+        () async {
+      final source = _MultiOpenSource();
+      addTearDown(source.closeAll);
+      final tap = AmplitudeTap(
+        source: source,
+        abort: AbortHandle(),
+        windowMs: 10,
+      );
+
+      final run1Frames = <AmplitudeFrame>[];
+      final run1Sub = tap.run().listen(run1Frames.add);
+      addTearDown(run1Sub.cancel);
+      await Future<void>.microtask(() {});
+      expect(source.controllers, hasLength(1));
+      final ctrl1 = source.controllers[0];
+
+      // Start a second run while run 1 is still open; run 1 is superseded.
+      final run2Frames = <AmplitudeFrame>[];
+      final run2Done = Completer<void>();
+      final run2Sub = tap.run().listen(
+        run2Frames.add,
+        onDone: () {
+          if (!run2Done.isCompleted) run2Done.complete();
+        },
+      );
+      addTearDown(run2Sub.cancel);
+      await Future<void>.microtask(() {});
+      expect(source.controllers, hasLength(2));
+      final ctrl2 = source.controllers[1];
+
+      // Closing or feeding the superseded run must not emit frames or flip isDone.
+      ctrl1.add(0.9);
+      await ctrl1.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(run1Frames, isEmpty);
+      expect(tap.isDone, isFalse);
+
+      // Active run 2 yields its own levels and Done cleanly.
+      ctrl2.add(0.4);
+      await ctrl2.close();
+      await run2Done.future;
+      expect(run2Frames, hasLength(2));
+      expect((run2Frames.first as AmplitudeLevel).level, closeTo(0.4, 1e-9));
+      expect(run2Frames.last, isA<AmplitudeDone>());
       expect(tap.isDone, isTrue);
     });
   });
@@ -243,4 +298,27 @@ class _GatedSource implements PcmSource {
 
   @override
   Stream<double> open() => _stream;
+}
+
+class _MultiOpenSource implements PcmSource {
+  final List<StreamController<double>> controllers = <StreamController<double>>[];
+
+  @override
+  int get sampleRate => 1000;
+
+  @override
+  int get channels => 1;
+
+  @override
+  Stream<double> open() {
+    final c = StreamController<double>();
+    controllers.add(c);
+    return c.stream;
+  }
+
+  Future<void> closeAll() async {
+    for (final c in controllers) {
+      if (!c.isClosed) await c.close();
+    }
+  }
 }

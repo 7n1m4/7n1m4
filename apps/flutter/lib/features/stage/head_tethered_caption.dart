@@ -86,23 +86,38 @@ final RegExp _words = RegExp(r'\s+');
 List<String> subChunkCaptionText(String text, {int maxChars = 80}) {
   final trimmed = text.trim();
   if (trimmed.isEmpty) return const <String>[];
-  if (trimmed.length <= maxChars) return <String>[trimmed];
+  final limit = maxChars < 1 ? 1 : maxChars;
+  if (trimmed.length <= limit) return <String>[trimmed];
 
   final chunks = <String>[];
   var current = '';
-  void offer(String piece) {
-    if (piece.length > maxChars) {
-      for (final word in piece.split(_words)) {
-        offer(word);
-      }
-      return;
-    }
+  void appendPiece(String piece) {
+    if (piece.isEmpty) return;
     final joined = current.isEmpty ? piece : '$current $piece';
-    if (joined.length <= maxChars) {
+    if (joined.length <= limit) {
       current = joined;
     } else {
       if (current.isNotEmpty) chunks.add(current);
       current = piece;
+    }
+  }
+
+  void offer(String piece) {
+    if (piece.isEmpty) return;
+    if (piece.length <= limit) {
+      appendPiece(piece);
+      return;
+    }
+    for (final word in piece.split(_words)) {
+      if (word.isEmpty) continue;
+      if (word.length <= limit) {
+        appendPiece(word);
+      } else {
+        for (var start = 0; start < word.length; start += limit) {
+          final end = start + limit > word.length ? word.length : start + limit;
+          appendPiece(word.substring(start, end));
+        }
+      }
     }
   }
 
@@ -112,6 +127,7 @@ List<String> subChunkCaptionText(String text, {int maxChars = 80}) {
   if (current.isNotEmpty) chunks.add(current);
   return chunks.isEmpty ? <String>[trimmed] : chunks;
 }
+
 
 /// The head-tethered caption plank: renders the snapshot's active segment
 /// above the head anchor, paced sub-chunk by sub-chunk like the Vue host.

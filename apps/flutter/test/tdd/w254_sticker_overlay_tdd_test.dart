@@ -94,22 +94,14 @@ void main() {
     await tester.pump();
     expect(find.byKey(const Key('sticker-delete-placement')), findsOneWidget);
 
-    // Press with the SAME mouse pointer: tester.tap uses a touch pointer,
-    // whose down/up moves hover away (no MouseRegion enter for touch), so
-    // the delete button unmounts before the tap resolves.
-    // The delete button extends 8px past the sticker's top-right corner;
-    // press+release at a point on the button INSIDE the sticker bounds so
-    // the pointer stays within the hover MouseRegion for the whole press
-    // (moving onto the out-of-bounds button corner exits hover and
-    // unmounts it before the tap resolves).
-    final placementTopRight = tester.getTopRight(
-      find.byKey(ValueKey('sticker-placement-${p.instanceId}')),
-    );
-    final pressPoint = placementTopRight + const Offset(-6, 6);
-    await mouse.moveTo(pressPoint);
+    // Move the same mouse pointer directly to the delete button center and
+    // click: hover must stay active across the button and invoke onRemoved.
+    final deleteFinder = find.byKey(const Key('sticker-delete-placement'));
+    final deleteCenter = tester.getCenter(deleteFinder);
+    await mouse.moveTo(deleteCenter);
     await tester.pump();
-    expect(find.byKey(const Key('sticker-delete-placement')), findsOneWidget);
-    await mouse.down(pressPoint);
+    expect(deleteFinder, findsOneWidget);
+    await mouse.down(deleteCenter);
     await tester.pump();
     await mouse.up();
     await tester.pump();
@@ -117,7 +109,38 @@ void main() {
 
     await mouse.moveTo(const Offset(10, 10));
     await tester.pump();
-    expect(find.byKey(const Key('sticker-delete-placement')), findsNothing);
+    expect(deleteFinder, findsNothing);
+  });
+
+  testWidgets('rotated sticker keeps hover on delete button center and removes cleanly',
+      (tester) async {
+    final store = StickerPlacementStore(random: math.Random(1));
+    final p = store.spawn('cat', x: 120, y: 120, rotation: 8);
+    final removed = <String>[];
+    await tester.pumpWidget(
+      _overlayApp(store, onRemoved: removed.add),
+    );
+    await tester.pump();
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(
+      find.byKey(ValueKey('sticker-placement-${p.instanceId}')),
+    ));
+    await tester.pump();
+
+    final deleteFinder = find.byKey(const Key('sticker-delete-placement'));
+    expect(deleteFinder, findsOneWidget);
+    final deleteCenter = tester.getCenter(deleteFinder);
+    await mouse.moveTo(deleteCenter);
+    await tester.pump();
+    expect(deleteFinder, findsOneWidget);
+    await mouse.down(deleteCenter);
+    await tester.pump();
+    await mouse.up();
+    await tester.pump();
+    expect(removed, [p.instanceId]);
   });
 
   testWidgets('corrupt image bytes fall back to placeholder via errorBuilder',

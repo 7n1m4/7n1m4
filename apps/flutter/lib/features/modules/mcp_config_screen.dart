@@ -452,34 +452,12 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
   Future<void> _callTool(Map<String, dynamic> tool) async {
     final name = (tool['name'] ?? '').toString();
     if (name.isEmpty) return;
-    final args = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final rawArgs = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('Call $name'),
-        content: TextField(
-          controller: args,
-          decoration: const InputDecoration(
-            labelText: 'Arguments (JSON object)',
-            hintText: '{}',
-          ),
-          maxLines: 3,
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Call'),
-          ),
-        ],
-      ),
+      builder: (context) => _ToolCallArgsDialog(toolName: name),
     );
-    final raw = args.text.trim();
-    args.dispose();
-    if (confirmed != true) return;
+    if (rawArgs == null || !mounted) return;
+    final raw = rawArgs.trim();
 
     Map<String, dynamic> parsed;
     try {
@@ -579,6 +557,58 @@ class _McpToolsDialogState extends State<_McpToolsDialog> {
   }
 }
 
+
+/// Collects JSON object arguments for one MCP tool call, owning the
+/// [TextEditingController] lifecycle until the dialog route finishes exiting.
+class _ToolCallArgsDialog extends StatefulWidget {
+  const _ToolCallArgsDialog({required this.toolName});
+
+  final String toolName;
+
+  @override
+  State<_ToolCallArgsDialog> createState() => _ToolCallArgsDialogState();
+}
+
+class _ToolCallArgsDialogState extends State<_ToolCallArgsDialog> {
+  late final TextEditingController _args;
+
+  @override
+  void initState() {
+    super.initState();
+    _args = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _args.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Call ${widget.toolName}'),
+      content: TextField(
+        controller: _args,
+        decoration: const InputDecoration(
+          labelText: 'Arguments (JSON object)',
+          hintText: '{}',
+        ),
+        maxLines: 3,
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_args.text),
+          child: const Text('Call'),
+        ),
+      ],
+    );
+  }
+}
 
 /// Edits one MCP server's masked config and writes it back through
 /// `mcp.config.set`. Secret fields are write-only: they start blank and are

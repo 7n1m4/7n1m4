@@ -157,34 +157,34 @@ void main() {
       expect(policy.delayForAttempt(10), Duration.zero);
     });
 
-    test('zero maxDelay caps attempts > 1 to zero', () {
+    test('zero maxDelay caps all attempts including 0 and 1 to zero', () {
       const policy = ReconnectPolicy(
         initialDelay: Duration(seconds: 5),
         multiplier: 2,
         maxDelay: Duration.zero,
         jitterRatio: 0,
       );
+      expect(policy.delayForAttempt(0), Duration.zero);
+      expect(policy.delayForAttempt(1), Duration.zero);
       expect(policy.delayForAttempt(2), Duration.zero);
       expect(policy.delayForAttempt(9), Duration.zero);
     });
   });
 
   group('doc-stated cap invariant', () {
-    test('attempt 1 is also capped at maxDelay when jitter is off', () {
-      // PROD BUG (pinned, not fixed here): delayForAttempt documents
-      // "Capped at [maxDelay]" for every attempt, but _baseDelay returns
-      // initialDelay uncapped for attempt <= 1, so attempt 1 can exceed
-      // maxDelay. Assert actual current behavior; fix belongs in
-      // reconnect_policy.dart _baseDelay (clamp attempt<=1 branch too).
+    test('attempts <= 1 are also capped at maxDelay when initialDelay > maxDelay', () {
       const policy = ReconnectPolicy(
         initialDelay: Duration(seconds: 60),
         multiplier: 2,
         maxDelay: Duration(seconds: 30),
         jitterRatio: 0,
       );
-      expect(policy.delayForAttempt(1), const Duration(seconds: 60));
-      // Attempts >= 2 are capped as documented.
+      expect(policy.delayForAttempt(-1), const Duration(seconds: 30));
+      expect(policy.delayForAttempt(0), const Duration(seconds: 30));
+      expect(policy.delayForAttempt(1), const Duration(seconds: 30));
       expect(policy.delayForAttempt(2), const Duration(seconds: 30));
+      expect(policy.delayForAttempt(0), lessThanOrEqualTo(policy.maxDelay));
+      expect(policy.delayForAttempt(1), lessThanOrEqualTo(policy.maxDelay));
     });
   });
 

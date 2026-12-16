@@ -77,11 +77,18 @@ Map<String, dynamic> withCardActiveField(
   String value,
 ) {
   final updated = <String, dynamic>{...card};
+  final rawData = updated['data'];
+  final clonedData = rawData is Map<String, dynamic>
+      ? <String, dynamic>{...rawData}
+      : null;
+  if (clonedData != null) {
+    updated['data'] = clonedData;
+  }
   for (final entry in <Map<String, dynamic>>[
     updated,
-    if (updated['data'] is Map<String, dynamic>)
-      updated['data'] as Map<String, dynamic>,
+    if (clonedData != null) clonedData,
   ]) {
+
     final extensions = entry['extensions'];
     final airi =
         extensions is Map<String, dynamic> &&

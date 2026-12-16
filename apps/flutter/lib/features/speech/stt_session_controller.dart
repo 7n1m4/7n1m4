@@ -145,6 +145,23 @@ class SttSessionController {
       return _state;
     } on Object {
       if (gen != _generation) return _state;
+      final stateSub = _stateSub;
+      final frameSub = _frameSub;
+      _stateSub = null;
+      _frameSub = null;
+      final stateCancel = stateSub?.cancel();
+      final frameCancel = frameSub?.cancel();
+      try {
+        await stateCancel;
+      } on Object {
+        // Fail-soft: start() must never throw.
+      }
+      try {
+        await frameCancel;
+      } on Object {
+        // Fail-soft: start() must never throw.
+      }
+      if (gen != _generation) return _state;
       _emitState(SttSessionState.unavailable);
       return _state;
     }

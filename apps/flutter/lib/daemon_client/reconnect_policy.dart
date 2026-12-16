@@ -51,7 +51,9 @@ class ReconnectPolicy {
 
   /// Deterministic (unjittered) schedule, capped at [maxDelay].
   Duration _baseDelay(int attempt) {
-    if (attempt <= 1) return initialDelay;
+    if (attempt <= 1) {
+      return initialDelay > maxDelay ? maxDelay : initialDelay;
+    }
     final factor = multiplier == 1 ? 1.0 : _pow(multiplier, attempt - 1);
     final micros = initialDelay.inMicroseconds * factor;
     if (micros >= maxDelay.inMicroseconds) return maxDelay;

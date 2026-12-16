@@ -159,11 +159,17 @@ void main() {
   });
 
   test('the Linux plugin registers the frozen channel and mints every texture id', () {
-    final source = _read(
+    final pluginSource = _read(
       'packages/flutter_anima_render/linux/flutter_anima_render_plugin.cc',
     );
-    // The channel name is the frozen one, answered by the frozen method set.
-    expect(source, contains('"org.moeru.airi/anima/model/vrm"'));
+    final controllerSource = _read(
+      'packages/flutter_anima_render/linux/plugin_controller.cc',
+    );
+    // The channel prefix and VRM kind live in the pure controller seam,
+    // registered by the GTK plugin shell, and answered by the frozen method set.
+    expect(controllerSource, contains('"org.moeru.airi/anima/model/"'));
+    expect(controllerSource, contains('return "vrm";'));
+    expect(pluginSource, contains('register_kind(self, anima::ModelKind::kVrm)'));
     for (final method in <String>[
       'load',
       'setLipSync',
@@ -171,33 +177,33 @@ void main() {
       'setAmbientPhase',
       'dispose',
     ]) {
-      expect(source, contains('strcmp(method, "$method")'));
+      expect(controllerSource, contains('method == "$method"'));
     }
     // Every texture id comes from the platform's registrar, and the plugin
     // never fabricates one: the only id source is fl_texture_get_id.
-    expect(source, contains('fl_texture_registrar_register_texture'));
-    expect(source, contains('fl_texture_get_id'));
-    expect(source, contains('fl_texture_registrar_unregister_texture'));
-    expect(source, isNot(contains('textureId = 0')));
+    expect(pluginSource, contains('fl_texture_registrar_register_texture'));
+    expect(pluginSource, contains('fl_texture_get_id'));
+    expect(pluginSource, contains('fl_texture_registrar_unregister_texture'));
+    expect(pluginSource, isNot(contains('textureId = 0')));
     // The one load-progress payload the Dart client consumes.
-    expect(source, contains('"path"'));
-    expect(source, contains('"stage"'));
-    expect(source, contains('"detail"'));
+    expect(pluginSource, contains('"path"'));
+    expect(pluginSource, contains('"stage"'));
+    expect(pluginSource, contains('"detail"'));
     // The backend is created with the plugin's own register/release callbacks.
-    expect(source, contains('airi_render_create('));
-    expect(source, contains('platform_register_texture'));
-    expect(source, contains('platform_release_texture'));
+    expect(pluginSource, contains('airi_render_create('));
+    expect(pluginSource, contains('platform_register_texture'));
+    expect(pluginSource, contains('platform_release_texture'));
     // The output page is pumped into the platform texture on a timer.
-    expect(source, contains('mark_texture_frame_available'));
+    expect(pluginSource, contains('mark_texture_frame_available'));
     // Staged load progress is emitted on the same frozen channel: begin,
     // one event per texture page minted during the load, loaded/failed.
-    expect(source, contains('fl_method_channel_invoke_method'));
-    expect(source, contains('"onLoadProgress"'));
-    expect(source, contains('"begin"'));
-    expect(source, contains('"texture"'));
-    expect(source, contains('"loaded"'));
-    expect(source, contains('"failed"'));
-    expect(source, contains('g_timeout_add'));
+    expect(pluginSource, contains('fl_method_channel_invoke_method'));
+    expect(pluginSource, contains('"onLoadProgress"'));
+    expect(pluginSource, contains('"begin"'));
+    expect(pluginSource, contains('"texture"'));
+    expect(pluginSource, contains('"loaded"'));
+    expect(pluginSource, contains('"failed"'));
+    expect(pluginSource, contains('g_timeout_add'));
   });
 
   test('only kinds with a registered platform backend are advertised', () {

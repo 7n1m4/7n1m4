@@ -59,18 +59,3 @@ jobs:
       - name: Run Dart conformance tests
         working-directory: apps/flutter
         run: flutter test test/golden_fixtures_test.dart
-
-  flutter-conformance:
-    name: 'Flutter: Full Test Suite'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
-      - name: Install Flutter dependencies
-        working-directory: apps/flutter
-        run: flutter pub get
-      - name: Run full Flutter test suite
-        working-directory: apps/flutter
-        run: flutter test

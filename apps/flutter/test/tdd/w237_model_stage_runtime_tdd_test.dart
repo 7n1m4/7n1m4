@@ -297,6 +297,47 @@ void main() {
     expect(runtime.snapshot.lipSyncWeight, backend.lipSyncWeights.last);
   });
 
+  test('switching actors resets lipSync and emotion sequence gates', () async {
+    await runtime.load(_vrm(assetFile.path));
+
+    await runtime.lipSync(_frame(42, actor: 'pet-1'), actorId: 'pet-1');
+    await runtime.emotion(_cue(42, 'happy'));
+    expect(backend.lipSyncWeights, hasLength(1));
+    expect(backend.emotions, hasLength(1));
+
+    // Actor switch to pet-2: low seq 1 must be accepted immediately.
+    await runtime.lipSync(_frame(1, actor: 'pet-2'), actorId: 'pet-2');
+    expect(backend.lipSyncWeights, hasLength(2));
+
+    // Replay for the same new actor is still dropped.
+    await runtime.lipSync(_frame(1, actor: 'pet-2'), actorId: 'pet-2');
+    expect(backend.lipSyncWeights, hasLength(2));
+
+    const pet2Cue = StageExpressionCue(
+      tag: 'sad',
+      kind: 'emotion',
+      intensity: 0.7,
+      actorId: 'pet-2',
+      seq: 1,
+      tsMs: 2001,
+    );
+    await runtime.emotion(pet2Cue);
+    expect(backend.emotions, hasLength(2));
+    expect(backend.emotions.last.tag, 'sad');
+
+    // Replay for pet-2 is dropped.
+    await runtime.emotion(pet2Cue);
+    expect(backend.emotions, hasLength(2));
+
+    // Switching back to pet-1 also re-bases sequence numbers.
+    await runtime.lipSync(_frame(1, actor: 'pet-1'), actorId: 'pet-1');
+    await runtime.emotion(_cue(1, 'surprised'));
+    expect(backend.lipSyncWeights, hasLength(3));
+    expect(backend.emotions, hasLength(3));
+    expect(backend.emotions.last.tag, 'surprised');
+  });
+
+
   test('load options forwarded verbatim; setOptions only while ready', () async {
     final opts = <String, dynamic>{'scale': 1.5, 'flipX': true};
     await runtime.load(_vrm(assetFile.path), options: opts);

@@ -11,7 +11,7 @@ The Rust daemon owns state/logic; Flutter in `apps/flutter` is the sole renderer
 ## Sources of truth
 
 - `.github/workflows/ci.yml` — jobs `fmt-clippy`, `rust-test`, `flutter-desktop-hosts`, `flutter-anima-render`.
-- `.github/workflows/ci-wire-conformance.yml` — jobs `rust-conformance`, `dart-conformance`, `flutter-conformance`.
+- `.github/workflows/ci-wire-conformance.yml` — jobs `rust-conformance`, `dart-conformance`.
 - `Cargo.toml` — workspace manifest for `crates/anima-*`.
 - `apps/flutter/pubspec.yaml` — Flutter app manifest; also `packages/flutter_anima_render/pubspec.yaml`.
 - `AGENTS.md` section 8 — proportional validation policy.
@@ -39,7 +39,7 @@ Any serde/wire change must pass all three. Both sides read the same checked-in f
 2. Repo root: `cargo test -p anima-channel --locked --test golden_fixtures` — Rust round-trip through wire types (`crates/anima-channel/tests/golden_fixtures.rs`).
 3. Cwd `apps/flutter`: `flutter test test/golden_fixtures_test.dart` — Dart codec (`ServerFrame`, `GatewayEventFrame`, `CoreStatus`, `RpcError`) parses identical JSON.
 
-CI mirror: `.github/workflows/ci-wire-conformance.yml` job `rust-conformance` runs step 1, then step 2 as a name filter — `cargo test -p anima-channel --locked golden_fixtures` — whereas AGENTS.md requires the explicit integration target `--test golden_fixtures` (check 2 above); use the AGENTS form locally. Job `dart-conformance` runs step 3; job `flutter-conformance` additionally reruns the full `flutter test` in `apps/flutter`.
+CI mirror: `.github/workflows/ci-wire-conformance.yml` job `rust-conformance` runs step 1, then step 2 as a name filter — `cargo test -p anima-channel --locked golden_fixtures` — whereas AGENTS.md requires the explicit integration target `--test golden_fixtures` (check 2 above); use the AGENTS form locally. Job `dart-conformance` runs step 3.
 
 ## Invariants
 

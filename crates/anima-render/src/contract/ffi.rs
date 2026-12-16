@@ -243,17 +243,55 @@ pub struct RenderBackend {
 // it is not used concurrently, which `&mut self` enforces.
 unsafe impl Send for RenderBackend {}
 
+/// Frozen `airi_render_page.format` wire constant (`AIRI_RENDER_TEX_RGBA8` in
+/// `cpp/render_contract.h`).
+const AIRI_RENDER_TEX_RGBA8: i32 = 0;
+
+/// Decode a C ABI `airi_render_page.format` wire code into [`TextureFormat`].
+///
+/// Unknown format codes fail loudly instead of silently reinterpreting the
+/// pixel buffer as RGBA8.
+fn decode_texture_format(raw: i32) -> anyhow::Result<TextureFormat> {
+    match raw {
+        AIRI_RENDER_TEX_RGBA8 => Ok(TextureFormat::Rgba8),
+        other => anyhow::bail!("airi_render_pages: unsupported pixel format {other}"),
+    }
+}
+
 impl RenderBackend {
-    /// Create a backend for `kind` (`AIRI_RENDER_KIND_*`) with the platform's
-    /// texture registry callbacks.
-    pub fn create(kind: i32, registry: TextureRegistry) -> Self {
+    /// Fallible constructor for a backend of `kind` (`AIRI_RENDER_KIND_*`)
+    /// bound to the platform's texture registry callbacks.
+    ///
+    /// Returns an error if the native constructor returns null instead of
+    /// panicking.
+    pub fn try_create(kind: i32, registry: TextureRegistry) -> anyhow::Result<Self> {
         let handle =
             unsafe { airi_render_create(kind, registry.register, registry.release, registry.ctx) };
-        RenderBackend {
-            handle: NonNull::new(handle).expect("airi_render_create returned null"),
+        Self::from_raw(handle, kind, registry)
+    }
+
+    /// Wrap a raw backend pointer from `airi_render_create`, converting a null
+    /// pointer into an error instead of panicking.
+    fn from_raw(
+        handle: *mut airi_render_backend,
+        kind: i32,
+        registry: TextureRegistry,
+    ) -> anyhow::Result<Self> {
+        let handle = NonNull::new(handle)
+            .ok_or_else(|| anyhow::anyhow!("airi_render_create returned null for kind {kind}"))?;
+        Ok(RenderBackend {
+            handle,
             _registry: registry,
             wire_kind: kind,
-        }
+        })
+    }
+
+    /// Create a backend for `kind` (`AIRI_RENDER_KIND_*`) with the platform's
+    /// texture registry callbacks.
+    ///
+    /// Prefer [`Self::try_create`] in fallible contexts.
+    pub fn create(kind: i32, registry: TextureRegistry) -> Self {
+        Self::try_create(kind, registry).expect("airi_render_create returned null")
     }
 
     /// The platform callback registry, for rollback guards during load.
@@ -371,6 +409,7 @@ impl RenderBackend {
         }
         let mut pages = Vec::with_capacity(count);
         for page in raw {
+            let format = decode_texture_format(page.format)?;
             let pixels = if page.pixels.is_null() || page.pixels_len == 0 {
                 Vec::new()
             } else {
@@ -380,10 +419,7 @@ impl RenderBackend {
                 name: cstr_to_string(page.name),
                 width: page.width,
                 height: page.height,
-                format: match page.format {
-                    0 => TextureFormat::Rgba8,
-                    _ => TextureFormat::Rgba8,
-                },
+                format,
                 premultiplied_alpha: page.premultiplied_alpha != 0,
                 pixels,
             });
@@ -778,4 +814,39 @@ mod tdd_w150_tests {
             assert_eq!(BackendKind::from_wire(unknown), None);
         }
     }
+
+    #[test]
+    fn try_create_succeeds_and_from_raw_rejects_null_without_panicking() {
+        let (_ctx, registry) = counting_registry();
+        let backend = RenderBackend::try_create(kind::SPINE, registry)
+            .expect("try_create for valid kind must succeed");
+        assert_eq!(RendererBackend::kind(&backend), BackendKind::Spine);
+        drop(backend);
+
+        let (_ctx2, registry2) = counting_registry();
+        let err = RenderBackend::from_raw(std::ptr::null_mut(), kind::SPINE, registry2)
+            .err()
+            .expect("null native pointer must return Err instead of panicking");
+        assert!(
+            err.to_string().contains("returned null"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn decode_texture_format_accepts_rgba8_and_rejects_unknown_codes() {
+        assert_eq!(
+            decode_texture_format(AIRI_RENDER_TEX_RGBA8).expect("RGBA8 format code must decode"),
+            TextureFormat::Rgba8
+        );
+        for unknown in [-1, 1, 2, 99, i32::MIN, i32::MAX] {
+            let err = decode_texture_format(unknown)
+                .expect_err("unknown pixel format must fail loudly");
+            assert!(
+                err.to_string().contains("unsupported pixel format"),
+                "unexpected error for {unknown}: {err}"
+            );
+        }
+    }
 }
+

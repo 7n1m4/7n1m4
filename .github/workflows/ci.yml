@@ -15,6 +15,9 @@ jobs:
   fmt-clippy:
     name: Rust Fmt + Clippy
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C debuginfo=0"
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -36,6 +39,9 @@ jobs:
   rust-test:
     name: Rust Tests
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C debuginfo=0"
     # The unified workspace build carries both rustls CryptoProviders; TLS tests
     # install aws-lc-rs explicitly (crates/anima-channel/src/lib.rs).
     steps:
@@ -89,8 +95,27 @@ jobs:
         working-directory: apps/flutter
       - run: flutter analyze
         working-directory: apps/flutter
-      - run: flutter test
+      - name: Run coverage ratchet script tests
+        run: python3 -m unittest scripts/test_check_diff_coverage.py
+      - name: Run Flutter tests with coverage
         working-directory: apps/flutter
+        run: flutter test --coverage --branch-coverage
+      - name: Check coverage floor and PR diff coverage
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          diff_args=()
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+            diff_args=(--diff-base "origin/${GITHUB_BASE_REF}")
+          fi
+          python3 scripts/check-diff-coverage.py \
+            --lcov apps/flutter/coverage/lcov.info \
+            --add-prefix apps/flutter \
+            --floor .github/coverage-floor.json \
+            "${diff_args[@]}"
 
   flutter-anima-render:
     name: Flutter Anima Render Package
@@ -108,3 +133,5 @@ jobs:
       # test runner, not `dart test`.
       - run: flutter test
         working-directory: packages/flutter_anima_render
+      - name: Run C++ plugin controller unit tests
+        run: g++ -std=c++17 -Wall -Wextra -Werror -Ipackages/flutter_anima_render/linux packages/flutter_anima_render/linux/plugin_controller.cc packages/flutter_anima_render/linux/test/plugin_controller_test.cc -o /tmp/plugin_controller_test && /tmp/plugin_controller_test && rm -f /tmp/plugin_controller_test

@@ -128,26 +128,9 @@ _McpFake _filesystemFake() {
 
 
 
-Future<void> _confirmAndDrain(WidgetTester tester) async {
+Future<void> _confirmCallDialog(WidgetTester tester) async {
   await tester.tap(find.widgetWithText(FilledButton, 'Call'));
-  await tester.binding.delayed(const Duration(seconds: 3));
-  for (var i = 0; i < 30; i++) {
-    await tester.pump(const Duration(milliseconds: 20));
-    final e = tester.takeException();
-    if (e != null && find.text('filesystem tools').evaluate().isEmpty) break;
-  }
-  await tester.binding.delayed(const Duration(seconds: 1));
-  for (var i = 0; i < 10; i++) {
-    await tester.pump(const Duration(milliseconds: 20));
-    tester.takeException();
-  }
-  await tester.binding.delayed(const Duration(seconds: 3));
-  await tester.pump();
-  tester.takeException();
-  await tester.pumpWidget(const SizedBox.shrink());
-  await tester.binding.delayed(const Duration(seconds: 1));
-  await tester.pump();
-  tester.takeException();
+  await tester.pumpAndSettle();
 }
 
 Future<void> _openCallDialog(WidgetTester tester, _McpFake client) async {
@@ -477,7 +460,7 @@ void main() {
     );
   });
 
-  testWidgets('calling a tool sends JSON arguments with server transport', (
+  testWidgets('calling a tool sends JSON arguments and renders Result status', (
     tester,
   ) async {
     final client = _filesystemFake()
@@ -496,7 +479,7 @@ void main() {
       find.widgetWithText(TextField, 'Arguments (JSON object)'),
       '{"path":"/x"}',
     );
-    await _confirmAndDrain(tester);
+    await _confirmCallDialog(tester);
 
     final payload = client.callsFor('mcp.tools_call').single.$2!;
     expect(payload['tool'], 'write_file');
@@ -504,9 +487,31 @@ void main() {
     expect(payload['command'], 'npx');
     expect(payload['args'], <String>['-y']);
     expect(payload['env'], <String, String>{'A': '1'});
+    expect(find.text('Result: wrote /x'), findsOneWidget);
   });
 
-  testWidgets('calling a tool with non-object JSON sends nothing', (
+  testWidgets('cancelling the tool call dialog settles cleanly and sends nothing', (
+    tester,
+  ) async {
+    final client = _filesystemFake()
+      ..toolsReply = <Map<String, dynamic>>[
+        <String, dynamic>{'name': 'write_file', 'description': 'Write'},
+      ];
+    await _openCallDialog(tester, client);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Arguments (JSON object)'),
+      '{"path":"/x"}',
+    );
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(client.callsFor('mcp.tools_call'), isEmpty);
+    expect(find.text('Call write_file'), findsNothing);
+    expect(find.text('filesystem tools'), findsOneWidget);
+  });
+
+  testWidgets('calling a tool with non-object JSON sends nothing and shows error', (
     tester,
   ) async {
     final client = _filesystemFake()
@@ -519,9 +524,10 @@ void main() {
       find.widgetWithText(TextField, 'Arguments (JSON object)'),
       '[]',
     );
-    await _confirmAndDrain(tester);
+    await _confirmCallDialog(tester);
 
     expect(client.callsFor('mcp.tools_call'), isEmpty);
+    expect(find.text('arguments must be a JSON object'), findsOneWidget);
   });
 
   testWidgets('calling a nameless tool opens nothing and sends nothing', (
@@ -536,18 +542,13 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.play_arrow).first);
     await tester.pumpAndSettle();
-    tester.takeException();
 
     expect(find.textContaining('Call '), findsNothing);
     expect(client.callsFor('mcp.tools_call'), isEmpty);
     expect(find.text('filesystem tools'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.binding.delayed(const Duration(seconds: 1));
-    await tester.pump();
-    tester.takeException();
   });
 
-  testWidgets('tool error result still sends the parsed arguments', (
+  testWidgets('tool error result renders Error status and sends parsed arguments', (
     tester,
   ) async {
     final client = _filesystemFake()
@@ -568,13 +569,14 @@ void main() {
       find.widgetWithText(TextField, 'Arguments (JSON object)'),
       '{}',
     );
-    await _confirmAndDrain(tester);
+    await _confirmCallDialog(tester);
 
     expect(client.callsFor('mcp.tools_call').single.$2!['arguments'],
         <String, dynamic>{});
+    expect(find.text('Error: 2 content item(s)'), findsOneWidget);
   });
 
-  testWidgets('tool call RPC failure sends once and leaks no secret', (
+  testWidgets('tool call RPC failure shows safe error and leaks no secret', (
     tester,
   ) async {
     final client = _filesystemFake()
@@ -596,9 +598,13 @@ void main() {
       find.widgetWithText(TextField, 'Arguments (JSON object)'),
       '{}',
     );
-    await _confirmAndDrain(tester);
+    await _confirmCallDialog(tester);
 
     expect(client.callsFor('mcp.tools_call'), hasLength(1));
+    expect(
+      find.text('The daemon rejected the connection. Check the auth token.'),
+      findsOneWidget,
+    );
     expect(find.textContaining('zzz'), findsNothing);
   });
 }

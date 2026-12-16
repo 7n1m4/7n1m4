@@ -204,12 +204,34 @@ void main() {
 
     test('custom maxChars keeps short input whole', () {
       expect(subChunkCaptionText('abc', maxChars: 3), <String>['abc']);
-      // Word-split path: words pack into their own chunks at maxChars=3.
-      // (A single word longer than maxChars recurses inside prod
-      // subChunkCaptionText.offer — a genuine prod bug; lane notes flag it
-      // instead of crashing this test with a stack overflow.)
       expect(subChunkCaptionText('ab cd ef', maxChars: 3), <String>['ab', 'cd', 'ef']);
     });
+
+    test('hard-slices a single word longer than maxChars without stack overflow', () {
+      expect(
+        subChunkCaptionText('abcdefgh', maxChars: 3),
+        <String>['abc', 'def', 'gh'],
+      );
+      final mixed = subChunkCaptionText('hi abcdefghijklm bye', maxChars: 10);
+      expect(mixed, <String>['hi', 'abcdefghij', 'klm bye']);
+      for (final chunk in mixed) {
+        expect(chunk.length, lessThanOrEqualTo(10));
+      }
+    });
+
+    test('hard-slices an overlong URL (>80 chars) without stack overflow', () {
+      final longUrl = 'https://example.com/${'segment/' * 12}end';
+      expect(longUrl.length, greaterThan(80));
+      final chunks = subChunkCaptionText('See $longUrl please');
+      expect(chunks.length, greaterThan(1));
+      for (final chunk in chunks) {
+        expect(chunk.length, lessThanOrEqualTo(80));
+      }
+      expect(chunks.join(''), contains(longUrl));
+      expect(chunks.first, startsWith('See'));
+      expect(chunks.last, endsWith('please'));
+    });
+
 
     test('long clause text packs at clause boundaries within max', () {
       final chunks = subChunkCaptionText(

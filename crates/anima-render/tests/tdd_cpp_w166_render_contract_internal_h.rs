@@ -461,19 +461,29 @@ fn sink_setters_round_trip_clamp_and_overwrite_entry_fields() {
         (0, "sad".to_string(), String::new(), 0.5, 43, 1000),
         "NULL kind maps to empty emotionKind"
     );
-    // NULL tag NOT probed: C++ forwards "" to spine findWithName -> assert
-    // abort (prod bug). Null kind above is safe (kind not used as animation
-    // name). Probe overwrite with valid tag + null kind instead:
+    // NULL tag and empty tag map to empty emotionTag without aborting.
     assert_eq!(
         unsafe {
-            airi_render_set_emotion(backend, handle, tag2.as_ptr(), std::ptr::null(), 0.25, 44, 1001)
+            airi_render_set_emotion(backend, handle, std::ptr::null(), std::ptr::null(), 0.25, 44, 1001)
         },
         0
     );
     assert_eq!(
         get_emotion(backend, handle),
-        (0, "sad".to_string(), String::new(), 0.25, 44, 1001),
-        "NULL kind maps to empty emotionKind on overwrite"
+        (0, String::new(), String::new(), 0.25, 44, 1001),
+        "NULL tag/kind map to empty strings on overwrite"
+    );
+    let empty_tag = cstring("");
+    assert_eq!(
+        unsafe {
+            airi_render_set_emotion(backend, handle, empty_tag.as_ptr(), std::ptr::null(), 0.5, 45, 1002)
+        },
+        0
+    );
+    assert_eq!(
+        get_emotion(backend, handle),
+        (0, String::new(), String::new(), 0.5, 45, 1002),
+        "empty tag maps to empty emotionTag without aborting"
     );
 
     assert_eq!(unsafe { airi_render_dispose(backend, handle) }, 0);
@@ -736,6 +746,11 @@ fn null_backend_guards_fail_without_crashing_or_touching_out_params() {
     };
     assert_eq!(rc, 1);
     assert_eq!(out, sentinel);
+
+    // frame_counts with NULL backend zeroes counts cleanly.
+    let (mut nv, mut ni, mut nd) = (77usize, 88usize, 99usize);
+    unsafe { airi_render_frame_counts(NULL_BACKEND, handle, &mut nv, &mut ni, &mut nd) };
+    assert_eq!((nv, ni, nd), (0, 0, 0), "NULL backend zeroes frame counts");
 }
 
 #[test]
@@ -882,6 +897,11 @@ fn clamp_endpoints_and_just_outside_values() {
         assert_eq!(unsafe { airi_render_set_ambient_phase(backend, handle, v) }, 0);
         assert_eq!(get_ambient(backend, handle), (0, expected), "just-outside {v}");
     }
+    // Non-finite NaN sanitizes to 0.0.
+    assert_eq!(unsafe { airi_render_set_lip_sync(backend, handle, f32::NAN) }, 0);
+    assert_eq!(get_lip_sync(backend, handle), (0, 0.0), "NaN lipSync sanitizes to 0.0");
+    assert_eq!(unsafe { airi_render_set_ambient_phase(backend, handle, f32::NAN) }, 0);
+    assert_eq!(get_ambient(backend, handle), (0, 0.0), "NaN ambientPhase sanitizes to 0.0");
     // Untouched entry fields stay at struct defaults after sink traffic.
     assert_eq!(
         get_emotion(backend, handle),

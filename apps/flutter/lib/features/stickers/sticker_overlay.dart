@@ -37,6 +37,7 @@ const Duration kStickerDefaultDuration = Duration(seconds: 60);
 /// frame with a capped image.
 const double kStickerBoxSize = 128;
 const double kStickerImageSize = 96;
+const double _kDeleteButtonOverhang = 8;
 
 /// Ephemeral placement store for one stage surface.
 ///
@@ -287,26 +288,32 @@ class _StickerWidgetState extends State<_StickerWidget> {
     // Hover wiggles the creeked angle by ±4° in Vue; kept deterministic
     // here (no per-frame RNG during a hover).
     final rotation = placement.rotation + (_hovered ? 4 : 0);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onPanUpdate: (details) {
-          widget.onMove(
-            placement.x + details.delta.dx,
-            placement.y + details.delta.dy,
-          );
-        },
-        child: Transform.rotate(
-          angle: rotation * math.pi / 180,
-          child: Transform.scale(
-            scale: placement.scale,
+    final angleRad = rotation * math.pi / 180;
+    const hitBoxSize = kStickerBoxSize + _kDeleteButtonOverhang * 2;
+    return Transform.rotate(
+      angle: angleRad,
+      child: Transform.scale(
+        scale: placement.scale,
+        child: MouseRegion(
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            onPanUpdate: (details) {
+              final cosA = math.cos(angleRad);
+              final sinA = math.sin(angleRad);
+              final sx = details.delta.dx * placement.scale;
+              final sy = details.delta.dy * placement.scale;
+              widget.onMove(
+                placement.x + sx * cosA - sy * sinA,
+                placement.y + sx * sinA + sy * cosA,
+              );
+            },
             child: Opacity(
               opacity: _expiring ? 0.4 : 1,
               child: Container(
                 constraints: const BoxConstraints(
-                  minWidth: kStickerBoxSize,
-                  minHeight: kStickerBoxSize,
+                  minWidth: hitBoxSize,
+                  minHeight: hitBoxSize,
                 ),
                 child: Stack(
                   clipBehavior: Clip.none,
@@ -340,8 +347,8 @@ class _StickerWidgetState extends State<_StickerWidget> {
                     ),
                     if (_hovered)
                       Positioned(
-                        right: -8,
-                        top: -8,
+                        right: 0,
+                        top: 0,
                         child: SizedBox(
                           width: 20,
                           height: 20,

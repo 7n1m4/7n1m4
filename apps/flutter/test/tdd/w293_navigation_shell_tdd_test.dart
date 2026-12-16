@@ -406,11 +406,15 @@ void main() {
       (written['data'] as Map<String, dynamic>)['spec'],
       'chara_card_v3',
     );
-    // Root map is copied (`{...card}`), so top-level `extensions` is preserved.
-    // Note: prod `withCardActiveField` does not shallow-clone `card['data']`,
-    // so nested `data['extensions']` is mutated in-place (reported prod bug).
+    // Neither the root nor nested `data` envelope may be mutated in place.
     expect(card['extensions'], 'junk');
+    expect(
+      ((card['data'] as Map<String, dynamic>)['extensions']
+          as Map<String, dynamic>)['airi'],
+      'junk',
+    );
     expect(identical(written, card), isFalse);
+    expect(identical(written['data'], card['data']), isFalse);
 
     // No data envelope at all: only the root mirror is written.
     final rootOnly = withCardActiveField(
@@ -424,6 +428,34 @@ void main() {
       'bg-root',
     );
   });
+
+  test('withCardActiveField deep-clones modified path and never mutates input', () {
+    final card = _mirroredCard('card-imm');
+    final before = jsonEncode(card);
+
+    final written = withCardActiveField(card, 'activeBackgroundId', 'bg-imm');
+
+    expect(jsonEncode(card), before);
+    expect(identical(written, card), isFalse);
+    expect(identical(written['extensions'], card['extensions']), isFalse);
+    expect(identical(written['data'], card['data']), isFalse);
+    expect(
+      identical(
+        (written['data'] as Map<String, dynamic>)['extensions'],
+        (card['data'] as Map<String, dynamic>)['extensions'],
+      ),
+      isFalse,
+    );
+    expect(
+      readCardActiveField(written, 'activeBackgroundId'),
+      'bg-imm',
+    );
+    expect(
+      readCardActiveField(card, 'activeBackgroundId'),
+      isNull,
+    );
+  });
+
 
   // --- Persisted card resolution (lines 40-45, 422-431 branches) ---
 

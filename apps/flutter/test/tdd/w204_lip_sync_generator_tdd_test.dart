@@ -94,6 +94,26 @@ void main() {
       expect([...first, ...second].map((f) => f.seq), [0, 1]);
     });
 
+    test('restarting the same generator yields fresh frames with monotonic seq',
+        () async {
+      // Partial-tail source (< 50 samples at 1000Hz / 50ms) exercises the
+      // tail-flush path that AmplitudeTap previously suppressed on restart.
+      final gen = LipSyncGenerator(
+        actorId: 'a',
+        source: _mem(List.filled(20, 0.5)),
+        abort: AbortHandle(),
+        windowMs: 50,
+        now: () => DateTime.fromMillisecondsSinceEpoch(5),
+      );
+      final first = await gen.frames().toList();
+      final second = await gen.frames().toList();
+      expect(first, hasLength(1));
+      expect(second, hasLength(1));
+      expect(first.single.seq, 0);
+      expect(second.single.seq, 1);
+      expect(second.single.level, closeTo(0.5, 1e-9));
+    });
+
     test('aborted before start yields no frames', () async {
       final abort = AbortHandle()..abort();
       final gen = LipSyncGenerator(

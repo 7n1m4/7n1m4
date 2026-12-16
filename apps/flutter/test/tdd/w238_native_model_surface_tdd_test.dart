@@ -267,16 +267,17 @@ void main() {
 
     frames.add(_frame('pet-2', 1));
     await pumpMore(tester);
-    // NOTE: runtime retains _lastFrameSeq across actor swaps (beginFollowing
-    // only re-bases StageRenderState): a low seq from the new actor is dropped
-    // by ModelStageRuntime.lipSync's monotonic gate. Assert the truthful
-    // observable behavior: render state accepted seq 1, backend weight for
-    // seq 1 only after a monotonic frame arrives.
-    frames.add(_frame('pet-2', 8));
-    await pumpMore(tester);
-    expect(backend.lipSyncWeights.length, greaterThanOrEqualTo(2));
+    expect(backend.lipSyncWeights, hasLength(2));
     expect(render.frame?.actorId, 'pet-2');
+    expect(render.frame?.seq, 1);
+
+    client.emitEvent(_cue('pet-2', 1, 'sad'));
+    await pumpMore(tester);
+    expect(backend.emotions, hasLength(2));
+    expect(backend.emotions.last.tag, 'sad');
+    expect(find.text('emotion sad'), findsOneWidget);
   });
+
 
   testWidgets('changing the frames stream moves and then drops the subscription', (
     tester,

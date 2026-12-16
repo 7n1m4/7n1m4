@@ -36,8 +36,11 @@
 /// Only a single space after the colon is recognized; tabs/newlines are
 /// not (compact JSON is the assumed shape). Matching is case-insensitive,
 /// so `"AUTHTOKEN":"…"` and friends are covered by the same patterns.
-/// Keep in sync with `crates/anima-daemon/src/redact.rs`; the
-/// `patterns_match_daemon_list` test below pins the two lists equal.
+/// Superset of `crates/anima-daemon/src/redact.rs` plus key-value password
+/// patterns (`password`/`passwd` with `=`, `:`, or JSON-quoted shapes so
+/// ordinary prose like "Enter your password" and paths like `/etc/passwd`
+/// remain untouched). The `patterns_match_daemon_list` test below pins that
+/// every daemon pattern stays present.
 const PATTERNS: &[&str] = &[
     "sk-ant-",
     "github_pat_",
@@ -51,6 +54,28 @@ const PATTERNS: &[&str] = &[
     "\"api_key\": \"",
     "\"apiKey\":\"",
     "\"apiKey\": \"",
+    "\"password\":\"",
+    "\"password\": \"",
+    "\"passwd\":\"",
+    "\"passwd\": \"",
+    "password: \"",
+    "password: '",
+    "password: ",
+    "password:\"",
+    "password:'",
+    "password:",
+    "password=\"",
+    "password='",
+    "password=",
+    "passwd: \"",
+    "passwd: '",
+    "passwd: ",
+    "passwd:\"",
+    "passwd:'",
+    "passwd:",
+    "passwd=\"",
+    "passwd='",
+    "passwd=",
     "authtoken",
     "token=",
     "api_key",
@@ -163,7 +188,12 @@ mod tests {
             "ya29.",
             "gsk_",
         ];
-        assert_eq!(PATTERNS, DAEMON_PATTERNS);
+        for pat in DAEMON_PATTERNS {
+            assert!(
+                PATTERNS.contains(pat),
+                "missing daemon redaction pattern: {pat:?}"
+            );
+        }
     }
 
     #[test]
@@ -383,6 +413,48 @@ mod tdd_w120_tests {
         assert_eq!(redact("café sk-aaa✔"), "café ***✔");
         assert_eq!(redact("✔ghp_bbb end"), "✔*** end");
     }
+
+    #[test]
+    fn password_and_passwd_key_value_forms_are_redacted() {
+        for (input, want) in [
+            ("PASSWORD=hunter2", "***"),
+            ("password=s3cr3t rest", "*** rest"),
+            ("db_password=hunter2 rest", "db_*** rest"),
+            ("password=\"hunter2\" rest", "***\" rest"),
+            ("password='hunter2' rest", "***' rest"),
+            ("password: secret rest", "*** rest"),
+            ("password:secret rest", "*** rest"),
+            ("password: \"secret\" rest", "***\" rest"),
+            ("{\"password\":\"secret-1\"}", "{***\"}"),
+            ("{\"password\": \"secret-2\"}", "{***\"}"),
+            ("{\"PASSWORD\": \"secret-3\"}", "{***\"}"),
+            ("passwd=hunter2 rest", "*** rest"),
+            ("passwd=\"hunter2\" rest", "***\" rest"),
+            ("passwd: secret rest", "*** rest"),
+            ("passwd:secret rest", "*** rest"),
+            ("{\"passwd\":\"secret-4\"}", "{***\"}"),
+            ("{\"passwd\": \"secret-5\"}", "{***\"}"),
+        ] {
+            let out = redact(input);
+            assert_eq!(out, want, "input: {input}");
+            assert!(!out.contains("hunter2"), "secret leaked: {input} -> {out}");
+            assert!(!out.contains("secret"), "secret leaked: {input} -> {out}");
+            assert!(!out.contains("s3cr3t"), "secret leaked: {input} -> {out}");
+        }
+    }
+
+    #[test]
+    fn ordinary_password_prose_and_paths_are_not_redacted() {
+        for clean in [
+            "password",
+            "Enter your password to continue",
+            "forgot password?",
+            "mypassword=hunter2",
+            "cat /etc/passwd",
+        ] {
+            assert_eq!(redact(clean), clean, "unexpected redaction of: {clean}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -401,10 +473,11 @@ mod tdd_w120_step2_tests {
         assert_eq!(redact("sk-"), "***");
         assert_eq!(redact("ghp_"), "***");
         assert_eq!(redact("api_key"), "***");
-        // "password" is deliberately NOT in PATTERNS: passes through verbatim.
+        // Bare prose "password" passes through verbatim, while key-value assignments redact.
         assert_eq!(redact("password"), "password");
-        assert_eq!(redact("PASSWORD=hunter2"), "PASSWORD=hunter2");
+        assert_eq!(redact("PASSWORD=hunter2"), "***");
     }
+
 
     #[test]
     fn secret_equals_sign_at_end_of_input() {

@@ -384,6 +384,42 @@ void main() {
     ]);
   });
 
+  test('connect throwing right after async connecting cancels subs and stays '
+      'unavailable', () async {
+    final rig = _Rig();
+    rig.addCleanup();
+    rig.track();
+    // No connectGate: _FakeSttClient.connect adds SttSessionState.connecting
+    // to the broadcast stream (delivered asynchronously) and immediately throws.
+    rig.fake.connectError = StateError('immediate connect failure');
+    rig.fake.reason = 'daemon offline';
+
+    final result = await rig.controller.start();
+    // Pump microtasks so any uncancelled async connecting event would arrive.
+    await _pump(5);
+
+    expect(result, SttSessionState.unavailable);
+    expect(rig.controller.state, SttSessionState.unavailable);
+    expect(rig.controller.unavailableReason, 'daemon offline');
+    expect(rig.states, <SttSessionState>[SttSessionState.unavailable]);
+
+    // Subscriptions must be cancelled: subsequent client events must not
+    // overwrite state or leak transcript frames.
+    rig.fake.emitState(SttSessionState.connected);
+    rig.fake.emitFrame(
+      _frame(kind: SttSessionFrameKind.final_, text: 'leaked'),
+    );
+    await _pump(5);
+    expect(rig.controller.state, SttSessionState.unavailable);
+    expect(rig.lines, isEmpty);
+
+    // Controller is not stuck in connecting and can start cleanly next time.
+    rig.fake.connectError = null;
+    expect(await rig.controller.start(), SttSessionState.connected);
+    await _pump();
+    expect(rig.controller.state, SttSessionState.connected);
+  });
+
   test('connect throwing after stop superseded it stays closed', () async {
     final rig = _Rig();
     rig.addCleanup();

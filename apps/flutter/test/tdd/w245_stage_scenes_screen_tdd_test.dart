@@ -17,11 +17,17 @@ import 'package:anima_control/features/stage/stage_scenes_screen.dart';
 // fake-async zone (mirrors stage_scene_management_test.dart); bounded pumps
 // only, since the indeterminate progress indicator never settles.
 Future<void> _flush(WidgetTester tester) async {
-  for (var i = 0; i < 40; i++) {
+  for (var i = 0; i < 200; i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 10)),
     );
     await tester.pump();
+    final buttons = find.byType(FilledButton);
+    if (i >= 4 &&
+        buttons.evaluate().isNotEmpty &&
+        tester.widget<FilledButton>(buttons.first).onPressed != null) {
+      break;
+    }
   }
   await tester.pump(const Duration(milliseconds: 100));
 }

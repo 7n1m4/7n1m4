@@ -66,6 +66,35 @@ on `serde_json::Value`).
 3. `apps/flutter`: `flutter test test/golden_fixtures_test.dart`
    -> Dart codecs parse the enumerated fixtures and preserve typed `EventTopic`.
 
+## Mandatory Red->Green TDD & coverage ratchet
+
+Every bug fix or behavior change follows a strict Red->Green loop before
+shipping:
+
+1. **Red (`red_cmd`)**: write the smallest failing test naming the symptom or
+   contract, run it, and observe the expected failure (never write code first).
+2. **Minimal fix**: change only the production code needed to satisfy the test.
+3. **Green (`green_cmd`)**: re-run the targeted test and confirm it passes.
+4. **Diff-coverage & floor ratchet**: generate LCOV with branch data and check
+   both the monotonic surface floor (`.github/coverage-floor.json`, floors
+   ratchet upward only) and the PR diff gate (>= 90% diff lines, >= 80% diff
+   branches):
+
+   ```bash
+   # In apps/flutter:
+   flutter test --coverage --branch-coverage
+   # From repo root:
+   python3 scripts/check-diff-coverage.py \
+     --lcov apps/flutter/coverage/lcov.info \
+     --add-prefix apps/flutter \
+     --floor .github/coverage-floor.json \
+     --diff-base origin/main
+   ```
+
+   Docs/comments-only diffs with 0 measurable executable lines exit 0 cleanly;
+   generated files listed in `exclude_globs` (e.g.
+   `apps/flutter/lib/l10n/app_localizations*.dart`) are excluded automatically.
+
 Confirm scoped changes with the exact file's suite, e.g. `flutter test
 test/chat_reconnect_stream_test.dart` in `apps/flutter`. Full gates and CI
 routing: [airi-codebase-verification](../airi-codebase-verification/SKILL.md).
