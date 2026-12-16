@@ -33,7 +33,14 @@ struct ModelEntry {
     std::string spine_page_name;
     /// Platform texture ids: one per page, in page order.
     std::vector<uint32_t> texture_ids;
+    std::string motion_name;
+    bool motion_loop = false;
+    float motion_crossfade = 0.5f;
+    float motion_time_scale = 1.0f;
+    float motion_elapsed = 0.0f;
+    float motion_duration = 0.0f;
     float lipSync = 0.0f;
+    float visemes[5] = {};
     float ambientPhase = 0.0f;
     std::string emotionTag;
     std::string emotionKind;

@@ -113,6 +113,18 @@ class IRenderBackend {
                           std::string* outError) = 0;
   virtual bool SetLipSync(uint64_t id, uint32_t textureId, float weight,
                           std::string* outError) = 0;
+  virtual bool SetVisemes(uint64_t id, uint32_t textureId,
+                          float aa, float ih, float ou, float ee, float oh,
+                          std::string* outError) = 0;
+  virtual bool LoadMotion(uint64_t id, uint32_t textureId,
+                          const std::string& name, const std::string& assetPath,
+                          std::string* outError) = 0;
+  virtual bool PlayMotion(uint64_t id, uint32_t textureId,
+                          const std::string& name, int32_t loopMode,
+                          float crossfadeSeconds, float timeScale,
+                          std::string* outError) = 0;
+  virtual bool StopMotion(uint64_t id, uint32_t textureId, float fadeSeconds,
+                          std::string* outError) = 0;
   virtual bool SetEmotion(uint64_t id, uint32_t textureId,
                           const std::string& tag, const std::string& kind,
                           float intensity, uint64_t seq, int64_t tsMs,
@@ -142,8 +154,15 @@ struct CallArgs {
   int64_t maxFps = 0;
   std::string handle;
   double weight = 0.0;
+  double aa = 0.0, ih = 0.0, ou = 0.0, ee = 0.0, oh = 0.0;
   std::string tag;
   std::string emotionKind;
+  std::string name;
+  std::string assetPath;
+  int64_t loopMode = -1;
+  double crossfadeSeconds = -1.0;
+  double timeScale = 1.0;
+  double fadeSeconds = 0.3;
   double intensity = 0.0;
   uint64_t seq = 0;
   int64_t tsMs = 0;
@@ -185,6 +204,8 @@ class PluginController {
                               const std::string& optionsJson, bool hasMaxFps,
                               int64_t maxFps);
   ControllerResult SetLipSync(const std::string& handle, double weight);
+  ControllerResult SetVisemes(const std::string& handle, double aa, double ih,
+                             double ou, double ee, double oh);
   ControllerResult SetEmotion(const std::string& handle, const std::string& tag,
                               const std::string& kind, double intensity,
                               uint64_t seq, int64_t tsMs);

@@ -515,12 +515,31 @@ chat path inherit the gate.
   - **Wave 1 (`f94e8cf89`):** A1, A2, A4, A5, A6, A7, A10, A13, A16; plus Wave-1 foundations for A3 (SQLite card export + scoped journal/summaries), A8 (daemon-side MCP secret resolution), A9 (attachments-only send), A17 (abort-raced synth, duplicate-ID cancel, chat Stop `stopAll()`), and A19 (Rust NaN sanitization).
   - **Wave 2 (`196b32829`):** A3 (full restore of `memory_embeddings`, `echo_chips`, `settings`, `characters`), A8 (MCP Add/Delete UI + masked-secret guard), A9 (chat stream error banner), A11 (`enabled` + composite `provider:instance` enforcement across all 6 non-chat RPCs + sanitized `stmm.rebuild_today` errors), A12 (live `retrieval.search` wired to `MemoryRetrieval`), A14 (`DatingScreen` character resolution/guard), A17 (`PcmPlayer` generation guard on `play`/`playToEnd`), A18 (pacing filler resolution before commit + play-timeout release), A19 (VRM/MMD `kind` branching, vowelless MMD lip-sync, `textureId == 0` rejection), and A20 partial (`StageScreen` wired to `StageControlStripSettings.fromSettings`).
   - **Wave 3:** A15 (local GGUF `req.tools` prompt injection, tool-call parsing, and streamed `finish_reason: "tool_calls"` emission).
-- **Open (1 / 20):** **A20** (product decision on remaining write-only settings fields/surfaces: outfits/VFX, vision, and P2-1 dead fields).
+- **A20 integration (2026-12-16):** `theme.hueDynamic`, `general.language` (with the existing English-only localization fallback), `general.disableTransitions`, saved `VisionSettings` provider/model/strategy prompt, `DatingSimSettings` evaluation/narrative hints, saved `UserProfileSettings` prompt injection, and `ConsciousnessSettings.activeCustomModel` now have runtime readers. `StageScreen` hydrates saved outfit/capability/VFX metadata, offers an outfit switcher, and renders bounded saved-keyword VFX auras.
+- **Open (1 / 20): A20 remains partial, not 20/20 certified.** The stage computes outfit mesh/expression state and exposes capability/outfit callbacks, but those callbacks have no production consumers; saved capability labels/usable policy do not yet reach native expression/motion dispatch. No native mesh-visibility/outfit-expression operation was added. The remaining historical dead-field inventory is not certified resolved by these narrower readers.
+
+## Track B1–B5 Resolution Status (2026-12-16)
+
+Reference research: [`dasilva333/airi` read-only scout](dasilva333-airi-scout-2026-12-16.md). The report is a pinned pre-port snapshot, not a statement of today's local implementation. Tachie was absent from that fork; B5 is a separate Flutter sprite-stage implementation, not a fork Tachie transplant. Cloudflare/BYOS and the retired web stack remain excluded.
+
+| Track | Integrated behavior | Verification boundary |
+|---|---|---|
+| B1 | PCM vowel analysis, bounded five-vowel frames, channel/C ABI/native VRM and MMD sinks, scalar fallback | Deterministic Dart/native tests; no device audiovisual synchronization certification |
+| B2 | Incremental sentence chunking, bounded preparation lookahead, ordered playback and abort ownership | Queue/production-binding/chat tests; no live external TTS provider claim |
+| B3 | Named motion channel/API, VRMA parsing and body retargeting, crossfade/idle restoration, native MMD/Spine paths | Headless format/mixer/channel/native tests; no GPU/device visual smoke |
+| B4 | Bounded ACT JSON/short forms, actor/delay/sticker parsing and ordered Flutter dispatch | Daemon and Dart tests; arbitrary tool calls/camera actions are not introduced |
+| B5 | Cross-platform Flutter Tachie manifest/sprite composition and model routing | Widget/asset-error tests; `ModelKind.tachie` correctly has no native render-settings section |
+
+### Scoped final integration verification
+
+The authorized final gate was narrowed to affected surfaces; **no full-workspace/full-app pass or full-app coverage floor is claimed**. Observed gates: 232 wave/affected Flutter tests passed; 57 Rust integration tests passed (21 renderer + 36 daemon); changed-crate all-target Clippy (`anima-core`, `anima-daemon`, `anima-render`, `anima-channel`) passed with warnings denied; app and render-plugin `flutter analyze` reported no issues; render-plugin tests 27 passed; standalone C++ controller 250 checks / 0 failures; 51 golden fixtures current, 38 Rust golden tests and 31 Dart golden tests passed; fresh debug daemon build succeeded and live cross-stack tests 4 passed / 0 skipped. Scoped changed tracked Dart coverage against `HEAD`: **636/645 lines (98.60%), 242/248 branches (97.58%), PASS**. Untracked new files are not included by the checker's `git diff HEAD` input. The preserved LCOV is `~/.cache/7n1m4/trackb-w1/flutter-diff-lcov.info`; the earlier single-lane LCOV was not a valid full-app floor measurement.
 
 ## Wave-4 P2 Runtime Seam Resolutions (2026-12-16)
 
 - **P2-3 (`acp.event`):** `DaemonClient.onAcpUpdate` dispatches `kind == "update"` frames (with `onAcpPermission` unchanged); `AcpStatusScreen` renders a bounded newest-first `Updates (N)` section (cap 20) and cleans up on dispose.
 - **P2-4 (native stage lifecycle):** `ModelStageRuntime.clear()`/`load()` generation race fixed (`_resetSinks()` synchronous; generation guard after `await _clearHandle()` in both `load()` and `clear()`; dispose errors caught inside `_clearHandle()`); `MethodChannelModelBackend.dispose` absorbs `invalid-handle` so double-dispose is idempotent per `ModelBackend.dispose` contract.
+- **P2-6 (onboarding):** draft preferences now write their selected daemon sections, starter-card provider selection follows the existing platform/catalog rules, and `acting.pacing` is compiled into the card. Card + completion flag retain their daemon transaction. Preference writes occur afterward, independently and best-effort; they are **not** part of that atomic transaction, and failures do not prevent entering the stage.
+- **P2-8 (card export):** JSON export now opens a native file-save dialog with exact UTF-8 bytes, reports the saved location, and distinguishes cancellation/failure. PNG export remains retired.
 - **P2-5 (stage/theme/stickers):** `StickerSpawnButton` duration dialog now uses a private sentinel (`_StickerForever`) so barrier/back dismissal (`null`) cancels instead of spawning an eternal sticker, while "Until removed" maps to `duration = null`; `AnimaApp` subscribes to `settings.changed` for section `'theme'` with generation guard + dispose cleanup; `StageScenesScreen.onCommitSelection` writes the card mirror BEFORE local `StageSceneStore` commit and aborts on failure (Activate, Clear active, Remove active), and `NavigationShell._activateBackdrop` preserves list-row `id` fallback (`entry['id'] ?? entry['name']`).
 
 ### Track A — Immediate runtime bugfixes (Red→Green)
@@ -546,7 +565,7 @@ chat path inherit the gate.
 | A17 | Resolved (`f94e8cf89` + Wave 2) | Speech: race synthesis against abort; fix duplicate-ID orphan; `speechQueue.stopAll()` + `player.stop()` on chat Stop; generation guard on `play`/`playToEnd` | `main.dart:233-239,282-292`, `speech_intent_queue.dart:120,140-160,208-225`, `chat_screen.dart:1247-1255`, `pcm_player.dart:74-171` | ~1–2 h |
 | A18 | Resolved (Wave 2) | Pacing: feed `observeReasoning` (or delete the classifier); resolve filler text before committing category; don't settle silently on hang | `pacing_decisions.dart:548-660,821-825,862-876`, `turn_pacing_controller.dart:311-420` | ~1 h |
 | A19 | Resolved (`f94e8cf89` + Wave 2) | Native cues: branch on `kind` (motion→animation, vfx→effect, emotion→expression) or drop `kind` from the Dart model; sanitize NaN in Rust sinks; reject `textureId=0` | `vrm_native/mod.rs:340,357-360,897`, `mmd_native/mod.rs:1608,1631,1644,1672`, `cpp/render_contract.cpp:131-132,654-655`, `live2d_native/mod.rs:355-369`, `method_channel_backend.dart:94-105` | ~1–2 h |
-| A20 | Open (partial: `control-strip` wired in Wave 2) | Wire-or-label every write-only surface: outfits/VFX (P1-14), control-strip (P1-15), vision (P1-13), and each P2-1 dead field — plumb a reader or remove the editor/section | see P1-14/15/13, P2-1 | per surface |
+| A20 | Partial (settings readers, stage metadata switcher and VFX integrated; native outfit/capability consumption still open) | Wire-or-label every remaining write-only surface; do not count unconsumed renderer callbacks as execution | see resolution status above and P1-14/15/13, P2-1 | per surface |
 
 ### Track B — Upstream ports (longer-term, value-ordered)
 
@@ -555,7 +574,7 @@ chat path inherit the gate.
 | B1 | Viseme lip-sync driver (5 weights through `setLipSync` or a new verb) | `model-driver-lipsync` vowel-driver + `profile.json` | Smallest high-impact AV win; MMD slots already resolve locally |
 | B2 | Streaming TTS chunker (+ concurrent synth, seq-ordered playback with receipts) | `pipelines-audio/.../tts-chunker.ts`, `speech-pipeline.ts`, `packages/audio` playback | Largest perceived speech-latency gap; fixes P1-1/P1-17 structurally |
 | B3 | Named motion playback + crossfade, `.vrma` support | `motion-manager.ts`, `animation-manager.ts`, `motion-driver-magic`, `idle_loop.vrma` | Needs a `playMotion` verb channel→ABI→drivers (A19 is the prerequisite) |
-| B4 | ACT dispatch with ordered special interleaving (`DELAY`/`call`) | `llm-streaming-control/{controller,parsers/act}.ts` | Daemon already emits `emotion.tag`; Dart dispatch is the missing half |
+| B4 | ACT dispatch with ordered special interleaving (emotion/motion/VFX, `DELAY`, `ACTOR`, `STICKER`) | Fork `composables/queues.ts`, `llm-marker-parser.ts` | Integrated bounded grammar/dispatch; arbitrary `call` chains are not part of the inspected fork grammar |
 | B5 | Tachie 2D sprite renderer | `packages/stage-ui-tachie` | Only capability with zero local substrate; declare out of scope if 2D cards don't matter |
 | B6 | `ccc` PNG export to real files | `packages/ccc/src/export/png.ts` (`ccv3` via `meta-png`) | Only if card interchange matters; also fix P2-8 JSON-to-disk |
 | B7 | Provider catalog dedup (runtime-neutral defs) | `packages/provider-inference` | Reference for fixing P0-3 class; separate defs from UI persistence |

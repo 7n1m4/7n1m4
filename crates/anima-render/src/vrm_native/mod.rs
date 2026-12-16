@@ -135,6 +135,7 @@ struct Model {
     camera: Camera,
     /// Last applied sinks, read back by the getters.
     lip_sync_sink: f32,
+    viseme_sink: crate::vrm::lipsync::VisemeWeights,
     emotion: (String, String, f32),
     /// Sequencing stamp of the last emotion cue (`seq`/`tsMs`).
     emotion_stamp: CueStamp,
@@ -292,6 +293,7 @@ impl VrmNativeRenderer {
             output: Image::new(OUTPUT_SIZE, OUTPUT_SIZE),
             camera: Camera::default(),
             lip_sync_sink: 0.0,
+            viseme_sink: crate::vrm::lipsync::VisemeWeights::default(),
             emotion: (String::new(), String::new(), 0.0),
             emotion_stamp: CueStamp::default(),
             ambient_phase: 0.0,
@@ -353,8 +355,26 @@ impl VrmNativeRenderer {
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
+        model.viseme_sink = crate::vrm::lipsync::VisemeWeights::default();
         model.engine.set_lip_sync(model.lip_sync_sink);
         Ok(())
+    }
+
+    /// Apply independently measured five-vowel weights, already smoothed by PCM time.
+    pub fn set_visemes(
+        &mut self,
+        handle: airi_render_handle,
+        weights: [f32; 5],
+    ) -> anyhow::Result<()> {
+        let model = self.model_mut(handle)?;
+        model.viseme_sink = crate::vrm::lipsync::VisemeWeights::new(weights);
+        model.engine.set_visemes(model.viseme_sink);
+        Ok(())
+    }
+
+    /// Read the last five-vowel frame in aa, ih, ou, ee, oh order.
+    pub fn visemes(&self, handle: airi_render_handle) -> anyhow::Result<[f32; 5]> {
+        Ok(self.model(handle)?.viseme_sink.0)
     }
 
     /// Apply one expression/motion/vfx cue by semantic tag.
@@ -637,6 +657,7 @@ pub struct VrmCInstance {
     emotion_tag: CString,
     /// Storage for the emotion kind handed back through the C ABI.
     emotion_kind: CString,
+    motion_name: CString,
 }
 
 /// The frozen error codes the C ABI reports.
@@ -669,6 +690,7 @@ pub unsafe extern "C" fn anima_vrm_create(
         error: b"\0".to_vec(),
         emotion_tag: CString::new("").expect("empty"),
         emotion_kind: CString::new("").expect("empty"),
+        motion_name: CString::new("").expect("empty"),
     });
     *out_renderer = Box::into_raw(instance);
     VRM_OK
@@ -910,6 +932,70 @@ pub unsafe extern "C" fn anima_vrm_set_lip_sync(
     }
 }
 
+/// Apply five independent vowel weights.
+///
+/// # Safety
+/// `renderer` must be a live instance and `id` a handle it returned.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_set_visemes(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    aa: f32,
+    ih: f32,
+    ou: f32,
+    ee: f32,
+    oh: f32,
+) -> i32 {
+    if renderer.is_null() {
+        return VRM_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer)
+        .renderer
+        .set_visemes(handle, [aa, ih, ou, ee, oh])
+    {
+        Ok(()) => VRM_OK,
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            VRM_ERR
+        }
+    }
+}
+
+/// Read the last five-vowel frame; individual output pointers may be null.
+///
+/// # Safety
+/// `renderer` must be live; non-null outputs must be writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_get_visemes(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    aa: *mut f32,
+    ih: *mut f32,
+    ou: *mut f32,
+    ee: *mut f32,
+    oh: *mut f32,
+) -> i32 {
+    if renderer.is_null() {
+        return VRM_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer).renderer.visemes(handle) {
+        Ok(weights) => {
+            for (output, value) in [aa, ih, ou, ee, oh].into_iter().zip(weights) {
+                if !output.is_null() {
+                    *output = value;
+                }
+            }
+            VRM_OK
+        }
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            VRM_ERR
+        }
+    }
+}
+
 /// Additive emotion cue by semantic tag.
 ///
 /// # Safety
@@ -1108,6 +1194,176 @@ pub unsafe extern "C" fn anima_vrm_last_error(renderer: *mut VrmCInstance) -> *c
         error.push(b'0');
     }
     error.as_ptr() as *const c_char
+}
+
+/// Register a local skeletal clip without changing facial state.
+///
+/// # Safety
+/// The instance and strings must be valid for this call; id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_load_vrma(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    name: *const c_char,
+    path: *const c_char,
+) -> i32 {
+    if renderer.is_null() || name.is_null() || path.is_null() {
+        return VRM_ERR;
+    }
+    let result = (|| -> Result<(), String> {
+        let name = CStr::from_ptr(name)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let path = CStr::from_ptr(path)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let model = (*renderer)
+            .renderer
+            .model_mut(airi_render_handle { id, texture_id: 0 })
+            .map_err(|error| error.to_string())?;
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        model.engine.load_vrma(name, &bytes)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => VRM_OK,
+        Err(error) => {
+            store_error(renderer, &error);
+            VRM_ERR
+        }
+    }
+}
+
+/// Play a registered skeletal clip; -1 selects authored/suffix loop intent.
+///
+/// # Safety
+/// The instance and name must be valid for this call; id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_play_motion(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    name: *const c_char,
+    loop_mode: i32,
+    crossfade_secs: f32,
+    time_scale: f32,
+) -> i32 {
+    if renderer.is_null() || name.is_null() {
+        return VRM_ERR;
+    }
+    let result = (|| -> Result<(), String> {
+        let loop_clip = match loop_mode {
+            -1 => None,
+            0 => Some(false),
+            1 => Some(true),
+            _ => return Err("loop mode must be -1, 0, or 1".into()),
+        };
+        let name = CStr::from_ptr(name)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let options = crate::motion_mixer::MotionPlayOptions {
+            loop_clip,
+            crossfade_secs: if crossfade_secs.is_finite() && crossfade_secs >= 0.0 {
+                crossfade_secs
+            } else {
+                0.5
+            },
+            time_scale,
+        }
+        .sanitized();
+        let model = (*renderer)
+            .renderer
+            .model_mut(airi_render_handle { id, texture_id: 0 })
+            .map_err(|error| error.to_string())?;
+        model
+            .engine
+            .play_motion(name, options)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => VRM_OK,
+        Err(error) => {
+            store_error(renderer, &error);
+            VRM_ERR
+        }
+    }
+}
+
+/// Fade the active skeletal clip back to idle.
+///
+/// # Safety
+/// The instance must be valid and id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_stop_motion(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    fade_secs: f32,
+) -> i32 {
+    if renderer.is_null() {
+        return VRM_ERR;
+    }
+    match (*renderer)
+        .renderer
+        .model_mut(airi_render_handle { id, texture_id: 0 })
+    {
+        Ok(model) => {
+            model.engine.stop_motion(fade_secs);
+            VRM_OK
+        }
+        Err(error) => {
+            store_error(renderer, &error.to_string());
+            VRM_ERR
+        }
+    }
+}
+
+/// Read resolved playback, not a stale copy of the last request.
+///
+/// # Safety
+/// The instance must be valid; outputs may be null or writable. The returned
+/// name remains owned by the instance until the next diagnostic read.
+#[no_mangle]
+pub unsafe extern "C" fn anima_vrm_get_active_motion(
+    renderer: *mut VrmCInstance,
+    id: u64,
+    name: *mut *const c_char,
+    looping: *mut i32,
+    crossfade: *mut f32,
+    time_scale: *mut f32,
+) -> i32 {
+    if renderer.is_null() {
+        return VRM_ERR;
+    }
+    let model = match (*renderer)
+        .renderer
+        .model(airi_render_handle { id, texture_id: 0 })
+    {
+        Ok(model) => model,
+        Err(error) => {
+            store_error(renderer, &error.to_string());
+            return VRM_ERR;
+        }
+    };
+    let (key, options) = model
+        .engine
+        .active_motion()
+        .unwrap_or(("", crate::motion_mixer::MotionPlayOptions::default()));
+    let key = CString::new(key).expect("registered C string name");
+    let options = options.sanitized();
+    (*renderer).motion_name = key;
+    if !name.is_null() {
+        *name = (*renderer).motion_name.as_ptr();
+    }
+    if !looping.is_null() {
+        *looping = i32::from(options.loop_clip.unwrap_or(false));
+    }
+    if !crossfade.is_null() {
+        *crossfade = options.crossfade_secs;
+    }
+    if !time_scale.is_null() {
+        *time_scale = options.time_scale;
+    }
+    VRM_OK
 }
 
 /// Record `message` as the instance's last error.
@@ -1802,10 +2058,7 @@ mod tdd_w144_tests {
     }
 
     fn handle(id: u64) -> airi_render_handle {
-        airi_render_handle {
-            id,
-            texture_id: 0,
-        }
+        airi_render_handle { id, texture_id: 0 }
     }
 
     #[test]
@@ -1814,7 +2067,10 @@ mod tdd_w144_tests {
         assert_eq!(renderer.kind(), BackendKind::Vrm);
         assert_eq!(BackendKind::Vrm.to_wire(), 0);
         assert_eq!(BackendKind::from_wire(0), Some(BackendKind::Vrm));
-        assert_eq!(BackendKind::from_wire(BackendKind::Vrm.to_wire()), Some(BackendKind::Vrm));
+        assert_eq!(
+            BackendKind::from_wire(BackendKind::Vrm.to_wire()),
+            Some(BackendKind::Vrm)
+        );
         // Neighbouring kinds must not alias onto Vrm, and out-of-range wire
         // values must fail loudly (None) instead of guessing a format.
         assert_eq!(BackendKind::from_wire(1), Some(BackendKind::Spine));
@@ -1846,26 +2102,41 @@ mod tdd_w144_tests {
         let mut renderer = empty_renderer();
 
         for id in [0u64, 1, 999] {
-            let err = renderer.slot(handle(id)).expect_err("slot must reject unknown handle");
-            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+            let err = renderer
+                .slot(handle(id))
+                .expect_err("slot must reject unknown handle");
+            assert!(
+                err.to_string().contains(&format!("unknown handle {id}")),
+                "{err}"
+            );
             let err = match renderer.model(handle(id)) {
                 Ok(_) => panic!("model must reject unknown handle"),
                 Err(e) => e,
             };
-            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+            assert!(
+                err.to_string().contains(&format!("unknown handle {id}")),
+                "{err}"
+            );
             let err = match renderer.model_mut(handle(id)) {
                 Ok(_) => panic!("model_mut must reject unknown handle"),
                 Err(e) => e,
             };
-            assert!(err.to_string().contains(&format!("unknown handle {id}")), "{err}");
+            assert!(
+                err.to_string().contains(&format!("unknown handle {id}")),
+                "{err}"
+            );
         }
 
         // Public sinks/getters surface the same failure instead of fabricating state.
         let err = renderer.lip_sync(handle(7)).expect_err("lip_sync unknown");
         assert!(err.to_string().contains("unknown handle 7"), "{err}");
-        let err = renderer.set_lip_sync(handle(7), 0.5).expect_err("set_lip_sync unknown");
+        let err = renderer
+            .set_lip_sync(handle(7), 0.5)
+            .expect_err("set_lip_sync unknown");
         assert!(err.to_string().contains("unknown handle 7"), "{err}");
-        let err = renderer.frame_geometry(handle(7)).expect_err("frame_geometry unknown");
+        let err = renderer
+            .frame_geometry(handle(7))
+            .expect_err("frame_geometry unknown");
         assert!(err.to_string().contains("unknown handle 7"), "{err}");
         let err = renderer.pages(handle(7)).expect_err("pages unknown");
         assert!(err.to_string().contains("unknown handle 7"), "{err}");
@@ -1879,7 +2150,10 @@ mod tdd_w144_tests {
         renderer.models.push(None); // slot 0 occupied-by-dispose, as after dispose()
         let h = handle(1);
 
-        assert_eq!(renderer.slot(h).expect("slot exists for disposed handle"), 0);
+        assert_eq!(
+            renderer.slot(h).expect("slot exists for disposed handle"),
+            0
+        );
         let err = match renderer.model(h) {
             Ok(_) => panic!("model disposed"),
             Err(e) => e,
@@ -1901,7 +2175,9 @@ mod tdd_w144_tests {
 
         // dispose is idempotent, including for never-known handles.
         renderer.dispose(h).expect("dispose disposed handle");
-        renderer.dispose(handle(999)).expect("dispose unknown handle");
+        renderer
+            .dispose(handle(999))
+            .expect("dispose unknown handle");
         renderer.dispose(handle(0)).expect("dispose zero handle");
     }
 
@@ -1974,7 +2250,10 @@ mod tdd_b2_clamp_tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let got = clamp_finite(bad, 0.0, 1.0);
             assert_eq!(got, 0.0, "wire weight {bad} must sanitize to 0.0");
-            assert!(got.is_finite(), "sanitized weight must be finite, got {got}");
+            assert!(
+                got.is_finite(),
+                "sanitized weight must be finite, got {got}"
+            );
         }
     }
 
@@ -2047,7 +2326,10 @@ mod tdd_tracka_a19b_tests {
             json: serde_json::to_vec(&json).expect("json").into(),
             bin: Some(bin.into()),
         };
-        let file = tempfile::Builder::new().suffix(".vrm").tempfile().expect("tmp");
+        let file = tempfile::Builder::new()
+            .suffix(".vrm")
+            .tempfile()
+            .expect("tmp");
         std::fs::write(file.path(), glb.to_vec().expect("glb")).expect("write vrm");
         file
     }
@@ -2055,11 +2337,8 @@ mod tdd_tracka_a19b_tests {
     #[test]
     fn a19b_vrm_motion_and_vfx_cues_record_metadata_without_mutating_facial_morphs() {
         let file = build_expression_vrm();
-        let mut renderer = VrmNativeRenderer::create(TextureRegistry::new(
-            reg,
-            rel,
-            std::ptr::null_mut(),
-        ));
+        let mut renderer =
+            VrmNativeRenderer::create(TextureRegistry::new(reg, rel, std::ptr::null_mut()));
         let (handle, _) = renderer
             .load(file.path().to_str().expect("utf8"))
             .expect("load synthetic vrm");
@@ -2073,7 +2352,12 @@ mod tdd_tracka_a19b_tests {
             renderer.render(handle, 1.0 / 60.0).expect("tick");
         }
         assert_eq!(
-            renderer.model(handle).unwrap().engine.expressions().weight("happy"),
+            renderer
+                .model(handle)
+                .unwrap()
+                .engine
+                .expressions()
+                .weight("happy"),
             0.0,
             "motion cue must not mutate facial expression weight"
         );
@@ -2119,7 +2403,10 @@ mod tdd_tracka_a19b_tests {
             .engine
             .expressions()
             .weight("happy");
-        assert!(happy_weight > 0.7, "emotion cue should drive happy, got {happy_weight}");
+        assert!(
+            happy_weight > 0.7,
+            "emotion cue should drive happy, got {happy_weight}"
+        );
 
         let s4 = CueStamp { seq: 4, ts_ms: 400 };
         renderer
@@ -2129,11 +2416,22 @@ mod tdd_tracka_a19b_tests {
             renderer.render(handle, 1.0 / 60.0).expect("tick");
         }
         assert!(
-            renderer.model(handle).unwrap().engine.expressions().weight("happy") > 0.7,
+            renderer
+                .model(handle)
+                .unwrap()
+                .engine
+                .expressions()
+                .weight("happy")
+                > 0.7,
             "motion cue must not clear active facial expression"
         );
         assert_eq!(
-            renderer.model(handle).unwrap().engine.expressions().weight("wave"),
+            renderer
+                .model(handle)
+                .unwrap()
+                .engine
+                .expressions()
+                .weight("wave"),
             0.0
         );
         assert_eq!(
@@ -2150,7 +2448,13 @@ mod tdd_tracka_a19b_tests {
             renderer.render(handle, 1.0 / 60.0).expect("tick");
         }
         assert!(
-            renderer.model(handle).unwrap().engine.expressions().weight("happy") < 0.05,
+            renderer
+                .model(handle)
+                .unwrap()
+                .engine
+                .expressions()
+                .weight("happy")
+                < 0.05,
             "legacy empty kind should drive facial expression morphs"
         );
     }

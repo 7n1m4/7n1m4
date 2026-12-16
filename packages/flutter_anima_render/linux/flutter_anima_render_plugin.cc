@@ -114,6 +114,45 @@ class AiriBackendAdapter : public anima::IRenderBackend {
     return true;
   }
 
+  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih,
+                  float ou, float ee, float oh, std::string* outError) override {
+    airi_render_handle handle{id, textureId};
+    if (airi_render_set_visemes(entry_->backend, handle, aa, ih, ou, ee, oh) != 0) {
+      if (outError != nullptr) *outError = LastError();
+      return false;
+    }
+    return true;
+  }
+
+  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string& name,
+                  const std::string& path, std::string* outError) override {
+    if (airi_render_load_motion(entry_->backend, {id, textureId}, name.c_str(), path.c_str()) != 0) {
+      if (outError != nullptr) *outError = LastError();
+      return false;
+    }
+    return true;
+  }
+
+  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string& name,
+                  int32_t loopMode, float crossfadeSeconds, float timeScale,
+                  std::string* outError) override {
+    if (airi_render_play_motion(entry_->backend, {id, textureId}, name.c_str(), loopMode,
+                               crossfadeSeconds, timeScale) != 0) {
+      if (outError != nullptr) *outError = LastError();
+      return false;
+    }
+    return true;
+  }
+
+  bool StopMotion(uint64_t id, uint32_t textureId, float fadeSeconds,
+                  std::string* outError) override {
+    if (airi_render_stop_motion(entry_->backend, {id, textureId}, fadeSeconds) != 0) {
+      if (outError != nullptr) *outError = LastError();
+      return false;
+    }
+    return true;
+  }
+
   bool SetEmotion(uint64_t id, uint32_t textureId, const std::string& tag,
                   const std::string& kind, float intensity, uint64_t seq,
                   int64_t tsMs, std::string* outError) override {
@@ -520,12 +559,27 @@ static void method_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   call_args.hasMaxFps = fl_value_lookup_string(args, "maxFps") != nullptr;
   call_args.maxFps = arg_int64(args, "maxFps");
   call_args.weight = arg_double(args, "weight");
+  call_args.aa = arg_double(args, "aa");
+  call_args.ih = arg_double(args, "ih");
+  call_args.ou = arg_double(args, "ou");
+  call_args.ee = arg_double(args, "ee");
+  call_args.oh = arg_double(args, "oh");
   call_args.tag = arg_string(args, "tag");
   call_args.emotionKind = arg_string(args, "kind");
   call_args.intensity = arg_double(args, "intensity");
   call_args.seq = static_cast<uint64_t>(arg_int64(args, "seq"));
   call_args.tsMs = arg_int64(args, "tsMs");
   call_args.phase = arg_double(args, "phase");
+  call_args.name = arg_string(args, "name");
+  call_args.assetPath = arg_string(args, "assetPath");
+  if (fl_value_lookup_string(args, "loopMode") != nullptr)
+    call_args.loopMode = arg_int64(args, "loopMode");
+  if (fl_value_lookup_string(args, "crossfadeSeconds") != nullptr)
+    call_args.crossfadeSeconds = arg_double(args, "crossfadeSeconds");
+  if (fl_value_lookup_string(args, "timeScale") != nullptr)
+    call_args.timeScale = arg_double(args, "timeScale");
+  if (fl_value_lookup_string(args, "fadeSeconds") != nullptr)
+    call_args.fadeSeconds = arg_double(args, "fadeSeconds");
   respond_result(call, entry->controller->Dispatch(method, call_args));
 }
 

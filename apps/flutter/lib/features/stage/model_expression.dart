@@ -14,6 +14,8 @@ class StageExpressionCue {
     required this.actorId,
     required this.seq,
     required this.tsMs,
+    this.durationMs,
+    this.sessionId,
   });
 
   final String tag;
@@ -22,6 +24,10 @@ class StageExpressionCue {
   final String actorId;
   final int seq;
   final int tsMs;
+
+  /// Optional lifetime measured from local application, not the daemon clock.
+  final int? durationMs;
+  final String? sessionId;
 
   /// Whether the cue drives a body/visual-effect channel rather than a facial
   /// expression (`crates/anima-channel/src/wire.rs` `CueKind`). Neither one
@@ -47,6 +53,10 @@ StageExpressionCue? parseExpressionCue(
   final actor = data['actor_id'];
   final seq = data['seq'];
   final ts = data['ts_ms'];
+  final duration = data['duration_ms'];
+  final session = data['session_id'];
+  if (duration != null && (duration is! int || duration < 0)) return null;
+  if (session != null && session is! String) return null;
   if (tag is! String || tag.trim().isEmpty) return null;
   // `motion` and `vfx` are real cue kinds on this lane, not facial morphs.
   if (kind is! String ||
@@ -65,6 +75,8 @@ StageExpressionCue? parseExpressionCue(
     actorId: actor is String ? actor : '',
     seq: seq,
     tsMs: ts,
+    durationMs: duration as int?,
+    sessionId: session as String?,
   );
 }
 

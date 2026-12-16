@@ -51,6 +51,7 @@ use crate::contract::frame::{
     BlendMode, DrawCommand, FrameGeometry, RenderFrame, TextureFormat, TexturePayload, Vertex,
 };
 use crate::mmd_native::raster::{Camera, Image, RasterTarget};
+use crate::motion_mixer::{MotionClip, MotionPose, MotionRegistry, NamedMotionMixer};
 
 /// Edge length of the shaded output surface the platform presents.
 pub const OUTPUT_SIZE: u32 = 512;
@@ -618,6 +619,47 @@ impl Pose {
     }
 }
 
+#[derive(Debug)]
+struct NamedVmd {
+    motion: VmdMotion,
+    names: HashMap<String, String>,
+}
+
+impl MotionClip for NamedVmd {
+    fn duration_secs(&self) -> f32 {
+        motion_duration_seconds(&self.motion)
+    }
+
+    fn sample(&self, time_secs: f32, looping: bool) -> MotionPose {
+        let duration = self.duration_secs();
+        let seconds = if looping && duration > 0.0 {
+            time_secs.rem_euclid(duration)
+        } else {
+            time_secs.min(duration).max(0.0)
+        };
+        let mut pose = MotionPose::default();
+        let mut index = 0;
+        while index < self.motion.bones.len() {
+            let mut end = index + 1;
+            while end < self.motion.bones.len()
+                && self.motion.bones[end].name_raw == self.motion.bones[index].name_raw
+            {
+                end += 1;
+            }
+            if let Some(transform) =
+                sample_bone_run(&self.motion.bones[index..end], seconds * VMD_FPS)
+            {
+                let source = &self.motion.bones[index].name;
+                let name = self.names.get(source).unwrap_or(source).clone();
+                pose.rotations.insert(name.clone(), transform.rotation);
+                pose.translations.insert(name, transform.position);
+            }
+            index = end;
+        }
+        pose
+    }
+}
+
 /// One VMD interpolation curve: control abscissae `(x1, y1, x2, y2)` in
 /// `0..=127` as stored, mapping segment time `t` to the eased factor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -867,6 +909,8 @@ pub(crate) struct Model {
     morph_by_name: HashMap<String, usize>,
     /// The motion bound to this model, if any.
     motion: Option<VmdMotion>,
+    named_motions: NamedMotionMixer,
+    base_bones: HashMap<usize, BonePose>,
     /// Looping is on only for an auto-discovered companion idle VMD; a
     /// motion assigned directly (tests/tools) defaults to false so sampling
     /// past the last key keeps the historical clamp instead of wrapping.
@@ -884,6 +928,7 @@ pub(crate) struct Model {
     weights: [f32; 14],
     /// Mouth-open weight the platform last applied (the lip-sync sink).
     lip_sync_sink: f32,
+    viseme_sink: Option<[f32; 5]>,
     /// Last applied emotion cue.
     emotion: (String, String, f32),
     /// Sequencing stamp of the last emotion cue (`seq`/`tsMs`).
@@ -918,6 +963,9 @@ impl Model {
     fn tick(&mut self, delta_seconds: f32) {
         let dt = delta_seconds.max(0.0);
         self.time_seconds += dt;
+        if self.named_motions.has_playback() {
+            self.pose.bones.clone_from(&self.base_bones);
+        }
         if self.idle_animation_enabled {
             if let Some(motion) = &self.motion {
                 let sample_time = if self.loop_motion {
@@ -932,6 +980,33 @@ impl Model {
                 };
                 self.pose =
                     Pose::sample(motion, sample_time, &self.bone_by_name, &self.morph_by_name);
+            }
+        }
+        if self.named_motions.has_playback() {
+            self.base_bones.clone_from(&self.pose.bones);
+            let mut base = MotionPose::default();
+            for (index, bone) in self.document.bones.iter().enumerate() {
+                let name = &bone.name;
+                let transform = self.pose.bones.get(&index).copied().unwrap_or(BonePose {
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                });
+                base.rotations.insert(name.clone(), transform.rotation);
+                base.translations.insert(name.clone(), transform.position);
+            }
+            self.named_motions.set_base_pose(base);
+            self.named_motions.update(dt);
+            let pose = self.named_motions.sample();
+            for (name, rotation) in pose.rotations {
+                if let Some(&bone) = self.bone_by_name.get(&name) {
+                    self.pose.bones.insert(
+                        bone,
+                        BonePose {
+                            position: pose.translations.get(&name).copied().unwrap_or([0.0; 3]),
+                            rotation,
+                        },
+                    );
+                }
             }
         }
         self.advance_emotion(dt);
@@ -965,8 +1040,14 @@ impl Model {
     /// never fade it out, so the `あ` slot is restored to the live sink value
     /// (capped) every tick.
     fn reassert_lip_sync(&mut self) {
-        let index = slot_index(MorphSlot::VowelA);
-        self.weights[index] = self.weights[index].max(self.lip_sync_sink * MOUTH_OPEN_CAP);
+        if let Some(weights) = self.viseme_sink {
+            for (slot, weight) in VOWEL_SLOTS.into_iter().zip(weights) {
+                self.weights[slot_index(slot)] = weight;
+            }
+        } else {
+            let index = slot_index(MorphSlot::VowelA);
+            self.weights[index] = self.weights[index].max(self.lip_sync_sink * MOUTH_OPEN_CAP);
+        }
     }
 
     /// The effective weight of a morph: the logical-slot weight when AIRI owns
@@ -1534,6 +1615,8 @@ impl MmdNativeRenderer {
             bone_by_name,
             morph_by_name,
             motion,
+            named_motions: NamedMotionMixer::new(MotionRegistry::default()),
+            base_bones: HashMap::new(),
             loop_motion,
             idle_animation_enabled: options.idle_animation_enabled,
             output_size: options.output_size,
@@ -1541,6 +1624,7 @@ impl MmdNativeRenderer {
             time_seconds: 0.0,
             weights: [0.0; 14],
             lip_sync_sink: 0.0,
+            viseme_sink: None,
             emotion: (String::new(), String::new(), 0.0),
             emotion_stamp: CueStamp::default(),
             emotion_from: [0.0; 14],
@@ -1616,11 +1700,33 @@ impl MmdNativeRenderer {
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
         model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
+        if model.viseme_sink.take().is_some() {
+            for slot in VOWEL_SLOTS {
+                model.weights[slot_index(slot)] = 0.0;
+            }
+        }
         if !model.mixer.resolved_vowels().is_empty() {
             let index = slot_index(MorphSlot::VowelA);
             model.weights[index] = model.lip_sync_sink * MOUTH_OPEN_CAP;
         }
         Ok(())
+    }
+
+    /// Apply five already-smoothed vowel weights after VMD and emotion mixing.
+    pub fn set_visemes(
+        &mut self,
+        handle: airi_render_handle,
+        weights: [f32; 5],
+    ) -> anyhow::Result<()> {
+        let model = self.model_mut(handle)?;
+        model.viseme_sink = Some(weights.map(|v| clamp_finite(v, 0.0, 1.0)));
+        model.reassert_lip_sync();
+        Ok(())
+    }
+
+    /// Read the last explicit five-vowel frame in aa, ih, ou, ee, oh order.
+    pub fn visemes(&self, handle: airi_render_handle) -> anyhow::Result<[f32; 5]> {
+        Ok(self.model(handle)?.viseme_sink.unwrap_or([0.0; 5]))
     }
 
     /// Apply one expression/motion/vfx cue by semantic tag.
@@ -1827,6 +1933,7 @@ pub struct MmdCInstance {
     emotion_tag: CString,
     /// Storage for the emotion kind handed back through the C ABI.
     emotion_kind: CString,
+    motion_name: CString,
 }
 
 /// The frozen error codes the C ABI reports.
@@ -1859,6 +1966,7 @@ pub unsafe extern "C" fn anima_mmd_create(
         error: b"\0".to_vec(),
         emotion_tag: CString::new("").expect("empty"),
         emotion_kind: CString::new("").expect("empty"),
+        motion_name: CString::new("").expect("empty"),
     });
     *out_renderer = Box::into_raw(instance);
     MMD_OK
@@ -2156,6 +2264,70 @@ pub unsafe extern "C" fn anima_mmd_set_lip_sync(
     }
 }
 
+/// Apply five independent vowel weights.
+///
+/// # Safety
+/// `renderer` must be a live instance and `id` a handle it returned.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_set_visemes(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    aa: f32,
+    ih: f32,
+    ou: f32,
+    ee: f32,
+    oh: f32,
+) -> i32 {
+    if renderer.is_null() {
+        return MMD_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer)
+        .renderer
+        .set_visemes(handle, [aa, ih, ou, ee, oh])
+    {
+        Ok(()) => MMD_OK,
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            MMD_ERR
+        }
+    }
+}
+
+/// Read the last five-vowel frame; individual output pointers may be null.
+///
+/// # Safety
+/// `renderer` must be live; non-null outputs must be writable floats.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_get_visemes(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    aa: *mut f32,
+    ih: *mut f32,
+    ou: *mut f32,
+    ee: *mut f32,
+    oh: *mut f32,
+) -> i32 {
+    if renderer.is_null() {
+        return MMD_ERR;
+    }
+    let handle = airi_render_handle { id, texture_id: 0 };
+    match (*renderer).renderer.visemes(handle) {
+        Ok(weights) => {
+            for (output, value) in [aa, ih, ou, ee, oh].into_iter().zip(weights) {
+                if !output.is_null() {
+                    *output = value;
+                }
+            }
+            MMD_OK
+        }
+        Err(err) => {
+            store_error(renderer, &err.to_string());
+            MMD_ERR
+        }
+    }
+}
+
 /// Additive emotion cue by semantic tag.
 ///
 /// # Safety
@@ -2354,6 +2526,191 @@ pub unsafe extern "C" fn anima_mmd_last_error(renderer: *mut MmdCInstance) -> *c
         error.push(b'0');
     }
     error.as_ptr() as *const c_char
+}
+
+/// Register a local skeletal clip without changing facial state.
+///
+/// # Safety
+/// The instance and strings must be valid for this call; id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_load_motion(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    name: *const c_char,
+    path: *const c_char,
+) -> i32 {
+    if renderer.is_null() || name.is_null() || path.is_null() {
+        return MMD_ERR;
+    }
+    let result = (|| -> Result<(), String> {
+        let name = CStr::from_ptr(name)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let path = CStr::from_ptr(path)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let model = (*renderer)
+            .renderer
+            .model_mut(airi_render_handle { id, texture_id: 0 })
+            .map_err(|error| error.to_string())?;
+        let motion = VmdMotion::from_path(path).map_err(|error| error.to_string())?;
+        let names = model
+            .bone_by_name
+            .iter()
+            .map(|(name, &index)| (name.clone(), model.document.bones[index].name.clone()))
+            .collect();
+        model
+            .named_motions
+            .registry_mut()
+            .register(name, NamedVmd { motion, names })
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => MMD_OK,
+        Err(error) => {
+            store_error(renderer, &error);
+            MMD_ERR
+        }
+    }
+}
+
+/// Play a registered skeletal clip; -1 selects authored/suffix loop intent.
+///
+/// # Safety
+/// The instance and name must be valid for this call; id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_play_motion(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    name: *const c_char,
+    loop_mode: i32,
+    crossfade_secs: f32,
+    time_scale: f32,
+) -> i32 {
+    if renderer.is_null() || name.is_null() {
+        return MMD_ERR;
+    }
+    let result = (|| -> Result<(), String> {
+        let loop_clip = match loop_mode {
+            -1 => None,
+            0 => Some(false),
+            1 => Some(true),
+            _ => return Err("loop mode must be -1, 0, or 1".into()),
+        };
+        let name = CStr::from_ptr(name)
+            .to_str()
+            .map_err(|error| error.to_string())?;
+        let options = crate::motion_mixer::MotionPlayOptions {
+            loop_clip,
+            crossfade_secs: if crossfade_secs.is_finite() && crossfade_secs >= 0.0 {
+                crossfade_secs
+            } else {
+                0.4
+            },
+            time_scale,
+        }
+        .sanitized();
+        let model = (*renderer)
+            .renderer
+            .model_mut(airi_render_handle { id, texture_id: 0 })
+            .map_err(|error| error.to_string())?;
+        if !model.named_motions.has_playback() {
+            model.base_bones.clone_from(&model.pose.bones);
+        }
+        model
+            .named_motions
+            .play_motion(name, options)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => MMD_OK,
+        Err(error) => {
+            store_error(renderer, &error);
+            MMD_ERR
+        }
+    }
+}
+
+/// Fade the active skeletal clip back to idle.
+///
+/// # Safety
+/// The instance must be valid and id must be live.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_stop_motion(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    fade_secs: f32,
+) -> i32 {
+    if renderer.is_null() {
+        return MMD_ERR;
+    }
+    match (*renderer)
+        .renderer
+        .model_mut(airi_render_handle { id, texture_id: 0 })
+    {
+        Ok(model) => {
+            model.named_motions.stop_motion(fade_secs);
+            if !model.named_motions.has_playback() {
+                model.pose.bones.clone_from(&model.base_bones);
+            }
+            MMD_OK
+        }
+        Err(error) => {
+            store_error(renderer, &error.to_string());
+            MMD_ERR
+        }
+    }
+}
+
+/// Read resolved playback, not a stale copy of the last request.
+///
+/// # Safety
+/// The instance must be valid; outputs may be null or writable. The returned
+/// name remains owned by the instance until the next diagnostic read.
+#[no_mangle]
+pub unsafe extern "C" fn anima_mmd_get_active_motion(
+    renderer: *mut MmdCInstance,
+    id: u64,
+    name: *mut *const c_char,
+    looping: *mut i32,
+    crossfade: *mut f32,
+    time_scale: *mut f32,
+) -> i32 {
+    if renderer.is_null() {
+        return MMD_ERR;
+    }
+    let model = match (*renderer)
+        .renderer
+        .model(airi_render_handle { id, texture_id: 0 })
+    {
+        Ok(model) => model,
+        Err(error) => {
+            store_error(renderer, &error.to_string());
+            return MMD_ERR;
+        }
+    };
+    let (key, options) = model
+        .named_motions
+        .active_state()
+        .unwrap_or(("", crate::motion_mixer::MotionPlayOptions::default()));
+    let key = CString::new(key).expect("registered C string name");
+    let options = options.sanitized();
+    (*renderer).motion_name = key;
+    if !name.is_null() {
+        *name = (*renderer).motion_name.as_ptr();
+    }
+    if !looping.is_null() {
+        *looping = i32::from(options.loop_clip.unwrap_or(false));
+    }
+    if !crossfade.is_null() {
+        *crossfade = options.crossfade_secs;
+    }
+    if !time_scale.is_null() {
+        *time_scale = options.time_scale;
+    }
+    MMD_OK
 }
 
 /// Record `message` as the instance's last error.
@@ -2615,7 +2972,9 @@ mod tdd_w159_tests {
         assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.pmx")));
         assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.vmd")));
         assert!(!looks_like_zip(Path::new("/nonexistent-w159/model")));
-        assert!(!looks_like_zip(Path::new("/nonexistent-w159/model.zip.pmx")));
+        assert!(!looks_like_zip(Path::new(
+            "/nonexistent-w159/model.zip.pmx"
+        )));
     }
 
     // ---- MorphSlot candidates / slot_index --------------------------------
@@ -2773,7 +3132,10 @@ mod tdd_w159_tests {
         let err = MmdNativeError::Load(MmdError::Truncated { at: "vertices" });
         let text = err.to_string();
         assert!(text.starts_with("mmd load failed: "), "{text}");
-        assert!(text.contains("truncated PMX data while reading vertices"), "{text}");
+        assert!(
+            text.contains("truncated PMX data while reading vertices"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2786,7 +3148,10 @@ mod tdd_w159_tests {
     fn mmd_native_error_display_no_vowel_morphs() {
         let err = MmdNativeError::NoVowelMorphs("model.pmx".to_string());
         let text = err.to_string();
-        assert!(text.contains("model.pmx has no vowel mouth morphs"), "{text}");
+        assert!(
+            text.contains("model.pmx has no vowel mouth morphs"),
+            "{text}"
+        );
         assert!(text.contains("lip-sync cannot move the mouth"), "{text}");
     }
 
@@ -2924,7 +3289,10 @@ mod tdd_w159_tests {
         // Morph-only motion counts too.
         assert_eq!(motion_duration_seconds(&motion_with(&[], &[90])), 3.0);
         // Max across both channels, not last-in-file and not the sum.
-        assert_eq!(motion_duration_seconds(&motion_with(&[30, 90], &[300])), 10.0);
+        assert_eq!(
+            motion_duration_seconds(&motion_with(&[30, 90], &[300])),
+            10.0
+        );
         assert_eq!(motion_duration_seconds(&motion_with(&[90, 30], &[])), 3.0);
         assert_eq!(motion_duration_seconds(&motion_with(&[0], &[])), 0.0);
     }
@@ -2938,7 +3306,10 @@ mod tdd_b2_clamp_tests {
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let got = clamp_finite(bad, 0.0, 1.0);
             assert_eq!(got, 0.0, "wire weight {bad} must sanitize to 0.0");
-            assert!(got.is_finite(), "sanitized weight must be finite, got {got}");
+            assert!(
+                got.is_finite(),
+                "sanitized weight must be finite, got {got}"
+            );
         }
     }
 
@@ -3039,11 +3410,8 @@ mod tdd_tracka_a19b_tests {
     ) -> (MmdNativeRenderer, airi_render_handle) {
         let path = dir.join("a19b.pmx");
         std::fs::write(&path, build_minimal_pmx(morphs)).expect("write pmx");
-        let mut renderer = MmdNativeRenderer::create(TextureRegistry::new(
-            reg,
-            rel,
-            std::ptr::null_mut(),
-        ));
+        let mut renderer =
+            MmdNativeRenderer::create(TextureRegistry::new(reg, rel, std::ptr::null_mut()));
         let (handle, _) = renderer
             .load(path.to_str().expect("utf8"))
             .expect("load pmx");
@@ -3067,7 +3435,10 @@ mod tdd_tracka_a19b_tests {
             renderer.render(handle, 1.0 / 60.0).expect("render");
         }
         let smile_before = renderer.model(handle).unwrap().weights[slot_index(MorphSlot::Smile)];
-        assert!(smile_before > 0.7, "expected active smile, got {smile_before}");
+        assert!(
+            smile_before > 0.7,
+            "expected active smile, got {smile_before}"
+        );
 
         // Non-expression motion cue must succeed without bailing AND leave facial morphs intact.
         let s2 = CueStamp { seq: 2, ts_ms: 200 };

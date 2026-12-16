@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import 'app.dart';
 import 'daemon_client/daemon_client.dart';
 import 'features/chat/chat_terminal_frame.dart';
+import 'features/chat/chat_screen.dart';
 import 'navigation/navigation_shell.dart';
 import 'speech/pcm_player.dart';
 import 'speech/speech.dart';
@@ -21,7 +22,18 @@ void main() {
   // One daemon client for the whole app. It holds view state only; all core
   // state lives in anima-daemon, so closing this window never stops the pet.
   final client = DaemonClient();
-  final controller = _localLipSync();
+  runApp(createAnimaApp(client, controller: _localLipSync()));
+}
+
+/// Bind the app's single speech owner. Optional native ports also make startup
+/// and the real prepare/play path testable without a process or audio device.
+Widget createAnimaApp(
+  DaemonClient client, {
+  LipSyncController? controller,
+  PcmPlayer? player,
+}) {
+  SpeechIntentQueue? speechQueue;
+  PcmPlayer? speechPlayer;
   if (controller != null) {
     var ustOptions = const UstOptions();
     // One coordinator for both writers: a late startup reply must not clobber
@@ -31,11 +43,11 @@ void main() {
     final reloadState = UstOptionsReloadState();
     // Real audio OUTPUT for the synthesized turn, alongside the existing
     // lip-sync frame path (controller.speak still drives the renderer).
-    _speakCompletedTurns(
-      client,
+    speechPlayer = player ?? PcmPlayer();
+    speechQueue = createSpeechQueue(
       controller,
-      () => ustOptions,
-      player: PcmPlayer(),
+      player: speechPlayer,
+      optionsForTurn: () => ustOptions,
     );
     reloadUstOptionsOnSettingsChanged(
       client,
@@ -50,15 +62,18 @@ void main() {
       ),
     );
   }
-  runApp(
-    AnimaApp(
-      client: client,
-      sceneStorageDirectoryProvider: defaultSceneStorageDirectory,
-      lipSyncFrames: controller?.frames,
-      lipSync: controller == null
-          ? const SizedBox.shrink()
-          : LipSyncRenderer(frames: controller.frames),
-    ),
+  final app = AnimaApp(
+    client: client,
+    sceneStorageDirectoryProvider: defaultSceneStorageDirectory,
+    lipSyncFrames: controller?.frames,
+    lipSync: controller == null
+        ? const SizedBox.shrink()
+        : LipSyncRenderer(frames: controller.frames),
+  );
+  return speechQueue == null ? app : ChatSpeechScope(
+    queue: speechQueue,
+    onStopSpeech: () => unawaited(speechPlayer!.stop()),
+    child: app,
   );
 }
 
@@ -73,18 +88,41 @@ LipSyncController? _localLipSync() {
   );
 }
 
-/// Speak completed assistant turns from the daemon event lane. No frames are
-/// produced until a real turn arrives and Piper yields real PCM.
-void _speakCompletedTurns(
-  DaemonClient client,
-  LipSyncController controller,
-  UstOptions Function() optionsForTurn, {
-  PcmPlayer? player,
-}) => speakCompletedTurns(
-  client,
-  controller,
-  optionsForTurn: optionsForTurn,
-  player: player,
+/// Two-phase production queue: prepare real PCM concurrently, but feed the
+/// renderer and hold the playback slot until the device finishes the clip.
+SpeechIntentQueue createSpeechQueue(
+  LipSyncController controller, {
+  required PcmPlayer player,
+  UstOptions Function()? optionsForTurn,
+}) => SpeechIntentQueue.prepared(
+  prepare: (text, {abort}) async {
+    final source = await controller.engine.synthesizeToSource(
+      applyUstTransform(text, optionsForTurn?.call() ?? const UstOptions()),
+    );
+    final samples = <double>[];
+    await for (final sample in source.open()) {
+      if (abort?.isAborted ?? false) break;
+      samples.add(sample);
+    }
+    final bytes = _pcm16Bytes(samples);
+    return () async {
+      if (samples.isEmpty || (abort?.isAborted ?? false)) return;
+      final memory = MemoryPcmSource(
+        sampleRate: source.sampleRate,
+        channels: source.channels,
+        samples: samples,
+      );
+      await controller.feed(memory, abort: abort);
+      if (abort?.isAborted ?? false) return;
+      await player.playToEnd(bytes, sampleRate: source.sampleRate);
+    };
+  },
+  onPlaybackReceipt: (receipt) {
+    // Runs at the abort race, before the next intent acquires playback; no
+    // stale polling watcher can stop an unrelated later clip.
+    if (receipt.aborted) unawaited(player.stop());
+  },
+  onError: (error, intent) => debugPrint('speech failed for ${intent.intentId}: $error'),
 );
 
 /// Shared coordination between the startup load and `settings.changed`

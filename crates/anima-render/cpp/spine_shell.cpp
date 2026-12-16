@@ -691,6 +691,22 @@ extern "C" int32_t airi_spine_set_animation(airi_spine_session *session, size_t 
     return 1;
 }
 
+extern "C" int32_t airi_spine_play_motion(airi_spine_session *session, const char *name,
+                                         int32_t loop, float mix_duration, float time_scale) {
+    if (!session || !session->state || !session->skeletonData || !name || !*name) return 0;
+    if (!session->skeletonData->findAnimation(spine::String(name))) return 0;
+    if (!std::isfinite(mix_duration)) mix_duration = 0.5f;
+    if (!std::isfinite(time_scale)) time_scale = 1.0f;
+    if (mix_duration > 0.0f && !session->state->getCurrent(1)) {
+        session->state->setEmptyAnimation(1, 0.0f);
+        session->state->apply(*session->skeleton);
+    }
+    auto *entry = session->state->setAnimation(1, spine::String(name), loop != 0);
+    entry->setMixDuration(std::fmax(0.0f, std::fmin(60.0f, mix_duration)));
+    entry->setTimeScale(std::fmax(0.0f, std::fmin(100.0f, time_scale)));
+    return 1;
+}
+
 extern "C" void airi_spine_set_empty_animation(airi_spine_session *session, size_t track, float mix_duration) {
     if (!session || !session->state) return;
     session->state->setEmptyAnimation(track, mix_duration);

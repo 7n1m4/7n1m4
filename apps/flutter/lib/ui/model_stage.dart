@@ -5,8 +5,10 @@
 // `f40c2d277`): kind check
 // first, then asset-presence check, then render. A card that names an asset
 // this client cannot resolve fails loudly instead of falling back to a
-// fabricated model. Once the descriptor is valid, [NativeModelSurface] drives
-// the native backend through a client-local [ModelStageRuntime].
+// fabricated model. Native kinds use [NativeModelSurface]; Tachie portraits
+// are composed directly in Flutter on every platform.
+
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,10 +17,13 @@ import '../daemon_client/daemon_client.dart';
 import '../features/stage/method_channel_backend.dart';
 import '../features/stage/model_asset_resolver.dart';
 import '../features/stage/model_backend.dart';
+import '../features/stage/model_expression.dart';
 import '../features/stage/model_runtime.dart';
 import '../features/stage/model_stage_state.dart';
 import '../features/stage/native_model_surface.dart';
 import '../features/stage/stage_overlay_state.dart';
+import '../features/stage/tachie_manifest.dart';
+import '../features/stage/tachie_sprite_stage.dart';
 import '../speech/lip_sync_rms_data.dart';
 
 /// Display-model kinds the card schema can name.
@@ -27,7 +32,8 @@ enum ModelKind {
   vrm,
   live2d,
   mmd,
-  spine;
+  spine,
+  tachie;
 
   /// Wire/catalog name used by the card schema.
   String get wireName => name;
@@ -47,6 +53,11 @@ enum ModelKind {
         return ModelKind.mmd;
       case 'spine-zip':
         return ModelKind.spine;
+      case 'tachie':
+      case 'tachie-json':
+      case 'tachie-image':
+      case 'sprite-2d':
+        return ModelKind.tachie;
       default:
         return ModelKind.none;
     }
@@ -71,11 +82,19 @@ class ModelAssetRef {
 
 /// The display model a card asks for, resolved from `cards.get` output.
 class DisplayModel {
-  const DisplayModel({required this.kind, this.asset, this.displayModelId});
+  const DisplayModel({
+    required this.kind,
+    this.asset,
+    this.displayModelId,
+    this.tachieManifest,
+    this.activeOutfitLayerIds,
+  });
 
   final ModelKind kind;
   final ModelAssetRef? asset;
   final String? displayModelId;
+  final TachieManifest? tachieManifest;
+  final Set<String>? activeOutfitLayerIds;
 
   static const DisplayModel none = DisplayModel(kind: ModelKind.none);
 
@@ -86,7 +105,7 @@ class DisplayModel {
   /// Extracts the display model from a `cards.get` result.
   ///
   /// Recognizes the inline `extensions.airi.vrm` / `.live2d` / `.mmd` /
-  /// `.spine` descriptors of the card document. A card that only names a
+  /// `.spine` / `.tachie` descriptors of the card document. A card that only names a
   /// display-model id is unresolved here by design: [resolveDisplayModel] asks
   /// the daemon catalog for its asset, and an id the catalog does not know
   /// fails loudly instead of falling back to a fabricated model.
@@ -107,6 +126,33 @@ class DisplayModel {
             asset: _assetFromDescriptor(entry.$1, descriptor),
           );
         }
+      }
+      if (airi.containsKey('tachie')) {
+        final descriptor = airi['tachie'];
+        final value = descriptor is String
+            ? descriptor
+            : descriptor is Map ? descriptor['file'] ?? descriptor['url'] : null;
+        final uri = value is String ? Uri.tryParse(value) : null;
+        final isManifestFile = value is String &&
+            !(descriptor is Map && descriptor.containsKey('baseSprite')) &&
+            uri?.path.toLowerCase().endsWith('.json') == true;
+        final outfits = airi['outfits'];
+        final active = outfits is List ? Set<String>.unmodifiable(
+          outfits.whereType<Map>().where((outfit) => outfit['defaultEnabled'] == true)
+              .map((outfit) => outfit['id']).whereType<String>(),
+        ) : null;
+        return DisplayModel(
+          kind: ModelKind.tachie,
+          tachieManifest: isManifestFile ? null : TachieManifest.parse(descriptor),
+          asset: isManifestFile ? ModelAssetRef(
+            kind: ModelKind.tachie,
+            source: descriptor is Map && descriptor['source'] is String
+                ? descriptor['source'] as String
+                : uri?.scheme == 'http' || uri?.scheme == 'https' ? 'url' : 'file',
+            value: value,
+          ) : null,
+          activeOutfitLayerIds: active,
+        );
       }
     }
     // Vue's ControlStrip writes `active_state.displayModelId` as the
@@ -138,6 +184,7 @@ class DisplayModel {
   /// Null when the asset is present and well-formed; otherwise the human-readable
   /// problem. Never throws.
   String? get problem {
+    if (kind == ModelKind.tachie && tachieManifest != null) return null;
     if (kind == ModelKind.none) {
       final value = displayModelId ?? asset?.value;
       if (value != null && value.trim().isNotEmpty) {
@@ -274,8 +321,8 @@ class ModelStageError implements Exception {
 /// Loads the card through `cards.get` (the only read seam) and routes it.
 /// Renders a placeholder when the card names no model, a loud error when it
 /// names an asset this client cannot resolve, and otherwise delegates to the
-/// native model surface. There is exactly one model-stage entry point: this
-/// widget; [NativeModelSurface] is its render phase, not a competing router.
+/// native model surface or the cross-platform [TachieSpriteStage]. This widget
+/// is the sole model-stage router; render surfaces never resolve card ids.
 class ModelStage extends StatefulWidget {
   const ModelStage({
     super.key,
@@ -288,6 +335,8 @@ class ModelStage extends StatefulWidget {
     this.actorId,
     this.render,
     this.onStatus,
+    this.tachieImageProviderFactory = tachieImageProvider,
+    this.activeOutfitLayerIds,
   });
 
   final DaemonClient client;
@@ -320,6 +369,9 @@ class ModelStage extends StatefulWidget {
   /// resource-loading feedback without owning the model runtime.
   final void Function(ModelStageStatus status)? onStatus;
 
+  final TachieImageProviderFactory tachieImageProviderFactory;
+  final Set<String>? activeOutfitLayerIds;
+
   @override
   State<ModelStage> createState() => _ModelStageState();
 }
@@ -347,7 +399,7 @@ class _ModelStageState extends State<ModelStage> {
   @override
   void didUpdateWidget(ModelStage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.cardId != widget.cardId) {
+    if (oldWidget.cardId != widget.cardId || oldWidget.client != widget.client) {
       _displayModel = _loadDisplayModel();
     }
   }
@@ -356,10 +408,24 @@ class _ModelStageState extends State<ModelStage> {
     final cardId = widget.cardId;
     if (cardId == null || cardId.isEmpty) return DisplayModel.none;
     final card = await widget.client.cardsGet(cardId);
-    final displayModel = DisplayModel.fromCard(card);
+    var displayModel = DisplayModel.fromCard(card);
     final id = displayModel.displayModelId;
     if (id != null && id.trim().isNotEmpty) {
-      return resolveDisplayModel(widget.client, displayModel);
+      displayModel = await resolveDisplayModel(widget.client, displayModel);
+    }
+    if (displayModel.kind == ModelKind.tachie &&
+        displayModel.tachieManifest == null && displayModel.problem == null) {
+      final value = displayModel.asset!.value!;
+      final manifest = Uri.parse(value).path.toLowerCase().endsWith('.json')
+          ? await loadTachieManifest(value)
+          : TachieManifest.parse(value);
+      return DisplayModel(
+        kind: ModelKind.tachie,
+        asset: displayModel.asset,
+        displayModelId: displayModel.displayModelId,
+        tachieManifest: manifest,
+        activeOutfitLayerIds: displayModel.activeOutfitLayerIds,
+      );
     }
     return displayModel;
   }
@@ -385,6 +451,9 @@ class _ModelStageState extends State<ModelStage> {
               if (err is ModelStageError) {
                 return _LoudError(err);
               }
+              if (err is TachieManifestException) {
+                return _LoudError(ModelStageError(err.code, err.message));
+              }
               return _LoudError(
                 ModelStageError(
                   'load-failed',
@@ -401,6 +470,18 @@ class _ModelStageState extends State<ModelStage> {
             }
             if (displayModel.kind == ModelKind.none) {
               return const _NoModelPlaceholder();
+            }
+            if (displayModel.kind == ModelKind.tachie) {
+              return _TachieModelSurface(
+                key: ValueKey('tachie-${widget.cardId}'),
+                client: widget.client,
+                manifest: displayModel.tachieManifest!,
+                render: widget.render,
+                frames: widget.frames,
+                actorId: widget.actorId,
+                imageProviderFactory: widget.tachieImageProviderFactory,
+                activeOutfitLayerIds: widget.activeOutfitLayerIds ?? displayModel.activeOutfitLayerIds,
+              );
             }
             return NativeModelSurface(
               key: ValueKey<String>(
@@ -428,6 +509,75 @@ class _ModelStageState extends State<ModelStage> {
     return 'The card could not be loaded '
         '(${error?.runtimeType ?? 'unknown error'}).';
   }
+}
+
+class _TachieModelSurface extends StatefulWidget {
+  const _TachieModelSurface({
+    super.key,
+    required this.client,
+    required this.manifest,
+    required this.imageProviderFactory,
+    this.render,
+    this.frames,
+    this.actorId,
+    this.activeOutfitLayerIds,
+  });
+
+  final DaemonClient client;
+  final TachieManifest manifest;
+  final TachieImageProviderFactory imageProviderFactory;
+  final StageRenderState? render;
+  final Stream<LipSyncRmsData>? frames;
+  final String? actorId;
+  final Set<String>? activeOutfitLayerIds;
+
+  @override
+  State<_TachieModelSurface> createState() => _TachieModelSurfaceState();
+}
+
+class _TachieModelSurfaceState extends State<_TachieModelSurface> {
+  StageRenderState? _privateRender;
+  void Function()? _unsubscribe;
+
+  StageRenderState get _render => widget.render ??
+      (_privateRender ??= StageRenderState(actorId: widget.actorId));
+
+  void _onEvent(GatewayEventFrame event) {
+    if (event.topic != EventTopic.emotionTag) return;
+    final cue = parseExpressionCue(event.data, actorId: widget.actorId);
+    if (cue != null) _render.applyCue(cue);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _unsubscribe = widget.client.onEvent(_onEvent);
+  }
+
+  @override
+  void didUpdateWidget(_TachieModelSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.actorId != widget.actorId) {
+      _render.beginFollowing(actorId: widget.actorId);
+    }
+  }
+
+  @override
+  void dispose() {
+    _unsubscribe?.call();
+    _privateRender?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TachieSpriteStage(
+    manifest: widget.manifest,
+    render: _render,
+    frames: widget.frames,
+    actorId: widget.actorId,
+    imageProviderFactory: widget.imageProviderFactory,
+    activeOutfitLayerIds: widget.activeOutfitLayerIds,
+  );
 }
 
 class _NoModelPlaceholder extends StatelessWidget {

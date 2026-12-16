@@ -13,7 +13,20 @@ export 'chat_archetype_style.dart'
 /// (web-death C3, `f40c2d277`) so the Flutter bubble shows the same text
 /// as the Vue stage. Only call this when rendering text: the raw
 /// accumulated turn must stay intact for GenUI parsing.
-final RegExp _closedMarker = RegExp(r'<\|[\s\S]*?\|>');
+final RegExp _closedMarker = RegExp(r'<\|[\s\S]*?\|[>}]');
+
+// Strip attributed legacy markers before a later normalized marker can span
+// across them. Keep the historical span behavior for bare `<|ACT>` tags.
+final RegExp _legacyBodyMarker = RegExp(
+  r'<\|(?:ACTOR|ACT|DELAY|STICKER)(?::|[ \t]+)[^\r\n|>]+>',
+  caseSensitive: false,
+);
+
+// JSON markers may span lines even when a legacy model emits plain `>`.
+final RegExp _legacyJsonMarker = RegExp(
+  r'<\|(?:ACT|STICKER)(?::|\s+)\s*\{[\s\S]*?\}>',
+  caseSensitive: false,
+);
 
 /// NOTICE: older AIRI card prompts taught some models to close ACT-family tags
 /// with a plain `>` instead of `|>`. Strip those legacy markers too so they
@@ -23,7 +36,10 @@ final RegExp _legacyMarker = RegExp(
   caseSensitive: false,
 );
 
-/// Removes `<|...|>` blocks (including multiline) and legacy ACT-family tags
-/// closed with a plain `>`, leaving every other character untouched.
-String stripMarkers(String text) =>
-    text.replaceAll(_closedMarker, '').replaceAll(_legacyMarker, '');
+/// Removes closed markers (including multiline JSON and normalized `|}`) and
+/// legacy ACT-family tags, leaving every other character untouched.
+String stripMarkers(String text) => text
+    .replaceAll(_legacyJsonMarker, '')
+    .replaceAll(_legacyBodyMarker, '')
+    .replaceAll(_closedMarker, '')
+    .replaceAll(_legacyMarker, '');

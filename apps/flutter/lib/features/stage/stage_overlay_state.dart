@@ -409,6 +409,7 @@ class StageRenderState extends ChangeNotifier {
   bool _paused;
   String? _actorId;
   StageExpressionCue? _cue;
+  DateTime? _cueExpiresAt;
   LipSyncRmsData? _frame;
   int? _lastCueSeq;
   int? _lastFrameSeq;
@@ -428,6 +429,7 @@ class StageRenderState extends ChangeNotifier {
   bool get paused => _paused;
   String? get actorId => _actorId;
   StageExpressionCue? get cue => _cue;
+  DateTime? get cueExpiresAt => _cueExpiresAt;
   LipSyncRmsData? get frame => _frame;
 
   /// Client-local head anchor for the tethered plank, supplied by the stage
@@ -515,13 +517,28 @@ class StageRenderState extends ChangeNotifier {
   }
 
   /// Apply one parsed cue. Stale or wrong-actor cues are dropped.
-  bool applyCue(StageExpressionCue cue) {
+  bool applyCue(StageExpressionCue cue, {DateTime? now}) {
     final actor = _actorId;
     if (actor != null && cue.actorId != actor) return false;
     final last = _lastCueSeq;
     if (last != null && cue.seq <= last) return false;
     _lastCueSeq = cue.seq;
     _cue = cue;
+    final duration = cue.durationMs;
+    _cueExpiresAt = duration == null
+        ? null
+        : (now ?? DateTime.now()).add(Duration(milliseconds: duration));
+    notifyListeners();
+    return true;
+  }
+
+  /// Expire the active cue on the caller's clock. No timer is installed, and
+  /// the sequence baseline remains intact so expiry cannot admit a replay.
+  bool clearExpired(DateTime now) {
+    final expires = _cueExpiresAt;
+    if (expires == null || now.isBefore(expires)) return false;
+    _cue = null;
+    _cueExpiresAt = null;
     notifyListeners();
     return true;
   }
@@ -533,6 +550,7 @@ class StageRenderState extends ChangeNotifier {
     _lastCueSeq = null;
     _lastFrameSeq = null;
     _cue = null;
+    _cueExpiresAt = null;
     _frame = null;
     notifyListeners();
   }
@@ -555,6 +573,7 @@ class StageRenderState extends ChangeNotifier {
   /// replayed frame or cue cannot resurrect stale data on the next connection.
   void clearTransient() {
     _cue = null;
+    _cueExpiresAt = null;
     _frame = null;
     // `StageCaptionController.clear()` notifies through the listener installed
     // in the constructor, so one notification covers the whole clear.

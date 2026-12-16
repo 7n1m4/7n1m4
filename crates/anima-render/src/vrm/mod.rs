@@ -18,6 +18,7 @@ pub mod math;
 pub mod morph;
 pub mod skin;
 pub mod springbone;
+pub mod vrma;
 
 use doc::VrmExtensions;
 use std::path::Path;

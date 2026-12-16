@@ -7,6 +7,7 @@
 import 'dart:async';
 
 import '../speech/speech.dart';
+import '../speech/viseme_analyzer.dart';
 
 /// Feeds real TTS PCM through [LipSyncGenerator] and exposes the resulting
 /// client-stamped frames to [LipSyncRenderer].
@@ -35,6 +36,7 @@ class LipSyncController {
   /// utterance, not just the first.
   int _nextSeq = 0;
   double _lastLevel = 0.0;
+  bool _visemesOpen = false;
 
   final StreamController<LipSyncRmsData> _frames =
       StreamController<LipSyncRmsData>.broadcast();
@@ -76,24 +78,27 @@ class LipSyncController {
       await for (final frame in generator.frames()) {
         if (_frames.isClosed || !identical(_abort, handle)) break;
         _lastLevel = frame.level;
+        _visemesOpen = (frame.visemes?.maxWeight ?? 0) > 0;
         _frames.add(frame);
         _nextSeq = frame.seq + 1;
       }
     } finally {
       if (identical(_abort, handle)) {
         _abort = null;
-        if (emitResetOnComplete) _emitResetIfOpen();
+        if (emitResetOnComplete || _visemesOpen) _emitResetIfOpen();
       }
     }
   }
 
   void _emitResetIfOpen() {
-    if (_frames.isClosed || _lastLevel == 0.0) return;
+    if (_frames.isClosed || (_lastLevel == 0.0 && !_visemesOpen)) return;
     _lastLevel = 0.0;
+    _visemesOpen = false;
     _frames.add(
       LipSyncRmsData(
         actorId: actorId,
         level: 0.0,
+        visemes: VisemeWeights.zero,
         seq: _nextSeq++,
         tsMs: _now().millisecondsSinceEpoch,
       ),
@@ -111,7 +116,7 @@ class LipSyncController {
   void dispose() {
     _abort?.abort();
     _abort = null;
-    _lastLevel = 0.0;
+    _emitResetIfOpen();
     _frames.close();
     engine.dispose();
   }

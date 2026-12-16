@@ -89,6 +89,10 @@ void airi_spine_set_render_scale(airi_spine_session *session, float scale);
 float airi_spine_get_render_scale(const airi_spine_session *session);
 /** Apply an animation by exact name. Returns 1 on success, 0 when missing. */
 int32_t airi_spine_set_animation(airi_spine_session *session, size_t track, const char *name, int32_t loop);
+/** Play a body motion on track 1 with per-entry mix and playback speed.
+ * Does not change idle track 0, the global animation rate, or default mixes. */
+int32_t airi_spine_play_motion(airi_spine_session *session, const char *name,
+                              int32_t loop, float mix_duration, float time_scale);
 /** Queue an empty animation on a track (clears it) with a mix. */
 void airi_spine_set_empty_animation(airi_spine_session *session, size_t track, float mix_duration);
 /** Set the default mix for AnimationStateData (seconds). */

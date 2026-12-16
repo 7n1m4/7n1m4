@@ -378,12 +378,13 @@ void main() {
   });
 
   group('settingsSectionForKind', () {
-    test('maps spine/mmd/live2d and returns null for vrm/none', () {
+    test('maps spine/mmd/live2d and returns null for vrm/none/tachie', () {
       expect(settingsSectionForKind(ModelKind.spine), 'spine');
       expect(settingsSectionForKind(ModelKind.mmd), 'mmd');
       expect(settingsSectionForKind(ModelKind.live2d), 'live2d');
       expect(settingsSectionForKind(ModelKind.vrm), isNull);
       expect(settingsSectionForKind(ModelKind.none), isNull);
+      expect(settingsSectionForKind(ModelKind.tachie), isNull);
     });
 
     test('covers every ModelKind value exactly once', () {
@@ -399,9 +400,10 @@ void main() {
           ModelKind.spine: 'spine',
           ModelKind.mmd: 'mmd',
           ModelKind.live2d: 'live2d',
+          ModelKind.tachie: null,
         },
       );
-      expect(ModelKind.values, hasLength(5));
+      expect(ModelKind.values, hasLength(6));
     });
   });
 

@@ -109,8 +109,14 @@ class ModelStageRuntime {
     }
     _lastFrameActorId = frame.actorId;
     _lastFrameSeq = frame.seq;
-    final weight = _smoother.tick(frame.level, 1 / 30);
-    await _backend!.setLipSync(handle, weight);
+    final visemes = frame.visemes;
+    final weight = visemes?.maxWeight ?? _smoother.tick(frame.level, 1 / 30);
+    if (visemes != null) {
+      _smoother.reset();
+      await _backend!.setVisemes(handle, visemes);
+    } else {
+      await _backend!.setLipSync(handle, weight);
+    }
     _publish(
       ModelStageSnapshot(
         status: ModelStageStatus.ready,
@@ -133,7 +139,14 @@ class ModelStageRuntime {
     if (sameActor && last != null && cue.seq <= last) return;
     _lastCueActorId = cue.actorId;
     _lastCueSeq = cue.seq;
-    await _backend!.setEmotion(handle, cue);
+    final generation = _generation;
+    final backend = _backend!;
+    if (cue.kind == 'motion') {
+      await backend.playMotion(handle, cue.tag);
+      if (generation != _generation) return;
+    }
+    await backend.setEmotion(handle, cue);
+    if (generation != _generation) return;
     _publish(
       ModelStageSnapshot(
         status: ModelStageStatus.ready,
@@ -165,6 +178,38 @@ class ModelStageRuntime {
         ambientElapsed: elapsed,
       ),
     );
+  }
+
+  /// Register a local clip for the currently loaded model.
+  Future<void> loadMotion(String name, String assetPath) async {
+    final handle = _handle;
+    if (handle == null || _snapshot.status != ModelStageStatus.ready) return;
+    await _backend!.loadMotion(handle, name, assetPath);
+  }
+
+  /// Play a named body motion, leaving live mouth and emotion sinks alone.
+  Future<void> playMotion(
+    String name, {
+    bool? loop,
+    double? crossfadeSeconds,
+    double timeScale = 1.0,
+  }) async {
+    final handle = _handle;
+    if (handle == null || _snapshot.status != ModelStageStatus.ready) return;
+    await _backend!.playMotion(
+      handle,
+      name,
+      loop: loop,
+      crossfadeSeconds: crossfadeSeconds,
+      timeScale: timeScale,
+    );
+  }
+
+  /// Return body playback to idle, without resetting live facial weights.
+  Future<void> stopMotion({double fadeSeconds = 0.3}) async {
+    final handle = _handle;
+    if (handle == null || _snapshot.status != ModelStageStatus.ready) return;
+    await _backend!.stopMotion(handle, fadeSeconds: fadeSeconds);
   }
 
   /// Forward updated render [options] to the active loaded handle.

@@ -6,6 +6,23 @@
 //! decay (~120 ms), clamped [0,1]. The `aa` weight is fed into the expression
 //! engine as an unmanaged preset (see [`super::expression`]).
 
+/// Native mouth weights in VRM/MMD order: aa, ih, ou, ee, oh.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct VisemeWeights(pub(crate) [f32; 5]);
+
+impl VisemeWeights {
+    /// Sanitize wire weights before they reach morph mixing.
+    pub fn new(weights: [f32; 5]) -> Self {
+        Self(weights.map(|v| {
+            if v.is_finite() {
+                v.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }))
+    }
+}
+
 /// Lip-sync state.
 #[derive(Debug, Default)]
 pub struct LipSync {
@@ -152,7 +169,9 @@ mod tdd_w138_tests {
             assert!((w - expected).abs() < 1e-6, "tick {i}: {w} != {expected}");
         }
         // Five more 0.1 steps reach (and floor at) exact zero.
-        for _ in 0..5 { l.tick(0.012); }
+        for _ in 0..5 {
+            l.tick(0.012);
+        }
         assert!(l.weight().abs() < 1e-6, "floored weight {}", l.weight());
         // Floor holds: max(0 - 0.1, 0) == 0 exactly thereafter.
         assert_eq!(l.tick(0.012), 0.0);
@@ -180,7 +199,9 @@ mod tdd_w138_tests {
         assert_eq!(l.tick(0.016), 1.0);
         l.set_rms(0.4);
         // 10 steps of 0.1 (dt=0.012) overshoot 0.4 but max() floors there.
-        for _ in 0..10 { l.tick(0.012); }
+        for _ in 0..10 {
+            l.tick(0.012);
+        }
         assert_eq!(l.weight(), 0.4);
         // rms == weight takes decay branch: max(0.4 - 0.1, 0.4) == 0.4.
         assert_eq!(l.tick(0.012), 0.4);

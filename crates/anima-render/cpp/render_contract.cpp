@@ -49,9 +49,23 @@ int32_t airi_live2d_is_available(struct airi_render_backend *backend);
 void airi_spine_set_animation_speed(airi_spine_session *session, float speed);
 void airi_spine_set_render_scale(airi_spine_session *session, float scale);
 int32_t airi_spine_has_animation(const airi_spine_session *session, const char *name);
+int32_t anima_vrm_set_visemes(VrmCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
+int32_t anima_mmd_set_visemes(MmdCInstance *renderer, uint64_t id, float aa, float ih, float ou, float ee, float oh);
+int32_t anima_vrm_get_visemes(VrmCInstance *renderer, uint64_t id, float *aa, float *ih, float *ou, float *ee, float *oh);
+int32_t anima_mmd_get_visemes(MmdCInstance *renderer, uint64_t id, float *aa, float *ih, float *ou, float *ee, float *oh);
+int32_t anima_vrm_load_vrma(VrmCInstance *, uint64_t, const char *, const char *);
+int32_t anima_vrm_play_motion(VrmCInstance *, uint64_t, const char *, int32_t, float, float);
+int32_t anima_vrm_stop_motion(VrmCInstance *, uint64_t, float);
+int32_t anima_vrm_get_active_motion(VrmCInstance *, uint64_t, const char **, int32_t *, float *, float *);
+int32_t anima_mmd_load_motion(MmdCInstance *, uint64_t, const char *, const char *);
+int32_t anima_mmd_play_motion(MmdCInstance *, uint64_t, const char *, int32_t, float, float);
+int32_t anima_mmd_stop_motion(MmdCInstance *, uint64_t, float);
+int32_t anima_mmd_get_active_motion(MmdCInstance *, uint64_t, const char **, int32_t *, float *, float *);
 }
 
 #include <cmath>
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -500,7 +514,14 @@ extern "C" int32_t airi_render_render(airi_render_backend *backend,
         backend->lastError = "airi_render_render: unknown handle";
         return 2;
     }
+    delta_seconds = std::isfinite(delta_seconds) ? std::max(0.0f, delta_seconds) : 0.0f;
     airi_spine_update(it->second.session, delta_seconds);
+    auto &motion = it->second;
+    if (!motion.motion_name.empty() && !motion.motion_loop) {
+        motion.motion_elapsed += delta_seconds * motion.motion_time_scale * airi_spine_get_animation_speed(motion.session);
+        if (motion.motion_elapsed >= motion.motion_duration)
+            airi_render_stop_motion(backend, handle, motion.motion_crossfade);
+    }
 
     size_t nv = 0, ni = 0, nd = 0;
     airi_spine_draw_counts(it->second.session, &nv, &ni, &nd);
@@ -624,6 +645,61 @@ extern "C" int32_t airi_render_set_lip_sync(airi_render_backend *backend,
     return 0;
 }
 
+extern "C" int32_t airi_render_set_visemes(airi_render_backend *backend,
+                                           airi_render_handle handle,
+                                           float aa, float ih, float ou, float ee, float oh) {
+    if (!backend) return 1;
+    auto it = backend->models.find(handle.id);
+    if (it == backend->models.end()) {
+        backend->lastError = "airi_render_set_visemes: unknown handle";
+        return 2;
+    }
+    float values[] = {aa, ih, ou, ee, oh};
+    float maximum = 0.0f;
+    for (float &value : values) {
+        value = std::isfinite(value) ? clamp01(value) : 0.0f;
+        if (value > maximum) maximum = value;
+    }
+    int32_t status = 0;
+    if (backend->kind == AIRI_RENDER_KIND_VRM) {
+        auto *renderer = static_cast<VrmCInstance *>(backend->vrm);
+        status = anima_vrm_set_visemes(renderer, handle.id, values[0], values[1], values[2], values[3], values[4]);
+        if (status != 0) backend->lastError = anima_vrm_last_error(renderer);
+    } else if (backend->kind == AIRI_RENDER_KIND_MMD) {
+        auto *renderer = static_cast<MmdCInstance *>(backend->mmd);
+        status = anima_mmd_set_visemes(renderer, handle.id, values[0], values[1], values[2], values[3], values[4]);
+        if (status != 0) backend->lastError = anima_mmd_last_error(renderer);
+    } else {
+        status = airi_render_set_lip_sync(backend, handle, maximum);
+    }
+    if (status == 0) {
+        for (size_t i = 0; i < 5; ++i) it->second.visemes[i] = values[i];
+    }
+    return status;
+}
+
+extern "C" int32_t airi_render_get_visemes(airi_render_backend *backend,
+                                           airi_render_handle handle,
+                                           float *aa, float *ih, float *ou, float *ee, float *oh) {
+    if (!backend) return 1;
+    auto it = backend->models.find(handle.id);
+    if (it == backend->models.end()) {
+        backend->lastError = "airi_render_get_visemes: unknown handle";
+        return 2;
+    }
+    if (backend->kind == AIRI_RENDER_KIND_VRM) {
+        return anima_vrm_get_visemes(static_cast<VrmCInstance *>(backend->vrm), handle.id, aa, ih, ou, ee, oh);
+    }
+    if (backend->kind == AIRI_RENDER_KIND_MMD) {
+        return anima_mmd_get_visemes(static_cast<MmdCInstance *>(backend->mmd), handle.id, aa, ih, ou, ee, oh);
+    }
+    float *outputs[] = {aa, ih, ou, ee, oh};
+    for (size_t i = 0; i < 5; ++i) {
+        if (outputs[i]) *outputs[i] = it->second.visemes[i];
+    }
+    return 0;
+}
+
 extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
                                            airi_render_handle handle,
                                            const char *tag,
@@ -651,9 +727,131 @@ extern "C" int32_t airi_render_set_emotion(airi_render_backend *backend,
     it->second.emotionIntensity = clamp01(intensity);
     it->second.emotionSeq = seq;
     it->second.emotionTsMs = ts_ms;
-    if (!it->second.emotionTag.empty()) {
-        airi_spine_set_animation(it->second.session, 1, it->second.emotionTag.c_str(), 0);
+    if (it->second.emotionKind != "motion" && !it->second.emotionTag.empty()) {
+        airi_spine_set_animation(it->second.session, 2, it->second.emotionTag.c_str(), 0);
     }
+    return 0;
+}
+
+namespace {
+int32_t motion_result(airi_render_backend *backend, int32_t status) {
+    if (status != 0) {
+        if (backend->kind == AIRI_RENDER_KIND_VRM)
+            backend->lastError = anima_vrm_last_error(static_cast<VrmCInstance *>(backend->vrm));
+        else if (backend->kind == AIRI_RENDER_KIND_MMD)
+            backend->lastError = anima_mmd_last_error(static_cast<MmdCInstance *>(backend->mmd));
+    }
+    return status;
+}
+bool motion_equal(const std::string &a, const std::string &b) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(),
+        [](unsigned char x, unsigned char y) { return std::tolower(x) == std::tolower(y); });
+}
+float motion_option(float value, float fallback, float maximum) {
+    return std::isfinite(value) ? std::clamp(value, 0.0f, maximum) : fallback;
+}
+bool motion_backend(airi_render_backend *backend, airi_render_handle handle) {
+    if (!backend) return false;
+    if (backend->kind == AIRI_RENDER_KIND_LIVE2D) {
+        backend->lastError = "named motions unsupported: Cubism Core not present";
+        return false;
+    }
+    if (backend->models.find(handle.id) == backend->models.end()) {
+        backend->lastError = "named motion: unknown handle";
+        return false;
+    }
+    return true;
+}
+}
+
+extern "C" int32_t airi_render_load_motion(airi_render_backend *backend,
+    airi_render_handle handle, const char *name, const char *asset_path) {
+    if (!motion_backend(backend, handle)) return 1;
+    if (!name || !asset_path) { backend->lastError = "motion name and path are required"; return 1; }
+    if (backend->kind == AIRI_RENDER_KIND_VRM)
+        return motion_result(backend, anima_vrm_load_vrma(static_cast<VrmCInstance *>(backend->vrm), handle.id, name, asset_path));
+    if (backend->kind == AIRI_RENDER_KIND_MMD)
+        return motion_result(backend, anima_mmd_load_motion(static_cast<MmdCInstance *>(backend->mmd), handle.id, name, asset_path));
+    backend->lastError = "Spine motions are embedded in the loaded skeleton; external clips are unsupported";
+    return 1;
+}
+
+extern "C" int32_t airi_render_stop_motion(airi_render_backend *backend,
+    airi_render_handle handle, float fade_secs) {
+    if (!motion_backend(backend, handle)) return 1;
+    fade_secs = motion_option(fade_secs, 0.3f, 60.0f);
+    if (backend->kind == AIRI_RENDER_KIND_VRM)
+        return motion_result(backend, anima_vrm_stop_motion(static_cast<VrmCInstance *>(backend->vrm), handle.id, fade_secs));
+    if (backend->kind == AIRI_RENDER_KIND_MMD)
+        return motion_result(backend, anima_mmd_stop_motion(static_cast<MmdCInstance *>(backend->mmd), handle.id, fade_secs));
+    auto &model = backend->models.at(handle.id);
+    airi_spine_set_empty_animation(model.session, 1, fade_secs);
+    model.motion_name.clear();
+    return 0;
+}
+
+extern "C" int32_t airi_render_play_motion(airi_render_backend *backend,
+    airi_render_handle handle, const char *name, int32_t loop_mode,
+    float crossfade_secs, float time_scale) {
+    if (!motion_backend(backend, handle)) return 1;
+    if (!name || loop_mode < -1 || loop_mode > 1) {
+        backend->lastError = "motion name is required and loop mode must be -1, 0, or 1";
+        return 1;
+    }
+    if (backend->kind == AIRI_RENDER_KIND_VRM)
+        return motion_result(backend, anima_vrm_play_motion(static_cast<VrmCInstance *>(backend->vrm), handle.id, name, loop_mode, crossfade_secs, time_scale));
+    if (backend->kind == AIRI_RENDER_KIND_MMD)
+        return motion_result(backend, anima_mmd_play_motion(static_cast<MmdCInstance *>(backend->mmd), handle.id, name, loop_mode, crossfade_secs, time_scale));
+    std::string key(name);
+    const auto first = key.find_first_not_of(" \t\r\n");
+    key = first == std::string::npos ? "" : key.substr(first, key.find_last_not_of(" \t\r\n") - first + 1);
+    bool suffix = key.size() >= 5 && motion_equal(key.substr(key.size() - 5), "#loop");
+    if (suffix) key.resize(key.size() - 5);
+    if (key.empty() || motion_equal(key, "stop") || motion_equal(key, "__STOP__"))
+        return airi_render_stop_motion(backend, handle, 0.3f);
+    auto &model = backend->models.at(handle.id);
+    const char *canonical = nullptr;
+    float duration = 0.0f;
+    for (size_t i = 0; i < airi_spine_animation_count(model.session); ++i) {
+        const char *candidate = airi_spine_animation_name(model.session, i, &duration);
+        if (candidate && key == candidate) { canonical = candidate; break; }
+    }
+    if (!canonical) {
+        for (size_t i = 0; i < airi_spine_animation_count(model.session); ++i) {
+            const char *candidate = airi_spine_animation_name(model.session, i, &duration);
+            if (candidate && motion_equal(key, candidate)) { canonical = candidate; break; }
+        }
+    }
+    if (!canonical) { backend->lastError = "unknown Spine motion: " + key; return 1; }
+    const float fade = crossfade_secs < 0.0f ? 0.5f : motion_option(crossfade_secs, 0.5f, 60.0f);
+    const float speed = motion_option(time_scale, 1.0f, 100.0f);
+    const bool looping = loop_mode == -1 ? suffix : loop_mode == 1;
+    if (!airi_spine_play_motion(model.session, canonical, looping, fade, speed)) {
+        backend->lastError = "could not play Spine motion: " + key;
+        return 1;
+    }
+    model.motion_name = canonical;
+    model.motion_loop = looping;
+    model.motion_crossfade = fade;
+    model.motion_time_scale = speed;
+    model.motion_elapsed = 0.0f;
+    model.motion_duration = motion_option(duration, 0.0f, 1.0e20f);
+    return 0;
+}
+
+extern "C" int32_t airi_render_get_active_motion(airi_render_backend *backend,
+    airi_render_handle handle, const char **out_name, int32_t *out_loop,
+    float *out_crossfade, float *out_time_scale) {
+    if (!motion_backend(backend, handle)) return 1;
+    if (backend->kind == AIRI_RENDER_KIND_VRM)
+        return motion_result(backend, anima_vrm_get_active_motion(static_cast<VrmCInstance *>(backend->vrm), handle.id, out_name, out_loop, out_crossfade, out_time_scale));
+    if (backend->kind == AIRI_RENDER_KIND_MMD)
+        return motion_result(backend, anima_mmd_get_active_motion(static_cast<MmdCInstance *>(backend->mmd), handle.id, out_name, out_loop, out_crossfade, out_time_scale));
+    const auto &model = backend->models.at(handle.id);
+    if (out_name) *out_name = model.motion_name.c_str();
+    if (out_loop) *out_loop = model.motion_loop ? 1 : 0;
+    if (out_crossfade) *out_crossfade = motion_option(model.motion_crossfade, 0.5f, 60.0f);
+    if (out_time_scale) *out_time_scale = motion_option(model.motion_time_scale, 1.0f, 100.0f);
     return 0;
 }
 

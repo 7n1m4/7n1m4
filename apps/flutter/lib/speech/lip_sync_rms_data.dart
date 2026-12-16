@@ -7,6 +7,8 @@
 // ts_ms locally: the daemon bus only stamps events it publishes itself and
 // `lip_sync.rms` is explicitly client-generated (decision-bridge-scope.md:24).
 
+import 'viseme_analyzer.dart';
+
 /// One client-generated `lip_sync.rms` amplitude sample.
 class LipSyncRmsData {
   const LipSyncRmsData({
@@ -14,6 +16,7 @@ class LipSyncRmsData {
     required this.level,
     required this.seq,
     required this.tsMs,
+    this.visemes,
   });
 
   /// Character/actor id the sample belongs to.
@@ -21,6 +24,9 @@ class LipSyncRmsData {
 
   /// RMS level in `[0, 1]`, already clamped by [AmplitudeTap].
   final double level;
+
+  /// Client-local spectral mouth shape; omitted from the daemon RMS wire.
+  final VisemeWeights? visemes;
 
   /// Monotonic client-stamped publication sequence.
   final int seq;
@@ -38,11 +44,11 @@ class LipSyncRmsData {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
-        'actor_id': actorId,
-        'level': level,
-        'seq': seq,
-        'ts_ms': tsMs,
-      };
+    'actor_id': actorId,
+    'level': level,
+    'seq': seq,
+    'ts_ms': tsMs,
+  };
 
   @override
   String toString() =>

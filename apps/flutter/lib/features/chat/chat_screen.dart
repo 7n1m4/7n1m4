@@ -18,6 +18,7 @@ import '../../speech/mic_input.dart';
 import '../../speech/record_mic_input.dart';
 import '../../speech/pcm_player.dart';
 import '../../speech/speech_intent_queue.dart';
+import '../../speech/tts_chunker.dart';
 import '../speech/pacing_decisions.dart';
 import '../speech/turn_pacing_controller.dart';
 import '../sessions/sessions_screen.dart';
@@ -87,6 +88,27 @@ class ChatPacingPorts {
 /// Draft, send/stop state and `chat.cancel` live in [ChatComposerController];
 /// this widget owns the transcript, the delta reconciliation by `message_id`
 /// and GenUI rehydration.
+/// App-owned speech surface shared by chat routes without a second event
+/// listener. Explicit widget ports override this inherited production binding.
+class ChatSpeechScope extends InheritedWidget {
+  const ChatSpeechScope({
+    super.key,
+    required this.queue,
+    this.onStopSpeech,
+    required super.child,
+  });
+
+  final SpeechIntentQueue queue;
+  final VoidCallback? onStopSpeech;
+
+  static ChatSpeechScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ChatSpeechScope>();
+
+  @override
+  bool updateShouldNotify(ChatSpeechScope oldWidget) =>
+      queue != oldWidget.queue || onStopSpeech != oldWidget.onStopSpeech;
+}
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -97,6 +119,7 @@ class ChatScreen extends StatefulWidget {
     this.micInput,
     this.pacingPorts,
     this.speechQueue,
+    this.onAssistantReply,
     this.onStopSpeech,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
@@ -127,11 +150,13 @@ class ChatScreen extends StatefulWidget {
   /// first paced send.
   final ChatPacingPorts? pacingPorts;
 
-  /// Shared answer-speech queue. When set, a completed answer utterance is
-  /// enqueued here instead of through the local engine/player path, so a
-  /// playing filler never overlaps the answer. Null keeps the main.dart
-  /// `speakCompletedTurns` behavior untouched.
+  /// Sentence chunks stream through this queue (or the app's inherited queue).
+  /// Pacing holds chunks until a playing filler completes.
   final SpeechIntentQueue? speechQueue;
+
+  /// Completion-only fallback for consumers without a speech queue. A shared
+  /// queue takes precedence so a reply can never be spoken through both paths.
+  final ValueChanged<String>? onAssistantReply;
 
   /// Optional callback invoked when the user presses Stop so an external
   /// speech player/runtime can halt active playback alongside [speechQueue].
@@ -159,8 +184,12 @@ class ChatScreenState extends State<ChatScreen> {
   PcmPlayer? _pacingPlayer;
   int? _pacingTurnStartedMs;
   bool _pacingAnswerSeen = false;
-  String? _pendingAnswerText;
-  bool _pendingAnswerReady = false;
+  final TtsChunker _ttsChunker = TtsChunker();
+  final List<String> _pendingAnswerChunks = [];
+  SpeechIntentQueue? _speechQueue;
+  VoidCallback? _stopSpeech;
+  String? _speechMessageId;
+  bool _streamSpeechCancelled = false;
   bool _sessionPanelOpen = false;
   String? _contextError;
   bool _sessionActionBusy = false;
@@ -537,6 +566,14 @@ class ChatScreenState extends State<ChatScreen> {
   String? get activeSessionId => _composer.sessionId;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scope = ChatSpeechScope.maybeOf(context);
+    _speechQueue = widget.speechQueue ?? scope?.queue;
+    _stopSpeech = widget.onStopSpeech ?? scope?.onStopSpeech;
+  }
+
+  @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
@@ -562,6 +599,7 @@ class ChatScreenState extends State<ChatScreen> {
     // while offline even though the daemon completed the turn.
     _statusSub = widget.client.statusStream.listen((status) {
       final connected = status.state == DaemonConnectionState.connected;
+      if (!connected && _wasConnected) _cancelStreamingSpeech();
       final regainedConnection = connected && !_wasConnected;
       _wasConnected = connected;
       if (regainedConnection) {
@@ -586,6 +624,7 @@ class ChatScreenState extends State<ChatScreen> {
     _statusSub?.cancel();
     _unsubscribeEvent?.call();
     unawaited(widget.client.releaseTopic(EventTopic.emotionTag.wireName));
+    _cancelStreamingSpeech();
     _composer.dispose();
     _ownPacing?.dispose();
     unawaited(_pacingPlayer?.dispose());
@@ -766,7 +805,12 @@ class ChatScreenState extends State<ChatScreen> {
     bool errorTurn = false,
   }) {
     if (!mounted) return;
-    _notePacingToken(delta, terminal, failedTurn);
+    if (failedTurn) {
+      _cancelStreamingSpeech();
+    } else {
+      _notePacingToken(delta, terminal);
+      _streamSpeech(mid, delta, terminal);
+    }
     // Exactly once, and only for an attributed terminal: an early or stale
     // terminal must not finalize an id before its frame has been applied.
     if (terminal && mid.isNotEmpty) _rememberFinalizedMessage(mid);
@@ -812,8 +856,14 @@ class ChatScreenState extends State<ChatScreen> {
       // Attributed above: an empty id never reaches here, and a stale final
       // was dropped before mutating anything.
       _composer.finishTurn(turnId: mid);
-      unawaited(_enqueueCompletedAnswer());
-      if (!failedTurn) _finishGenUiTurn();
+      if (!failedTurn) {
+        if (_speechQueue == null && !_streamSpeechCancelled) {
+          final index = _lastAssistantIndex();
+          final text = index == null ? '' : _messages[index].text.trim();
+          if (text.isNotEmpty) widget.onAssistantReply?.call(text);
+        }
+        _finishGenUiTurn();
+      }
     }
   }
 
@@ -1141,8 +1191,11 @@ class ChatScreenState extends State<ChatScreen> {
   Future<void> _startPacingTurn() async {
     if (!mounted) return;
     _pacingAnswerSeen = false;
-    _pendingAnswerText = null;
-    _pendingAnswerReady = false;
+    _streamSpeechCancelled = false;
+    _ownPacing?.cancelTurn(releaseAnswer: false);
+    _ttsChunker.reset();
+    _pendingAnswerChunks.clear();
+    _speechMessageId = null;
     _pacingTurnStartedMs = widget.now().millisecondsSinceEpoch;
     if (_pacingCardDocument == null && _selectedCardId != null) {
       await _loadPacingCardDocument(_selectedCardId);
@@ -1182,49 +1235,55 @@ class ChatScreenState extends State<ChatScreen> {
 
   TtftWindow? _ttftRing;
 
-  void _notePacingToken(String delta, bool terminal, bool failedTurn) {
+  void _notePacingToken(String delta, bool terminal) {
     final pacing = _ownPacing;
-    if (pacing == null) return;
-    if (failedTurn) {
-      pacing.cancelTurn();
-      return;
-    }
     if (terminal) {
-      pacing.onAssistantEnd();
+      _pacingAnswerSeen = true;
+      pacing?.onAssistantEnd();
       return;
     }
     if (delta.trim().isEmpty || _pacingAnswerSeen) return;
     _pacingAnswerSeen = true;
     final started = _pacingTurnStartedMs;
     if (started != null) {
-      pacing.recordTtft(
+      pacing?.recordTtft(
         (widget.now().millisecondsSinceEpoch - started).toDouble(),
       );
     }
-    pacing.onAnswer();
+    pacing?.onAnswer();
   }
 
   void _releasePendingAnswer() {
-    if (!_pendingAnswerReady || _pendingAnswerText == null) return;
-    final text = _pendingAnswerText!;
-    _pendingAnswerText = null;
-    _pendingAnswerReady = false;
-    widget.speechQueue?.openIntent(text: text);
+    for (final text in _pendingAnswerChunks) {
+      _speechQueue?.openIntent(text: text);
+    }
+    _pendingAnswerChunks.clear();
   }
 
-  Future<void> _enqueueCompletedAnswer() async {
-    final queue = widget.speechQueue;
-    if (queue == null) return;
-    final text = _lastAssistantIndex() != null
-        ? _messages[_lastAssistantIndex()!].text.trim()
-        : '';
-    if (text.isEmpty) return;
-    _pendingAnswerText = text;
-    _pendingAnswerReady = true;
-    if (_ownPacing?.fillerPlaying ?? false) return;
-    queue.openIntent(text: text);
-    _pendingAnswerText = null;
-    _pendingAnswerReady = false;
+  void _streamSpeech(String mid, String delta, bool terminal) {
+    if (_speechQueue == null || _streamSpeechCancelled) return;
+    // Several chat routes can stay mounted under the app-wide runtime. Only
+    // the composer whose ack owns this turn may feed that inherited queue.
+    // Explicit ports retain their standalone event-consumer behavior.
+    if (widget.speechQueue == null && !_composer.isActiveTurn(mid)) return;
+    if (_speechMessageId != null && _speechMessageId != mid) {
+      _ttsChunker.reset();
+    }
+    _speechMessageId = mid;
+    _pendingAnswerChunks.addAll(_ttsChunker.push(delta));
+    if (terminal) _pendingAnswerChunks.addAll(_ttsChunker.flush());
+    if (!(_ownPacing?.fillerPlaying ?? false)) _releasePendingAnswer();
+    if (terminal) _speechMessageId = null;
+  }
+
+  void _cancelStreamingSpeech() {
+    _streamSpeechCancelled = true;
+    _ttsChunker.reset();
+    _pendingAnswerChunks.clear();
+    _speechMessageId = null;
+    _ownPacing?.cancelTurn(releaseAnswer: false);
+    _speechQueue?.stopAll();
+    _stopSpeech?.call();
   }
 
   Future<void> _loadPacingSpeechSettings() async {
@@ -1254,11 +1313,7 @@ class ChatScreenState extends State<ChatScreen> {
   /// Stop the in-flight turn via the daemon's `chat.cancel` verb and halt any
   /// active speech playback immediately.
   Future<void> _stop() async {
-    widget.speechQueue?.stopAll();
-    widget.onStopSpeech?.call();
-    _ownPacing?.cancelTurn();
-    _pendingAnswerText = null;
-    _pendingAnswerReady = false;
+    _cancelStreamingSpeech();
     final cancelled = await _composer.stopGeneration();
     if (!mounted || !cancelled) return;
     final pinned = _isAtBottom;

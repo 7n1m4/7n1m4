@@ -163,10 +163,39 @@ int32_t airi_render_render(struct airi_render_backend *backend,
 
 /* Sinks -------------------------------------------------------------- */
 
+// Additive skeletal-motion API. Names may end in #loop; loop_mode is
+// -1 (authored/suffix intent), 0 (once), or 1 (repeat). Negative/nonfinite
+// crossfade selects the renderer default. Empty/stop/__STOP__ return to idle.
+int32_t airi_render_load_motion(struct airi_render_backend *backend,
+                                airi_render_handle handle,
+                                const char *name, const char *asset_path);
+int32_t airi_render_play_motion(struct airi_render_backend *backend,
+                                airi_render_handle handle, const char *name,
+                                int32_t loop_mode, float crossfade_secs,
+                                float time_scale);
+int32_t airi_render_stop_motion(struct airi_render_backend *backend,
+                                airi_render_handle handle, float fade_secs);
+// Outputs may be NULL. The returned name belongs to the backend until its
+// next diagnostic read/mutation. An empty name means no active transient.
+int32_t airi_render_get_active_motion(struct airi_render_backend *backend,
+                                      airi_render_handle handle,
+                                      const char **out_name, int32_t *out_loop,
+                                      float *out_crossfade, float *out_time_scale);
+
 // Set a continuous mouth-open weight in [0, 1].
 int32_t airi_render_set_lip_sync(struct airi_render_backend *backend,
                                  airi_render_handle handle,
                                  float weight);
+
+// Set independently measured aa, ih, ou, ee, oh mouth weights in [0, 1].
+int32_t airi_render_set_visemes(struct airi_render_backend *backend,
+                               airi_render_handle handle,
+                               float aa, float ih, float ou, float ee, float oh);
+
+// Read the last five-vowel frame; output pointers may be NULL.
+int32_t airi_render_get_visemes(struct airi_render_backend *backend,
+                               airi_render_handle handle,
+                               float *aa, float *ih, float *ou, float *ee, float *oh);
 
 // Apply one expression/motion cue by semantic tag.
 int32_t airi_render_set_emotion(struct airi_render_backend *backend,

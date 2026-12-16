@@ -5,14 +5,13 @@
 
 import 'dart:async';
 
-import 'amplitude_frame.dart';
-import 'amplitude_tap.dart';
+import 'viseme_analyzer.dart';
 import 'lip_sync_rms_data.dart';
 import 'pcm_source.dart';
 
 /// Converts a [PcmSource]'s amplitude frames into client-stamped
-/// [LipSyncRmsData] frames. One output frame per amplitude window, no output
-/// for [AmplitudeDone] (the stream simply completes).
+/// [LipSyncRmsData] frames from one shared PCM window. Spectral speech always
+/// ends with a zero-viseme reset; scalar-only reset remains opt-in.
 ///
 /// [seqOffset] is added to every emitted `seq`. It lets a caller that creates
 /// a fresh generator per utterance keep the wire sequence monotonic across
@@ -27,14 +26,14 @@ class LipSyncGenerator {
     DateTime Function()? now,
     int seqOffset = 0,
     this.emitResetOnDone = false,
-  }) : _tap = AmplitudeTap(source: source, abort: abort, windowMs: windowMs),
+  }) : _tap = VisemeTap(source: source, abort: abort, windowMs: windowMs),
        _now = now ?? DateTime.now,
        _seq = seqOffset;
 
   final String actorId;
   final int windowMs;
   final bool emitResetOnDone;
-  final AmplitudeTap _tap;
+  final VisemeTap _tap;
   final DateTime Function() _now;
 
   int _seq;
@@ -46,35 +45,23 @@ class LipSyncGenerator {
   /// restarts so frames stay monotonic for the actor.
   Stream<LipSyncRmsData> frames() async* {
     var lastLevel = 0.0;
+    var visemesOpen = false;
     await for (final frame in _tap.run()) {
-      final level = switch (frame) {
-        AmplitudeLevel(:final double level) => level,
-        AmplitudeDone() => null,
-      };
-      if (level == null) {
-        if (emitResetOnDone && lastLevel > 0.0) {
-          lastLevel = 0.0;
-          yield LipSyncRmsData(
-            actorId: actorId,
-            level: 0.0,
-            seq: _seq++,
-            tsMs: _now().millisecondsSinceEpoch,
-          );
-        }
-        continue;
-      }
-      lastLevel = level;
+      lastLevel = frame.level;
+      visemesOpen = (frame.visemes?.maxWeight ?? 0) > 0;
       yield LipSyncRmsData(
         actorId: actorId,
-        level: level,
+        level: frame.level,
+        visemes: frame.visemes,
         seq: _seq++,
         tsMs: _now().millisecondsSinceEpoch,
       );
     }
-    if (emitResetOnDone && lastLevel > 0.0) {
+    if (visemesOpen || (emitResetOnDone && lastLevel > 0.0)) {
       yield LipSyncRmsData(
         actorId: actorId,
         level: 0.0,
+        visemes: VisemeWeights.zero,
         seq: _seq++,
         tsMs: _now().millisecondsSinceEpoch,
       );

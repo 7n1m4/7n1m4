@@ -326,7 +326,8 @@ mod tdd_w145_tests {
     #[test]
     fn degenerate_collinear_triangle_leaves_target_cleared() {
         // All three vertices project onto one horizontal screen line (area 0).
-        let target = rasterize_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], 8, 8);
+        let target =
+            rasterize_positions(&[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]], 8, 8);
         assert_cleared(&target);
     }
 
@@ -343,7 +344,11 @@ mod tdd_w145_tests {
         // Projected far past the top-right corner: the clamped bounding box
         // is empty (min > max), so nothing may be written (or panic).
         let target = rasterize_positions(
-            &[[100.0, 100.0, 0.0], [101.0, 100.0, 0.0], [100.0, 101.0, 0.0]],
+            &[
+                [100.0, 100.0, 0.0],
+                [101.0, 100.0, 0.0],
+                [100.0, 101.0, 0.0],
+            ],
             8,
             8,
         );
@@ -364,7 +369,11 @@ mod tdd_w145_tests {
             target.pixels[o..o + 4].try_into().unwrap()
         };
         assert_ne!(px(0, 4), [0, 0, 0, 0], "visible corner must be shaded");
-        assert_eq!(px(7, 4), [0, 0, 0, 0], "right of the triangle must stay clear");
+        assert_eq!(
+            px(7, 4),
+            [0, 0, 0, 0],
+            "right of the triangle must stay clear"
+        );
         assert_eq!(px(0, 0), [0, 0, 0, 0], "above the triangle must stay clear");
         assert!(
             target.depth.iter().all(|d| !d.is_nan()),
@@ -395,8 +404,16 @@ mod tdd_w145_tests {
         // normalize() degenerates to +z, so a zero normal shades exactly like
         // an explicit +z normal (N.L = 0.6965.. -> rgb 0.8482.. -> 216).
         let p = shade_params();
-        let zero = shade_fragment(Some(&p), &sample_with_normal([0.0, 0.0, 0.0]), [1.0, 1.0, 1.0, 1.0]);
-        let plus_z = shade_fragment(Some(&p), &sample_with_normal([0.0, 0.0, 1.0]), [1.0, 1.0, 1.0, 1.0]);
+        let zero = shade_fragment(
+            Some(&p),
+            &sample_with_normal([0.0, 0.0, 0.0]),
+            [1.0, 1.0, 1.0, 1.0],
+        );
+        let plus_z = shade_fragment(
+            Some(&p),
+            &sample_with_normal([0.0, 0.0, 1.0]),
+            [1.0, 1.0, 1.0, 1.0],
+        );
         assert_eq!(zero, plus_z);
         assert_eq!(zero, [216, 216, 216, 255]);
     }
@@ -415,7 +432,11 @@ mod tdd_w145_tests {
         assert_eq!(out, [255, 255, 255, 255]);
 
         // The no-params branch goes straight through to_rgba's clamping too.
-        let bare = shade_fragment(None, &sample_with_normal([0.0, 0.0, 1.0]), [2.0, -1.0, 0.5, 2.0]);
+        let bare = shade_fragment(
+            None,
+            &sample_with_normal([0.0, 0.0, 1.0]),
+            [2.0, -1.0, 0.5, 2.0],
+        );
         assert_eq!(bare, [255, 0, 128, 255]);
     }
 
@@ -429,17 +450,26 @@ mod tdd_w145_tests {
         // Empty ramp -> ramp() = 0 -> shade = 1 -> rgb = shade_color * base.
         let mut p = shade_params();
         p.toon_shades = Vec::new();
-        assert_eq!(shade_fragment(Some(&p), &sample, white), [128, 128, 128, 255]);
+        assert_eq!(
+            shade_fragment(Some(&p), &sample, white),
+            [128, 128, 128, 255]
+        );
 
         // Single level 0.25 -> shade = 0.75 -> rgb = 0.25 + 0.5 * 0.75 = 0.625.
         let mut p = shade_params();
         p.toon_shades = vec![0.25];
-        assert_eq!(shade_fragment(Some(&p), &sample, white), [159, 159, 159, 255]);
+        assert_eq!(
+            shade_fragment(Some(&p), &sample, white),
+            [159, 159, 159, 255]
+        );
 
         // Three non-uniform levels [0, 0.2, 1]: t = 0.696526.. interpolates
         // between levels 1 and 2 -> ramp = 0.51444.., rgb = 0.75722.. -> 193.
         let mut p = shade_params();
         p.toon_shades = vec![0.0, 0.2, 1.0];
-        assert_eq!(shade_fragment(Some(&p), &sample, white), [193, 193, 193, 255]);
+        assert_eq!(
+            shade_fragment(Some(&p), &sample, white),
+            [193, 193, 193, 255]
+        );
     }
 }

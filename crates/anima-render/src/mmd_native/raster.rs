@@ -423,11 +423,7 @@ mod tdd_w160_tests {
 
     #[test]
     fn missing_material_clamps_out_of_range_rgb_any_normal() {
-        let out = shade_fragment(
-            None,
-            &w160_sample([0.0, 0.0, -1.0]),
-            [-1.0, 2.0, 0.5, 1.0],
-        );
+        let out = shade_fragment(None, &w160_sample([0.0, 0.0, -1.0]), [-1.0, 2.0, 0.5, 1.0]);
         assert_eq!(out, [0, 255, 128, 255]);
     }
 

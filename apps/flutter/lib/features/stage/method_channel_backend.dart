@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_anima_render/flutter_anima_render.dart';
 
 import 'model_backend.dart';
+import '../../speech/viseme_analyzer.dart';
 import 'model_expression.dart';
 import 'model_runtime.dart';
 import '../../ui/model_stage.dart';
@@ -75,17 +76,14 @@ class MethodChannelModelBackend implements ModelBackend {
   }) async {
     final hasOptions = options != null && options.isNotEmpty;
     final maxFps = hasOptions ? _maxFpsOf(options) : null;
-    final reply = await _call<Map<dynamic, dynamic>>(
-      'load',
-      <String, dynamic>{
-        'path': asset.path,
-        'source': asset.source,
-        if (hasOptions) ...<String, dynamic>{
-          'optionsJson': jsonEncode(options),
-          if (maxFps != null) 'maxFps': maxFps,
-        },
+    final reply = await _call<Map<dynamic, dynamic>>('load', <String, dynamic>{
+      'path': asset.path,
+      'source': asset.source,
+      if (hasOptions) ...<String, dynamic>{
+        'optionsJson': jsonEncode(options),
+        if (maxFps != null) 'maxFps': maxFps,
       },
-    );
+    });
     final id = reply['handle'];
     if (id is! String || id.isEmpty) {
       throw const ModelBackendException(
@@ -113,6 +111,76 @@ class MethodChannelModelBackend implements ModelBackend {
         'handle': handle.id,
         'weight': weight,
       });
+
+  @override
+  Future<void> setVisemes(
+    NativeModelHandle handle,
+    VisemeWeights visemes,
+  ) async {
+    try {
+      await _channel.invokeMethod<void>('setVisemes', <String, dynamic>{
+        'handle': handle.id,
+        ...visemes.toJson(),
+      });
+    } on MissingPluginException {
+      await setLipSync(handle, visemes.maxWeight);
+    } on PlatformException catch (error) {
+      if (const [
+        'unknown-method',
+        'not-implemented',
+        'unimplemented',
+      ].contains(error.code)) {
+        await setLipSync(handle, visemes.maxWeight);
+        return;
+      }
+      throw ModelBackendException(
+        error.code.isEmpty ? 'native-error' : error.code,
+        error.message ?? 'The native ${kind.name} renderer failed.',
+      );
+    }
+  }
+
+  @override
+  Future<void> loadMotion(
+    NativeModelHandle handle,
+    String name,
+    String assetPath,
+  ) => _call<void>('loadMotion', <String, dynamic>{
+    'handle': handle.id,
+    'name': name,
+    'assetPath': assetPath,
+  });
+
+  @override
+  Future<void> playMotion(
+    NativeModelHandle handle,
+    String name, {
+    bool? loop,
+    double? crossfadeSeconds,
+    double timeScale = 1.0,
+  }) => _call<void>('playMotion', <String, dynamic>{
+    'handle': handle.id,
+    'name': name,
+    'loopMode': loop == null ? -1 : (loop ? 1 : 0),
+    'crossfadeSeconds': _motionOption(
+      crossfadeSeconds,
+      kind == ModelKind.mmd ? 0.4 : 0.5,
+      60,
+    ),
+    'timeScale': _motionOption(timeScale, 1, 100),
+  });
+
+  @override
+  Future<void> stopMotion(
+    NativeModelHandle handle, {
+    double fadeSeconds = 0.3,
+  }) => _call<void>('stopMotion', <String, dynamic>{
+    'handle': handle.id,
+    'fadeSeconds': _motionOption(fadeSeconds, 0.3, 60),
+  });
+
+  static double _motionOption(double? value, double fallback, double maximum) =>
+      value != null && value.isFinite ? value.clamp(0.0, maximum) : fallback;
 
   @override
   Future<void> setEmotion(NativeModelHandle handle, StageExpressionCue cue) =>

@@ -5,6 +5,7 @@
 
 #include "plugin_controller.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 
@@ -237,6 +238,25 @@ ControllerResult PluginController::SetLipSync(const std::string& handle,
   return ControllerResult::Success();
 }
 
+ControllerResult PluginController::SetVisemes(const std::string& handle,
+                                              double aa, double ih, double ou,
+                                              double ee, double oh) {
+  uint64_t id = 0;
+  ControllerResult error = ControllerResult::Success();
+  const ModelRecord* model = FindRecord(handle, &id, &error);
+  if (model == nullptr) return error;
+  const auto clamp = [](double value) -> float {
+    if (!std::isfinite(value) || value < 0.0) return 0.0f;
+    return value > 1.0 ? 1.0f : static_cast<float>(value);
+  };
+  std::string backendError;
+  if (!backend_->SetVisemes(id, model->textureId, clamp(aa), clamp(ih),
+                            clamp(ou), clamp(ee), clamp(oh), &backendError)) {
+    return ControllerResult::Error("setVisemes-failed", backendError);
+  }
+  return ControllerResult::Success();
+}
+
 ControllerResult PluginController::SetEmotion(const std::string& handle,
                                               const std::string& tag,
                                               const std::string& kind,
@@ -302,12 +322,45 @@ ControllerResult PluginController::Dispatch(const std::string& method,
   if (method == "setLipSync") {
     return SetLipSync(args.handle, args.weight);
   }
+  if (method == "setVisemes") {
+    return SetVisemes(args.handle, args.aa, args.ih, args.ou, args.ee, args.oh);
+  }
   if (method == "setEmotion") {
     return SetEmotion(args.handle, args.tag, args.emotionKind, args.intensity,
                       args.seq, args.tsMs);
   }
   if (method == "setAmbientPhase") {
     return SetAmbientPhase(args.handle, args.phase);
+  }
+  if (method == "loadMotion" || method == "playMotion" || method == "stopMotion") {
+    uint64_t id = 0;
+    ControllerResult error = ControllerResult::Success();
+    const ModelRecord* model = FindRecord(args.handle, &id, &error);
+    if (model == nullptr) return error;
+    std::string backendError;
+    bool ok;
+    if (method == "loadMotion") {
+      if (args.name.empty() || args.assetPath.empty()) {
+        return ControllerResult::Error("invalid-argument", "name and assetPath are required");
+      }
+      ok = backend_->LoadMotion(id, model->textureId, args.name, args.assetPath, &backendError);
+    } else if (method == "playMotion") {
+      if (args.loopMode < -1 || args.loopMode > 1) {
+        return ControllerResult::Error("invalid-argument", "loopMode must be -1, 0, or 1");
+      }
+      const float fade = std::isfinite(args.crossfadeSeconds)
+          ? static_cast<float>(std::clamp(args.crossfadeSeconds, -1.0, 60.0)) : -1.0f;
+      const float speed = std::isfinite(args.timeScale)
+          ? static_cast<float>(std::clamp(args.timeScale, 0.0, 100.0)) : 1.0f;
+      ok = backend_->PlayMotion(id, model->textureId, args.name,
+                               static_cast<int32_t>(args.loopMode), fade, speed, &backendError);
+    } else {
+      const float fade = std::isfinite(args.fadeSeconds)
+          ? static_cast<float>(std::clamp(args.fadeSeconds, 0.0, 60.0)) : 0.3f;
+      ok = backend_->StopMotion(id, model->textureId, fade, &backendError);
+    }
+    return ok ? ControllerResult::Success()
+              : ControllerResult::Error(method + "-failed", backendError);
   }
   // Unknown methods still require a live handle first, matching the
   // historical handler fall-through order.

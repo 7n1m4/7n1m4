@@ -26,7 +26,11 @@ use super::lipsync::LipSync;
 use super::materials::MtoonParams;
 use super::morph::collect_morph_targets;
 use super::springbone::SpringChain;
+use super::vrma::VrmaClip;
 use super::{math::*, VrmDocument};
+use crate::motion_mixer::{
+    MotionError, MotionPlayOptions, MotionPose, MotionRegistry, NamedMotionMixer,
+};
 use crate::vrm::materials;
 use std::collections::HashMap;
 use std::path::Path;
@@ -158,9 +162,11 @@ pub struct Engine {
     idle: IdleController,
     gaze: GazeController,
     lip_sync: LipSync,
+    visemes: Option<super::lipsync::VisemeWeights>,
     expressions: ExpressionEngine,
     chains: Vec<ChainRuntime>,
     elapsed: f32,
+    motions: NamedMotionMixer,
     /// Whether a head collider is available for spring chains.
     has_colliders: bool,
 }
@@ -527,9 +533,11 @@ impl Engine {
             idle: IdleController::default(),
             gaze: GazeController::new(),
             lip_sync: LipSync::new(),
+            visemes: None,
             expressions: ExpressionEngine::new(emotion_map),
             chains,
             elapsed: 0.0,
+            motions: NamedMotionMixer::new(MotionRegistry::default()),
             has_colliders,
         })
     }
@@ -627,7 +635,18 @@ impl Engine {
 
     /// Feed a lip-sync amplitude sample (0..1).
     pub fn set_lip_sync(&mut self, amplitude: f32) {
+        if self.visemes.take().is_some() {
+            for preset in ["aa", "a", "ih", "i", "ou", "u", "ee", "e", "oh", "o"] {
+                self.expressions.apply_external(preset, 0.0);
+            }
+        }
         self.lip_sync.set_rms(amplitude);
+    }
+
+    /// Drive the five vowel presets independently; scalar smoothing is bypassed
+    /// because the played-PCM viseme driver already owns attack and release.
+    pub fn set_visemes(&mut self, weights: super::lipsync::VisemeWeights) {
+        self.visemes = Some(weights);
     }
 
     /// Set an expression weight. `name` is normalized (`joy` → `happy`);
@@ -648,6 +667,39 @@ impl Engine {
         }
     }
 
+    /// Import a GLB VRM animation anchored to this avatar's initial hips.
+    pub fn load_vrma(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let world = self.compose_world(&self.rest_t, &self.rest_r, &self.rest_s);
+        let hips = self.bones.get("hips").map_or([0.0; 3], |&node| {
+            world[node].transform_point(Vec3::ZERO).to_array()
+        });
+        let mut clip = VrmaClip::from_glb(bytes, hips).map_err(|error| error.to_string())?;
+        clip.lowercase_bone_names();
+        self.motions
+            .registry_mut()
+            .register(name, clip)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Replace the active body clip, preserving all facial controllers.
+    pub fn play_motion(
+        &mut self,
+        name: &str,
+        options: MotionPlayOptions,
+    ) -> Result<(), MotionError> {
+        self.motions.play_motion(name, options)
+    }
+
+    /// Fade body playback back to procedural idle.
+    pub fn stop_motion(&mut self, fade_secs: f32) {
+        self.motions.stop_motion(fade_secs);
+    }
+
+    /// Resolved named playback state.
+    pub fn active_motion(&self) -> Option<(&str, MotionPlayOptions)> {
+        self.motions.active_state()
+    }
+
     /// Advance the simulation by `dt_ms` milliseconds, then re-skin every
     /// primitive buffer.
     pub fn tick(&mut self, dt_ms: f32) {
@@ -661,13 +713,28 @@ impl Engine {
         for raw in &self.blink_raw {
             self.expressions.apply_external(raw, blink_weight);
         }
-        if let Some(first) = self.lip_raw.first() {
+        if let Some(weights) = self.visemes {
+            for (index, presets) in [
+                ["aa", "a"],
+                ["ih", "i"],
+                ["ou", "u"],
+                ["ee", "e"],
+                ["oh", "o"],
+            ]
+            .iter()
+            .enumerate()
+            {
+                for preset in presets {
+                    self.expressions.apply_external(preset, weights.0[index]);
+                }
+            }
+        } else if let Some(first) = self.lip_raw.first() {
             self.expressions.apply_external(first, lip_weight);
         }
 
         // ---- Pose deltas ---------------------------------------------------
         let mut cur_r = self.rest_r.clone();
-        let cur_t = self.rest_t.clone();
+        let mut cur_t = self.rest_t.clone();
         let mut cur_s = self.rest_s.clone();
         let y_axis = Vec3 {
             x: 0.0,
@@ -735,6 +802,49 @@ impl Engine {
         }
         if let Some(&b) = self.bones.get("rightupperarm") {
             cur_r[b] = cur_r[b] * Quat::from_axis_angle(z_axis, arm);
+        }
+
+        if self.motions.has_playback() {
+            let mut base = MotionPose::default();
+            let world = self.compose_world(&cur_t, &cur_r, &cur_s);
+            for (name, &node) in &self.bones {
+                base.rotations.insert(
+                    name.clone(),
+                    (self.rest_r[node].inverse() * cur_r[node]).to_array(),
+                );
+                let position = if name == "hips" {
+                    world[node].transform_point(Vec3::ZERO).to_array()
+                } else {
+                    cur_t[node]
+                };
+                base.translations.insert(name.clone(), position);
+                if name == "hips" {
+                    base.hips_translation = Some(position);
+                }
+            }
+            self.motions.set_base_pose(base);
+            self.motions.update(dt);
+            let pose = self.motions.sample();
+            for (name, rotation) in pose.rotations {
+                if let Some(&node) = self.bones.get(&name) {
+                    cur_r[node] = self.rest_r[node] * Quat::from_array(rotation);
+                }
+            }
+            for (name, position) in pose.translations {
+                if let Some(&node) = self.bones.get(&name) {
+                    cur_t[node] = if name.eq_ignore_ascii_case("hips") {
+                        let parent = self.parents[node].map_or(Mat4::IDENTITY, |p| world[p]);
+                        let local =
+                            self.rest_matrix[node].map_or(parent, |matrix| parent.mul(matrix));
+                        local
+                            .inverse_affine()
+                            .transform_point(Vec3::from_array(position))
+                            .to_array()
+                    } else {
+                        position
+                    };
+                }
+            }
         }
 
         // ---- World matrices (pre-spring) -----------------------------------
@@ -1176,10 +1286,12 @@ mod tdd_w133_tests {
             idle: IdleController::default(),
             gaze: GazeController::new(),
             lip_sync: LipSync::new(),
+            visemes: None,
             expressions: ExpressionEngine::new(emotion_map.clone()),
             emotion_map,
             chains: Vec::new(),
             elapsed: 0.0,
+            motions: NamedMotionMixer::new(MotionRegistry::default()),
             has_colliders: false,
         }
     }

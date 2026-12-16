@@ -5,6 +5,8 @@
 // (load / lip-sync / emotion / ambient / dispose) into calls on the platform side. It
 // knows nothing about cards, daemon RPC or asset discovery.
 import 'dart:async';
+
+import '../../speech/viseme_analyzer.dart';
 import 'model_asset_resolver.dart';
 import 'model_failure.dart';
 import 'model_expression.dart';
@@ -53,6 +55,8 @@ class ModelLoadProgress {
 
 /// Adapter to one platform model renderer (VRM, Spine, MMD, Live2D).
 abstract class ModelBackend {
+  const ModelBackend();
+
   /// Kind this adapter can load.
   ModelKind get kind;
 
@@ -79,6 +83,47 @@ abstract class ModelBackend {
   /// Set a continuous mouth-open weight in `[0, 1]`.
   Future<void> setLipSync(NativeModelHandle handle, double weight);
 
+  /// Five-vowel sink; older scalar-only backends retain mouth-open fallback.
+  Future<void> setVisemes(NativeModelHandle handle, VisemeWeights visemes) =>
+      setLipSync(handle, visemes.maxWeight);
+
+  /// Register a local skeletal animation under [name].
+  Future<void> loadMotion(
+    NativeModelHandle handle,
+    String name,
+    String assetPath,
+  ) async {
+    throw const ModelBackendException(
+      'motion-unsupported',
+      'This renderer does not support importing named motions.',
+    );
+  }
+
+  /// Replace body playback without taking ownership of facial weights.
+  Future<void> playMotion(
+    NativeModelHandle handle,
+    String name, {
+    bool? loop,
+    double? crossfadeSeconds,
+    double timeScale = 1.0,
+  }) async {
+    throw const ModelBackendException(
+      'motion-unsupported',
+      'This renderer does not support named motion playback.',
+    );
+  }
+
+  /// Fade body playback back to the renderer's idle pose.
+  Future<void> stopMotion(
+    NativeModelHandle handle, {
+    double fadeSeconds = 0.3,
+  }) async {
+    throw const ModelBackendException(
+      'motion-unsupported',
+      'This renderer does not support stopping named motions.',
+    );
+  }
+
   /// Apply one expression/motion cue by semantic tag.
   Future<void> setEmotion(NativeModelHandle handle, StageExpressionCue cue);
 
@@ -93,7 +138,7 @@ abstract class ModelBackend {
 /// A backend that cannot load anything, used when the runtime is blocked by
 /// licensing or an absent native library. It reports the reason loudly so the
 /// stage never paints a fabricated model.
-class UnavailableModelBackend implements ModelBackend {
+class UnavailableModelBackend extends ModelBackend {
   const UnavailableModelBackend(this.kind, this.blocker);
 
   @override
@@ -123,6 +168,10 @@ class UnavailableModelBackend implements ModelBackend {
 
   @override
   Future<void> setLipSync(NativeModelHandle handle, double weight) async {}
+
+  @override
+  Future<void> setVisemes(NativeModelHandle handle, VisemeWeights visemes) =>
+      setLipSync(handle, visemes.maxWeight);
 
   @override
   Future<void> setEmotion(
@@ -170,7 +219,8 @@ class ModelBackendRegistry {
   }) {
     final backends = <ModelKind, ModelBackend>{};
     for (final info in kModelRuntimes) {
-      final blocker = info.blocker ??
+      final blocker =
+          info.blocker ??
           (supportedKinds != null && !supportedKinds.contains(info.kind)
               ? ModelRuntimeBlocker.missingRuntime
               : null);
@@ -215,14 +265,18 @@ class ModelBackendRegistry {
 
 /// A minimal in-memory backend for widget tests. Records the exact sink calls
 /// so the runtime's smoothing and cue semantics are observable without a GPU.
-class RecordingModelBackend implements ModelBackend {
+class RecordingModelBackend extends ModelBackend {
   RecordingModelBackend(this.kind);
 
   @override
   final ModelKind kind;
 
   final List<double> lipSyncWeights = <double>[];
+  final List<VisemeWeights> visemeWeights = <VisemeWeights>[];
   final List<StageExpressionCue> emotions = <StageExpressionCue>[];
+  final List<(String, String)> loadedMotions = [];
+  final List<(String, bool?, double?, double)> motions = [];
+  final List<double> motionStops = [];
   final List<double> ambientPhases = <double>[];
   final List<ResolvedModelAsset> loaded = <ResolvedModelAsset>[];
   final List<NativeModelHandle> disposed = <NativeModelHandle>[];
@@ -243,7 +297,6 @@ class RecordingModelBackend implements ModelBackend {
 
   /// Emit a fake progress event, for tests driving progress consumers.
   void emitProgress(ModelLoadProgress event) => progressController.add(event);
-
 
   @override
   Future<NativeModelHandle> load(
@@ -270,6 +323,42 @@ class RecordingModelBackend implements ModelBackend {
   @override
   Future<void> setLipSync(NativeModelHandle handle, double weight) async {
     lipSyncWeights.add(weight);
+  }
+
+  @override
+  Future<void> setVisemes(
+    NativeModelHandle handle,
+    VisemeWeights visemes,
+  ) async {
+    visemeWeights.add(visemes);
+  }
+
+  @override
+  Future<void> loadMotion(
+    NativeModelHandle handle,
+    String name,
+    String assetPath,
+  ) async {
+    loadedMotions.add((name, assetPath));
+  }
+
+  @override
+  Future<void> playMotion(
+    NativeModelHandle handle,
+    String name, {
+    bool? loop,
+    double? crossfadeSeconds,
+    double timeScale = 1.0,
+  }) async {
+    motions.add((name, loop, crossfadeSeconds, timeScale));
+  }
+
+  @override
+  Future<void> stopMotion(
+    NativeModelHandle handle, {
+    double fadeSeconds = 0.3,
+  }) async {
+    motionStops.add(fadeSeconds);
   }
 
   @override

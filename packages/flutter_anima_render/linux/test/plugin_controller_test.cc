@@ -106,6 +106,20 @@ class FakeBackend : public anima::IRenderBackend {
   float lastWeight = -1.0f;
   uint64_t lastLipSyncId = 0;
 
+  bool SetVisemes(uint64_t id, uint32_t textureId, float aa, float ih,
+                  float ou, float ee, float oh, std::string* outError) override {
+    lastTextureId = textureId;
+    lastLipSyncId = id;
+    lastVisemes = {aa, ih, ou, ee, oh};
+    if (failSetVisemes) {
+      if (outError != nullptr) *outError = "fake visemes boom";
+      return false;
+    }
+    return true;
+  }
+  bool failSetVisemes = false;
+  std::vector<float> lastVisemes;
+
   bool SetEmotion(uint64_t id, uint32_t textureId, const std::string& tag,
                   const std::string& kind, float intensity, uint64_t seq,
                   int64_t tsMs, std::string* outError) override {
@@ -144,6 +158,40 @@ class FakeBackend : public anima::IRenderBackend {
   uint64_t lastPhaseId = 0;
   uint32_t lastTextureId = 0;
   uint64_t lastOptionsId = 0;
+
+  bool failMotion = false;
+  std::string motionName;
+  std::string motionPath;
+  int32_t motionLoop = -1;
+  float motionFade = 0.0f;
+  float motionSpeed = 0.0f;
+  bool LoadMotion(uint64_t id, uint32_t textureId, const std::string& name,
+                  const std::string& path, std::string* error) {
+    lastOptionsId = id;
+    lastTextureId = textureId;
+    motionName = name;
+    motionPath = path;
+    if (failMotion && error) *error = "bad clip";
+    return !failMotion;
+  }
+  bool PlayMotion(uint64_t id, uint32_t textureId, const std::string& name,
+                  int32_t loop, float fade, float speed, std::string* error) {
+    lastOptionsId = id;
+    lastTextureId = textureId;
+    motionName = name;
+    motionLoop = loop;
+    motionFade = fade;
+    motionSpeed = speed;
+    if (failMotion && error) *error = "unknown clip";
+    return !failMotion;
+  }
+  bool StopMotion(uint64_t id, uint32_t textureId, float fade, std::string* error) {
+    lastOptionsId = id;
+    lastTextureId = textureId;
+    motionFade = fade;
+    if (failMotion && error) *error = "stop rejected";
+    return !failMotion;
+  }
 
   void Dispose(uint64_t id, uint32_t) override {
     ++disposeCalls;
@@ -509,6 +557,38 @@ void TestSinks() {
   CHECK(!controller.SetAmbientPhase("777", 0.5).ok);
 }
 
+void TestVisemes() {
+  FakeBackend backend;
+  anima::PluginController controller(&backend, TestClock);
+  auto model = controller.Load("visemes.vrm", "", false, 0);
+  anima::CallArgs args = ArgsWithHandle(model.HandleString());
+  args.aa = 0.2;
+  args.ih = 0.4;
+  args.ou = 0.6;
+  args.ee = 0.8;
+  args.oh = 1.0;
+  auto result = controller.Dispatch("setVisemes", args);
+  CHECK(result.ok);
+  CHECK((backend.lastVisemes == std::vector<float>{0.2f, 0.4f, 0.6f, 0.8f, 1.0f}));
+  CHECK(backend.lastLipSyncId == model.handleId);
+  CHECK(backend.lastTextureId == model.textureId);
+  args.aa = std::numeric_limits<double>::quiet_NaN();
+  args.ih = std::numeric_limits<double>::infinity();
+  args.ou = -std::numeric_limits<double>::infinity();
+  args.ee = -2.0;
+  args.oh = 2.0;
+  CHECK(controller.Dispatch("setVisemes", args).ok);
+  CHECK((backend.lastVisemes == std::vector<float>{0, 0, 0, 0, 1}));
+  backend.failSetVisemes = true;
+  result = controller.Dispatch("setVisemes", args);
+  CHECK(!result.ok && result.errorCode == "setVisemes-failed");
+  CHECK(result.errorMessage == "fake visemes boom");
+  args.handle = "missing";
+  CHECK(controller.Dispatch("setVisemes", args).errorCode == "invalid-handle");
+  args.handle = "9876";
+  CHECK(controller.Dispatch("setVisemes", args).errorCode == "invalid-handle");
+}
+
 void TestDispatch() {
   FakeBackend backend;
   anima::PluginController controller(&backend, TestClock);
@@ -565,6 +645,48 @@ void TestDispatch() {
   CHECK(controller.Dispatch("dispose", live).ok);
   CHECK(!controller.Dispatch("dispose", live).ok);  // idempotent-safe.
   CHECK(controller.ModelCount() == 1u);             // dispatch-loaded lives.
+}
+
+void TestNamedMotions() {
+  FakeBackend backend;
+  anima::PluginController controller(&backend, TestClock);
+  auto loaded = controller.Load("model.vrm", "", false, 0);
+  auto args = ArgsWithHandle(loaded.HandleString());
+  args.name = "custom-vrma:wave#loop";
+  args.assetPath = "/wave.vrma";
+  CHECK(controller.Dispatch("loadMotion", args).ok);
+  CHECK(backend.motionPath == "/wave.vrma");
+  CHECK(backend.lastTextureId == loaded.textureId);
+  args.loopMode = -1;
+  args.crossfadeSeconds = std::numeric_limits<double>::quiet_NaN();
+  args.timeScale = std::numeric_limits<double>::infinity();
+  CHECK(controller.Dispatch("playMotion", args).ok);
+  CHECK(backend.motionLoop == -1);
+  CHECK(backend.motionName == args.name);
+  CHECK(backend.motionFade == -1.0f);  // native renderer chooses format default
+  CHECK(backend.motionSpeed == 1.0f);
+  args.crossfadeSeconds = 0.0;
+  args.timeScale = 0.0;
+  args.loopMode = 0;
+  CHECK(controller.Dispatch("playMotion", args).ok);
+  CHECK(backend.motionFade == 0.0f && backend.motionSpeed == 0.0f);
+  args.loopMode = 2;
+  CHECK(controller.Dispatch("playMotion", args).errorCode == "invalid-argument");
+  args.loopMode = 1;
+  backend.failMotion = true;
+  CHECK(controller.Dispatch("loadMotion", args).errorCode == "loadMotion-failed");
+  CHECK(controller.Dispatch("playMotion", args).errorCode == "playMotion-failed");
+  CHECK(controller.Dispatch("stopMotion", args).errorCode == "stopMotion-failed");
+  backend.failMotion = false;
+  args.fadeSeconds = std::numeric_limits<double>::quiet_NaN();
+  CHECK(controller.Dispatch("stopMotion", args).ok);
+  CHECK(backend.motionFade == 0.3f);
+  args.assetPath.clear();
+  CHECK(controller.Dispatch("loadMotion", args).errorCode == "invalid-argument");
+  args.handle = "unknown";
+  CHECK(controller.Dispatch("loadMotion", args).errorCode == "invalid-handle");
+  CHECK(controller.Dispatch("playMotion", args).errorCode == "invalid-handle");
+  CHECK(controller.Dispatch("stopMotion", args).errorCode == "invalid-handle");
 }
 
 void TestPacingState() {
@@ -629,6 +751,8 @@ int main() {
   TestDoubleDispose();
   TestSetOptions();
   TestSinks();
+  TestVisemes();
+  TestNamedMotions();
   TestDispatch();
   TestPacingState();
   TestShutdown();
