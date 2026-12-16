@@ -1098,26 +1098,6 @@ pub struct Live2dSettings {
     /// Maximum render frames per second; 0 means unlimited.
     #[serde(default)]
     pub live2d_max_fps: u32,
-    /// MAGIC (fitted-motion) driver profile id. Mirrors the TS
-    /// `settings/live2d/magic/profile` key; bundled ids are
-    /// `idle-calm` / `speaking-excited`.
-    #[serde(default = "default_live2d_magic_profile_id", rename = "profileId")]
-    pub magic_profile_id: String,
-    /// Whether the MAGIC driver is enabled globally.
-    #[serde(default, rename = "enabled")]
-    pub magic_enabled: bool,
-    /// Whether speech-dynamics modulation is on.
-    #[serde(default = "default_true", rename = "speechDynamicsEnabled")]
-    pub magic_speech_dynamics_enabled: bool,
-    /// MAGIC intensity multiplier.
-    #[serde(default = "default_live2d_magic_intensity", rename = "intensity")]
-    pub magic_intensity: f64,
-    /// Skip mouth-open parameters in MAGIC poses.
-    #[serde(default = "default_true", rename = "skipMouthOpen")]
-    pub magic_skip_mouth_open: bool,
-    /// Force the MAGIC driver to follow the view target.
-    #[serde(default = "default_true", rename = "forceViewTarget")]
-    pub magic_force_view_target: bool,
 }
 
 impl Default for Live2dSettings {
@@ -1130,22 +1110,8 @@ impl Default for Live2dSettings {
             live2d_force_auto_blink_enabled: false,
             live2d_shadow_enabled: true,
             live2d_max_fps: 0,
-            magic_profile_id: default_live2d_magic_profile_id(),
-            magic_enabled: false,
-            magic_speech_dynamics_enabled: true,
-            magic_intensity: default_live2d_magic_intensity(),
-            magic_skip_mouth_open: true,
-            magic_force_view_target: true,
         }
     }
-}
-
-fn default_live2d_magic_profile_id() -> String {
-    "speaking-excited".to_string()
-}
-
-fn default_live2d_magic_intensity() -> f64 {
-    1.0
 }
 
 fn default_live2d_follow_speed() -> f64 {
@@ -3012,12 +2978,6 @@ mod tests {
             live2d_force_auto_blink_enabled: true,
             live2d_shadow_enabled: false,
             live2d_max_fps: 30,
-            magic_profile_id: "idle-calm".to_string(),
-            magic_enabled: true,
-            magic_speech_dynamics_enabled: false,
-            magic_intensity: 1.5,
-            magic_skip_mouth_open: false,
-            magic_force_view_target: false,
         };
         store.save_section(&live2d).unwrap();
         assert_eq!(store.load_section::<Live2dSettings>().unwrap(), live2d);

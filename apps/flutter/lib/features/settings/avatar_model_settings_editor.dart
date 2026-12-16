@@ -27,14 +27,6 @@ const List<String> _kSectionKeys = <String>[
   'stage-window',
 ];
 
-/// Bundled MAGIC profile ids, mirrored from the TS profile registry
-/// (`idle-calm` / `speaking-excited`); the daemon default is
-/// `speaking-excited`.
-const List<String> _live2dMagicProfileIds = <String>[
-  'speaking-excited',
-  'idle-calm',
-];
-
 class AvatarModelSettingsEditor extends StatefulWidget {
   const AvatarModelSettingsEditor({super.key, required this.client});
 
@@ -241,51 +233,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                 enabled: _enabled('live2d'),
                 onChanged: (v) => _edit('live2d', 'live2dMaxFps', v),
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'MAGIC motion',
-                style: TextStyle(fontWeight: FontWeight.w500),
-              ),
-              _choiceField(
-                label: 'MAGIC profile',
-                value: _string(_drafts['live2d']!.values['profileId']),
-                options: _live2dMagicProfileIds,
-                enabled: _enabled('live2d'),
-                onChanged: (v) => _edit('live2d', 'profileId', v),
-              ),
-              _switchTile(
-                'live2d',
-                'enabled',
-                'MAGIC motion enabled',
-                fallback: false,
-              ),
-              _switchTile(
-                'live2d',
-                'speechDynamicsEnabled',
-                'Speech dynamics',
-                fallback: true,
-              ),
-              _doubleField(
-                label: 'MAGIC intensity',
-                value: _drafts['live2d']!.values['intensity'],
-                min: 0.1,
-                max: 1,
-                fallback: 1,
-                enabled: _enabled('live2d'),
-                onChanged: (v) => _edit('live2d', 'intensity', v),
-              ),
-              _switchTile(
-                'live2d',
-                'skipMouthOpen',
-                'Skip mouth-open in MAGIC poses',
-                fallback: true,
-              ),
-              _switchTile(
-                'live2d',
-                'forceViewTarget',
-                'Force view target in MAGIC poses',
-                fallback: true,
-              ),
             ]),
             _buildCard('spine', 'Spine', 'Save Spine', <Widget>[
               _intField(
@@ -486,34 +433,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     );
   }
 
-  Widget _choiceField({
-    required String label,
-    required String value,
-    required List<String> options,
-    required bool enabled,
-    required ValueChanged<String> onChanged,
-  }) {
-    final current = options.contains(value) ? value : options.first;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: DropdownButtonFormField<String>(
-        key: ValueKey<String>('field-$label'),
-        // ignore: deprecated_member_use — tracks edits, not initialValue.
-        value: current,
-        decoration: InputDecoration(labelText: label),
-        items: <DropdownMenuItem<String>>[
-          for (final option in options)
-            DropdownMenuItem<String>(value: option, child: Text(option)),
-        ],
-        onChanged: enabled
-            ? (String? selected) {
-                if (selected != null) onChanged(selected);
-              }
-            : null,
-      ),
-    );
-  }
-
   Widget _doubleField({
     required String label,
     required Object? value,
@@ -685,16 +604,7 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
             !_checkBool(values, 'live2dIdleAnimationEnabled') ||
             !_checkBool(values, 'live2dAutoBlinkEnabled') ||
             !_checkBool(values, 'live2dForceAutoBlinkEnabled') ||
-            !_checkBool(values, 'live2dShadowEnabled') ||
-            !_checkBool(values, 'enabled') ||
-            !_checkBool(values, 'speechDynamicsEnabled') ||
-            !_checkBool(values, 'skipMouthOpen') ||
-            !_checkBool(values, 'forceViewTarget')) {
-          return (values: null, error: fail());
-        }
-        if (values.containsKey('profileId') &&
-            (values['profileId'] is! String ||
-                !_live2dMagicProfileIds.contains(values['profileId']))) {
+            !_checkBool(values, 'live2dShadowEnabled')) {
           return (values: null, error: fail());
         }
         values['live2dFollowSpeed'] = _clampNum(
@@ -703,7 +613,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
           1,
           0.5,
         );
-        values['intensity'] = _clampNum(values['intensity'], 0.1, 1, 1);
         values['live2dMaxFps'] = _clampInt(
           values['live2dMaxFps'],
           0,
