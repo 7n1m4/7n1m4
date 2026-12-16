@@ -45,6 +45,7 @@ pub mod dating_sim;
 pub mod dating_sim_choices;
 pub mod event_log;
 pub mod grounding;
+pub mod intrusions;
 pub mod memory;
 pub mod providers;
 pub mod recent_topics;

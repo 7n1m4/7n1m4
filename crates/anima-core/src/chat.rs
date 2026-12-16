@@ -54,6 +54,10 @@ use tokio::sync::broadcast;
 use crate::cards::{parse_card_json, AiriEternalRecord, AiriExtension};
 use crate::compaction::{estimate_tokens, WINNOW_TARGET_BUDGET_RATIO};
 use crate::grounding::{assemble, GroundingBlock, GroundingBudget, SemanticMemoryItem};
+use crate::intrusions::{
+    format_artistry_prompt, format_dream_prompt, format_journal_prompt, ArtistryIntrusionInput,
+    DreamIntrusionInput, JournalIntrusionInput,
+};
 use crate::memory::embedding::{Embedder, EmbeddingClient};
 use crate::memory::retrieval::MemoryRetrieval;
 use crate::memory::short_term::{prompt_summary_matches, session_scope};
@@ -177,6 +181,107 @@ Emit a createSurface message followed by an updateComponents message, both using
 {"version":"v0.9","updateComponents":{"surfaceId":"weather-card","components":[{"id":"root","component":"Column","children":["headerText"]},{"id":"headerText","component":"Text","text":"..."}]}}
 Rules: mint a new unique, stable, slug-like surfaceId per widget (e.g. "weather-card-2026-11-25"); reuse that exact surfaceId only when updating that same widget, never for a new one; never use a fixed id like "main". The root component id must be "root"; define each component once in updateComponents and connect them by id via children (never nest component objects); use only the no-asset basic catalog: Text, Column, Row, Button, Card, CheckBox, Divider, Icon, List, Modal, ChoicePicker, Slider, Tabs, TextField. No image, audio, or video."#;
 
+/// A journal moment staged for intrusion into a future chat turn.
+///
+/// Mirrors the historical in-memory staging slot (`entryText` +
+/// `timestamp`); producers stage through
+/// [`ChatService::stage_journal_intrusion`]. The card's legacy
+/// `pendingJournalMoment` field is a schema mirror only and is never
+/// read as the live staging source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedJournalMoment {
+    /// The journal entry text to reflect on.
+    pub entry_text: String,
+    /// Moment timestamp (unix ms).
+    pub timestamp: i64,
+}
+
+/// An artistry moment staged for intrusion into a future chat turn.
+///
+/// Mirrors the historical in-memory staging slot (`prompt` +
+/// `timestamp`); producers stage through
+/// [`ChatService::stage_artistry_intrusion`]. The card's legacy
+/// `pendingArtistryMoment` field is a schema mirror only and is never
+/// read as the live staging source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedArtistryMoment {
+    /// The image prompt that was just created.
+    pub prompt: String,
+    /// Moment timestamp (unix ms).
+    pub timestamp: i64,
+}
+
+/// In-memory intrusion staging slots plus active per-turn leases,
+/// mirroring the historical `pendingIntrusionStaging` /
+/// `activeIntrusionLeases` pair (`intrusion-staging.ts` at `2382e6787`).
+#[derive(Debug, Default)]
+struct IntrusionStaging {
+    /// Journal moment awaiting lease into a turn.
+    journal: Option<StagedJournalMoment>,
+    /// Artistry moment awaiting lease into a turn.
+    artistry: Option<StagedArtistryMoment>,
+    /// Leases keyed by turn lease id.
+    leases: HashMap<String, IntrusionLease>,
+}
+
+/// One turn's leased journal/artistry moments. Dream values are not
+/// staged in memory (they stay on the active card until commit); the
+/// lease only records whether this turn actually injected the pending
+/// dream, so commit clears the card fields exactly then.
+#[derive(Debug, Clone)]
+struct IntrusionLease {
+    /// Leased journal moment, when journal injection was enabled.
+    journal: Option<StagedJournalMoment>,
+    /// Leased artistry moment, when artistry injection was enabled.
+    artistry: Option<StagedArtistryMoment>,
+    /// Whether the card's pending dream was injected this turn.
+    dream_leased: bool,
+    /// Active card id captured at lease time (dream-clear target).
+    dream_card_id: Option<String>,
+}
+
+/// Rollback guard for a turn's intrusion lease.
+///
+/// Armed immediately after leasing in `send_message_inner`; if the
+/// turn returns (or errors) before `run_stream_for_turn` has resolved
+/// the lease, dropping the guard rolls the lease back so staged
+/// moments survive for the next turn. Once `run_stream_for_turn` owns
+/// the lifecycle, commit/rollback there removes the lease, making
+/// this guard's rollback a no-op — so a committed turn is never
+/// resurrected and a rolled-back turn is never double-restored.
+struct IntrusionRollbackGuard<'a> {
+    /// Service holding the staging area.
+    service: &'a ChatService,
+    /// Leased turn key.
+    turn_id: &'a str,
+    /// Set once the handoff to `run_stream_for_turn` is complete.
+    resolved: bool,
+}
+
+impl<'a> IntrusionRollbackGuard<'a> {
+    /// Arm a guard for `turn_id` on `service`.
+    fn arm(service: &'a ChatService, turn_id: &'a str) -> Self {
+        Self {
+            service,
+            turn_id,
+            resolved: false,
+        }
+    }
+
+    /// Disarm after the run handoff has taken over lease resolution.
+    fn resolve(&mut self) {
+        self.resolved = true;
+    }
+}
+
+impl Drop for IntrusionRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if !self.resolved {
+            self.service.rollback_turn_intrusions(self.turn_id);
+        }
+    }
+}
+
 /// Streaming chat service.
 ///
 /// Cheap to clone; clones share the database, provider table, status table,
@@ -200,6 +305,10 @@ pub struct ChatService {
     retrieval_embedder: Option<Arc<dyn Embedder>>,
     /// Shared scratch tree for one-shot MCP stdio servers, removed on drop.
     mcp_scratch: Arc<Mutex<Option<std::path::PathBuf>>>,
+    /// In-memory intrusion staging (journal/artistry) and active leases.
+    /// Clones of the service share one staging area, like the historical
+    /// module-level staging store.
+    intrusions: Arc<Mutex<IntrusionStaging>>,
 }
 
 /// One MCP server connection opened for a turn.
@@ -313,6 +422,60 @@ struct ToolRound {
     content: String,
     /// The calls the model asked for.
     calls: Vec<anima_llm::ToolCall>,
+}
+
+/// Remove `pendingDreamChips` / `pendingDreamTimestamp` from
+/// `extensions.airi.dreamState` in a stored card document, in place.
+///
+/// Covers exactly the shapes [`parse_card_json`] accepts (cards.rs):
+/// the untagged `RawCard` enum at line 375 tries `Wrapped` first —
+/// `{ spec, spec_version?, data: CardData }` (line 363) — then falls
+/// back to `Flat(CardData)` (line 376), the legacy v1 form with
+/// `extensions` at the top level. `airi_extension()` (line 356) reads
+/// `data.extensions.airi` either way after normalization. This edits
+/// the raw JSON in place instead of round-tripping the typed card, so
+/// unknown fields and the envelope wrapper survive untouched, and it
+/// tries `data.extensions` first, then the flat top-level
+/// `extensions` — matching the parser's precedence. Missing paths are
+/// a silent no-op.
+fn clear_pending_dream_fields(document: &mut serde_json::Value) {
+    fn clear_in_extensions(extensions: &mut serde_json::Map<String, serde_json::Value>) {
+        let Some(airi) = extensions
+            .get_mut("airi")
+            .and_then(|value| value.as_object_mut())
+        else {
+            return;
+        };
+        let Some(dream_state) = airi
+            .get_mut("dreamState")
+            .and_then(|value| value.as_object_mut())
+        else {
+            return;
+        };
+        dream_state.remove("pendingDreamChips");
+        dream_state.remove("pendingDreamTimestamp");
+    }
+
+    let Some(root) = document.as_object_mut() else {
+        return;
+    };
+    // Spec-wrapped documents nest the card data under `data`; editor
+    // envelopes carry `extensions` at the top level.
+    if let Some(data) = root.get_mut("data").and_then(|value| value.as_object_mut()) {
+        if let Some(extensions) = data
+            .get_mut("extensions")
+            .and_then(|value| value.as_object_mut())
+        {
+            clear_in_extensions(extensions);
+            return;
+        }
+    }
+    if let Some(extensions) = root
+        .get_mut("extensions")
+        .and_then(|value| value.as_object_mut())
+    {
+        clear_in_extensions(extensions);
+    }
 }
 
 /// Map one MCP tool descriptor onto the LLM-facing [`ToolSpec`].
@@ -590,6 +753,7 @@ impl ChatService {
             bus,
             retrieval_embedder: None,
             mcp_scratch: Arc::new(Mutex::new(Some(scratch))),
+            intrusions: Arc::new(Mutex::new(IntrusionStaging::default())),
         }
     }
 
@@ -614,6 +778,180 @@ impl ChatService {
             .lock()
             .expect("providers mutex poisoned")
             .insert(provider_id.into(), client);
+    }
+
+    /// Stage a journal moment for intrusion into the next enabled chat
+    /// turn, replacing any previously staged journal moment.
+    ///
+    /// The moment is consumed only when the active card sets
+    /// `extensions.airi.textJournal.injectJournalContext`; with
+    /// injection disabled it stays pending here (never on the card).
+    pub fn stage_journal_intrusion(&self, entry_text: impl Into<String>, timestamp: i64) {
+        let moment = StagedJournalMoment {
+            entry_text: entry_text.into(),
+            timestamp,
+        };
+        self.intrusions
+            .lock()
+            .expect("intrusion mutex poisoned")
+            .journal = Some(moment);
+    }
+
+    /// Stage an artistry moment for intrusion into the next enabled
+    /// chat turn, replacing any previously staged artistry moment.
+    ///
+    /// The moment is consumed only when the active card sets
+    /// `extensions.airi.artistry.injectArtistryContext`; with
+    /// injection disabled it stays pending here (never on the card).
+    pub fn stage_artistry_intrusion(&self, prompt: impl Into<String>, timestamp: i64) {
+        let moment = StagedArtistryMoment {
+            prompt: prompt.into(),
+            timestamp,
+        };
+        self.intrusions
+            .lock()
+            .expect("intrusion mutex poisoned")
+            .artistry = Some(moment);
+    }
+
+    /// The currently staged (not yet leased) journal moment, if any.
+    pub fn pending_journal_intrusion(&self) -> Option<StagedJournalMoment> {
+        self.intrusions
+            .lock()
+            .expect("intrusion mutex poisoned")
+            .journal
+            .clone()
+    }
+
+    /// The currently staged (not yet leased) artistry moment, if any.
+    pub fn pending_artistry_intrusion(&self) -> Option<StagedArtistryMoment> {
+        self.intrusions
+            .lock()
+            .expect("intrusion mutex poisoned")
+            .artistry
+            .clone()
+    }
+
+    /// Lease this turn's intrusion inputs for prompt building.
+    ///
+    /// Atomically moves only the enabled journal/artistry staging slots
+    /// into a lease keyed by `turn_id` (the stable per-send key: the
+    /// user message id, or a freshly minted id for trigger-only turns)
+    /// and reports whether the active card's pending dream is being
+    /// injected this turn. A repeat call for the same turn reuses the
+    /// existing lease instead of leasing (or injecting) twice; tool
+    /// rounds never rebuild the system prompt, so the lease is taken
+    /// exactly once per send. When nothing is enabled or available no
+    /// lease is recorded and `None` is returned.
+    ///
+    /// Disabled kinds are never leased: their staging slots stay
+    /// pending untouched, mirroring the historical selective leasing.
+    fn lease_turn_intrusions(
+        &self,
+        turn_id: &str,
+        airi: &AiriExtension,
+        dream_card_id: Option<&str>,
+        dream_injected: bool,
+    ) -> Option<IntrusionLease> {
+        let mut staging = self.intrusions.lock().expect("intrusion mutex poisoned");
+        if let Some(existing) = staging.leases.get(turn_id) {
+            return Some(existing.clone());
+        }
+        let lease_journal = airi
+            .text_journal
+            .as_ref()
+            .and_then(|journal| journal.inject_journal_context)
+            .unwrap_or(false);
+        let lease_artistry = airi
+            .artistry
+            .as_ref()
+            .and_then(|artistry| artistry.inject_artistry_context)
+            .unwrap_or(false);
+        let journal = if lease_journal {
+            staging.journal.take()
+        } else {
+            None
+        };
+        let artistry = if lease_artistry {
+            staging.artistry.take()
+        } else {
+            None
+        };
+        if journal.is_none() && artistry.is_none() && !dream_injected {
+            return None;
+        }
+        let lease = IntrusionLease {
+            journal,
+            artistry,
+            dream_leased: dream_injected,
+            dream_card_id: dream_card_id.map(str::to_string),
+        };
+        staging.leases.insert(turn_id.to_string(), lease.clone());
+        Some(lease)
+    }
+
+    /// Permanently consume a turn's lease: leased journal/artistry
+    /// moments are dropped, and a leased dream clears the pending
+    /// dream fields on its card. Exactly-once: committing an unknown
+    /// or already-resolved lease is a no-op, so a late non-fatal
+    /// failure (auto-title, hooks) can never roll a committed turn back.
+    fn commit_turn_intrusions(&self, turn_id: &str) {
+        let lease = {
+            let mut staging = self.intrusions.lock().expect("intrusion mutex poisoned");
+            staging.leases.remove(turn_id)
+        };
+        let Some(lease) = lease else {
+            return;
+        };
+        if lease.dream_leased {
+            if let Some(card_id) = lease.dream_card_id.as_deref() {
+                self.clear_pending_dream(card_id);
+            }
+        }
+    }
+
+    /// Roll a turn's lease back for retry on the next turn: leased
+    /// journal/artistry moments return to their staging slots only
+    /// when the slot is still free (a newer staged moment wins).
+    /// Dream card fields are untouched — the pending dream stays on
+    /// the card. Exactly-once and no-op after commit.
+    fn rollback_turn_intrusions(&self, turn_id: &str) {
+        let mut staging = self.intrusions.lock().expect("intrusion mutex poisoned");
+        let Some(lease) = staging.leases.remove(turn_id) else {
+            return;
+        };
+        if staging.journal.is_none() {
+            staging.journal = lease.journal;
+        }
+        if staging.artistry.is_none() {
+            staging.artistry = lease.artistry;
+        }
+    }
+
+    /// Clear `extensions.airi.dreamState.pendingDreamChips` and
+    /// `pendingDreamTimestamp` on the stored card document, preserving
+    /// every other field and the document's envelope shape (editor
+    /// envelope or CC v2/v3 spec-wrapped, via the same normalization
+    /// seam as [`parse_card_json`]). A stale in-memory card snapshot is
+    /// never written back. Best-effort: failures log and are swallowed,
+    /// so a card-store error cannot fail a chat turn whose assistant
+    /// reply already persisted.
+    fn clear_pending_dream(&self, card_id: &str) {
+        let repo = CardRepo::new(self.db.clone());
+        let cleared = (|| -> Result<()> {
+            let card = repo
+                .get(card_id)?
+                .with_context(|| format!("pending-dream clear: card {card_id} vanished"))?;
+            let mut document: serde_json::Value =
+                serde_json::from_str(&card.document).context("pending-dream clear: bad JSON")?;
+            clear_pending_dream_fields(&mut document);
+            let document = serde_json::to_string(&document)?;
+            repo.update(card_id, &document, &card.name)?;
+            Ok(())
+        })();
+        if let Err(err) = cleared {
+            tracing::warn!("pending-dream clear failed for card {card_id}: {err:#}");
+        }
     }
 
     /// Inject an embedder for semantic-memory retrieval (tests only).
@@ -827,8 +1165,18 @@ impl ChatService {
 
         let history = self.messages.list(&session_id)?;
         let messages = cap_prompt_history(&history, current_user_id.as_deref());
+        // Stable per-send turn key for the intrusion lease: the
+        // inserted user row id (trigger-only turns mint a fresh one).
+        // The system prompt is built once here; tool rounds reuse it,
+        // so the lease is taken exactly once per send.
+        let turn_id = current_user_id.clone().unwrap_or_else(new_id);
+        // Armed before the prompt build leases: any error from the
+        // build or tool collection below rolls the lease back here;
+        // after `run_stream_for_turn` takes over, commit/rollback
+        // there removes the lease and the guard disarms.
+        let mut rollback_guard = IntrusionRollbackGuard::arm(self, &turn_id);
         let system = self
-            .build_system_prompt_with_persona(
+            .build_system_prompt_with_persona_for_turn(
                 &session_id,
                 text,
                 a2ui,
@@ -836,6 +1184,7 @@ impl ChatService {
                 scene_hint,
                 vlm_analysis.as_deref(),
                 history,
+                &turn_id,
             )
             .await?;
         let mut tools = if tools_enabled {
@@ -857,23 +1206,58 @@ impl ChatService {
             tools.push(openrouter_web_search_spec());
         }
         let model = model.to_string();
-        self.run_stream(
-            session_id,
-            assistant_message_id.map(str::to_string),
-            provider_id,
-            config,
-            ChatRequest {
-                model,
-                messages,
-                system,
-                temperature: known.temperature,
-                top_p: known.top_p,
-                max_tokens: known.token_limit(),
-                tools,
-            },
-            cancel,
-        )
-        .await
+        let outcome = self
+            .run_stream_for_turn(
+                session_id,
+                assistant_message_id.map(str::to_string),
+                provider_id,
+                config,
+                ChatRequest {
+                    model,
+                    messages,
+                    system,
+                    temperature: known.temperature,
+                    top_p: known.top_p,
+                    max_tokens: known.token_limit(),
+                    tools,
+                },
+                cancel,
+                Some(&turn_id),
+            )
+            .await;
+        rollback_guard.resolve();
+        outcome
+    }
+
+    /// Load the active card id plus its `extensions.airi`, normalized
+    /// from either the editor envelope or a spec-wrapped CC v2/v3
+    /// document (the [`Self::active_airi_extension`] seam, with the id).
+    fn active_card_and_airi(&self) -> Option<(String, AiriExtension)> {
+        let cards = self
+            .settings
+            .get::<CardsSettings>(CardsSettings::KEY)
+            .map_err(|e| {
+                tracing::warn!("intrusions disabled: cards settings unreadable ({e:#})");
+                e
+            })
+            .ok()??;
+        if cards.active_card_id.is_empty() {
+            return None;
+        }
+        let card = CardRepo::new(self.db.clone())
+            .get(&cards.active_card_id)
+            .map_err(|e| {
+                tracing::warn!(
+                    "intrusions disabled: active card {} unreadable ({e:#})",
+                    cards.active_card_id
+                );
+                e
+            })
+            .ok()??;
+        parse_card_json(card.document.as_bytes())
+            .ok()
+            .and_then(|card| card.airi_extension().cloned())
+            .map(|airi| (cards.active_card_id, airi))
     }
 
     /// Load the active card's `extensions.airi`, normalized from either the
@@ -1020,12 +1404,14 @@ impl ChatService {
         Some(Arc::new(client))
     }
 
-    /// Assemble the full provider system: the client's joined persona first,
-    /// then the daemon-owned A2UI instruction (when requested) and grounding.
-    /// `build_system_prompt` stays the pure grounding builder so continuity
-    /// tests exercise it unchanged.
+    /// [`Self::build_system_prompt_with_persona`] plus the per-turn
+    /// intrusion lease: the lease is taken here, exactly once per send,
+    /// under the stable `turn_id` key, and the leased blocks are
+    /// appended after recent topics (preserving the historical
+    /// climax → dream → journal → artistry order). Tool rounds reuse
+    /// the already-built system prompt, so nothing double-injects.
     #[allow(clippy::too_many_arguments)]
-    async fn build_system_prompt_with_persona(
+    async fn build_system_prompt_with_persona_for_turn(
         &self,
         session_id: &str,
         query: &str,
@@ -1034,9 +1420,83 @@ impl ChatService {
         scene_hint: Option<&str>,
         vlm_analysis: Option<&str>,
         history: Vec<StoredMessage>,
+        turn_id: &str,
     ) -> Result<Option<String>> {
+        let (dream_card_id, airi) = self
+            .active_card_and_airi()
+            .map(|(id, airi)| (Some(id), airi))
+            .unwrap_or_else(|| (None, AiriExtension::default()));
+        // Dream values come from the active card and are NOT cleared at
+        // lease time; the lease only records that this turn injected
+        // them, so commit (not lease) clears them on the card.
+        let dream_state = airi.dream_state.as_ref();
+        let dream_prompt = format_dream_prompt(&DreamIntrusionInput {
+            inject_dream_context: dream_state.and_then(|d| d.inject_dream_context),
+            pending_dream_chips: dream_state.and_then(|d| d.pending_dream_chips.clone()),
+            pending_dream_timestamp: dream_state.and_then(|d| d.pending_dream_timestamp),
+            template: dream_state.and_then(|d| d.dream_intrusion_prompt.clone()),
+            now_ms: now_ms(),
+        });
+        let dream_injected = !dream_prompt.is_empty();
+        let lease =
+            self.lease_turn_intrusions(turn_id, &airi, dream_card_id.as_deref(), dream_injected);
+        let mut intrusion_blocks: Vec<GroundingBlock> = Vec::new();
+        if dream_injected {
+            intrusion_blocks.push(GroundingBlock::Intrusion {
+                text: format!("[INSPECTIVE DREAM STATE]\n{dream_prompt}"),
+            });
+        }
+        if let Some(lease) = &lease {
+            if let Some(moment) = &lease.journal {
+                let text = format_journal_prompt(&JournalIntrusionInput {
+                    inject_journal_context: airi
+                        .text_journal
+                        .as_ref()
+                        .and_then(|j| j.inject_journal_context),
+                    has_entry: Some(true),
+                    entry_text: Some(moment.entry_text.clone()),
+                    timestamp: Some(moment.timestamp as f64),
+                    template: airi
+                        .text_journal
+                        .as_ref()
+                        .and_then(|j| j.journal_intrusion_prompt.clone()),
+                    now_ms: now_ms(),
+                });
+                if !text.is_empty() {
+                    intrusion_blocks.push(GroundingBlock::Intrusion {
+                        text: format!("[INSPECTIVE JOURNAL REFLECTION]\n{text}"),
+                    });
+                }
+            }
+            if let Some(moment) = &lease.artistry {
+                let text = format_artistry_prompt(&ArtistryIntrusionInput {
+                    inject_artistry_context: airi
+                        .artistry
+                        .as_ref()
+                        .and_then(|a| a.inject_artistry_context),
+                    has_entry: Some(true),
+                    prompt: Some(moment.prompt.clone()),
+                    template: airi
+                        .artistry
+                        .as_ref()
+                        .and_then(|a| a.artistry_intrusion_prompt.clone()),
+                });
+                if !text.is_empty() {
+                    intrusion_blocks.push(GroundingBlock::Intrusion {
+                        text: format!("[INSPECTIVE ARTWORK AWARENESS]\n{text}"),
+                    });
+                }
+            }
+        }
         let grounding = self
-            .build_system_prompt_inner(session_id, query, a2ui, vlm_analysis, history)
+            .build_system_prompt_inner(
+                session_id,
+                query,
+                a2ui,
+                vlm_analysis,
+                history,
+                &intrusion_blocks,
+            )
             .await?;
         let base = join_system_sections(persona, grounding.as_deref());
         match format_scene_hint_block(scene_hint) {
@@ -1063,7 +1523,7 @@ impl ChatService {
         a2ui: bool,
     ) -> Result<Option<String>> {
         let history = self.messages.list(session_id)?;
-        self.build_system_prompt_inner(session_id, query, a2ui, None, history)
+        self.build_system_prompt_inner(session_id, query, a2ui, None, history, &[])
             .await
     }
 
@@ -1074,6 +1534,7 @@ impl ChatService {
         a2ui: bool,
         vlm_analysis: Option<&str>,
         history: Vec<StoredMessage>,
+        intrusion_blocks: &[GroundingBlock],
     ) -> Result<Option<String>> {
         let now_ms = now_ms();
         let days = recent_utc_day_keys(now_ms / 1000);
@@ -1240,6 +1701,11 @@ impl ChatService {
                 blocks.push(GroundingBlock::RecentTopics { topics });
             }
         }
+
+        // Intrusions (climax → dream → journal → artistry) follow recent
+        // topics, preserving the historical relative order; the scene
+        // hint still appends after all grounding.
+        blocks.extend(intrusion_blocks.iter().cloned());
 
         let grounding = if blocks.is_empty() {
             String::new()
@@ -1586,17 +2052,45 @@ impl ChatService {
         request: ChatRequest,
         cancel: Arc<AtomicBool>,
     ) -> Result<StreamOutcome> {
+        self.run_stream_for_turn(
+            session_id,
+            assistant_message_id,
+            provider_id,
+            config,
+            request,
+            cancel,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::run_stream`] with the turn's intrusion lease id: any
+    /// error escaping `run_stream_inner` rolls the lease back for the
+    /// next turn (commit inside the inner function is final, so this
+    /// rollback is a no-op for turns that already persisted a reply).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_stream_for_turn(
+        &self,
+        session_id: String,
+        assistant_message_id: Option<String>,
+        provider_id: &str,
+        config: ProviderConfig,
+        request: ChatRequest,
+        cancel: Arc<AtomicBool>,
+        turn_id: Option<&str>,
+    ) -> Result<StreamOutcome> {
         let assistant_message_id = assistant_message_id.unwrap_or_else(new_id);
         self.set_status(&session_id, ChatStatus::Streaming);
 
         let result = self
-            .run_stream_inner(
+            .run_stream_inner_for_turn(
                 &session_id,
                 &assistant_message_id,
                 provider_id,
                 config,
                 request,
                 &cancel,
+                turn_id,
             )
             .await;
 
@@ -1611,6 +2105,9 @@ impl ChatService {
                 Ok(outcome)
             }
             Err(err) => {
+                if let Some(turn_id) = turn_id {
+                    self.rollback_turn_intrusions(turn_id);
+                }
                 self.set_status(&session_id, ChatStatus::Error);
                 let _ = self.bus.send(ChatEvent::Error {
                     session: session_id.clone(),
@@ -1621,7 +2118,8 @@ impl ChatService {
         }
     }
 
-    async fn run_stream_inner(
+    #[allow(clippy::too_many_arguments)]
+    async fn run_stream_inner_for_turn(
         &self,
         session_id: &str,
         assistant_message_id: &str,
@@ -1629,6 +2127,7 @@ impl ChatService {
         config: ProviderConfig,
         mut request: ChatRequest,
         cancel: &AtomicBool,
+        turn_id: Option<&str>,
     ) -> Result<StreamOutcome> {
         // Captured before `resolve_client` consumes `config` and the loop
         // consumes `request` — needed for the post-reply auto-title call.
@@ -1718,6 +2217,22 @@ impl ChatService {
             )?;
             Some(assistant_message_id.to_string())
         };
+
+        // Intrusion lease resolution, exactly once, at the persistence
+        // boundary: a persisted partial (including a user-stopped turn
+        // with content) commits — leased moments are consumed and a
+        // leased dream clears its card fields. An empty generation
+        // (including stop-with-no-content) rolls back so the moments
+        // intrude on the next turn instead. Errors past this point
+        // (persist failure above, auto-title below) never roll a
+        // committed lease back.
+        if let Some(turn_id) = turn_id {
+            if persisted_id.is_some() {
+                self.commit_turn_intrusions(turn_id);
+            } else {
+                self.rollback_turn_intrusions(turn_id);
+            }
+        }
 
         // After the assistant's first reply completes, rename a default
         // "New chat" session via a bounded LLM call. Failure keeps the
@@ -6421,6 +6936,530 @@ mod tests {
             system.contains("[Visual analysis unavailable due to provider error]"),
             "failure must degrade to the unavailable placeholder: {system:?}"
         );
+    }
+
+    // ==================== intrusion staging / leasing ====================
+
+    /// Active-card fixture with all three intrusion kinds enabled and a
+    /// pending dream on the card.
+    fn intrusion_airi(
+        inject_dream: bool,
+        inject_journal: bool,
+        inject_artistry: bool,
+    ) -> AiriExtension {
+        AiriExtension {
+            dream_state: Some(crate::cards::AiriDreamState {
+                inject_dream_context: Some(inject_dream),
+                pending_dream_chips: Some(vec!["paper moon".to_string()]),
+                pending_dream_timestamp: Some((now_ms() - 300_000) as f64),
+                ..Default::default()
+            }),
+            text_journal: Some(crate::cards::AiriTextJournal {
+                inject_journal_context: Some(inject_journal),
+                ..Default::default()
+            }),
+            artistry: Some(crate::cards::AiriArtistry {
+                inject_artistry_context: Some(inject_artistry),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn stored_document(db: &Database) -> serde_json::Value {
+        let card = CardRepo::new(db.clone()).get("card-1").unwrap().unwrap();
+        serde_json::from_str(&card.document).unwrap()
+    }
+
+    fn dream_state_of(document: &serde_json::Value) -> &serde_json::Value {
+        &document["extensions"]["airi"]["dreamState"]
+    }
+
+    /// One plain send through the mock provider (no tools).
+    async fn intrusion_send(service: &ChatService) -> Result<StreamOutcome> {
+        service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn intrusions_injected_in_order_committed_and_dream_cleared() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        set_active_airi(&db, intrusion_airi(true, true, true));
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["reply"]);
+        service.register_client("mock", Arc::new(client));
+        let now = now_ms();
+        service.stage_journal_intrusion("quiet thoughts", now - 600_000);
+        service.stage_artistry_intrusion("neon alley", now - 120_000);
+
+        let outcome = intrusion_send(&service).await.unwrap();
+        assert_eq!(outcome.content, "reply");
+
+        let system = {
+            let recorded = requests.lock().unwrap();
+            recorded[0].system.clone().expect("system prompt")
+        };
+        let dream_at = system
+            .find("[INSPECTIVE DREAM STATE]")
+            .expect("dream block");
+        let journal_at = system
+            .find("[INSPECTIVE JOURNAL REFLECTION]")
+            .expect("journal block");
+        let artistry_at = system
+            .find("[INSPECTIVE ARTWORK AWARENESS]")
+            .expect("artistry block");
+        assert!(
+            dream_at < journal_at && journal_at < artistry_at,
+            "order: {system:?}"
+        );
+        assert!(system.contains("paper moon"), "dream chips: {system:?}");
+        assert!(
+            system.contains("quiet thoughts"),
+            "journal text: {system:?}"
+        );
+        assert!(system.contains("neon alley"), "artistry prompt: {system:?}");
+
+        // Commit consumed the staged moments.
+        assert!(service.pending_journal_intrusion().is_none());
+        assert!(service.pending_artistry_intrusion().is_none());
+
+        // Commit cleared the pending dream on the stored card while
+        // preserving an unrelated sibling field.
+        let doc = stored_document(&verify_db);
+        let dream = dream_state_of(&doc);
+        assert!(
+            dream.get("pendingDreamChips").is_none(),
+            "chips cleared: {doc}"
+        );
+        assert!(
+            dream.get("pendingDreamTimestamp").is_none(),
+            "ts cleared: {doc}"
+        );
+        assert_eq!(dream["injectDreamContext"], serde_json::json!(true));
+
+        // Second turn injects nothing (moments consumed, dream cleared).
+        let outcome2 = intrusion_send(&service).await.unwrap();
+        assert_eq!(outcome2.content, "reply");
+        let recorded = requests.lock().unwrap();
+        let system2 = recorded[1].system.clone().expect("system prompt");
+        assert!(!system2.contains("paper moon"));
+        assert!(!system2.contains("quiet thoughts"));
+        assert!(!system2.contains("neon alley"));
+    }
+
+    #[tokio::test]
+    async fn intrusions_disabled_leave_pending_and_card_untouched() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        set_active_airi(&db, intrusion_airi(false, false, false));
+        let service = ChatService::new(db);
+        let (client, requests) = MockChatClient::recording(&["reply"]);
+        service.register_client("mock", Arc::new(client));
+        let now = now_ms();
+        service.stage_journal_intrusion("still pending", now - 60_000);
+        service.stage_artistry_intrusion("still pending art", now - 60_000);
+
+        intrusion_send(&service).await.unwrap();
+
+        let recorded = requests.lock().unwrap();
+        let system = recorded[0].system.clone().expect("system prompt");
+        assert!(!system.contains("[INSPECTIVE DREAM STATE]"));
+        assert!(!system.contains("[INSPECTIVE JOURNAL REFLECTION]"));
+        assert!(!system.contains("[INSPECTIVE ARTWORK AWARENESS]"));
+        assert!(!system.contains("still pending"));
+
+        // Disabled kinds were never leased: staging survives the commit,
+        // and the card's pending dream is untouched.
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "still pending"
+        );
+        assert_eq!(
+            service.pending_artistry_intrusion().unwrap().prompt,
+            "still pending art"
+        );
+        let doc = stored_document(&verify_db);
+        assert_eq!(
+            dream_state_of(&doc)["pendingDreamChips"],
+            serde_json::json!(["paper moon"])
+        );
+    }
+
+    #[tokio::test]
+    async fn intrusion_rollbacks_restore_pending_for_next_turn() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        set_active_airi(&db, intrusion_airi(true, true, true));
+        let service = ChatService::new(db);
+        let now = now_ms();
+        service.stage_journal_intrusion("retry me", now - 60_000);
+        service.stage_artistry_intrusion("retry art", now - 60_000);
+
+        // Provider error: the error escapes run_stream_inner before any
+        // persist, so the outer wrapper rolls the lease back.
+        service.register_client("mock", Arc::new(MockChatClient::failing()));
+        assert!(intrusion_send(&service).await.is_err());
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "retry me"
+        );
+        assert_eq!(
+            service.pending_artistry_intrusion().unwrap().prompt,
+            "retry art"
+        );
+        // Dream untouched on rollback.
+        let doc = stored_document(&verify_db);
+        assert_eq!(
+            dream_state_of(&doc)["pendingDreamChips"],
+            serde_json::json!(["paper moon"])
+        );
+
+        // Empty reply: persisted_id is None, so the lease rolls back.
+        service.register_client("mock", Arc::new(MockChatClient::scripted(&[])));
+        let outcome = intrusion_send(&service).await.unwrap();
+        assert!(outcome.assistant_message_id.is_none());
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "retry me"
+        );
+        assert_eq!(
+            service.pending_artistry_intrusion().unwrap().prompt,
+            "retry art"
+        );
+
+        // Next successful turn injects the restored moments and commits.
+        let (client, requests) = MockChatClient::recording(&["finally"]);
+        service.register_client("mock", Arc::new(client));
+        intrusion_send(&service).await.unwrap();
+        let recorded = requests.lock().unwrap();
+        let system = recorded[0].system.clone().expect("system prompt");
+        assert!(system.contains("retry me"), "restored journal: {system:?}");
+        assert!(
+            system.contains("retry art"),
+            "restored artistry: {system:?}"
+        );
+        assert!(service.pending_journal_intrusion().is_none());
+        assert!(service.pending_artistry_intrusion().is_none());
+    }
+
+    fn rollback_newer_staging_wins_sync(service: &ChatService) {
+        // Lease, refill the slot, roll back: the newer moment must win.
+        let airi = service.active_airi_extension().unwrap();
+        service.stage_journal_intrusion("old", 1000);
+        assert!(service
+            .lease_turn_intrusions("turn-x", &airi, None, false)
+            .is_some());
+        service.stage_journal_intrusion("newer", 2000);
+        service.rollback_turn_intrusions("turn-x");
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "newer"
+        );
+    }
+
+    #[tokio::test]
+    async fn intrusion_rollback_newer_staging_wins() {
+        let (_dir, db) = test_db();
+        set_active_airi(&db, intrusion_airi(false, true, false));
+        let service = ChatService::new(db);
+        rollback_newer_staging_wins_sync(&service);
+    }
+
+    #[tokio::test]
+    async fn intrusion_injected_exactly_once_across_tool_rounds() {
+        let (_dir, db) = test_db();
+        set_active_airi(&db, intrusion_airi(true, true, true));
+        let service = ChatService::new(db);
+        let (client, requests) =
+            MockChatClient::scripting(vec![Round::tool("echo", "{}"), Round::text("done")]);
+        service.register_client("mock", Arc::new(client));
+        let now = now_ms();
+        service.stage_journal_intrusion("once only", now - 60_000);
+
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                Arc::new(AtomicBool::new(false)),
+                false,
+                true,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.content, "done");
+
+        // Both provider rounds carry the same already-built system
+        // prompt: the journal block appears exactly once per request
+        // and the moment was leased (consumed) exactly once.
+        let recorded = requests.lock().unwrap();
+        assert_eq!(recorded.len(), 2);
+        for request in recorded.iter() {
+            let system = request.system.clone().expect("system prompt");
+            // Historical parity (chat.ts at 2382e6787): the wrapper and
+            // the default journal template both emit the header, so
+            // the composed block carries it twice — once per request,
+            // never duplicated across tool rounds.
+            assert_eq!(
+                system.matches("[INSPECTIVE JOURNAL REFLECTION]").count(),
+                2,
+                "historical wrapper + template header once per request: {system:?}"
+            );
+            assert_eq!(system.matches("once only").count(), 1);
+        }
+        assert!(service.pending_journal_intrusion().is_none());
+    }
+
+    #[tokio::test]
+    async fn intrusion_stopped_with_partial_content_commits() {
+        let (_dir, db) = test_db();
+        let verify_db = db.clone();
+        set_active_airi(&db, intrusion_airi(true, true, false));
+        let service = ChatService::new(db);
+        // Scripted rounds: a tool round, then the user stops during the
+        // tool round, so the turn ends with the preamble text persisted.
+        let (client, requests) = MockChatClient::scripting(vec![Round {
+            text: "partial preamble".to_string(),
+            calls: vec![anima_llm::ToolCall {
+                id: Some("call-1".to_string()),
+                name: "echo".to_string(),
+                arguments: "{}".to_string(),
+            }],
+            fail: false,
+        }]);
+        service.register_client("mock", Arc::new(client));
+        let now = now_ms();
+        service.stage_journal_intrusion("partial journal", now - 60_000);
+
+        let cancel = Arc::new(AtomicBool::new(true));
+        let outcome = service
+            .send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                cancel,
+                false,
+                true,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(outcome.stopped);
+        assert_eq!(outcome.content, "partial preamble");
+        assert!(outcome.assistant_message_id.is_some());
+
+        // Stopped-with-content commits: staged journal consumed, dream cleared.
+        assert!(service.pending_journal_intrusion().is_none());
+        let doc = stored_document(&verify_db);
+        assert!(dream_state_of(&doc).get("pendingDreamChips").is_none());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        drop(requests);
+    }
+
+    #[tokio::test]
+    async fn intrusion_stopped_empty_rolls_back() {
+        let (_dir, db) = test_db();
+        set_active_airi(&db, intrusion_airi(false, true, false));
+        let service = ChatService::new(db);
+        service.register_client("mock", Arc::new(MockChatClient::pending()));
+        let now = now_ms();
+        service.stage_journal_intrusion("keep me", now - 60_000);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let svc = service.clone();
+        let handle = tokio::spawn(async move {
+            svc.send_message_with_attachments(
+                None,
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "hi",
+                "",
+                None,
+                cancel,
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+        });
+        // Wait for the stop flag registration, then stop the turn.
+        let mut session_id = None;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let guard = service.cancels.lock().unwrap();
+            if let Some(id) = guard.keys().next() {
+                session_id = Some(id.clone());
+                break;
+            }
+        }
+        let session_id = session_id.expect("stream never registered a stop flag");
+        assert!(service.stop(session_id).await.unwrap());
+        let outcome = handle.await.unwrap().unwrap();
+        assert!(outcome.stopped);
+        assert!(outcome.assistant_message_id.is_none());
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "keep me"
+        );
+    }
+
+    #[test]
+    fn intrusion_guard_rolls_back_on_early_drop_and_is_noop_after_commit() {
+        let (_dir, db) = test_db();
+        set_active_airi(&db, intrusion_airi(false, true, false));
+        let service = ChatService::new(db);
+        let airi = service.active_airi_extension().unwrap();
+        service.stage_journal_intrusion("guarded", 1000);
+
+        // Lease, then drop the guard unresolved (the prompt-build error
+        // path): the moment returns to staging.
+        let guard = IntrusionRollbackGuard::arm(&service, "turn-guard");
+        assert!(service
+            .lease_turn_intrusions("turn-guard", &airi, None, false)
+            .is_some());
+        assert!(service.pending_journal_intrusion().is_none());
+        drop(guard);
+        assert_eq!(
+            service.pending_journal_intrusion().unwrap().entry_text,
+            "guarded"
+        );
+
+        // Lease again, commit through the run-side resolver, then drop
+        // the guard: commit already removed the lease, so the guard
+        // must not resurrect the moment.
+        let mut guard = IntrusionRollbackGuard::arm(&service, "turn-guard-2");
+        assert!(service
+            .lease_turn_intrusions("turn-guard-2", &airi, None, false)
+            .is_some());
+        service.commit_turn_intrusions("turn-guard-2");
+        guard.resolve();
+        drop(guard);
+        assert!(service.pending_journal_intrusion().is_none());
+    }
+
+    #[test]
+    fn clear_pending_dream_preserves_envelope_and_siblings() {
+        // Editor envelope shape.
+        let mut doc: serde_json::Value = serde_json::json!({
+            "name": "Card",
+            "extensions": {"airi": {"dreamState": {
+                "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0,
+                "pendingDreamMood": "calm", "injectDreamContext": true
+            }, "other": 1}, "otherExt": true}
+        });
+        clear_pending_dream_fields(&mut doc);
+        let dream = &doc["extensions"]["airi"]["dreamState"];
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert!(dream.get("pendingDreamTimestamp").is_none());
+        assert_eq!(dream["pendingDreamMood"], serde_json::json!("calm"));
+        assert_eq!(doc["extensions"]["airi"]["other"], serde_json::json!(1));
+        assert_eq!(doc["name"], serde_json::json!("Card"));
+
+        // CC v3 spec-wrapped shape: wrapper untouched, data edited.
+        let mut doc: serde_json::Value = serde_json::json!({
+            "spec": "chara_card_v3", "spec_version": "3.0",
+            "data": {"name": "Card", "extensions": {"airi": {"dreamState": {
+                "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0,
+                "pendingDreamMood": "calm"
+            }}}}
+        });
+        clear_pending_dream_fields(&mut doc);
+        assert_eq!(doc["spec"], serde_json::json!("chara_card_v3"));
+        let dream = &doc["data"]["extensions"]["airi"]["dreamState"];
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert!(dream.get("pendingDreamTimestamp").is_none());
+        assert_eq!(dream["pendingDreamMood"], serde_json::json!("calm"));
+
+        // Missing paths are a no-op.
+        let mut doc: serde_json::Value = serde_json::json!({"name": "x"});
+        clear_pending_dream_fields(&mut doc);
+        assert_eq!(doc, serde_json::json!({"name": "x"}));
+
+        // A `data` object without `extensions` must not shadow a
+        // top-level `extensions` key: the flat fallback still applies.
+        let mut doc: serde_json::Value = serde_json::json!({
+            "data": {"name": "Card"},
+            "extensions": {"airi": {"dreamState": {
+                "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0
+            }}}
+        });
+        clear_pending_dream_fields(&mut doc);
+        let dream = &doc["extensions"]["airi"]["dreamState"];
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert!(dream.get("pendingDreamTimestamp").is_none());
+
+        // Wrapped card with extensions only under `data` (no top-level
+        // `extensions` key): the parser's `Wrapped` branch is the one
+        // that accepts it, and the clear must edit `data.*` only.
+        let mut doc: serde_json::Value = serde_json::json!({
+            "spec": "chara_card_v2",
+            "data": {"name": "Card", "extensions": {"airi": {"dreamState": {
+                "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0,
+                "pendingDreamMood": "calm"
+            }}}}
+        });
+        clear_pending_dream_fields(&mut doc);
+        assert!(
+            doc.get("extensions").is_none(),
+            "no top-level extensions invented: {doc}"
+        );
+        assert_eq!(doc["spec"], serde_json::json!("chara_card_v2"));
+        let dream = &doc["data"]["extensions"]["airi"]["dreamState"];
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert!(dream.get("pendingDreamTimestamp").is_none());
+        assert_eq!(dream["pendingDreamMood"], serde_json::json!("calm"));
+
+        // Unknown top-level fields on a wrapped card survive untouched.
+        let mut doc: serde_json::Value = serde_json::json!({
+            "spec": "chara_card_v2", "spec_version": "2.0", "extraTop": [1, 2],
+            "data": {"name": "Card", "unknownDataField": {"x": 1},
+                "extensions": {"airi": {"dreamState": {
+                    "pendingDreamChips": ["a"], "pendingDreamTimestamp": 12.0,
+                    "unknownDreamField": true
+                }}}}
+        });
+        clear_pending_dream_fields(&mut doc);
+        assert_eq!(doc["extraTop"], serde_json::json!([1, 2]));
+        assert_eq!(doc["data"]["unknownDataField"], serde_json::json!({"x": 1}));
+        let dream = &doc["data"]["extensions"]["airi"]["dreamState"];
+        assert!(dream.get("pendingDreamChips").is_none());
+        assert_eq!(dream["unknownDreamField"], serde_json::json!(true));
     }
 
     #[tokio::test]

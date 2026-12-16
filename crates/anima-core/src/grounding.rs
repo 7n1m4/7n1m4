@@ -146,6 +146,16 @@ pub enum GroundingBlock {
         /// Late-layer delta metrics.
         metrics: SalienceMetrics,
     },
+    /// One formatted intrusion block (dream, journal, artistry, or
+    /// dating-sim climax), rendered verbatim. The formatter output
+    /// already carries its historical bracket header where one exists
+    /// (the climax formatter emits `[DATING SIM CLIMAX RESOLUTION]`
+    /// itself; the chat layer wraps the others in their
+    /// `[INSPECTIVE ...]` headers before constructing this variant).
+    Intrusion {
+        /// Preformatted intrusion text.
+        text: String,
+    },
 }
 
 /// Format an attached-image analysis block.
@@ -293,6 +303,11 @@ pub fn format_salience_telemetry_block(metrics: &SalienceMetrics) -> String {
     format!("[SALIENCE TELEMETRY]\nThis turn marks an emotional/physical beat. Recent-turn state deltas (late layers L9–L11 cosine Δh) = {layer_report}; mean Δcos = {:.3}; verdict={}. Keep a natural, in-character tone; do NOT narrate the numbers to the user.", metrics.late_layer_mean, if metrics.hot { "hot" } else { "elevated" })
 }
 
+/// Format one intrusion block (used verbatim; see [`GroundingBlock::Intrusion`]).
+pub fn format_intrusion_block(text: &str) -> String {
+    text.to_string()
+}
+
 /// Dispatch one block to its formatter, preserving the block's own text.
 pub fn format_grounding_block(block: &GroundingBlock) -> String {
     match block {
@@ -308,6 +323,7 @@ pub fn format_grounding_block(block: &GroundingBlock) -> String {
             format_director_scratchpad_block(scratchpad)
         }
         GroundingBlock::SalienceTelemetry { metrics } => format_salience_telemetry_block(metrics),
+        GroundingBlock::Intrusion { text } => format_intrusion_block(text),
     }
 }
 
@@ -724,6 +740,49 @@ mod tests {
             previous = position + header.len();
         }
         assert!(out.contains("life\n\n[GROUNDED LONG-TERM MEMORIES]"));
+    }
+
+    #[test]
+    fn intrusion_blocks_render_verbatim_in_insertion_order() {
+        let blocks = vec![
+            GroundingBlock::RecentTopics { topics: vec![] },
+            GroundingBlock::Intrusion {
+                text: "[DATING SIM CLIMAX RESOLUTION]\nclimax".to_string(),
+            },
+            GroundingBlock::Intrusion {
+                text: "[INSPECTIVE DREAM STATE]\ndream".to_string(),
+            },
+            GroundingBlock::Intrusion {
+                text: "[INSPECTIVE JOURNAL REFLECTION]\njournal".to_string(),
+            },
+            GroundingBlock::Intrusion {
+                text: "[INSPECTIVE ARTWORK AWARENESS]\nartistry".to_string(),
+            },
+        ];
+        let out = assemble(&blocks, GroundingBudget::default());
+        for (first, second) in [
+            ("[RECENT TOPICS]", "[DATING SIM CLIMAX RESOLUTION]"),
+            ("[DATING SIM CLIMAX RESOLUTION]", "[INSPECTIVE DREAM STATE]"),
+            (
+                "[INSPECTIVE DREAM STATE]",
+                "[INSPECTIVE JOURNAL REFLECTION]",
+            ),
+            (
+                "[INSPECTIVE JOURNAL REFLECTION]",
+                "[INSPECTIVE ARTWORK AWARENESS]",
+            ),
+        ] {
+            assert!(
+                out.find(first).unwrap() < out.find(second).unwrap(),
+                "{first} must precede {second}: {out:?}"
+            );
+        }
+        assert!(out.contains("[INSPECTIVE DREAM STATE]\ndream"));
+        assert_eq!(
+            format_intrusion_block("verbatim"),
+            "verbatim",
+            "intrusion formatter is the identity"
+        );
     }
 
     #[test]
