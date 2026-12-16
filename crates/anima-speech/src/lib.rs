@@ -106,6 +106,8 @@ pub use client_kokoro::{KokoroConfig, KokoroSynthesizer};
 pub use config::{
     build_tts_client, find_tts_provider, TtsProviderConfig, TtsProviderKind, TTS_PROVIDER_DEFS,
 };
+pub use error::SpeechError;
+pub use synth::SpeechSynthesizer;
 pub use types::{AudioFormat, SynthesizeOptions};
 #[cfg(test)]
 mod tdd_w001_tests {

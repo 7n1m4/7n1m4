@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: MIT
+
+//! Deterministic integration tests for the SSE parser + stream accumulator.
+//! Exercises incremental text assembly and multi-tool-call argument delta
+//! assembly across arbitrary chunk splits.
+
+use std::collections::HashMap;
+
+use anima_llm::{SseFrame, SseItem, SseParser, ToolCall};
+use serde_json::json;
+use serde_json::Value;
+
+/// Feed `bytes` through `parser` in chunks of `chunk_size`, collecting every
+/// item from `feed` plus any flushed by `finish`. `chunk_size` must be > 0.
+fn feed_all(parser: &mut SseParser, bytes: &[u8], chunk_size: usize) -> Vec<SseItem> {
+    let mut items = Vec::new();
+    for chunk in bytes.chunks(chunk_size) {
+        items.extend(parser.feed(chunk));
+    }
+    items.extend(parser.finish());
+    items
+}
+
+/// Collect the `data:` strings of all non-`[DONE]` frames.
+fn frame_data(parser: &mut SseParser, bytes: &[u8], chunk_size: usize) -> Vec<String> {
+    feed_all(parser, bytes, chunk_size)
+        .into_iter()
+        .filter_map(|item| match item {
+            SseItem::Frame(frame) => Some(frame.data),
+            SseItem::Done => None,
+        })
+        .collect()
+}
+
+/// Build an OpenAI-style SSE `data:` line for a tool-call delta fragment.
+fn tool_call_delta_fragment(
+    index: usize,
+    id: Option<&str>,
+    name: Option<&str>,
+    arguments: &str,
+) -> String {
+    let mut call = json!({"index": index});
+    if let Some(id) = id {
+        call["id"] = Value::String(id.to_string());
+    }
+    let mut function = serde_json::Map::new();
+    if let Some(name) = name {
+        function.insert("name".to_string(), Value::String(name.to_string()));
+    }
+    function.insert(
+        "arguments".to_string(),
+        Value::String(arguments.to_string()),
+    );
+    call["function"] = Value::Object(function);
+    let payload = json!({"delta": {"tool_calls": [call]}});
+    serde_json::to_string(&payload).unwrap()
+}
+
+/// Parse each frame's `data` as JSON and accumulate tool-call argument
+/// fragments per index, mirroring the OpenAI-compatible payload mapper.
+fn accumulate_tool_calls(items: &[SseItem]) -> Vec<ToolCall> {
+    let mut ids: HashMap<usize, String> = HashMap::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
+
+    for item in items {
+        let SseItem::Frame(frame) = item else { continue };
+        let Ok(payload): Result<Value, _> = serde_json::from_str(&frame.data) else {
+            continue;
+        };
+        let Some(delta) = payload.get("delta") else { continue };
+        let Some(tc) = delta.get("tool_calls").and_then(|t| t.as_array()) else {
+            continue;
+        };
+
+        for (position, c) in tc.iter().enumerate() {
+            let index = c
+                .get("index")
+                .and_then(|i| i.as_u64())
+                .unwrap_or(position as u64) as usize;
+            if let Some(id) = c.get("id").and_then(|i| i.as_str()) {
+                if !id.is_empty() {
+                    ids.insert(index, id.to_string());
+                }
+            }
+            while calls.len() <= index {
+                calls.push(ToolCall::default());
+            }
+            let call = &mut calls[index];
+            if let Some(name) = c
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(|n| n.as_str())
+            {
+                call.name = name.to_string();
+            }
+            if let Some(args) = c
+                .get("function")
+                .and_then(|f| f.get("arguments"))
+                .and_then(|a| a.as_str())
+            {
+                call.arguments.push_str(args);
+            }
+        }
+    }
+
+    for (i, call) in calls.iter_mut().enumerate() {
+        call.id = ids.get(&i).cloned();
+    }
+    calls
+}
+
+// ---------------------------------------------------------------------------
+// Incremental text assembly across arbitrary chunk splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn incremental_text_assembled_byte_by_byte() {
+    let stream = b"data: hello\n\ndata: world\n\n";
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let mut items = p.feed(&stream[..split]);
+        items.extend(p.feed(&stream[split..]));
+        items.extend(p.finish());
+        let data: Vec<String> = items
+            .into_iter()
+            .filter_map(|item| match item {
+                SseItem::Frame(frame) => Some(frame.data),
+                SseItem::Done => None,
+            })
+            .collect();
+        assert_eq!(data, vec!["hello", "world"], "split at byte {split}");
+    }
+}
+
+#[test]
+fn incremental_text_chunked_at_various_sizes() {
+    let stream = b"data: The quick brown fox jumps over the lazy dog\n\n";
+    for size in [1, 2, 3, 5, 7, 11, 13, 17, stream.len()] {
+        let mut p = SseParser::new();
+        let data = frame_data(&mut p, stream, size);
+        assert_eq!(
+            data,
+            vec!["The quick brown fox jumps over the lazy dog"],
+            "size {size}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Single tool-call argument delta assembly across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn single_tool_call_arguments_assembled_across_splits() {
+    let fragment =
+        tool_call_delta_fragment(0, Some("call_1"), Some("get_weather"), r#"{"city":"Paris"}"#);
+    let stream = format!("data: {fragment}\n\n");
+    let stream_bytes = stream.as_bytes();
+    for split in 0..=stream_bytes.len() {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream_bytes, split.max(1));
+        let calls = accumulate_tool_calls(&items);
+        assert_eq!(calls.len(), 1, "split at byte {split}");
+        assert_eq!(calls[0].id.as_deref(), Some("call_1"), "split at byte {split}");
+        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"city":"Paris"}"#,
+            "split at byte {split}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-tool-call argument delta assembly across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn multi_tool_call_arguments_interleaved_across_splits() {
+    // First frame: call_a partial args "city":"Pa", call_b partial args "q":"he"
+    let frame1 = tool_call_delta_fragment(0, Some("call_a"), Some("get_weather"), r#"{"city":"Pa"#);
+    let frame2 = tool_call_delta_fragment(
+        1,
+        Some("call_b"),
+        Some("lookup"),
+        r#"{"q":"he"#,
+    );
+    // Second frame: call_a completes with "ris"}", call_b completes with "llo"}"
+    let frame3 = tool_call_delta_fragment(0, None, None, "ris\"}");
+    let frame4 = tool_call_delta_fragment(1, None, None, "llo\"}");
+
+    let stream = format!(
+        "data: {frame1}\n\ndata: {frame2}\n\ndata: {frame3}\n\ndata: {frame4}\n\n"
+    );
+    let stream_bytes = stream.as_bytes();
+    for split in 0..=stream_bytes.len() {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream_bytes, split.max(1));
+        let calls = accumulate_tool_calls(&items);
+        assert_eq!(calls.len(), 2, "split at byte {split}");
+        assert_eq!(calls[0].id.as_deref(), Some("call_a"), "split at byte {split}");
+        assert_eq!(calls[0].name, "get_weather", "split at byte {split}");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"city":"Paris"}"#,
+            "split at byte {split}"
+        );
+        assert_eq!(calls[1].id.as_deref(), Some("call_b"), "split at byte {split}");
+        assert_eq!(calls[1].name, "lookup", "split at byte {split}");
+        assert_eq!(calls[1].arguments, r#"{"q":"hello"}"#, "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text and tool-call deltas mixed
+// ---------------------------------------------------------------------------
+
+#[test]
+fn text_and_tool_calls_mixed_across_splits() {
+    let frame1 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "Thinking",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "function": {
+                            "name": "calc",
+                            "arguments": r#"{"x":"1"#
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame2 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": ", ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "\"}"
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame3 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "2",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "+="
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+
+    let stream = format!("{frame1}{frame2}{frame3}");
+    let stream_bytes = stream.as_bytes();
+    for split in 0..=stream_bytes.len() {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream_bytes, split.max(1));
+        let calls = accumulate_tool_calls(&items);
+        assert_eq!(calls.len(), 1, "split at byte {split}");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"x":"1"}+="#,
+            "split at byte {split}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Done sentinel across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn done_sentinel_split_across_every_byte_boundary() {
+    let stream = b"data: [DONE]\n\n";
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let mut items = p.feed(&stream[..split]);
+        items.extend(p.feed(&stream[split..]));
+        items.extend(p.finish());
+        let done_count = items.iter().filter(|i| matches!(i, SseItem::Done)).count();
+        assert_eq!(done_count, 1, "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Finish flushes trailing frame without blank line
+// ---------------------------------------------------------------------------
+
+#[test]
+fn finish_flushes_trailing_frame_without_blank_line() {
+    let mut p = SseParser::new();
+    assert_eq!(p.feed(b"data: tail"), vec![]);
+    let items = p.finish();
+    assert_eq!(
+        items,
+        vec![SseItem::Frame(SseFrame {
+            event: None,
+            id: None,
+            data: "tail".to_string()
+        })]
+    );
+    assert!(p.finish().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Mixed line endings across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn mixed_line_endings_across_splits() {
+    // caf\u{e9} = UTF-8 bytes c3 a9; 雪 = UTF-8 bytes e9 9b aa
+    let stream = "data: caf\u{e9}\rdata: ice\n\rdata: \u{96ea}\r\n\r\n".as_bytes();
+    let expected = vec!["caf\u{e9}\nice", "\u{96ea}"];
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let data = frame_data(&mut p, stream, split.max(1));
+        assert_eq!(data, expected, "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BOM stripped at stream start across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bom_stripped_at_stream_start_across_splits() {
+    let stream = "\u{feff}data: hello\n\ndata: world\n\n".as_bytes();
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let data = frame_data(&mut p, stream, split.max(1));
+        assert_eq!(data, vec!["hello", "world"], "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-line data joined with newline across splits
+// ---------------------------------------------------------------------------
+
+#[test]
+fn multi_line_data_joined_with_newline_across_splits() {
+    let stream = b"data: first\ndata: second\ndata:  spaced\n\n";
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let data = frame_data(&mut p, stream, split.max(1));
+        assert_eq!(data, vec!["first\nsecond\n spaced"], "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame without data is not dispatched
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frame_without_data_not_dispatched_across_splits() {
+    let stream = b"event: ping\nretry: 100\n\n";
+    for split in 0..=stream.len() {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream, split.max(1));
+        assert!(items.is_empty(), "split at byte {split}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Full stream accumulator simulation: text + multi-tool-call args
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stream_accumulator_assembles_text_and_multi_tool_calls() {
+    // Simulate what sse_chat_stream's payload mapper does: parse each data
+    // payload as JSON, extract text delta and tool-call argument fragments,
+    // assemble them incrementally across arbitrary chunk splits.
+    let frame1 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "The ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "call_1",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": "{\"city\":\""
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame2 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "weather ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "Paris"
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame3 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "in ",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": "\""
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+    let frame4 = format!(
+        "data: {}\n\n",
+        serde_json::to_string(&json!({
+            "delta": {
+                "content": "NYC",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "function": {
+                            "arguments": " }"
+                        }
+                    }
+                ]
+            }
+        }))
+        .unwrap()
+    );
+
+    let stream = format!("{frame1}{frame2}{frame3}{frame4}");
+    let stream_bytes = stream.as_bytes();
+
+    for split in [1, 2, 3, 5, 8, 13, 21, 34, 55, stream_bytes.len()] {
+        let mut p = SseParser::new();
+        let items = feed_all(&mut p, stream_bytes, split);
+
+        let text: String = items
+            .iter()
+            .filter_map(|item| match item {
+                SseItem::Frame(frame) => {
+                    let payload: Value = serde_json::from_str(&frame.data).ok()?;
+                    payload
+                        .get("delta")
+                        .and_then(|d| d.get("content"))
+                        .and_then(|c| c.as_str())
+                        .map(str::to_owned)
+                }
+                SseItem::Done => None,
+            })
+            .collect();
+
+        let calls = accumulate_tool_calls(&items);
+
+        assert_eq!(text, "The weather in NYC", "split {split}");
+        assert_eq!(calls.len(), 1, "split {split}");
+        assert_eq!(calls[0].id.as_deref(), Some("call_1"), "split {split}");
+        assert_eq!(calls[0].name, "get_weather", "split {split}");
+        assert_eq!(
+            calls[0].arguments,
+            r#"{"city":"Paris" }"#,
+            "split {split}"
+        );
+    }
+}
