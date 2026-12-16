@@ -35,6 +35,8 @@ class _CaptureClient extends FakeChatClient {
     bool genUi = true,
     Map<String, dynamic>? persona,
     List<Map<String, dynamic>>? attachments,
+    String? sceneHint,
+    bool? toolsEnabled,
   }) async {
     sendCount++;
     lastContent = content;

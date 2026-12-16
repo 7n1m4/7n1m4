@@ -76,7 +76,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use reqwest::header::{HeaderValue, AUTHORIZATION};
+use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION};
 use serde_json::Value;
 
 use crate::error::McpError;
@@ -128,15 +128,26 @@ pub struct McpHttpClient {
     /// request to the configured endpoint. Never logged, never returned by
     /// any accessor, redacted in `Debug`, scrubbed from all errors.
     bearer_token: Option<String>,
+    /// Optional custom HTTP headers sent on every request to the configured
+    /// endpoint. Values are marked sensitive, redacted in `Debug` (names only),
+    /// and scrubbed from all errors.
+    extra_headers: Vec<(HeaderName, HeaderValue, String)>,
 }
 
 impl fmt::Debug for McpHttpClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("McpHttpClient")
-            .field("endpoint", &self.endpoint)
-            .field("bearer_token", &self.bearer_token.as_ref().map(|_| "***"))
-            .field("timeout", &self.timeout)
-            .finish()
+        let mut s = f.debug_struct("McpHttpClient");
+        s.field("endpoint", &self.endpoint)
+            .field("bearer_token", &self.bearer_token.as_ref().map(|_| "***"));
+        if !self.extra_headers.is_empty() {
+            let names: Vec<&str> = self
+                .extra_headers
+                .iter()
+                .map(|(name, _, _)| name.as_str())
+                .collect();
+            s.field("extra_headers", &names);
+        }
+        s.field("timeout", &self.timeout).finish()
     }
 }
 
@@ -174,6 +185,25 @@ impl McpHttpClient {
     ///
     /// This performs **no network I/O**.
     pub fn connect_with_auth(url: &str, bearer_token: Option<&str>) -> Result<Self, McpError> {
+        Self::connect_with_auth_and_headers(url, bearer_token, None)
+    }
+
+    /// Creates a client for `endpoint` with an optional static bearer token
+    /// and optional custom HTTP headers.
+    ///
+    /// Every header name and value is validated up front without echoing
+    /// header values on error. Header values are marked sensitive, omitted
+    /// from `Debug` (which prints header names only), and scrubbed from all
+    /// [`McpError`] strings. When both `bearer_token` and a custom
+    /// `Authorization` header are supplied, `bearer_token` takes precedence so
+    /// duplicate `Authorization` headers are never sent.
+    ///
+    /// This performs **no network I/O**.
+    pub fn connect_with_auth_and_headers(
+        url: &str,
+        bearer_token: Option<&str>,
+        headers: Option<&[(String, String)]>,
+    ) -> Result<Self, McpError> {
         let parsed = reqwest::Url::parse(url)
             .map_err(|e| McpError::Transport(format!("invalid MCP endpoint URL `{url}`: {e}")))?;
         match parsed.scheme() {
@@ -194,6 +224,26 @@ impl McpHttpClient {
             }
         };
 
+        let mut extra_headers = Vec::new();
+        if let Some(entries) = headers {
+            for (raw_name, raw_value) in entries {
+                let trimmed_name = raw_name.trim();
+                let name = HeaderName::from_bytes(trimmed_name.as_bytes()).map_err(|_| {
+                    McpError::Transport("invalid HTTP header name in MCP server config".to_string())
+                })?;
+                let mut value = HeaderValue::from_str(raw_value).map_err(|_| {
+                    McpError::Transport(format!(
+                        "invalid HTTP header value for `{name}` in MCP server config"
+                    ))
+                })?;
+                value.set_sensitive(true);
+                if bearer_token.is_some() && name == AUTHORIZATION {
+                    continue;
+                }
+                extra_headers.push((name, value, raw_value.clone()));
+            }
+        }
+
         // NOTICE: redirects are disabled entirely. MCP endpoints answer
         // requests directly, and reqwest forwards header values on redirect;
         // a cross-origin redirect would leak `Authorization`. Surfacing 3xx
@@ -211,6 +261,7 @@ impl McpHttpClient {
             next_id: AtomicU64::new(1),
             timeout: DEFAULT_REQUEST_TIMEOUT,
             bearer_token,
+            extra_headers,
         })
     }
 
@@ -361,24 +412,34 @@ impl McpHttpClient {
         self.next_id.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Adds the `Authorization: Bearer <token>` header when a token is
-    /// configured; otherwise returns the builder unchanged.
+    /// Adds the `Authorization: Bearer <token>` header and any configured
+    /// custom headers to `builder`.
     fn with_auth(
         &self,
-        builder: reqwest::blocking::RequestBuilder,
+        mut builder: reqwest::blocking::RequestBuilder,
     ) -> reqwest::blocking::RequestBuilder {
+        for (name, value, _) in &self.extra_headers {
+            builder = builder.header(name, value);
+        }
         match &self.bearer_token {
             Some(token) => builder.header(AUTHORIZATION, bearer_header_value(token)),
             None => builder,
         }
     }
 
-    /// Replaces occurrences of the configured bearer token with `***`.
+    /// Replaces occurrences of the configured bearer token and extra header
+    /// values with `***`.
     fn scrub(&self, text: &str) -> String {
-        match &self.bearer_token {
+        let mut out = match &self.bearer_token {
             Some(token) if !token.is_empty() => text.replace(token.as_str(), "***"),
             _ => text.to_string(),
+        };
+        for (_, _, raw_value) in &self.extra_headers {
+            if !raw_value.is_empty() {
+                out = out.replace(raw_value.as_str(), "***");
+            }
         }
+        out
     }
 
     /// Recursively replaces occurrences of the bearer token in a JSON value.
@@ -764,6 +825,65 @@ mod tests {
             bearer_header_value("s3cr3t.tok-1").as_bytes(),
             b"Bearer s3cr3t.tok-1"
         );
+    }
+
+    #[test]
+    fn extra_headers_are_sent_with_bearer_on_every_request() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/mcp")
+            .match_header("authorization", "Bearer TOK-1")
+            .match_header("x-api-key", "C-1")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#)
+            .expect(2)
+            .create();
+        let mut client = McpHttpClient::connect_with_auth_and_headers(
+            &format!("{}/mcp", server.url()),
+            Some("TOK-1"),
+            Some(&[("X-Api-Key".to_string(), "C-1".to_string())]),
+        )
+        .expect("valid headers must be accepted");
+        client.initialize().expect("initialize must succeed");
+        mock.assert();
+        // `close()` issues a best-effort DELETE the mock does not handle;
+        // failures there are ignored by design.
+        client.close();
+    }
+
+    #[test]
+    fn invalid_extra_header_is_rejected_without_echoing_the_value() {
+        for headers in [
+            vec![("not a valid name!".to_string(), "SUPER-SECRET-VALUE".to_string())],
+            vec![("X-Ok".to_string(), "bad\nvalue".to_string())],
+        ] {
+            let err = McpHttpClient::connect_with_auth_and_headers(
+                "http://127.0.0.1:1/mcp",
+                None,
+                Some(&headers),
+            )
+            .expect_err("invalid header must be rejected");
+            let rendered = err.to_string();
+            assert!(
+                !rendered.contains("SUPER-SECRET-VALUE") && !rendered.contains("bad"),
+                "header error echoed secret material: {rendered}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_and_scrub_cover_extra_header_values_but_keep_names() {
+        let client = McpHttpClient::connect_with_auth_and_headers(
+            "http://127.0.0.1:1/mcp",
+            None,
+            Some(&[("X-Api-Key".to_string(), "C-1-SECRET".to_string())]),
+        )
+        .unwrap();
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("x-api-key"), "header name must stay visible: {rendered}");
+        assert!(!rendered.contains("C-1-SECRET"), "header value leaked in Debug: {rendered}");
+        assert!(!client.scrub("uses C-1-SECRET here").contains("C-1-SECRET"));
     }
 
     #[test]

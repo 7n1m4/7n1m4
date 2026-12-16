@@ -152,18 +152,26 @@ class _MemoryScreenState extends State<MemoryScreen> {
       () async {
         final character = _characterScopeController.text.trim();
         final universe = _universeScopeController.text.trim();
+        final charScope = character.isEmpty ? null : character;
+        final univScope = universe.isEmpty ? null : universe;
         final vault = await widget.client.vaultStatus();
         if (vault == null) return null;
         // Each read is a real daemon verb; no data is fabricated client-side.
-        final summaries = await widget.client.stmmList();
+        final summaries = await widget.client.stmmList(
+          characterId: charScope,
+          universeId: univScope,
+        );
         final entries = await widget.client.journalSearch(
-          characterId: character.isEmpty ? null : character,
-          universeId: universe.isEmpty ? null : universe,
+          characterId: charScope,
+          universeId: univScope,
         );
         final retrieval = await widget.client.retrievalStatus();
         final settings = await widget.client.settingsGet('general');
         final events = await widget.client.eventLogRecent();
-        final chips = await widget.client.echoList(character);
+        final chips = await widget.client.echoList(
+          character,
+          universeId: univScope,
+        );
         return _LoadedMemory(
           vault,
           summaries,
@@ -327,6 +335,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
     });
     try {
       final id = 'flutter-chip-${DateTime.now().microsecondsSinceEpoch}';
+      final universeId = _universeScopeController.text.trim();
       await widget.client.echoUpsert(
         id: id,
         characterId: characterId,
@@ -334,6 +343,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
           'content': content,
           'type': _chipType,
         }),
+        universeId: universeId.isEmpty ? null : universeId,
       );
       _guardedSetState(() => _status = 'Echo chip added');
       _chipTextController.clear();
@@ -352,7 +362,12 @@ class _MemoryScreenState extends State<MemoryScreen> {
       _status = null;
     });
     try {
-      final rebuilt = await widget.client.stmmRebuild();
+      final character = _characterScopeController.text.trim();
+      final universe = _universeScopeController.text.trim();
+      final rebuilt = await widget.client.stmmRebuild(
+        characterId: character.isEmpty ? null : character,
+        universeId: universe.isEmpty ? null : universe,
+      );
       await _load();
       _guardedSetState(
         () => _status =
@@ -395,7 +410,7 @@ class _MemoryScreenState extends State<MemoryScreen> {
           'content': content,
           'tokenEstimate': (content.length / 4).round(),
           'sourceSessionIds': const <String>[],
-          'createdAt': DateTime.now().microsecondsSinceEpoch,
+          'createdAt': DateTime.now().millisecondsSinceEpoch,
         },
       ]);
       _guardedSetState(() => _status = 'Saved $upserted summary block');

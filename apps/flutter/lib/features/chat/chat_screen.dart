@@ -97,6 +97,7 @@ class ChatScreen extends StatefulWidget {
     this.micInput,
     this.pacingPorts,
     this.speechQueue,
+    this.onStopSpeech,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -131,6 +132,10 @@ class ChatScreen extends StatefulWidget {
   /// playing filler never overlaps the answer. Null keeps the main.dart
   /// `speakCompletedTurns` behavior untouched.
   final SpeechIntentQueue? speechQueue;
+
+  /// Optional callback invoked when the user presses Stop so an external
+  /// speech player/runtime can halt active playback alongside [speechQueue].
+  final VoidCallback? onStopSpeech;
 
   @override
   State<ChatScreen> createState() => ChatScreenState();
@@ -201,9 +206,6 @@ class ChatScreenState extends State<ChatScreen> {
   // Dedup only needs replay depth, not session history: prune the oldest
   // finalized turn once the window is exceeded.
   final List<String> _finalizedMessageOrder = <String>[];
-  // Event topics are per socket; serialize subscribe/unsubscribe so disposing
-  // mid-RPC cannot leave a stale topic enabled on the daemon.
-  Future<void> _eventRpc = Future<void>.value();
   // Wall-clock of the first plain Enter in double-enter mode. Reset on send so
   // a later single Enter cannot inherit the previous turn's timestamp.
   int _lastComposerEnterMs = 0;
@@ -562,7 +564,11 @@ class ChatScreenState extends State<ChatScreen> {
       final regainedConnection = connected && !_wasConnected;
       _wasConnected = connected;
       if (regainedConnection) {
-        _requestEmotionEvents();
+        unawaited(
+          widget.client.resubscribeTopics(<String>[
+            EventTopic.emotionTag.wireName,
+          ]),
+        );
         unawaited(_reconcileReconnectedTurn());
       }
     });
@@ -578,7 +584,7 @@ class ChatScreenState extends State<ChatScreen> {
   void dispose() {
     _statusSub?.cancel();
     _unsubscribeEvent?.call();
-    _requestEventRpc('event.unsubscribe');
+    unawaited(widget.client.releaseTopic(EventTopic.emotionTag.wireName));
     _composer.dispose();
     _ownPacing?.dispose();
     unawaited(_pacingPlayer?.dispose());
@@ -615,23 +621,10 @@ class ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  /// Best-effort topic opt-in on the authenticated socket. A daemon without
-  /// event support must not break the chat surface.
-  void _requestEmotionEvents() => _requestEventRpc('event.subscribe');
-
-  void _requestEventRpc(String action) {
-    _eventRpc = _eventRpc.then((_) async {
-      try {
-        await widget.client.call(
-          action,
-          payload: <String, dynamic>{
-            'topics': <String>[EventTopic.emotionTag.wireName],
-          },
-        );
-      } on Object {
-        // Subscription failure is non-fatal: chat and cues degrade quietly.
-      }
-    });
+  /// Best-effort refcounted topic opt-in on the authenticated socket. A daemon
+  /// without event support must not break the chat surface.
+  void _requestEmotionEvents() {
+    unawaited(widget.client.acquireTopic(EventTopic.emotionTag.wireName));
   }
 
   void _onEvent(GatewayEventFrame event) {
@@ -642,10 +635,15 @@ class ChatScreenState extends State<ChatScreen> {
     if (event.topic == EventTopic.emotionTag) {
       final cue = _decodeEmotionCue(event.data);
       if (cue == null || !mounted) return;
-      // Only the selected character's cues drive the chat badge. With no
-      // character selected there is no actor to filter against.
+      // Only the selected character's cues drive the chat badge. Daemon cues
+      // without an explicit actor (`""` or `"default"`) apply to the active
+      // character; cues addressed to a different specific card id are ignored.
       final selected = _selectedCardId;
-      if (selected != null && selected.isNotEmpty && cue.actorId != selected) {
+      if (selected != null &&
+          selected.isNotEmpty &&
+          cue.actorId.isNotEmpty &&
+          cue.actorId != 'default' &&
+          cue.actorId != selected) {
         return;
       }
       // Per-actor monotonic sequence: ignore replays/out-of-order cues even
@@ -1243,10 +1241,15 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  /// Stop the in-flight turn via the daemon's `chat.cancel` verb.
+  /// Stop the in-flight turn via the daemon's `chat.cancel` verb and halt any
+  /// active speech playback immediately.
   Future<void> _stop() async {
-    final cancelled = await _composer.stopGeneration();
+    widget.speechQueue?.stopAll();
+    widget.onStopSpeech?.call();
     _ownPacing?.cancelTurn();
+    _pendingAnswerText = null;
+    _pendingAnswerReady = false;
+    final cancelled = await _composer.stopGeneration();
     if (!mounted || !cancelled) return;
     final pinned = _isAtBottom;
     _followBottomIfPinned(pinned);

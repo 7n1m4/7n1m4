@@ -1810,7 +1810,10 @@ impl Gateway {
                         let req: anima_channel::wire::ChatSendRequest =
                             serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
                         validate_chat_attachments(&req.attachments).map_err(str::to_string)?;
-                        if req.content.trim().is_empty() && !req.trigger_only {
+                        if req.content.trim().is_empty()
+                            && !req.trigger_only
+                            && req.attachments.is_empty()
+                        {
                             return Err("empty content".to_string());
                         }
                         let session_id = if req.session_id.is_empty() {
@@ -1904,7 +1907,9 @@ impl Gateway {
                                     // Persist through the gateway's CoreService so
                                     // MessageAppended reaches the SHARED core bus,
                                     // not a throwaway AppCore's private bus.
-                                    if !trigger_only {
+                                    if !trigger_only
+                                        && !cancel_flag.load(std::sync::atomic::Ordering::SeqCst)
+                                    {
                                         if core_for_send.db().is_some() {
                                             let _ = core_for_send.chat_send_with_attachments(
                                                 &sid,
@@ -1915,6 +1920,7 @@ impl Gateway {
                                             let _ = core_for_send.chat_send(&sid, &content_clone);
                                         }
                                     }
+                                    svc.unregister_cancel(&sid, &cancel_flag);
                                     pub_clone.token_delta(
                                         sid.clone(),
                                         assistant_message_id.clone(),
@@ -2019,7 +2025,7 @@ impl Gateway {
                                         &content_clone,
                                         &persona,
                                         Some(&assistant_message_id),
-                                        cancel_flag,
+                                        cancel_flag.clone(),
                                         gen_ui,
                                         tools_enabled,
                                         &attachments,
@@ -2028,6 +2034,9 @@ impl Gateway {
                                         server_web_search,
                                     )
                                     .await;
+                                // Only removes `sid` if `Arc::ptr_eq` matches `cancel_flag`,
+                                // cleaning up early-error turns without clobbering newer turns.
+                                svc.unregister_cancel(&sid, &cancel_flag);
                                 match result {
                                     Ok(outcome) => {
                                         // A persisted reply emits MessageDone
@@ -3962,13 +3971,14 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "mcp.tools_list".to_string(),
                 gated(
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let value = value.clone();
+                        let value = resolve_mcp_masked_secrets(&core, value, false);
                         with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
                             let value = &value;
                             let transport = value
@@ -4007,31 +4017,33 @@ impl Gateway {
         }
         // `mcp.tools_call` is the single registered name (historical
         // `mcp.call_tool` alias removed).
-        m.insert(
-            "mcp.tools_call".to_string(),
-            gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
-                let value = value.clone();
-                with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
-                    let value = &value;
-                    let transport = value
-                        .get("transport")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("stdio");
-                    let tool_name = value
-                        .get("tool")
-                        .or_else(|| value.get("name"))
-                        .or_else(|| value.get("tool_name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    if tool_name.is_empty() {
-                        return Err("missing tool name (tool/name/tool_name)".to_string());
-                    }
-                    let arguments = value
-                        .get("arguments")
-                        .or_else(|| value.get("args"))
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({}));
-                    let mut client = build_mcp_client(value, transport)?;
+        {
+            let core = core.clone();
+            m.insert(
+                "mcp.tools_call".to_string(),
+                gated(config_path, hostname, move |_method: &str, value: &serde_json::Value| {
+                    let value = resolve_mcp_masked_secrets(&core, value, true);
+                    with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
+                        let value = &value;
+                        let transport = value
+                            .get("transport")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("stdio");
+                        let tool_name = value
+                            .get("tool")
+                            .or_else(|| value.get("name"))
+                            .or_else(|| value.get("tool_name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        if tool_name.is_empty() {
+                            return Err("missing tool name (tool/name/tool_name)".to_string());
+                        }
+                        let arguments = value
+                            .get("arguments")
+                            .or_else(|| value.get("args"))
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({}));
+                        let mut client = build_mcp_client(value, transport)?;
                     client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
                     deadline.check(client.initialize())?;
                     client.set_timeout(bounded_client_timeout(value, &deadline, Duration::from_secs(3)));
@@ -4050,24 +4062,29 @@ impl Gateway {
                         })
                         .collect();
                     client.close();
-                    Ok(serde_json::json!({
-                        "text": text,
-                        "content": content,
-                        "structuredContent": result.structured_content.unwrap_or(serde_json::Value::Null),
-                        "isError": result.is_error,
-                    }))
-                })
-            }),
-        );
+                        Ok(serde_json::json!({
+                            "text": text,
+                            "content": content,
+                            "structuredContent": result.structured_content.unwrap_or(serde_json::Value::Null),
+                            "isError": result.is_error,
+                        }))
+                    })
+                }),
+            );
+        }
         // Config/status verbs for `settings/mcp`. The daemon owns the section;
-        // replies are secret-free and writes keep the strict actions gate.
+        // H4 gates `mcp.config.get` alongside `settings.get("mcp")` and writes.
         {
             let core = core.clone();
             m.insert(
                 "mcp.config.get".to_string(),
-                handler(move |_method: &str, _value: &serde_json::Value| {
-                    core.mcp_config_get().map_err(|e| e.to_string())
-                }),
+                gated(
+                    config_path,
+                    hostname,
+                    move |_method: &str, _value: &serde_json::Value| {
+                        core.mcp_config_get().map_err(|e| e.to_string())
+                    },
+                ),
             );
         }
         {
@@ -4147,13 +4164,14 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "mcp.test".to_string(),
                 gated(
                     config_path,
                     hostname,
                     move |_method: &str, value: &serde_json::Value| {
-                        let value = value.clone();
+                        let value = resolve_mcp_masked_secrets(&core, value, false);
                         with_mcp_acp_deadline(MCP_ACP_DEADLINE, move |deadline| {
                             let value = &value;
                             let transport = value
@@ -5794,6 +5812,115 @@ impl McpClient {
     }
 }
 
+/// Resolve `MCP_SECRET_MASK` (`"********"`) placeholders echoed by a client
+/// back into the real stored values from `settings/mcp` when the payload names
+/// a stored server (`server`/`serverName`/`server_name`/`id`, or `name` when
+/// `name` is not acting as the tool name in `mcp.tools_call`).
+fn resolve_mcp_masked_secrets(
+    core: &CoreService,
+    value: &serde_json::Value,
+    name_is_tool: bool,
+) -> serde_json::Value {
+    let Some(obj) = value.as_object() else {
+        return value.clone();
+    };
+    let server_name = obj
+        .get("server")
+        .or_else(|| obj.get("serverName"))
+        .or_else(|| obj.get("server_name"))
+        .or_else(|| obj.get("id"))
+        .or_else(|| {
+            if !name_is_tool || obj.contains_key("tool") || obj.contains_key("tool_name") {
+                obj.get("name")
+            } else {
+                None
+            }
+        })
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(server_name) = server_name else {
+        return value.clone();
+    };
+    let Some(stored) = core
+        .mcp_settings_raw()
+        .and_then(|mut map| map.remove(server_name))
+    else {
+        return value.clone();
+    };
+
+    let mask = crate::core::MCP_SECRET_MASK;
+    let mut resolved = obj.clone();
+
+    for token_key in ["bearer_token", "token", "auth_token"] {
+        if resolved
+            .get(token_key)
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s == mask)
+        {
+            if stored.token.is_empty() {
+                resolved.remove(token_key);
+            } else {
+                resolved.insert(
+                    token_key.to_string(),
+                    serde_json::Value::String(stored.token.clone()),
+                );
+            }
+        }
+    }
+
+    let resolve_map_field = |resolved: &mut serde_json::Map<String, serde_json::Value>,
+                             field: &str,
+                             stored_map: &std::collections::HashMap<String, String>,
+                             case_insensitive: bool| {
+        let lookup = |k: &str| -> Option<&String> {
+            stored_map.get(k).or_else(|| {
+                if case_insensitive {
+                    stored_map
+                        .iter()
+                        .find(|(sk, _)| sk.eq_ignore_ascii_case(k))
+                        .map(|(_, v)| v)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(map_obj) = resolved.get_mut(field).and_then(|v| v.as_object_mut()) {
+            for (k, v) in map_obj.iter_mut() {
+                if v.as_str() == Some(mask) {
+                    if let Some(real) = lookup(k) {
+                        *v = serde_json::Value::String(real.clone());
+                    }
+                }
+            }
+        } else if let Some(arr) = resolved.get_mut(field).and_then(|v| v.as_array_mut()) {
+            for item in arr.iter_mut() {
+                if let Some(pair) = item.as_array_mut() {
+                    if pair.len() == 2 && pair[1].as_str() == Some(mask) {
+                        if let Some(k) = pair[0].as_str() {
+                            if let Some(real) = lookup(k) {
+                                pair[1] = serde_json::Value::String(real.clone());
+                            }
+                        }
+                    }
+                } else if let Some(entry) = item.as_object_mut() {
+                    for (k, v) in entry.iter_mut() {
+                        if v.as_str() == Some(mask) {
+                            if let Some(real) = lookup(k) {
+                                *v = serde_json::Value::String(real.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    resolve_map_field(&mut resolved, "env", &stored.env, false);
+    resolve_map_field(&mut resolved, "headers", &stored.headers, true);
+    serde_json::Value::Object(resolved)
+}
+
 fn build_mcp_client(value: &serde_json::Value, transport: &str) -> Result<McpClient, String> {
     match transport {
         "http" | "https" | "streamable-http" | "streamable_http" | "remote" => {
@@ -5811,8 +5938,13 @@ fn build_mcp_client(value: &serde_json::Value, transport: &str) -> Result<McpCli
                 .or_else(|| value.get("token"))
                 .or_else(|| value.get("auth_token"))
                 .and_then(|v| v.as_str());
-            let client = anima_mcp::McpHttpClient::connect_with_auth(url, token)
-                .map_err(|e| e.to_string())?;
+            let headers = parse_string_pairs(value, "headers");
+            let client = anima_mcp::McpHttpClient::connect_with_auth_and_headers(
+                url,
+                token,
+                headers.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
             Ok(McpClient::Http(client))
         }
         _ => {
@@ -5835,15 +5967,30 @@ fn build_mcp_client(value: &serde_json::Value, transport: &str) -> Result<McpCli
                 .unwrap_or_default();
             let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
             let env = parse_env(value);
-            let client = anima_mcp::McpStdioClient::spawn(command, &args_refs, env.as_deref())
-                .map_err(|e| e.to_string())?;
+            let cwd = value
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Path::new);
+            let client = anima_mcp::McpStdioClient::spawn_with_cwd(
+                command,
+                &args_refs,
+                env.as_deref(),
+                cwd,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(McpClient::Stdio(client))
         }
     }
 }
 
 fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
-    if let Some(obj) = value.get("env").and_then(|v| v.as_object()) {
+    parse_string_pairs(value, "env")
+}
+
+fn parse_string_pairs(value: &serde_json::Value, key: &str) -> Option<Vec<(String, String)>> {
+    if let Some(obj) = value.get(key).and_then(|v| v.as_object()) {
         let mut out = Vec::new();
         for (k, val) in obj {
             if let Some(s) = val.as_str() {
@@ -5855,7 +6002,7 @@ fn parse_env(value: &serde_json::Value) -> Option<Vec<(String, String)>> {
         } else {
             Some(out)
         }
-    } else if let Some(arr) = value.get("env").and_then(|v| v.as_array()) {
+    } else if let Some(arr) = value.get(key).and_then(|v| v.as_array()) {
         let mut out = Vec::new();
         for item in arr {
             if let Some(pair) = item.as_array() {
@@ -13307,6 +13454,288 @@ mod tests {
         )
         .expect_err("oversized context must fail");
         assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn chat_send_accepts_image_only_turn_with_empty_content() {
+        let _turn_lock = lock_chat_turns();
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+        let send = handlers.get("chat.send").unwrap();
+
+        // Empty content with NO attachments still fails.
+        let err = send(
+            "chat.send",
+            &serde_json::json!({
+                "sessionId": "img-only-empty",
+                "content": "   ",
+            }),
+        )
+        .expect_err("blank content without attachments or triggerOnly must be rejected");
+        assert_eq!(err, "empty content");
+
+        // Empty/whitespace content WITH a valid image attachment must be accepted.
+        let tiny_png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let reply = send(
+            "chat.send",
+            &serde_json::json!({
+                "sessionId": "img-only-ok",
+                "content": "   ",
+                "attachments": [{
+                    "mimeType": "image/png",
+                    "data": tiny_png_b64,
+                    "fileName": "pixel.png"
+                }]
+            }),
+        )
+        .expect("image-only chat.send with blank content must succeed");
+        assert_eq!(reply["accepted"], true);
+        assert_eq!(reply["sessionId"], "img-only-ok");
+    }
+
+    #[test]
+    fn mcp_build_client_forwards_cwd_and_http_headers() {
+        // 1. Stdio forwards `cwd`.
+        let dir = tempfile::tempdir().unwrap();
+        let val = serde_json::json!({
+            "transport": "stdio",
+            "command": "sleep",
+            "args": ["30"],
+            "cwd": dir.path().display().to_string(),
+        });
+        let client = build_mcp_client(&val, "stdio").expect("stdio build_mcp_client must succeed");
+        let McpClient::Stdio(stdio) = client else {
+            panic!("expected stdio client");
+        };
+        let pid = stdio.pid().expect("stdio child pid");
+        let actual = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
+        let expected = dir.path().canonicalize().unwrap();
+        stdio.close();
+        assert_eq!(actual, expected, "gateway build_mcp_client must forward cwd");
+
+        // 2. HTTP forwards `headers`.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if idx == 0 {
+                    let _ = tx.send(req);
+                    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+
+        let http_val = serde_json::json!({
+            "transport": "http",
+            "url": format!("http://{addr}/mcp"),
+            "headers": { "X-Gateway-Hdr": "gw-hdr-val" },
+        });
+        let mut client = build_mcp_client(&http_val, "http").expect("http client must connect");
+        client.initialize().expect("initialize must succeed");
+        client.close();
+        let captured = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let _ = server.join();
+        assert!(
+            captured
+                .to_ascii_lowercase()
+                .contains("x-gateway-hdr: gw-hdr-val"),
+            "gateway build_mcp_client must forward HTTP headers, got:\n{captured}"
+        );
+    }
+
+    #[test]
+    fn mcp_verbs_resolve_masked_secrets_from_stored_settings() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        // Minimal loopback HTTP MCP server that enforces the REAL token + header.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_srv = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            while !stop_srv.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if req.starts_with("DELETE ") {
+                            let _ = stream.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            );
+                            continue;
+                        }
+                        let lower = req.to_ascii_lowercase();
+                        let auth_ok = lower.contains("authorization: bearer real-tok-99")
+                            && lower.contains("x-api-key: real-hdr-77");
+                        if !auth_ok {
+                            let body = r#"{"error":"unauthorized"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            continue;
+                        }
+                        let body_part = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                        let json_req: serde_json::Value =
+                            serde_json::from_str(body_part).unwrap_or_default();
+                        let method = json_req["method"].as_str().unwrap_or("");
+                        let id = json_req.get("id").cloned();
+                        let resp_body = match method {
+                            "initialize" => serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "protocolVersion": "2024-11-05",
+                                    "capabilities": {},
+                                    "serverInfo": { "name": "stub", "version": "1" }
+                                }
+                            })
+                            .to_string(),
+                            "notifications/initialized" => {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                            "tools/list" => serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "tools": [{
+                                        "name": "ping",
+                                        "description": "Ping tool",
+                                        "inputSchema": { "type": "object" }
+                                    }]
+                                }
+                            })
+                            .to_string(),
+                            "tools/call" => serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "result": {
+                                    "content": [{ "type": "text", "text": "pong-secret-ok" }],
+                                    "isError": false
+                                }
+                            })
+                            .to_string(),
+                            _ => serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32601, "message": "not found" }
+                            })
+                            .to_string(),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let (gateway, _tmp) = isolated_gateway();
+        enable_actions(&gateway);
+        let handlers = handlers(&gateway);
+
+        // Save server with real secrets via mcp.config.set.
+        handlers.get("mcp.config.set").unwrap()(
+            "mcp.config.set",
+            &serde_json::json!({
+                "my-http": {
+                    "transport": "http",
+                    "url": format!("http://{addr}/mcp"),
+                    "token": "REAL-TOK-99",
+                    "headers": { "X-Api-Key": "REAL-HDR-77" }
+                }
+            }),
+        )
+        .unwrap();
+
+        // Read masked config back from mcp.config.get.
+        let masked_cfg = handlers.get("mcp.config.get").unwrap()(
+            "mcp.config.get",
+            &serde_json::json!({}),
+        )
+        .unwrap();
+        assert_eq!(masked_cfg["my-http"]["token"], crate::core::MCP_SECRET_MASK);
+        assert_eq!(
+            masked_cfg["my-http"]["headers"]["X-Api-Key"],
+            crate::core::MCP_SECRET_MASK
+        );
+
+        // Echo masked config back to mcp.test, mcp.tools_list, and mcp.tools_call.
+        let mut req = masked_cfg["my-http"].clone();
+        req["server"] = serde_json::json!("my-http");
+
+        let tested = handlers.get("mcp.test").unwrap()("mcp.test", &req)
+            .expect("mcp.test must resolve masked token and headers from stored settings");
+        assert_eq!(tested["ok"], true);
+        assert_eq!(tested["toolCount"], 1);
+
+        let listed = handlers.get("mcp.tools_list").unwrap()("mcp.tools_list", &req)
+            .expect("mcp.tools_list must resolve masked token and headers");
+        assert_eq!(listed["tools"][0]["name"], "ping");
+
+        let mut call_req = req.clone();
+        call_req["tool"] = serde_json::json!("ping");
+        let called = handlers.get("mcp.tools_call").unwrap()("mcp.tools_call", &call_req)
+            .expect("mcp.tools_call must resolve masked token and headers");
+        assert_eq!(called["text"], "pong-secret-ok");
+
+        // Also verify stdio `env` masked-secret resolution directly.
+        handlers.get("mcp.config.set").unwrap()(
+            "mcp.config.set",
+            &serde_json::json!({
+                "my-stdio": {
+                    "transport": "stdio",
+                    "command": "/bin/true",
+                    "env": { "SECRET_API_KEY": "REAL-ENV-42" }
+                }
+            }),
+        )
+        .unwrap();
+        let resolved_stdio = resolve_mcp_masked_secrets(
+            &gateway.core,
+            &serde_json::json!({
+                "name": "my-stdio",
+                "transport": "stdio",
+                "command": "/bin/true",
+                "env": { "SECRET_API_KEY": crate::core::MCP_SECRET_MASK }
+            }),
+            false,
+        );
+        assert_eq!(resolved_stdio["env"]["SECRET_API_KEY"], "REAL-ENV-42");
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
     }
 }
 

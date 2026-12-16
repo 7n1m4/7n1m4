@@ -123,16 +123,26 @@ Map<String, dynamic> buildLiveSetupMessage({
 /// [LiveSessionState.unavailable] with [unavailableReason] set, mirroring
 /// the TS client's `error.value = 'Live session unavailable: ...'` path.
 class LiveSessionRelayClient {
-  LiveSessionRelayClient({required this._client});
+  LiveSessionRelayClient({required this._client}) {
+    _frames = StreamController<LiveSessionFrame>.broadcast(
+      onListen: _flushEarlyFrames,
+    );
+    _pcmChunks = StreamController<LivePcmChunk>.broadcast(
+      onListen: _flushEarlyPcmChunks,
+    );
+  }
+
+  static const int _maxEarlyFrames = 128;
 
   final DaemonClient _client;
   final Random _random = Random.secure();
-  final StreamController<LiveSessionFrame> _frames =
-      StreamController<LiveSessionFrame>.broadcast();
-  final StreamController<LivePcmChunk> _pcmChunks =
-      StreamController<LivePcmChunk>.broadcast();
+  late final StreamController<LiveSessionFrame> _frames;
+  late final StreamController<LivePcmChunk> _pcmChunks;
   final StreamController<LiveSessionState> _states =
       StreamController<LiveSessionState>.broadcast();
+
+  final List<LiveSessionFrame> _earlyFrames = <LiveSessionFrame>[];
+  final List<LivePcmChunk> _earlyPcmChunks = <LivePcmChunk>[];
 
   LiveSessionState _state = LiveSessionState.idle;
   String? _sessionId;
@@ -191,9 +201,13 @@ class LiveSessionRelayClient {
     final generation = ++_generation;
     final id = sessionId ?? _mintSessionId();
     _sessionId = id;
+    _clearEarlyBuffers();
     _transition(LiveSessionState.connecting);
 
-    // Register before subscribing so no early frame can race past us.
+    // Register before subscribing so no early frame can race past us; frames
+    // arriving while live_session.connect is still in flight are buffered and
+    // either flushed on connect success or rolled back cleanly on failure.
+    _detach();
     _detachListener = _client.onEvent(_onEvent);
 
     try {
@@ -234,6 +248,8 @@ class LiveSessionRelayClient {
     }
 
     _transition(LiveSessionState.connected);
+    _flushEarlyFrames();
+    _flushEarlyPcmChunks();
     return _state;
   }
 
@@ -283,6 +299,7 @@ class LiveSessionRelayClient {
     final generation = ++_generation;
     final id = _sessionId;
     _detach();
+    _clearEarlyBuffers();
     _sessionId = null;
     _transition(LiveSessionState.closed);
     if (id == null) return;
@@ -311,6 +328,7 @@ class LiveSessionRelayClient {
   LiveSessionState _markUnavailable(String reason) {
     ++_generation;
     _detach();
+    _clearEarlyBuffers();
     _sessionId = null;
     _transition(LiveSessionState.unavailable, reason);
     return _state;
@@ -319,6 +337,41 @@ class LiveSessionRelayClient {
   void _detach() {
     _detachListener?.call();
     _detachListener = null;
+  }
+
+  void _clearEarlyBuffers() {
+    _earlyFrames.clear();
+    _earlyPcmChunks.clear();
+  }
+
+  void _flushEarlyFrames() {
+    if (_state != LiveSessionState.connected ||
+        _frames.isClosed ||
+        !_frames.hasListener ||
+        _earlyFrames.isEmpty) {
+      return;
+    }
+    final pending = List<LiveSessionFrame>.of(_earlyFrames);
+    _earlyFrames.clear();
+    for (final frame in pending) {
+      if (_frames.isClosed) break;
+      _frames.add(frame);
+    }
+  }
+
+  void _flushEarlyPcmChunks() {
+    if (_state != LiveSessionState.connected ||
+        _pcmChunks.isClosed ||
+        !_pcmChunks.hasListener ||
+        _earlyPcmChunks.isEmpty) {
+      return;
+    }
+    final pending = List<LivePcmChunk>.of(_earlyPcmChunks);
+    _earlyPcmChunks.clear();
+    for (final chunk in pending) {
+      if (_pcmChunks.isClosed) break;
+      _pcmChunks.add(chunk);
+    }
   }
 
   void _onEvent(GatewayEventFrame event) {
@@ -338,7 +391,19 @@ class LiveSessionRelayClient {
       seq: rawSeq is num ? rawSeq.toInt() : 0,
       tsMs: rawTsMs is num ? rawTsMs.toInt() : 0,
     );
+    if (_state == LiveSessionState.connecting) {
+      // Hold frames emitted before live_session.connect settles so they are
+      // delivered once connected (even if listeners attach right after
+      // connect) and discarded cleanly if connect fails.
+      if (_earlyFrames.length < _maxEarlyFrames) {
+        _earlyFrames.add(frame);
+        _collectPcmChunks(rawMessage, _earlyPcmChunks.add);
+      }
+      return;
+    }
+    _flushEarlyFrames();
     if (!_frames.isClosed) _frames.add(frame);
+    _flushEarlyPcmChunks();
     _emitPcmChunks(rawMessage);
   }
 
@@ -346,6 +411,15 @@ class LiveSessionRelayClient {
   /// (the shape TS `handleLiveFrame` plays via `playPcmChunk`) onto
   /// [pcmChunks]. Malformed frames or chunks are skipped, never thrown.
   void _emitPcmChunks(String message) {
+    _collectPcmChunks(message, (chunk) {
+      if (!_pcmChunks.isClosed) _pcmChunks.add(chunk);
+    });
+  }
+
+  void _collectPcmChunks(
+    String message,
+    void Function(LivePcmChunk chunk) onChunk,
+  ) {
     Object? decoded;
     try {
       decoded = jsonDecode(message);
@@ -376,11 +450,7 @@ class LiveSessionRelayClient {
         continue;
       }
       if (bytes.isEmpty) continue;
-      if (!_pcmChunks.isClosed) {
-        _pcmChunks.add(
-          LivePcmChunk(bytes: bytes, sampleRate: _rateFromMime(mimeType)),
-        );
-      }
+      onChunk(LivePcmChunk(bytes: bytes, sampleRate: _rateFromMime(mimeType)));
     }
   }
 

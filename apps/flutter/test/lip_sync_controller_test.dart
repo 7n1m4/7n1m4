@@ -176,7 +176,8 @@ void main() {
     controller.stop();
     gated.gate.complete();
     await feeding;
-    expect(frames.map((f) => f.seq).toList(), <int>[0]);
+    expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
+    expect(frames.last.level, 0.0);
     await controller.feed(
       MemoryPcmSource(
         sampleRate: 100,
@@ -184,7 +185,7 @@ void main() {
         samples: List<double>.filled(5, 0.8),
       ),
     );
-    expect(frames.map((f) => f.seq).toList(), <int>[0, 1]);
+    expect(frames.map((f) => f.seq).toList(), <int>[0, 1, 2]);
     expect(frames.last.level, 0.8);
   });
 }

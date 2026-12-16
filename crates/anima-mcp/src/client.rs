@@ -86,6 +86,22 @@ impl McpStdioClient {
         args: &[&str],
         env: Option<&[(String, String)]>,
     ) -> Result<Self, McpError> {
+        Self::spawn_with_cwd(command, args, env, None)
+    }
+
+    /// Spawns `command` like [`McpStdioClient::spawn`], additionally running
+    /// the child in `cwd` when it names a non-empty directory.
+    ///
+    /// An empty or missing `cwd` keeps the inherited working directory; a
+    /// non-empty `cwd` is applied via [`Command::current_dir`], so a spawn
+    /// failure surfaces the bad directory as [`McpError::Spawn`] without
+    /// echoing any credential material.
+    pub fn spawn_with_cwd(
+        command: &str,
+        args: &[&str],
+        env: Option<&[(String, String)]>,
+        cwd: Option<&std::path::Path>,
+    ) -> Result<Self, McpError> {
         let mut cmd = Command::new(command);
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -95,6 +111,9 @@ impl McpStdioClient {
             for (key, value) in entries {
                 cmd.env(key, value);
             }
+        }
+        if let Some(dir) = cwd.filter(|dir| !dir.as_os_str().is_empty()) {
+            cmd.current_dir(dir);
         }
 
         let mut child = cmd.spawn().map_err(McpError::Spawn)?;
@@ -653,5 +672,29 @@ mod tdd_w111_tests {
         assert_eq!(client.timeout(), Duration::from_millis(123));
         assert!(!client.is_closed());
         assert!(client.pid().is_some_and(|pid| pid > 0));
+    }
+
+    #[test]
+    fn spawn_with_cwd_runs_child_in_configured_directory() {
+        let dir = std::env::temp_dir().join(format!("anima-mcp-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let client = McpStdioClient::spawn_with_cwd("sleep", &["30"], None, Some(dir.as_path()))
+            .expect("spawn_with_cwd must accept a valid cwd");
+        let pid = client.pid().expect("spawned child must have a pid");
+        let actual =
+            std::fs::read_link(format!("/proc/{pid}/cwd")).expect("child cwd must be readable");
+        let expected = dir.canonicalize().unwrap_or(dir.clone());
+        client.close();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(actual, expected, "stdio server must run in the configured cwd");
+    }
+
+    #[test]
+    fn spawn_with_empty_cwd_behaves_like_no_cwd() {
+        let empty = std::path::Path::new("");
+        let client = McpStdioClient::spawn_with_cwd("/bin/cat", &[], None, Some(empty))
+            .expect("empty cwd must be treated as unset");
+        assert!(client.pid().is_some_and(|pid| pid > 0));
+        client.close();
     }
 }

@@ -1915,13 +1915,13 @@ void main() {
     final (client, fake) = await connectedClient();
     addTearDown(client.dispose);
 
-    // discord.status reads {running, has_token} with no request payload.
+    // discord.status reads {running, hasToken} with no request payload.
     final status = client.discordStatus();
     final statusRequest = lastRequest(fake);
     expect(statusRequest['action'], 'discord.status');
     reply(fake, statusRequest, <String, dynamic>{
       'running': true,
-      'has_token': true,
+      'hasToken': true,
     });
     final decoded = await status;
     expect(decoded.running, isTrue);

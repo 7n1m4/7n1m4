@@ -17,16 +17,24 @@ import '../speech/speech.dart';
 /// `seq <= last`. The controller therefore carries a high-water mark
 /// ([_nextSeq]) across utterances and seeds each new generator with it.
 class LipSyncController {
-  LipSyncController({required this.actorId, required this.engine});
+  LipSyncController({
+    required this.actorId,
+    required this.engine,
+    DateTime Function()? now,
+    this.emitResetOnComplete = false,
+  }) : _now = now ?? DateTime.now;
 
   final String actorId;
   final TtsEngine engine;
+  final DateTime Function() _now;
+  final bool emitResetOnComplete;
   AbortHandle? _abort;
 
   /// Next `seq` value to hand out. Never decreases for the life of this
   /// controller, so sinks that drop non-increasing frames accept every
   /// utterance, not just the first.
   int _nextSeq = 0;
+  double _lastLevel = 0.0;
 
   final StreamController<LipSyncRmsData> _frames =
       StreamController<LipSyncRmsData>.broadcast();
@@ -61,24 +69,49 @@ class LipSyncController {
       actorId: actorId,
       source: source,
       abort: handle,
+      now: _now,
       seqOffset: _nextSeq,
     );
     try {
       await for (final frame in generator.frames()) {
         if (_frames.isClosed || !identical(_abort, handle)) break;
+        _lastLevel = frame.level;
         _frames.add(frame);
         _nextSeq = frame.seq + 1;
       }
     } finally {
-      if (identical(_abort, handle)) _abort = null;
+      if (identical(_abort, handle)) {
+        _abort = null;
+        if (emitResetOnComplete) _emitResetIfOpen();
+      }
     }
   }
 
-  /// Abort the in-flight source: remaining PCM is drained as silence.
-  void stop() => _abort?.abort();
+  void _emitResetIfOpen() {
+    if (_frames.isClosed || _lastLevel == 0.0) return;
+    _lastLevel = 0.0;
+    _frames.add(
+      LipSyncRmsData(
+        actorId: actorId,
+        level: 0.0,
+        seq: _nextSeq++,
+        tsMs: _now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  /// Abort the in-flight source and emit a trailing zero-RMS reset frame when
+  /// the mouth is open so downstream renderers close cleanly.
+  void stop() {
+    _abort?.abort();
+    _abort = null;
+    _emitResetIfOpen();
+  }
 
   void dispose() {
-    stop();
+    _abort?.abort();
+    _abort = null;
+    _lastLevel = 0.0;
     _frames.close();
     engine.dispose();
   }

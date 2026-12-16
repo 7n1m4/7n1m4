@@ -189,7 +189,11 @@ void main() {
       );
       expect(find.textContaining('hunter2'), findsNothing);
       expect(fieldText(tester, 'Input device ID'), '');
-      expect(client.getCalls, <String>['audio-device']);
+      expect(client.getCalls, <String>[
+        'audio-device',
+        'local-llm',
+        'consciousness',
+      ]);
     });
 
     testWidgets('non-daemon load failure shows generic load error', (
@@ -203,7 +207,7 @@ void main() {
       expect(find.text('Retry'), findsOneWidget);
     });
 
-    testWidgets('partial load keeps fields blank and hides Retry', (
+    testWidgets('partial load isolates failed section and fills siblings', (
       tester,
     ) async {
       final client = _Client()
@@ -215,10 +219,14 @@ void main() {
             : null;
       await pumpLoaded(tester, client);
 
-      expect(client.getCalls, <String>['audio-device', 'local-llm']);
-      expect(fieldText(tester, 'Input device ID'), '');
+      expect(client.getCalls, <String>[
+        'audio-device',
+        'local-llm',
+        'consciousness',
+      ]);
+      expect(fieldText(tester, 'Input device ID'), 'mic-1');
       expect(fieldText(tester, 'GGUF model path'), '');
-      expect(fieldText(tester, 'Active provider ID'), '');
+      expect(fieldText(tester, 'Active provider ID'), 'prov-1');
       expect(find.text('Retry'), findsNothing);
       await scrollToText(
         tester,
@@ -256,6 +264,8 @@ void main() {
       expect(find.text('Retry'), findsNothing);
       expect(client.getCalls, <String>[
         'audio-device',
+        'local-llm',
+        'consciousness',
         'audio-device',
         'local-llm',
         'consciousness',

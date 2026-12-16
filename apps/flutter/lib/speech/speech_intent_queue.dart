@@ -6,7 +6,23 @@
 // single process: there is no BroadcastChannel bus and no daemon state here,
 // only one serialized local TTS sink.
 
+import 'dart:async';
+
 import 'pcm_source.dart';
+
+class _NotifyingAbortHandle extends AbortHandle {
+  final Completer<void> _abortedSignal = Completer<void>();
+
+  Future<void> get onAborted => _abortedSignal.future;
+
+  @override
+  void abort() {
+    super.abort();
+    if (!_abortedSignal.isCompleted) {
+      _abortedSignal.complete();
+    }
+  }
+}
 
 enum SpeechPriority { critical, high, normal, low }
 
@@ -104,14 +120,21 @@ class SpeechIntentQueue {
     Object? priority,
     IntentBehavior behavior = IntentBehavior.queue,
   }) {
+    final resolvedIntentId = intentId ?? _defaultId('intent-$_id');
+    final existing = _intents[resolvedIntentId];
+    if (existing != null) {
+      // Abort and retire the superseded intent before overwriting the slot so
+      // it can never be orphaned from cancelIntent/stopAll.
+      _cancel(existing);
+    }
     final intent = IntentState(
-      intentId: intentId ?? _defaultId('intent-$_id'),
+      intentId: resolvedIntentId,
       streamId: streamId ?? _defaultId('stream-$_id'),
       ownerId: ownerId,
       priority: resolveSpeechPriority(priority),
       behavior: behavior,
       createdAt: _now().millisecondsSinceEpoch,
-      abort: AbortHandle(),
+      abort: _NotifyingAbortHandle(),
       text: text,
     );
     _id++;
@@ -208,7 +231,38 @@ class SpeechIntentQueue {
   Future<void> _run(IntentState intent) async {
     _active = intent;
     try {
-      await sink(intent.text, abort: intent.abort);
+      final sinkFuture = Future<void>.sync(
+        () => sink(intent.text, abort: intent.abort),
+      );
+      final abort = intent.abort;
+      if (abort is _NotifyingAbortHandle) {
+        final race = Completer<void>();
+        var abortedEarly = false;
+        sinkFuture.then(
+          (_) {
+            if (!race.isCompleted) race.complete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!race.isCompleted && !abortedEarly) {
+              race.completeError(error, stackTrace);
+            }
+          },
+        );
+        if (abort.isAborted) {
+          abortedEarly = true;
+          if (!race.isCompleted) race.complete();
+        } else {
+          unawaited(
+            abort.onAborted.then((_) {
+              abortedEarly = true;
+              if (!race.isCompleted) race.complete();
+            }),
+          );
+        }
+        await race.future;
+      } else {
+        await sinkFuture;
+      }
     } catch (error) {
       // Never fake PCM on failure; surface it so a failed turn is not silent.
       onError?.call(error, intent);

@@ -67,6 +67,21 @@ impl From<&MtoonParams> for VrmMaterial {
     }
 }
 
+/// Clamp `v` into `[lo, hi]`, sanitizing non-finite wire values to `0.0`.
+///
+/// `f32::clamp` passes `NaN` through verbatim, which would poison the
+/// lip-sync, emotion, and ambient sinks below (and through them the engine's
+/// blendshape weights). Untrusted weights go through here so `NaN` and
+/// `±INFINITY` collapse to silence instead of spreading. All call sites use
+/// `lo == 0.0`, so `0.0` is the correct fallback everywhere here.
+fn clamp_finite(v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        0.0
+    }
+}
+
 /// Typed diagnostics for the VRM renderer.
 ///
 /// Every variant is a loud failure: the renderer never returns an empty frame
@@ -337,7 +352,7 @@ impl VrmNativeRenderer {
     /// Set the continuous mouth-open weight in `[0, 1]` (the `aa` channel).
     pub fn set_lip_sync(&mut self, handle: airi_render_handle, weight: f32) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
-        model.lip_sync_sink = weight.clamp(0.0, 1.0);
+        model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
         model.engine.set_lip_sync(model.lip_sync_sink);
         Ok(())
     }
@@ -355,8 +370,9 @@ impl VrmNativeRenderer {
         stamp: CueStamp,
     ) -> anyhow::Result<()> {
         let model = self.model_mut(handle)?;
-        model.engine.set_expression_weight(tag, intensity);
-        model.emotion = (tag.to_string(), kind.to_string(), intensity.clamp(0.0, 1.0));
+        let normalized = clamp_finite(intensity, 0.0, 1.0);
+        model.engine.set_expression_weight(tag, normalized);
+        model.emotion = (tag.to_string(), kind.to_string(), normalized);
         model.emotion_stamp = stamp;
         Ok(())
     }
@@ -367,7 +383,7 @@ impl VrmNativeRenderer {
         handle: airi_render_handle,
         phase: f32,
     ) -> anyhow::Result<()> {
-        self.model_mut(handle)?.ambient_phase = phase.clamp(0.0, 1.0);
+        self.model_mut(handle)?.ambient_phase = clamp_finite(phase, 0.0, 1.0);
         Ok(())
     }
 
@@ -1943,5 +1959,27 @@ mod tdd_w144_tests {
             "unexpected display: {err}"
         );
         assert_eq!(renderer.model_count(), 0);
+    }
+}
+#[cfg(test)]
+mod tdd_b2_clamp_tests {
+    use super::clamp_finite;
+
+    #[test]
+    fn nan_and_infinite_weights_sanitize_to_zero() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = clamp_finite(bad, 0.0, 1.0);
+            assert_eq!(got, 0.0, "wire weight {bad} must sanitize to 0.0");
+            assert!(got.is_finite(), "sanitized weight must be finite, got {got}");
+        }
+    }
+
+    #[test]
+    fn finite_weights_clamp_normally() {
+        assert_eq!(clamp_finite(0.5, 0.0, 1.0), 0.5);
+        assert_eq!(clamp_finite(0.0, 0.0, 1.0), 0.0);
+        assert_eq!(clamp_finite(1.0, 0.0, 1.0), 1.0);
+        assert_eq!(clamp_finite(2.5, 0.0, 1.0), 1.0);
+        assert_eq!(clamp_finite(-2.5, 0.0, 1.0), 0.0);
     }
 }

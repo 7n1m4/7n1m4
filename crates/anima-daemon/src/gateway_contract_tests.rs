@@ -1292,17 +1292,16 @@ mod tests {
     }
 
     #[test]
-    fn mcp_writes_are_action_gated_but_reads_are_not() {
+    fn mcp_config_and_exec_verbs_are_action_gated_while_status_stays_readable() {
         let fixture = isolated_gateway();
-        // No allowActions: both mutating/executing verbs fail at the gate.
-        for method in ["mcp.config.set", "mcp.test"] {
+        // No allowActions: H4 requires `mcp.config.get` to match `settings.get("mcp")`
+        // and fail closed alongside mutating/executing MCP verbs.
+        for method in ["mcp.config.get", "mcp.config.set", "mcp.test"] {
             let err = dispatch(&fixture, method, &serde_json::json!({}))
                 .expect_err(&format!("{method} must be denied without allowActions"));
             assert_eq!(err.code(), "rpc_actions_disabled", "{method}: {err:?}");
         }
-        // Reads stay available without the opt-in and expose no credentials.
-        let config = call(&fixture, "mcp.config.get", serde_json::json!({}));
-        assert_eq!(config, serde_json::json!({}));
+        // Name-only status stays available without the opt-in and exposes no credentials.
         let status = call(&fixture, "mcp.status", serde_json::json!({}));
         assert_eq!(status, serde_json::json!({ "servers": [] }));
     }

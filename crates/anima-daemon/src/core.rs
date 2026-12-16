@@ -706,16 +706,66 @@ fn lookup_instance(
     provider_id: &str,
     instance_id: Option<&str>,
 ) -> Result<Option<StoredProvider>, String> {
-    let row = repo
-        .get(provider_id)
-        .map_err(|_| "provider query failed".to_string())?;
-    let Some(row) = row else { return Ok(None) };
     match instance_id {
-        None => Ok(Some(row)),
-        Some(want) if row.instance_id == want || (want == "*" && row.instance_id.is_empty()) => {
-            Ok(Some(row))
+        None => repo
+            .get(provider_id)
+            .map_err(|_| "provider query failed".to_string()),
+        Some("*") => {
+            if let Some(row) = repo
+                .get_instance(provider_id, "*")
+                .map_err(|_| "provider query failed".to_string())?
+            {
+                return Ok(Some(row));
+            }
+            repo.get_instance(provider_id, "")
+                .map_err(|_| "provider query failed".to_string())
         }
-        Some(_) => Ok(None),
+        Some(want) => repo
+            .get_instance(provider_id, want)
+            .map_err(|_| "provider query failed".to_string()),
+    }
+}
+
+fn canonical_provider_config_key(key: &str) -> &str {
+    match key {
+        "apiKey" => "api_key",
+        "baseUrl" => "base_url",
+        "accountId" => "account_id",
+        other => other,
+    }
+}
+
+/// Overlay inline provider config fields (which may use camelCase aliases like
+/// `apiKey`/`baseUrl`/`accountId`) onto a stored snake_case config map without
+/// leaving duplicate alias keys that would break `ProviderConfig` deserialization.
+fn merge_provider_config_overlay(
+    base: &mut serde_json::Map<String, serde_json::Value>,
+    overlay: &serde_json::Map<String, serde_json::Value>,
+) {
+    for (alias, canonical) in [
+        ("apiKey", "api_key"),
+        ("baseUrl", "base_url"),
+        ("accountId", "account_id"),
+    ] {
+        if let Some(val) = base.remove(alias) {
+            base.entry(canonical.to_string()).or_insert(val);
+        }
+    }
+    for (k, v) in overlay {
+        let canonical = canonical_provider_config_key(k);
+        match canonical {
+            "api_key" => {
+                base.remove("apiKey");
+            }
+            "base_url" => {
+                base.remove("baseUrl");
+            }
+            "account_id" => {
+                base.remove("accountId");
+            }
+            _ => {}
+        }
+        base.insert(canonical.to_string(), v.clone());
     }
 }
 
@@ -1361,9 +1411,7 @@ impl CoreService {
             }
         }
         if let Some(cfg) = request.config.as_ref().and_then(|v| v.as_object()) {
-            for (k, v) in cfg {
-                merged.insert(k.clone(), v.clone());
-            }
+            merge_provider_config_overlay(&mut merged, cfg);
         }
         self.discover_models(&registry, definition_id, &serde_json::Value::Object(merged))
     }
@@ -1475,8 +1523,15 @@ impl CoreService {
                 }
             }
         }
+        let instance_id = payload
+            .get("instanceId")
+            .or_else(|| payload.get("instance_id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
         let existing = repo
-            .get(id)
+            .get_instance(id, &instance_id)
             .map_err(|_| "provider query failed".to_string())?;
         // A PATCH that omits `kind` (e.g. `{id, enabled:false}`) reuses the stored
         // kind; an explicit unknown kind still errors.
@@ -1515,6 +1570,8 @@ impl CoreService {
             ("base_url", "base_url"),
             ("apiKey", "api_key"),
             ("api_key", "api_key"),
+            ("accountId", "account_id"),
+            ("account_id", "account_id"),
         ] {
             if let Some(value) = payload.get(wire_key).and_then(|v| v.as_str()) {
                 incoming.insert(
@@ -1522,6 +1579,36 @@ impl CoreService {
                     serde_json::Value::String(value.to_string()),
                 );
             }
+        }
+        if let Some(extra_patch) = payload
+            .get("extra_json")
+            .or_else(|| payload.get("extraJson"))
+            .and_then(|v| v.as_object())
+        {
+            let stored_extra = stored_config
+                .get("extra_json")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            let mut incoming_extra = stored_extra.clone();
+            for (k, v) in extra_patch {
+                if v.is_null() {
+                    if rotate_secrets || !anima_core::providers::is_secret_config_key(k) {
+                        incoming_extra.remove(k);
+                    }
+                } else {
+                    incoming_extra.insert(k.clone(), v.clone());
+                }
+            }
+            let merged_extra = if rotate_secrets {
+                anima_core::providers::merge_config_rotating_secrets(&stored_extra, &incoming_extra)
+            } else {
+                anima_core::providers::merge_config_preserving_secrets(
+                    &stored_extra,
+                    &incoming_extra,
+                )
+            };
+            incoming.insert("extra_json".to_string(), merged_extra);
         }
         // By default a client-supplied apiKey must never rotate a
         // daemon-managed credential: stored secret-shaped keys win over every
@@ -1533,23 +1620,22 @@ impl CoreService {
         } else {
             anima_core::providers::merge_config_preserving_secrets(&stored_config, &incoming)
         };
-        let instance_id = payload
-            .get("instanceId")
-            .or_else(|| payload.get("instance_id"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
         let label = payload
             .get("label")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let set_primary = payload
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|p| p.label.clone())
+                    .unwrap_or_default()
+            });
+        let set_primary_explicit = payload
             .get("setPrimary")
             .or_else(|| payload.get("set_primary"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+            .and_then(|v| v.as_bool());
+        let is_primary = set_primary_explicit
+            .unwrap_or_else(|| existing.as_ref().is_some_and(|p| p.is_primary));
 
         repo.upsert_instance(&StoredProvider {
             id: id.to_string(),
@@ -1559,16 +1645,17 @@ impl CoreService {
             updated_at: 0, // upsert stamps the current time
             instance_id: instance_id.clone(),
             label,
-            is_primary: set_primary,
+            is_primary,
         })
         .map_err(|_| "provider save failed".to_string())?;
-        if set_primary {
+        if set_primary_explicit == Some(true) {
             let _ = repo.set_primary(id, &instance_id);
         }
         Ok(id.to_string())
     }
 
-    /// Delete a provider by id. Returns whether a row was actually removed.
+    /// Delete a provider by id (or one specific instance when `instance_id` is given).
+    /// Returns whether a row was actually removed.
     pub fn providers_delete(&self, id: &str, instance_id: Option<&str>) -> Result<bool, String> {
         let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
         let core = guard
@@ -1577,17 +1664,8 @@ impl CoreService {
             .ok_or_else(|| "store unavailable".to_string())?;
         let repo = core.provider_repo();
         if let Some(inst) = instance_id {
-            let db = core.db.clone();
-            let deleted = db
-                .with_connection(|conn| {
-                    let n = conn.execute(
-                        "delete from providers where id = ?1 and instance_id = ?2",
-                        (id, inst),
-                    )?;
-                    Ok(n > 0)
-                })
-                .map_err(|_| "provider delete failed".to_string())?;
-            Ok(deleted)
+            repo.delete_instance(id, inst)
+                .map_err(|_| "provider delete failed".to_string())
         } else {
             repo.delete(id)
                 .map_err(|_| "provider delete failed".to_string())
@@ -1720,7 +1798,7 @@ impl CoreService {
             _ => serde_json::Map::new(),
         };
         if let Some(cfg) = inline {
-            effective.extend(cfg.clone());
+            merge_provider_config_overlay(&mut effective, cfg);
         }
         let requires_key = speech_def
             .as_ref()
@@ -2632,6 +2710,16 @@ impl CoreService {
         mcp_view(&core.settings())
     }
 
+    /// Daemon-internal lookup of stored (unmasked) MCP server configs so
+    /// gateway `mcp.test`/`mcp.tools_list`/`mcp.tools_call` can resolve echoed
+    /// `MCP_SECRET_MASK` placeholders without exposing raw secrets on the wire.
+    #[doc(hidden)]
+    pub fn mcp_settings_raw(&self) -> Option<anima_core::settings::McpSettings> {
+        let guard = self.inner.lock().ok()?;
+        let core = guard.core.as_ref()?;
+        core.settings().load_section().ok()
+    }
+
     /// Name-only projection of the MCP config for `mcp.status`.
     ///
     /// No transport detail and no secret-bearing field ever reaches the wire.
@@ -3193,12 +3281,15 @@ impl CoreService {
         let outfits = req
             .get("outfits")
             .ok_or_else(|| "missing outfits".to_string())?;
-        if !outfits.is_array()
-            || outfits
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| !item.is_object()))
-        {
+        let Some(items) = outfits.as_array() else {
             return Err("outfits must be an array of objects".to_string());
+        };
+        for (idx, item) in items.iter().enumerate() {
+            if !item.is_object() {
+                return Err("outfits must be an array of objects".to_string());
+            }
+            serde_json::from_value::<anima_core::cards::AiriOutfit>(item.clone())
+                .map_err(|err| format!("invalid outfit at index {idx}: {err}"))?;
         }
 
         let repo = self.card_repo()?;
@@ -6604,5 +6695,171 @@ mod tdd_w043_tests {
         // normalized_card_id shares the trim/blank contract.
         assert_eq!(normalized_card_id("  abc  ").unwrap(), "abc");
         assert_eq!(normalized_card_id(" \t").unwrap_err(), "missing id");
+    }
+
+    #[test]
+    fn providers_models_unsaved_merges_camel_case_over_snake_case_without_wipe() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = r#"{"data":[{"id":"merged-ok","owned_by":"test"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            req
+        });
+
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let repo = anima_store::ProviderRepo::new(svc.db().unwrap());
+        repo.upsert(&StoredProvider {
+            id: "openai".to_string(),
+            kind: anima_store::ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({
+                "api_key": "STORED-SECRET-TOKEN",
+                "base_url": "http://127.0.0.1:1/stale",
+            }),
+            enabled: true,
+            updated_at: 1,
+            instance_id: String::new(),
+            label: String::new(),
+            is_primary: true,
+        })
+        .unwrap();
+
+        let reply = svc
+            .providers_models(&anima_channel::wire::ProvidersModelsRequest {
+                provider_id: None,
+                definition_id: Some("openai".to_string()),
+                config: Some(serde_json::json!({
+                    "baseUrl": format!("http://{addr}/v1"),
+                })),
+            })
+            .expect("camelCase baseUrl over snake_case stored row must not wipe config");
+        assert_eq!(reply.models.len(), 1);
+        assert_eq!(reply.models[0].id, "merged-ok");
+
+        let captured = server.join().unwrap();
+        assert!(
+            captured
+                .to_ascii_lowercase()
+                .contains("authorization: bearer stored-secret-token"),
+            "stored api_key must survive camelCase overlay: {captured}"
+        );
+    }
+
+    #[test]
+    fn providers_save_preserves_account_id_extra_json_and_isolated_instances() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let repo = anima_store::ProviderRepo::new(svc.db().unwrap());
+
+        svc.providers_save(&serde_json::json!({
+            "id": "cloudflare-workers-ai",
+            "kind": "open-ai-compatible",
+            "apiKey": "KEY-PRIMARY",
+            "accountId": "acct-primary",
+            "extra_json": { "region": "eu" },
+            "label": "Primary CF",
+            "setPrimary": true,
+        }))
+        .unwrap();
+
+        svc.providers_save(&serde_json::json!({
+            "id": "cloudflare-workers-ai",
+            "instanceId": "secondary",
+            "kind": "open-ai-compatible",
+            "apiKey": "KEY-SECONDARY",
+            "accountId": "acct-secondary",
+            "extraJson": { "region": "us" },
+            "label": "Secondary CF",
+        }))
+        .unwrap();
+
+        let primary = repo
+            .get_instance("cloudflare-workers-ai", "")
+            .unwrap()
+            .expect("primary instance must remain after saving secondary");
+        let secondary = repo
+            .get_instance("cloudflare-workers-ai", "secondary")
+            .unwrap()
+            .expect("secondary instance must be stored");
+
+        assert_eq!(primary.config["api_key"], "KEY-PRIMARY");
+        assert_eq!(primary.config["account_id"], "acct-primary");
+        assert_eq!(primary.config["extra_json"]["region"], "eu");
+
+        assert_eq!(secondary.config["api_key"], "KEY-SECONDARY");
+        assert_eq!(secondary.config["account_id"], "acct-secondary");
+        assert_eq!(secondary.config["extra_json"]["region"], "us");
+
+        // Patching secondary must preserve its own secrets, account_id, and extra_json.
+        svc.providers_save(&serde_json::json!({
+            "id": "cloudflare-workers-ai",
+            "instanceId": "secondary",
+            "model": "cf-model-v2",
+        }))
+        .unwrap();
+        let sec_after = repo
+            .get_instance("cloudflare-workers-ai", "secondary")
+            .unwrap()
+            .unwrap();
+        assert_eq!(sec_after.config["api_key"], "KEY-SECONDARY");
+        assert_eq!(sec_after.config["account_id"], "acct-secondary");
+        assert_eq!(sec_after.config["extra_json"]["region"], "us");
+        assert_eq!(sec_after.config["model"], "cf-model-v2");
+        assert_eq!(sec_after.label, "Secondary CF");
+    }
+
+    #[test]
+    fn card_outfits_set_rejects_invalid_outfit_schema_before_write() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        let card = svc
+            .card_create(&anima_channel::wire::CardCreateRequest {
+                name: "SchemaCheck".into(),
+                document: serde_json::json!({
+                    "spec": "chara_card_v2",
+                    "data": {
+                        "name": "SchemaCheck",
+                        "extensions": {
+                            "airi": {
+                                "outfits": [{ "id": "orig", "name": "Orig" }]
+                            }
+                        }
+                    }
+                }),
+            })
+            .unwrap();
+
+        let err = svc
+            .card_outfits_set(&serde_json::json!({
+                "id": card.id,
+                "outfits": [{
+                    "id": "bad",
+                    "name": "Bad",
+                    "expressions": ["warm_smile"]
+                }]
+            }))
+            .expect_err("array expressions violates AiriOutfit schema and must fail");
+        assert!(
+            err.to_ascii_lowercase().contains("invalid outfit"),
+            "error must name invalid outfit: {err}"
+        );
+
+        let stored = svc.card_get(&card.id).unwrap().unwrap();
+        assert_eq!(
+            stored["data"]["extensions"]["airi"]["outfits"],
+            serde_json::json!([{ "id": "orig", "name": "Orig" }]),
+            "rejected write must leave stored card untouched"
+        );
     }
 }

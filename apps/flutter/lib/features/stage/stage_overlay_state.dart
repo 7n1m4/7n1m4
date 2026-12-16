@@ -585,9 +585,10 @@ class StageRenderStateBinding {
            : null {
     _unsubscribe = client.onEvent(_onEvent);
     _wasConnected = client.snapshot.isConnected;
-    // The lane is opt-in: no subscription means no captions or cues. The
-    // request is idempotent on the daemon and non-fatal when unsupported.
-    _subscribe();
+    // The lane is opt-in: acquire refcounted topics on the shared client so
+    // disposing this binding never unsubscribes topics still needed by sibling
+    // screens (e.g. ChatScreen) or pinned by DaemonClient.
+    unawaited(_client.acquireTopics(_topics));
     _statusSubscription = client.statusStream.listen((status) {
       final connected = status.state == DaemonConnectionState.connected;
       if (connected && !_wasConnected) {
@@ -597,7 +598,8 @@ class StageRenderStateBinding {
         // replayed low seq; accepted because airi-6anh freezes the wire (no
         // boot_id verb) and applyCue/applyFrame re-base on the next real frame.
         _state.resetSequenceBaselines();
-        _subscribe();
+        _wasConnected = _client.snapshot.isConnected;
+        unawaited(_client.resubscribeTopics(_topics));
       }
       if (!connected && _wasConnected) {
         _learnedSessionId = null;
@@ -606,6 +608,11 @@ class StageRenderStateBinding {
       _wasConnected = connected;
     });
   }
+
+  static final List<String> _topics = <String>[
+    EventTopic.emotionTag.wireName,
+    EventTopic.tokenDelta.wireName,
+  ];
 
   final DaemonClient _client;
   final StageRenderState _state;
@@ -619,8 +626,6 @@ class StageRenderStateBinding {
 
   StreamSubscription<DaemonStatus>? _statusSubscription;
   void Function()? _unsubscribe;
-  // The daemon owns subscriptions per socket, across binding replacements.
-  static final _eventRpcs = Expando<Future<void>>();
   bool _wasConnected = false;
 
   bool get isBound => _unsubscribe != null;
@@ -638,30 +643,6 @@ class StageRenderStateBinding {
     // drop both it and that session's completed captions right away.
     _learnedSessionId = null;
     _state.clearTransient();
-  }
-
-  void _subscribe() {
-    _wasConnected = _client.snapshot.isConnected;
-    unawaited(_requestEventRpc('event.subscribe'));
-  }
-
-  Future<void> _requestEventRpc(String action) {
-    final previous = _eventRpcs[_client] ?? Future<void>.value();
-    return _eventRpcs[_client] = previous.then<void>((_) async {
-      try {
-        await _client.call(
-          action,
-          payload: <String, dynamic>{
-            'topics': <String>[
-              EventTopic.emotionTag.wireName,
-              EventTopic.tokenDelta.wireName,
-            ],
-          },
-        );
-      } on Object {
-        // Non-fatal: a daemon without the event lane still renders.
-      }
-    });
   }
 
   void _onEvent(GatewayEventFrame event) {
@@ -695,12 +676,12 @@ class StageRenderStateBinding {
     if (_unsubscribe == null) return;
     _unsubscribe!();
     _unsubscribe = null;
-    // Queue the topic unsubscribe before any await: a replacement binding
-    // constructed while this dispose is suspended would otherwise subscribe
-    // first, and the late unsubscribe would land on the shared daemon topic.
-    final unsubscribe = _requestEventRpc('event.unsubscribe');
+    // Queue the refcounted release before any await: a replacement binding
+    // constructed while this dispose is suspended waits behind this release on
+    // the client's serialized topic RPC chain.
+    final release = _client.releaseTopics(_topics);
     await _statusSubscription?.cancel();
     _statusSubscription = null;
-    await unsubscribe;
+    await release;
   }
 }

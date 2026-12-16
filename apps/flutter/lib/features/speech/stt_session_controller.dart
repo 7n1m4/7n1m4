@@ -77,6 +77,11 @@ class SttSessionController {
   /// forward transcripts, or start the mic.
   int _generation = 0;
 
+  /// True from the synchronous entry of [stop] until teardown finishes (or a
+  /// new [start] supersedes it). Blocks outgoing `stt_session.send` frames
+  /// across the closing boundary.
+  bool _closing = false;
+
   SttSessionState get state => _state;
   String? get unavailableReason => _unavailableReason;
 
@@ -129,6 +134,7 @@ class SttSessionController {
       return _state;
     }
     final gen = ++_generation;
+    _closing = false;
     await _cancelSubs();
     if (gen != _generation) return _state;
     _interimText = '';
@@ -177,6 +183,7 @@ class SttSessionController {
     // close completes, so a same-session final arriving during the
     // close RPC still reaches [_onFrame]; they are cancelled after.
     final gen = ++_generation;
+    _closing = true;
     final micWasActive = _micSub != null;
     try {
       await _stopMic();
@@ -193,7 +200,11 @@ class SttSessionController {
     if (gen != _generation) return;
     // A restart that slipped in while awaiting owns `_micSub` now; only
     // the state landing is ours to skip (handled by the gen checks).
-    if (micWasActive && _micSub != null) return;
+    if (micWasActive && _micSub != null) {
+      _closing = false;
+      return;
+    }
+    _closing = false;
     _emitState(SttSessionState.closed);
   }
 
@@ -202,26 +213,35 @@ class SttSessionController {
   void _startMic() {
     final mic = _mic;
     if (mic == null || _micSub != null) return;
-    _micSub = mic.start().listen(_onMicChunk);
+    final micGen = _generation;
+    _micSub = mic.start().listen((chunk) => _onMicChunk(chunk, micGen));
   }
 
-  void _onMicChunk(MicChunk chunk) {
-    if (_state != SttSessionState.connected) return;
+  void _onMicChunk(MicChunk chunk, int micGen) {
+    if (_closing ||
+        micGen != _generation ||
+        _state != SttSessionState.connected) {
+      return;
+    }
     final client = _client;
     if (client == null || chunk.pcm16Bytes.isEmpty) return;
-    final gen = _generation;
     // VAD gate: silence is dropped before it costs a streaming send (and
     // cannot hallucinate transcripts). Disabled gates pass chunks through.
     for (final pass in _vadGate.filter(chunk)) {
+      if (_closing ||
+          micGen != _generation ||
+          _state != SttSessionState.connected) {
+        break;
+      }
       unawaited(
         client
             .sendChunk(pass.pcm16Bytes)
             .then((ok) {
-              if (gen != _generation || ok) return;
+              if (micGen != _generation || ok) return;
               _emitState(SttSessionState.unavailable);
             })
             .onError((Object _, StackTrace _) {
-              if (gen != _generation) return;
+              if (micGen != _generation) return;
               _emitState(SttSessionState.unavailable);
             }),
       );

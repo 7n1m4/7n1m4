@@ -33,7 +33,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 /// v13: echo_chips gain nullable `universe_id` scoping column (artifact
 /// retagging on universe switch, T3-5b :56).
 /// v14: ordered message and memory scans without sorting payloads.
-const SCHEMA_VERSION: i32 = 14;
+/// v15: rebuild `providers` with composite `primary key (id, instance_id)` so
+/// named instances coexist cleanly alongside the default `""` instance.
+const SCHEMA_VERSION: i32 = 15;
 
 /// Thread-safe SQLite database handle.
 #[derive(Clone)]
@@ -478,6 +480,70 @@ impl Database {
                 )?;
             }
         }
+        if current < 15 {
+            // Rebuild `providers` with composite `primary key (id, instance_id)`
+            // so named instances coexist alongside the default `""` instance.
+            // Guarded on `pragma table_info(providers)` so re-runs are idempotent.
+            let table_exists: bool = tx.query_row(
+                "select exists(select 1 from sqlite_master where type = 'table' and name = 'providers')",
+                [],
+                |row| row.get::<_, i32>(0).map(|v| v != 0),
+            )?;
+            if table_exists {
+                let mut pk_cols: Vec<(String, i32)> = Vec::new();
+                let mut col_names: Vec<String> = Vec::new();
+                {
+                    let mut stmt = tx.prepare("pragma table_info(providers)")?;
+                    let rows = stmt.query_map([], |row| {
+                        Ok((row.get::<_, String>(1)?, row.get::<_, i32>(5)?))
+                    })?;
+                    for r in rows {
+                        let (name, pk) = r?;
+                        col_names.push(name.clone());
+                        if pk > 0 {
+                            pk_cols.push((name, pk));
+                        }
+                    }
+                }
+                pk_cols.sort_by_key(|(_, pk)| *pk);
+                let pk_names: Vec<&str> = pk_cols.iter().map(|(n, _)| n.as_str()).collect();
+                if pk_names != ["id", "instance_id"] {
+                    let instance_expr = if col_names.iter().any(|c| c == "instance_id") {
+                        "coalesce(instance_id, '')"
+                    } else {
+                        "''"
+                    };
+                    let label_expr = if col_names.iter().any(|c| c == "label") {
+                        "coalesce(label, '')"
+                    } else {
+                        "''"
+                    };
+                    let primary_expr = if col_names.iter().any(|c| c == "is_primary") {
+                        "coalesce(is_primary, 0)"
+                    } else {
+                        "0"
+                    };
+                    tx.execute_batch(&format!(
+                        "alter table providers rename to providers_legacy_v15;
+                         create table providers (
+                             id text not null,
+                             kind text not null,
+                             config text not null,
+                             enabled integer not null default 1,
+                             updated_at integer not null,
+                             instance_id text not null default '',
+                             label text not null default '',
+                             is_primary integer not null default 0,
+                             primary key (id, instance_id)
+                         );
+                         insert into providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+                         select id, kind, config, enabled, updated_at, {instance_expr}, {label_expr}, {primary_expr}
+                         from providers_legacy_v15;
+                         drop table providers_legacy_v15;"
+                    ))?;
+                }
+            }
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -821,12 +887,16 @@ impl ProviderRepo {
             .collect()
     }
 
-    /// Get a provider by id.
+    /// Get a provider by id (prefers the primary instance, then default `""`, then newest).
     pub fn get(&self, id: &str) -> Result<Option<StoredProvider>> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let row = conn
             .query_row(
-                "select id, kind, config, enabled, updated_at, instance_id, label, is_primary from providers where id = ?1",
+                "select id, kind, config, enabled, updated_at, instance_id, label, is_primary
+                 from providers
+                 where id = ?1
+                 order by is_primary desc, case when instance_id = '' then 0 else 1 end asc, updated_at desc
+                 limit 1",
                 params![id],
                 |row| {
                     Ok(ProviderRow {
@@ -845,7 +915,7 @@ impl ProviderRepo {
         row.map(row_to_provider).transpose()
     }
 
-    /// Upsert a provider.
+    /// Upsert a provider keyed by `(id, instance_id)`.
     pub fn upsert(&self, provider: &StoredProvider) -> Result<()> {
         let kind = serde_json::to_string(&provider.kind)?;
         // serde_json::to_string on string-enum yields quoted string; store plain for readability.
@@ -859,9 +929,9 @@ impl ProviderRepo {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         conn.execute(
             "insert into providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             on conflict(id) do update set kind = excluded.kind, config = excluded.config,
+             on conflict(id, instance_id) do update set kind = excluded.kind, config = excluded.config,
              enabled = excluded.enabled, updated_at = excluded.updated_at,
-             instance_id = excluded.instance_id, label = excluded.label, is_primary = excluded.is_primary",
+             label = excluded.label, is_primary = excluded.is_primary",
             params![provider.id, kind_plain, config, provider.enabled as i64, ts, provider.instance_id, provider.label, provider.is_primary as i64],
         )?;
         Ok(())
@@ -910,10 +980,20 @@ impl ProviderRepo {
         Ok(())
     }
 
-    /// Delete a provider.
+    /// Delete all instances of a provider by id.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let conn = self.db.conn.lock().expect("database mutex poisoned");
         let n = conn.execute("delete from providers where id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    /// Delete one specific provider instance by `(id, instance_id)`.
+    pub fn delete_instance(&self, id: &str, instance_id: &str) -> Result<bool> {
+        let conn = self.db.conn.lock().expect("database mutex poisoned");
+        let n = conn.execute(
+            "delete from providers where id = ?1 and instance_id = ?2",
+            params![id, instance_id],
+        )?;
         Ok(n > 0)
     }
 }
@@ -4732,8 +4812,8 @@ mod tdd_w087_tests {
             .is_primary);
         assert!(!repo.get("prov-b").unwrap().expect("provider").is_primary);
 
-        // Re-upserting the same provider id under a new instance replaces
-        // the row (including its primary flag) under that id.
+        // Upserting the same provider id under a second named instance keeps
+        // both instances coexisting under composite PK `(id, instance_id)`.
         let prov_a2 = StoredProvider {
             instance_id: "inst-a2".to_string(),
             label: "A2".to_string(),
@@ -4741,19 +4821,28 @@ mod tdd_w087_tests {
             ..prov_a.clone()
         };
         repo.upsert_instance(&prov_a2).unwrap();
-        assert!(repo.get_instance("prov-a", "inst-a").unwrap().is_none());
+        assert!(
+            repo.get_instance("prov-a", "inst-a")
+                .unwrap()
+                .expect("original instance must coexist")
+                .is_primary
+        );
         let got_a2 = repo
             .get_instance("prov-a", "inst-a2")
             .unwrap()
-            .expect("renamed instance");
+            .expect("second instance");
         assert_eq!(got_a2.label, "A2");
-        assert!(!got_a2.is_primary, "re-upsert carries the new row's flag");
+        assert!(!got_a2.is_primary);
         assert_eq!(repo.list().unwrap()[0].id, "prov-a");
+        assert_eq!(repo.list().unwrap().len(), 3);
 
-        // set_primary for a nonexistent instance clears the id's primary
-        // flag without erroring, then a correct call restores it.
+        // set_primary switches primary between instances, and a nonexistent
+        // instance clears the id's primary flag without erroring.
         repo.set_primary("prov-a", "inst-a2").unwrap();
-        assert!(repo.get("prov-a").unwrap().expect("provider").is_primary);
+        let primary_a = repo.get("prov-a").unwrap().expect("provider");
+        assert!(primary_a.is_primary);
+        assert_eq!(primary_a.instance_id, "inst-a2");
+        assert!(!repo.get_instance("prov-a", "inst-a").unwrap().unwrap().is_primary);
         repo.set_primary("prov-a", "no-such-instance").unwrap();
         assert!(!repo.get("prov-a").unwrap().expect("provider").is_primary);
 
@@ -5123,5 +5212,128 @@ mod tdd_w087_tests {
         assert_eq!(escape_like("100%"), "100\\%");
         assert_eq!(escape_like("a\\b"), "a\\\\b");
         assert_eq!(escape_like("%_\\"), "\\%\\_\\\\");
+    }
+
+    #[test]
+    fn provider_multi_instance_coexistence_and_delete_instance() {
+        let db = w087_db();
+        let repo = ProviderRepo::new(db);
+        let primary = StoredProvider {
+            id: "openai".to_string(),
+            kind: ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({ "model": "gpt-4o", "api_key": "KEY-PRIMARY" }),
+            enabled: true,
+            updated_at: 100,
+            instance_id: String::new(),
+            label: "Primary".to_string(),
+            is_primary: true,
+        };
+        let secondary = StoredProvider {
+            id: "openai".to_string(),
+            kind: ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({ "model": "gpt-4o-mini", "api_key": "KEY-SECONDARY" }),
+            enabled: true,
+            updated_at: 200,
+            instance_id: "secondary".to_string(),
+            label: "Secondary".to_string(),
+            is_primary: false,
+        };
+        repo.upsert_instance(&primary).unwrap();
+        repo.upsert_instance(&secondary).unwrap();
+
+        let got_primary = repo
+            .get_instance("openai", "")
+            .unwrap()
+            .expect("primary instance must coexist alongside secondary");
+        let got_secondary = repo
+            .get_instance("openai", "secondary")
+            .unwrap()
+            .expect("secondary instance must exist");
+        assert_eq!(got_primary.config["api_key"], "KEY-PRIMARY");
+        assert_eq!(got_secondary.config["api_key"], "KEY-SECONDARY");
+        assert_eq!(repo.list().unwrap().len(), 2);
+
+        // `get(id)` returns the primary instance deterministically.
+        assert_eq!(repo.get("openai").unwrap().unwrap().instance_id, "");
+        repo.set_primary("openai", "secondary").unwrap();
+        assert_eq!(
+            repo.get("openai").unwrap().unwrap().instance_id,
+            "secondary"
+        );
+        assert!(!repo.get_instance("openai", "").unwrap().unwrap().is_primary);
+        assert!(
+            repo.get_instance("openai", "secondary")
+                .unwrap()
+                .unwrap()
+                .is_primary
+        );
+
+        // `delete_instance` deletes only the named instance.
+        assert!(repo.delete_instance("openai", "secondary").unwrap());
+        assert!(!repo.delete_instance("openai", "secondary").unwrap());
+        assert!(repo.get_instance("openai", "secondary").unwrap().is_none());
+        assert!(repo.get_instance("openai", "").unwrap().is_some());
+    }
+
+    #[test]
+    fn migration_v15_rebuilds_providers_with_composite_primary_key_preserving_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-v14.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "create table providers (
+                     id text primary key,
+                     kind text not null,
+                     config text not null,
+                     enabled integer not null default 1,
+                     updated_at integer not null,
+                     instance_id text not null default '',
+                     label text not null default '',
+                     is_primary integer not null default 0
+                 );
+                 insert into providers (id, kind, config, enabled, updated_at, instance_id, label, is_primary)
+                 values ('openai', 'open-ai-compatible', '{\"model\":\"gpt-4o\",\"api_key\":\"LEGACY-KEY\"}', 1, 1000, '', 'Legacy', 1);
+                 pragma user_version = 14;",
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        let version: i32 = db
+            .with_connection(|c| Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let repo = ProviderRepo::new(db);
+        let legacy = repo
+            .get_instance("openai", "")
+            .unwrap()
+            .expect("legacy row must survive v15 migration");
+        assert_eq!(legacy.config["api_key"], "LEGACY-KEY");
+        assert_eq!(legacy.label, "Legacy");
+        assert!(legacy.is_primary);
+
+        // Now a second named instance for the same provider id must coexist.
+        repo.upsert_instance(&StoredProvider {
+            id: "openai".to_string(),
+            kind: ProviderKind::OpenAiCompatible,
+            config: serde_json::json!({ "model": "gpt-4o-mini" }),
+            enabled: true,
+            updated_at: 2000,
+            instance_id: "secondary".to_string(),
+            label: "Secondary".to_string(),
+            is_primary: false,
+        })
+        .unwrap();
+        assert_eq!(repo.list().unwrap().len(), 2);
+        drop(repo);
+
+        // Reopening must be idempotent and preserve both rows.
+        let reopened = Database::open(&path).unwrap();
+        let repo2 = ProviderRepo::new(reopened);
+        assert_eq!(repo2.list().unwrap().len(), 2);
+        assert!(repo2.get_instance("openai", "").unwrap().is_some());
+        assert!(repo2.get_instance("openai", "secondary").unwrap().is_some());
     }
 }

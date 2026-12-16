@@ -578,20 +578,38 @@ fn open_tool_client(
                 return Err(format!("MCP server `{name}` has no url"));
             }
             let token = (!server.token.is_empty()).then_some(server.token.as_str());
-            let client = anima_mcp::McpHttpClient::connect_with_auth(&server.url, token)
-                .map_err(|e| format!("MCP server `{name}`: {e}"))?;
+            let headers: Vec<(String, String)> = server
+                .headers
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let headers = (!headers.is_empty()).then_some(headers);
+            let client = anima_mcp::McpHttpClient::connect_with_auth_and_headers(
+                &server.url,
+                token,
+                headers.as_deref(),
+            )
+            .map_err(|e| format!("MCP server `{name}`: {e}"))?;
             Ok(ToolClient::Http(client))
         }
         _ => {
             if server.command.trim().is_empty() {
                 return Err(format!("MCP server `{name}` has no command"));
             }
-            if let Some(root) = scratch {
+            let configured_cwd = server.cwd.trim();
+            let cwd_buf = if !configured_cwd.is_empty() {
+                Some(std::path::PathBuf::from(configured_cwd))
+            } else if let Some(root) = scratch {
                 let dir = root.join(name);
                 if let Err(err) = std::fs::create_dir_all(&dir) {
                     tracing::warn!("MCP server `{name}` cwd unavailable ({dir:?}): {err:#}");
+                    None
+                } else {
+                    Some(dir)
                 }
-            }
+            } else {
+                None
+            };
             let args: Vec<&str> = server.args.iter().map(String::as_str).collect();
             let env: Vec<(String, String)> = server
                 .env
@@ -599,8 +617,13 @@ fn open_tool_client(
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let env = (!env.is_empty()).then_some(env);
-            let client = anima_mcp::McpStdioClient::spawn(&server.command, &args, env.as_deref())
-                .map_err(|e| format!("MCP server `{name}`: {e}"))?;
+            let client = anima_mcp::McpStdioClient::spawn_with_cwd(
+                &server.command,
+                &args,
+                env.as_deref(),
+                cwd_buf.as_deref(),
+            )
+            .map_err(|e| format!("MCP server `{name}`: {e}"))?;
             Ok(ToolClient::Stdio(client))
         }
     }
@@ -1876,6 +1899,20 @@ impl ChatService {
             .insert(session_id.to_string(), cancel.clone());
     }
 
+    /// Remove `session_id`'s cancel flag only if it still points to `cancel`.
+    ///
+    /// Prevents an earlier turn's cleanup from clobbering a newer queued turn's
+    /// cancel handle registered for the same session.
+    pub fn unregister_cancel(&self, session_id: &str, cancel: &Arc<AtomicBool>) {
+        let mut guard = self.cancels.lock().expect("cancel mutex poisoned");
+        if guard
+            .get(session_id)
+            .is_some_and(|existing| Arc::ptr_eq(existing, cancel))
+        {
+            guard.remove(session_id);
+        }
+    }
+
     /// Build the turn's `ToolSpec` list from the daemon's MCP servers.
     ///
     /// Reads `settings/mcp` (`{ name: McpServerSettings }`) and keeps only
@@ -2126,10 +2163,7 @@ impl ChatService {
             )
             .await;
 
-        self.cancels
-            .lock()
-            .expect("cancel mutex poisoned")
-            .remove(&session_id);
+        self.unregister_cancel(&session_id, &cancel);
 
         match result {
             Ok(outcome) => {
@@ -5074,6 +5108,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn earlier_turn_finish_does_not_clobber_newer_cancel_handle() {
+        let (_dir, db) = test_db();
+        let service = ChatService::new(db);
+        service.register_client("mock", Arc::new(MockChatClient::pending()));
+
+        let session = service.new_session().unwrap();
+        let cancel_1 = Arc::new(AtomicBool::new(false));
+        let cancel_2 = Arc::new(AtomicBool::new(false));
+
+        service.register_cancel(&session.id, &cancel_1);
+        let svc = service.clone();
+        let sid = session.id.clone();
+        let c1 = cancel_1.clone();
+        let handle = tokio::spawn(async move {
+            svc.send_message_with_attachments(
+                Some(&sid),
+                "mock",
+                ProviderConfig::default(),
+                "mock-model",
+                "turn 1",
+                "",
+                None,
+                c1,
+                false,
+                false,
+                &[],
+                false,
+                None,
+                false,
+            )
+            .await
+        });
+
+        // Wait until Turn 1 enters streaming with cancel_1 registered.
+        for _ in 0..100 {
+            if service.status(&session.id) == ChatStatus::Streaming {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(service.status(&session.id), ChatStatus::Streaming);
+
+        // Simulate a newer queued turn registering cancel_2 for the same session.
+        service.register_cancel(&session.id, &cancel_2);
+
+        // Finish Turn 1 by flipping only cancel_1.
+        cancel_1.store(true, Ordering::SeqCst);
+        let outcome = handle.await.unwrap().unwrap();
+        assert!(outcome.stopped);
+
+        // Turn 1's cleanup MUST NOT have removed cancel_2 from the map.
+        {
+            let guard = service.cancels.lock().unwrap();
+            let current = guard
+                .get(&session.id)
+                .expect("newer cancel handle must still be registered");
+            assert!(
+                Arc::ptr_eq(current, &cancel_2),
+                "registered cancel handle must still be cancel_2"
+            );
+        }
+        assert!(
+            service.stop(session.id.clone()).await.unwrap(),
+            "stop must still reach cancel_2"
+        );
+        assert!(cancel_2.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
     async fn preregistered_cancel_stops_a_stream_before_it_registers() {
         // The daemon arms this flag in its chat.send handler, before the
         // background turn starts. A cancel immediately after the ack can
@@ -7697,6 +7800,73 @@ mod tdd_w065_tests {
         assert_eq!(
             arguments_to_string(&serde_json::json!({"a":1})),
             r#"{"a":1}"#
+        );
+    }
+
+
+    #[test]
+    fn open_tool_client_forwards_configured_cwd_and_http_headers() {
+        // 1. Stdio transport forwards `cwd`.
+        let dir = tempfile::tempdir().unwrap();
+        let srv = crate::settings::McpServerSettings {
+            transport: "stdio".into(),
+            command: "sleep".into(),
+            args: vec!["30".into()],
+            cwd: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        let client = open_tool_client("cwd-test", &srv, None).expect("stdio client must spawn");
+        let ToolClient::Stdio(stdio) = client else {
+            panic!("expected stdio tool client");
+        };
+        let pid = stdio.pid().expect("spawned stdio client must have a pid");
+        let actual_cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap();
+        let expected_cwd = dir.path().canonicalize().unwrap();
+        stdio.close();
+        assert_eq!(actual_cwd, expected_cwd, "stdio MCP client must honor configured cwd");
+
+        // 2. HTTP transport forwards configured `headers`.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (hdr_tx, hdr_rx) = std::sync::mpsc::channel::<String>();
+        let server_thread = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if idx == 0 {
+                    let _ = hdr_tx.send(req);
+                    let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("X-Custom-Secret".into(), "hdr-val-123".into());
+        let http_srv = crate::settings::McpServerSettings {
+            transport: "http".into(),
+            url: format!("http://{addr}/mcp"),
+            headers,
+            ..Default::default()
+        };
+        let mut client =
+            open_tool_client("http-hdr-test", &http_srv, None).expect("http client must connect");
+        client.initialize().expect("initialize must succeed");
+        let captured = hdr_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let _ = server_thread.join();
+        assert!(
+            captured.to_ascii_lowercase().contains("x-custom-secret: hdr-val-123"),
+            "HTTP MCP client must forward configured headers, got:\n{captured}"
         );
     }
 }

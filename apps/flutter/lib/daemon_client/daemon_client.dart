@@ -485,10 +485,98 @@ class DaemonClient {
   final Set<void Function(GatewayEventFrame event)> _eventSubscribers =
       <void Function(GatewayEventFrame event)>{};
 
+  /// Auto-subscribed built-in topics pinned by this client once authenticated.
+  /// Pinned topics are never unsubscribed by screen-level [releaseTopics] calls
+  /// so disposing a sibling screen (e.g. StageScreen) cannot kill a shared
+  /// topic like `token.delta` that ChatScreen relies on.
+  final Set<String> _pinnedTopics = <String>{};
+
+  /// Per-topic reference counts held by mounted surfaces (`ChatScreen`,
+  /// `StageRenderStateBinding`, etc.). Wire `event.subscribe` fires on 0 -> 1
+  /// (unless already pinned) and `event.unsubscribe` fires only on 1 -> 0
+  /// (unless pinned).
+  final Map<String, int> _topicRefCounts = <String, int>{};
+
+  /// Serializes wire `event.subscribe` / `event.unsubscribe` RPCs per client
+  /// so a dispose followed immediately by a replacement mount cannot reorder
+  /// onto the shared daemon socket.
+  Future<void> _topicRpcChain = Future<void>.value();
+
   /// Registers [listener] and returns its unsubscribe handle.
   void Function() onEvent(void Function(GatewayEventFrame event) listener) {
     _eventSubscribers.add(listener);
     return () => _eventSubscribers.remove(listener);
+  }
+
+  /// Acquire a refcounted subscription to one daemon event [topic].
+  Future<void> acquireTopic(String topic) => acquireTopics(<String>[topic]);
+
+  /// Release a refcounted subscription to one daemon event [topic].
+  Future<void> releaseTopic(String topic) => releaseTopics(<String>[topic]);
+
+  /// Acquire refcounted subscriptions to [topics] in a single serialized RPC.
+  Future<void> acquireTopics(Iterable<String> topics) {
+    final toSubscribe = <String>[];
+    final seen = <String>{};
+    for (final topic in topics) {
+      if (!seen.add(topic)) continue;
+      final prev = _topicRefCounts[topic] ?? 0;
+      _topicRefCounts[topic] = prev + 1;
+      if (prev == 0) {
+        toSubscribe.add(topic);
+      }
+    }
+    if (toSubscribe.isEmpty) return _topicRpcChain;
+    return _enqueueTopicRpc('event.subscribe', toSubscribe);
+  }
+
+  /// Release refcounted subscriptions to [topics] in a single serialized RPC.
+  /// Pinned built-in topics and topics still held by another caller stay
+  /// subscribed on the wire.
+  Future<void> releaseTopics(Iterable<String> topics) {
+    final toUnsubscribe = <String>[];
+    final seen = <String>{};
+    for (final topic in topics) {
+      if (!seen.add(topic)) continue;
+      final prev = _topicRefCounts[topic] ?? 0;
+      if (prev <= 0) continue;
+      final next = prev - 1;
+      if (next == 0) {
+        _topicRefCounts.remove(topic);
+        if (!_pinnedTopics.contains(topic)) {
+          toUnsubscribe.add(topic);
+        }
+      } else {
+        _topicRefCounts[topic] = next;
+      }
+    }
+    if (toUnsubscribe.isEmpty) return _topicRpcChain;
+    return _enqueueTopicRpc('event.unsubscribe', toUnsubscribe);
+  }
+
+  /// Re-send `event.subscribe` for already-acquired [topics] after a reconnect
+  /// without changing reference counts.
+  Future<void> resubscribeTopics(Iterable<String> topics) {
+    final list = <String>[];
+    final seen = <String>{};
+    for (final topic in topics) {
+      if (!seen.add(topic)) continue;
+      if (!_pinnedTopics.contains(topic)) {
+        list.add(topic);
+      }
+    }
+    if (list.isEmpty) return _topicRpcChain;
+    return _enqueueTopicRpc('event.subscribe', list);
+  }
+
+  Future<void> _enqueueTopicRpc(String action, List<String> topics) {
+    return _topicRpcChain = _topicRpcChain.then<void>((_) async {
+      try {
+        await call(action, payload: <String, dynamic>{'topics': topics});
+      } on Object {
+        // Subscription failure is non-fatal: surfaces degrade quietly.
+      }
+    });
   }
 
   final Set<void Function(PresenceChangedData)> _presenceListeners =
@@ -695,14 +783,23 @@ class DaemonClient {
   /// must not silence the topics it does support. Failures surface on the
   /// status stream as non-fatal errors; chat itself remains usable.
   void _subscribeEvents() {
-    for (final topic in <String>[
+    final builtIn = <String>[
       EventTopic.tokenDelta.wireName,
       EventTopic.settingsChanged.wireName,
       EventTopic.presenceChanged.wireName,
       EventTopic.statusChanged.wireName,
       EventTopic.acpEvent.wireName,
-    ]) {
+    ];
+    _pinnedTopics.addAll(builtIn);
+    for (final topic in builtIn) {
       unawaited(_subscribeTopic(topic));
+    }
+    final extra = _topicRefCounts.entries
+        .where((e) => e.value > 0 && !_pinnedTopics.contains(e.key))
+        .map((e) => e.key)
+        .toList(growable: false);
+    if (extra.isNotEmpty) {
+      unawaited(_enqueueTopicRpc('event.subscribe', extra));
     }
   }
 
@@ -1001,7 +1098,10 @@ class DaemonClient {
     bool genUi = true,
     Map<String, dynamic>? persona,
     List<Map<String, dynamic>>? attachments,
+    bool? toolsEnabled,
+    String? sceneHint,
   }) async {
+    final trimmedSceneHint = sceneHint?.trim();
     final reply = await _callOk(
       'chat.send',
       payload: <String, dynamic>{
@@ -1011,6 +1111,9 @@ class DaemonClient {
         if (persona != null) 'persona': persona,
         if (attachments != null && attachments.isNotEmpty)
           'attachments': attachments,
+        if (toolsEnabled != null) 'toolsEnabled': toolsEnabled,
+        if (trimmedSceneHint != null && trimmedSceneHint.isNotEmpty)
+          'sceneHint': trimmedSceneHint,
       },
     );
     final data = reply.data;
@@ -1554,10 +1657,22 @@ class DaemonClient {
   }
 
   /// Recent short-term-memory summaries (`stmm.list`).
-  Future<List<Map<String, dynamic>>> stmmList({int limit = 50}) async {
+  Future<List<Map<String, dynamic>>> stmmList({
+    int limit = 50,
+    String? characterId,
+    String? universeId,
+  }) async {
+    final charScope = characterId?.trim();
+    final univScope = universeId?.trim();
     final reply = await _callOk(
       'stmm.list',
-      payload: <String, dynamic>{'limit': limit},
+      payload: <String, dynamic>{
+        'limit': limit,
+        if (charScope != null && charScope.isNotEmpty)
+          'character_id': charScope,
+        if (univScope != null && univScope.isNotEmpty)
+          'universe_id': univScope,
+      },
     );
     return _objects(reply, 'summaries');
   }
@@ -1583,12 +1698,18 @@ class DaemonClient {
   Future<StmmRebuildResult> stmmRebuild({
     String? providerId,
     String? model,
+    String? characterId,
+    String? universeId,
   }) async {
     final pid = (providerId ?? '').trim();
     final mdl = (model ?? '').trim();
+    final charScope = (characterId ?? '').trim();
+    final univScope = (universeId ?? '').trim();
     final payload = <String, dynamic>{};
     if (pid.isNotEmpty) payload['provider_id'] = pid;
     if (mdl.isNotEmpty) payload['model'] = mdl;
+    if (charScope.isNotEmpty) payload['character_id'] = charScope;
+    if (univScope.isNotEmpty) payload['universe_id'] = univScope;
     final reply = await _callOk('stmm.rebuild', payload: payload);
     int count(String key) {
       final value = _field(reply, key);
@@ -1713,13 +1834,17 @@ class DaemonClient {
     required String id,
     required String characterId,
     required String chipJson,
+    String? universeId,
   }) async {
+    final univScope = universeId?.trim();
     final reply = await _callOk(
       'echo.upsert',
       payload: <String, dynamic>{
         'id': id,
         'character_id': characterId,
         'chip_json': chipJson,
+        if (univScope != null && univScope.isNotEmpty)
+          'universe_id': univScope,
       },
     );
     return _requiredBool(reply, 'ok');
@@ -1727,10 +1852,18 @@ class DaemonClient {
 
   /// List echo chips for [characterId] (`echo.list`), newest first as
   /// stored. Malformed rows are skipped rather than failing the list.
-  Future<List<EchoChipInfo>> echoList(String characterId) async {
+  Future<List<EchoChipInfo>> echoList(
+    String characterId, {
+    String? universeId,
+  }) async {
+    final univScope = universeId?.trim();
     final reply = await _callOk(
       'echo.list',
-      payload: <String, dynamic>{'character_id': characterId},
+      payload: <String, dynamic>{
+        'character_id': characterId,
+        if (univScope != null && univScope.isNotEmpty)
+          'universe_id': univScope,
+      },
     );
     final raw = _objects(reply, 'chips');
     final out = <EchoChipInfo>[];
@@ -2821,8 +2954,9 @@ class DaemonClient {
     final reply = await _callOk('discord.status');
     return DiscordStatus(
       running: _requiredBool(reply, 'running'),
-    // Pinned to gateway `discord.status` reply field `has_token` (snake_case).
-      hasToken: _requiredBool(reply, 'has_token'),
+      // Pinned to gateway `discord.status` reply field `hasToken` (camelCase,
+      // matching wire.rs `DiscordStatusReply` and `discord_status.reply.json`).
+      hasToken: _requiredBool(reply, 'hasToken'),
     );
   }
 
@@ -3171,6 +3305,8 @@ class DaemonClient {
   void dispose() {
     _wantsConnection = false;
     _eventSubscribers.clear();
+    _topicRefCounts.clear();
+    _pinnedTopics.clear();
     _presenceListeners.clear();
     _statusListeners.clear();
     _acpPermissionListeners.clear();

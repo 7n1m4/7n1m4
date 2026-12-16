@@ -69,38 +69,45 @@ class _AudioLlmSettingsScreenState extends State<AudioLlmSettingsScreen> {
       _error = null;
       _status = null;
     });
-    try {
-      for (final section in const <String>['audio-device', 'local-llm', 'consciousness']) {
+    String? firstError;
+    for (final section in const <String>[
+      'audio-device',
+      'local-llm',
+      'consciousness',
+    ]) {
+      try {
         final values = await widget.client.settingsGet(section);
         if (!mounted) return;
         _drafts[section] = Map<String, dynamic>.from(values);
         _loaded[section] = true;
+        if (section == 'audio-device') {
+          _audioInput.text = (values['selectedInputDevice'] ?? '').toString();
+          _audioOutput.text = (values['selectedOutputDevice'] ?? '').toString();
+          _audioInputEnabled = (values['inputEnabled'] as bool?) ?? true;
+        } else if (section == 'local-llm') {
+          _llmPath.text = (values['modelPath'] ?? '').toString();
+          _llmContext.text = (values['contextSize'] ?? '').toString();
+          _llmTemp.text = (values['temperature'] ?? '').toString();
+          _llmMaxTokens.text = (values['maxTokens'] ?? '').toString();
+          _llmGpu.text = (values['gpuLayers'] ?? '').toString();
+        } else if (section == 'consciousness') {
+          _consciousProvider.text = (values['activeProvider'] ?? '').toString();
+          _consciousModel.text = (values['activeModel'] ?? '').toString();
+          _consciousCustom.text =
+              (values['activeCustomModel'] ?? '').toString();
+        }
+      } on Object catch (e) {
+        if (!mounted) return;
+        firstError ??= e is DaemonClientException
+            ? userSafeConnectionError(e, context: 'settings.load:audio-llm')
+            : 'Settings could not be loaded.';
       }
-      if (!mounted) return;
-      final audio = _drafts['audio-device']!;
-      _audioInput.text = (audio['selectedInputDevice'] ?? '').toString();
-      _audioOutput.text = (audio['selectedOutputDevice'] ?? '').toString();
-      _audioInputEnabled = (audio['inputEnabled'] as bool?) ?? true;
-
-      final llm = _drafts['local-llm']!;
-      _llmPath.text = (llm['modelPath'] ?? '').toString();
-      _llmContext.text = (llm['contextSize'] ?? '').toString();
-      _llmTemp.text = (llm['temperature'] ?? '').toString();
-      _llmMaxTokens.text = (llm['maxTokens'] ?? '').toString();
-      _llmGpu.text = (llm['gpuLayers'] ?? '').toString();
-
-      final c = _drafts['consciousness']!;
-      _consciousProvider.text = (c['activeProvider'] ?? '').toString();
-      _consciousModel.text = (c['activeModel'] ?? '').toString();
-      _consciousCustom.text = (c['activeCustomModel'] ?? '').toString();
-    } on Object catch (e) {
-      if (!mounted) return;
-      setState(() => _error = e is DaemonClientException
-          ? userSafeConnectionError(e, context: 'settings.load:audio-llm')
-          : 'Settings could not be loaded.');
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
+    if (!mounted) return;
+    setState(() {
+      _error = firstError;
+      _busy = false;
+    });
   }
 
   Future<void> _save(String section) async {

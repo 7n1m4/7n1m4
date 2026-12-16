@@ -178,8 +178,12 @@ void main() {
 
     expect(sentPayload, isNotNull);
     expect(sentPayload!['genUi'], isTrue);
+    expect(sentPayload!['toolsEnabled'], isTrue);
     expect(sentPayload!['content'], 'make a widget');
-    expect(sentPayload!.keys, <String>{'sessionId', 'content', 'genUi'});
+    expect(
+      sentPayload!.keys,
+      <String>{'sessionId', 'content', 'genUi', 'toolsEnabled'},
+    );
   });
 
   testWidgets('replayed history rehydrates A2UI widgets', (tester) async {

@@ -8,7 +8,8 @@
 //! - **chats** — `sessions` / `messages` (SQLite),
 //! - **memory** — `summaries` / `journal_entries` / `memory_embeddings` (SQLite),
 //! - **providers** — `providers` (SQLite; **contains API keys**, see manifest),
-//! - **characters** — CCv2/CCv3 card files under `<profile>/cards` (not SQLite).
+//! - **characters** — CCv2/CCv3 card files under `<profile>/cards` plus the
+//!   daemon's SQLite `cards` table (exported as `characters/sqlite_cards.json`).
 //!
 //! Backgrounds are Flutter client-local state (`scenes.json` in the app
 //! support directory, written by the former Vue background gallery's
@@ -21,10 +22,11 @@
 //! are in-process: the format stays byte-simple and debuggable by hand.
 //!
 //! Restore semantics ([`commit_archive`]) are deliberately narrow: sessions,
-//! messages, summaries and journal entries are inserted with
-//! `INSERT OR IGNORE` (existing rows win). Cards and provider credentials are
-//! **not** applied by commit in this build; the report lists them under
-//! `not_applied` so callers can surface that honestly.
+//! messages, summaries, journal entries, and SQLite-backed character cards
+//! are inserted with `INSERT OR IGNORE` (existing rows win). Raw filesystem
+//! card files and provider credentials are **not** applied by commit in this
+//! build; the report lists them under `not_applied` so callers can surface
+//! that honestly.
 //!
 //! Scrubbing ([`scrub_session_media`]) scans `messages` for inline
 //! `data:image/*;base64,…` payloads (and the raw tool-payload variant the Vue
@@ -47,7 +49,8 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use anima_store::{
-    MessageRepo, ScrubRunRepo, StoredJournalEntry, StoredScrubRun, StoredSession, StoredSummary,
+    MessageRepo, ScrubRunRepo, StoredCard, StoredJournalEntry, StoredScrubRun, StoredSession,
+    StoredSummary,
 };
 
 // ============================================================================
@@ -456,8 +459,63 @@ fn count_card_files(dir: &Path, count: &mut u64, bytes: &mut u64) {
     }
 }
 
+/// Character cards stored in the daemon's SQLite `cards` table, oldest first.
+///
+/// Returns an empty vec when the `cards` table does not exist so pre-v7
+/// databases still export the filesystem `card_dirs` alone.
+fn sqlite_card_documents(db: &anima_store::Database) -> Result<Vec<StoredCard>> {
+    db.with_connection(|conn| {
+        let exists: bool = conn.query_row(
+            "select exists(select 1 from sqlite_master where type = 'table' and name = 'cards')",
+            [],
+            |r| r.get::<_, i32>(0).map(|v| v != 0),
+        )?;
+        if !exists {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "select id, name, document, created_at, updated_at
+             from cards order by updated_at asc, rowid asc",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(StoredCard {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    document: r.get(2)?,
+                    created_at: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok::<Vec<StoredCard>, anyhow::Error>(rows)
+    })
+}
+
+/// `(count, document bytes)` for SQLite `cards` rows; `(0, 0)` when the table
+/// is absent so pre-v7 databases still report characters from `card_dirs`.
+fn sqlite_card_domain_stats(db: &anima_store::Database) -> Result<(u64, u64)> {
+    db.with_connection(|conn| {
+        let exists: bool = conn.query_row(
+            "select exists(select 1 from sqlite_master where type = 'table' and name = 'cards')",
+            [],
+            |r| r.get::<_, i32>(0).map(|v| v != 0),
+        )?;
+        if !exists {
+            return Ok((0, 0));
+        }
+        let (count, bytes): (u64, u64) = conn.query_row(
+            "select count(*), coalesce(sum(length(document)), 0) from cards",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64)),
+        )?;
+        Ok((count, bytes))
+    })
+}
+
 /// Compute per-domain stats for the vault. `card_dirs` are scanned for card
-/// files (characters domain); pass an empty slice to skip that scan.
+/// files and the SQLite `cards` table is counted (characters domain); pass an
+/// empty slice to skip the filesystem scan.
 pub fn stats(db: &anima_store::Database, card_dirs: &[PathBuf]) -> Result<VaultStats> {
     stats_with_counts(db, card_dirs).map(|(stats, _)| stats)
 }
@@ -470,7 +528,9 @@ pub fn stats_with_counts(
     let (sessions, messages, chat_bytes) = message_and_session_bytes(db)?;
     let (summaries, journal_entries, embeddings, memory_bytes) = memory_domain_bytes(db)?;
     let (provider_count, provider_bytes) = provider_domain_bytes(db)?;
-    let (card_count, card_bytes) = card_domain_bytes(card_dirs);
+    let (fs_count, fs_bytes) = card_domain_bytes(card_dirs);
+    let (db_count, db_bytes) = sqlite_card_domain_stats(db)?;
+    let (card_count, card_bytes) = (fs_count + db_count, fs_bytes + db_bytes);
 
     let domains = vec![
         DomainStats {
@@ -629,7 +689,7 @@ pub fn collect_archive(
         })?;
         let journals: Vec<StoredJournalEntry> = db.with_connection(|conn| {
             let mut stmt = conn.prepare(
-                "select id, kind, content, embedding, created_at, updated_at
+                "select id, kind, content, embedding, created_at, updated_at, character_id, universe_id
                  from journal_entries order by created_at asc",
             )?;
             let rows = stmt
@@ -642,8 +702,8 @@ pub fn collect_archive(
                         embedding: embedding.and_then(|e| serde_json::from_str(&e).ok()),
                         created_at: r.get(4)?,
                         updated_at: r.get(5)?,
-                        character_id: None,
-                        universe_id: None,
+                        character_id: r.get(6)?,
+                        universe_id: r.get(7)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -694,7 +754,8 @@ pub fn collect_archive(
 
     if selection.characters {
         let docs = card_documents(card_dirs)?;
-        counts.insert("characters".into(), docs.len().into());
+        let sqlite_cards = sqlite_card_documents(db)?;
+        counts.insert("characters".into(), (docs.len() + sqlite_cards.len()).into());
         for (path, _, bytes) in &docs {
             let file_name = path
                 .file_name()
@@ -702,7 +763,13 @@ pub fn collect_archive(
                 .unwrap_or_else(|| "card.bin".into());
             files.push((format!("characters/cards/{file_name}"), bytes.clone()));
         }
-        let names: Vec<_> = docs
+        if !sqlite_cards.is_empty() {
+            files.push((
+                "characters/sqlite_cards.json".into(),
+                serde_json::to_vec_pretty(&sqlite_cards)?,
+            ));
+        }
+        let mut names: Vec<_> = docs
             .iter()
             .map(|(_, meta, _)| {
                 meta.get("name")
@@ -711,6 +778,7 @@ pub fn collect_archive(
                     .to_string()
             })
             .collect();
+        names.extend(sqlite_cards.iter().map(|c| c.name.clone()));
         files.push((
             "characters/manifest.json".into(),
             serde_json::to_vec_pretty(&names)?,
@@ -853,9 +921,35 @@ pub fn inspect_archive(bytes: &[u8]) -> Result<InspectionReport> {
             .push(serde_json::json!({"id": "characters", "entries": card_entries, "bytes": bytes}));
     }
 
-    let companion_names = by_name("characters/manifest.json")
+    let sqlite_cards: Vec<StoredCard> = match by_name("characters/sqlite_cards.json") {
+        Some(s) => serde_json::from_slice(&s.data)?,
+        None => Vec::new(),
+    };
+    if !sqlite_cards.is_empty() {
+        let bytes: u64 = by_name("characters/sqlite_cards.json")
+            .map(|s| s.data.len() as u64)
+            .unwrap_or(0);
+        if let Some(chars) = domains
+            .iter_mut()
+            .find(|d| d.get("id").and_then(|v| v.as_str()) == Some("characters"))
+        {
+            chars["entries"] = (chars["entries"].as_u64().unwrap_or(0) + sqlite_cards.len() as u64).into();
+            chars["bytes"] = (chars["bytes"].as_u64().unwrap_or(0) + bytes).into();
+        } else {
+            domains.push(
+                serde_json::json!({"id": "characters", "entries": sqlite_cards.len(), "bytes": bytes}),
+            );
+        }
+    }
+
+    let mut companion_names: Vec<String> = by_name("characters/manifest.json")
         .and_then(|m| serde_json::from_slice::<Vec<String>>(&m.data).ok())
         .unwrap_or_default();
+    for card in &sqlite_cards {
+        if !companion_names.contains(&card.name) {
+            companion_names.push(card.name.clone());
+        }
+    }
 
     Ok(InspectionReport {
         format,
@@ -893,8 +987,9 @@ pub struct CommitReport {
 /// Apply a vault archive to the local store.
 ///
 /// Existing rows win (`INSERT OR IGNORE`); nothing is ever deleted or
-/// overwritten. Only `chats` and `memory` are applied; `providers` and
-/// `characters` are reported in `not_applied`.
+/// overwritten. `chats`, `memory`, and SQLite-backed `characters` (via
+/// `characters/sqlite_cards.json`) are applied; `providers` and raw
+/// filesystem card files are reported in `not_applied`.
 pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<CommitReport> {
     let entries = zip_read(bytes)?;
     let by_name = |needle: &str| entries.iter().find(|e| e.name == needle);
@@ -982,8 +1077,8 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
                 let summaries: Vec<StoredSummary> = serde_json::from_slice(&e.data)?;
                 for s in &summaries {
                     let inserted = tx.execute(
-                        "insert or ignore into summaries (id, day, content, source_session_ids, token_estimate, created_at)
-                         values (?1, ?2, ?3, ?4, ?5, ?6)",
+                        "insert or ignore into summaries (id, day, content, source_session_ids, token_estimate, created_at, character_id, universe_id)
+                         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         rusqlite::params![
                             s.id,
                             s.day,
@@ -991,6 +1086,8 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
                             serde_json::to_string(&s.source_session_ids)?,
                             s.token_estimate,
                             s.created_at,
+                            s.character_id,
+                            s.universe_id,
                         ],
                     )?;
                     report.summaries_inserted += inserted as u64;
@@ -1000,8 +1097,8 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
                 let journals: Vec<StoredJournalEntry> = serde_json::from_slice(&e.data)?;
                 for j in &journals {
                     let inserted = tx.execute(
-                        "insert or ignore into journal_entries (id, kind, content, embedding, created_at, updated_at)
-                         values (?1, ?2, ?3, ?4, ?5, ?6)",
+                        "insert or ignore into journal_entries (id, kind, content, embedding, created_at, updated_at, character_id, universe_id)
+                         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                         rusqlite::params![
                             j.id,
                             j.kind,
@@ -1009,6 +1106,8 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
                             j.embedding.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default()),
                             j.created_at,
                             j.updated_at,
+                            j.character_id,
+                            j.universe_id,
                         ],
                     )?;
                     report.journal_entries_inserted += inserted as u64;
@@ -1020,11 +1119,47 @@ pub fn commit_archive(db: &anima_store::Database, bytes: &[u8]) -> Result<Commit
         report.applied.push("memory".into());
     }
 
-    for domain in ["providers/", "characters/"] {
-        if domain_names(domain) {
-            report
-                .not_applied
-                .push(domain.trim_end_matches('/').to_string());
+    if domain_names("providers/") {
+        report.not_applied.push("providers".to_string());
+    }
+
+    if domain_names("characters/") {
+        // SQLite-backed cards round-trip through `characters/sqlite_cards.json`
+        // with existing-row-wins semantics; raw filesystem card files are not
+        // materialized to disk and stay reported as not applied.
+        if let Some(e) = by_name("characters/sqlite_cards.json") {
+            let cards: Vec<StoredCard> = serde_json::from_slice(&e.data)?;
+            db.with_connection(|conn| {
+                let exists: bool = conn.query_row(
+                    "select exists(select 1 from sqlite_master where type = 'table' and name = 'cards')",
+                    [],
+                    |r| r.get::<_, i32>(0).map(|v| v != 0),
+                )?;
+                if exists {
+                    let tx = conn.unchecked_transaction()?;
+                    for c in &cards {
+                        tx.execute(
+                            "insert or ignore into cards (id, name, document, created_at, updated_at)
+                             values (?1, ?2, ?3, ?4, ?5)",
+                            rusqlite::params![
+                                c.id,
+                                c.name,
+                                c.document,
+                                c.created_at,
+                                c.updated_at,
+                            ],
+                        )?;
+                    }
+                    tx.commit()?;
+                }
+                Ok::<(), anyhow::Error>(())
+            })?;
+            report.applied.push("characters".into());
+        }
+        if entries.iter().any(|e| e.name.starts_with("characters/cards/"))
+            || by_name("characters/sqlite_cards.json").is_none()
+        {
+            report.not_applied.push("characters".to_string());
         }
     }
 
@@ -2255,5 +2390,148 @@ mod tdd_w080_tests {
         assert_eq!(&content[range.0..range.1], "QUJD");
         let no_marker = "data:image/png;utf8,QUJD";
         assert!(payload_range_of(no_marker, 0, no_marker.len()).is_none());
+    }
+}
+#[cfg(test)]
+mod tdd_lane_b2_tests {
+    use super::*;
+    use anima_store::{CardRepo, JournalRepo, JournalScope};
+
+    fn b2_db(dir: &tempfile::TempDir) -> anima_store::Database {
+        anima_store::Database::open(&dir.path().join("b2.sqlite")).expect("open db")
+    }
+
+    fn b2_memory_selection() -> VaultSelection {
+        VaultSelection {
+            characters: false,
+            chats: false,
+            memory: true,
+            providers: false,
+        }
+    }
+
+    #[test]
+    fn b2_journal_export_preserves_character_and_universe_scope() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = b2_db(&dir);
+        let jid = JournalRepo::new(db.clone())
+            .append_scoped(
+                "note",
+                "scoped memory entry",
+                None,
+                &JournalScope {
+                    character_id: Some("char-1".into()),
+                    universe_id: Some("uni-9".into()),
+                },
+            )
+            .expect("append scoped journal");
+        let archive = collect_archive(&db, &[], b2_memory_selection()).expect("collect");
+        let entries = zip_read(&archive).expect("read");
+        let je = entries
+            .iter()
+            .find(|e| e.name == "memory/journal_entries.json")
+            .expect("journal file");
+        let vals: Vec<serde_json::Value> = serde_json::from_slice(&je.data).expect("json");
+        let row = vals.iter().find(|v| v["id"] == jid).expect("row");
+        assert_eq!(row["character_id"], "char-1", "journal scope lost on export: {row}");
+        assert_eq!(row["universe_id"], "uni-9", "journal scope lost on export: {row}");
+    }
+
+    #[test]
+    fn b2_commit_restores_scoped_summaries_and_journals() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = b2_db(&dir);
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "format": "airi-vault", "version": 1u8, "created_at": 1i64,
+            "includes_secrets": false, "domains": ["memory"], "counts": {},
+        }))
+        .expect("manifest");
+        let summaries = serde_json::to_vec(&vec![serde_json::json!({
+            "id": "sum-scoped", "day": "2026-01-01", "content": "scoped",
+            "source_session_ids": [], "token_estimate": 1i64, "created_at": 1000i64,
+            "character_id": "char-7", "universe_id": "uni-3",
+        })])
+        .expect("summaries");
+        let journals = serde_json::to_vec(&vec![serde_json::json!({
+            "id": "j-scoped", "kind": "note", "content": "scoped journal",
+            "embedding": null, "created_at": 1000i64, "updated_at": 1000i64,
+            "character_id": "char-7", "universe_id": "uni-3",
+        })])
+        .expect("journals");
+        let refs: Vec<(&str, &[u8])> = vec![
+            ("manifest.json", &manifest),
+            ("memory/summaries.json", &summaries),
+            ("memory/journal_entries.json", &journals),
+        ];
+        let archive = zip_stored(&refs).expect("zip");
+        let report = commit_archive(&db, &archive).expect("commit");
+        assert_eq!(report.summaries_inserted, 1);
+        assert_eq!(report.journal_entries_inserted, 1);
+        let (cid, uid): (Option<String>, Option<String>) = db
+            .with_connection(|conn| {
+                let row: (Option<String>, Option<String>) = conn.query_row(
+                    "select character_id, universe_id from summaries where id = 'sum-scoped'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                Ok::<_, anyhow::Error>(row)
+            })
+            .expect("read summary scope");
+        assert_eq!(cid, Some("char-7".to_string()), "summary scope leaked to global");
+        assert_eq!(uid, Some("uni-3".to_string()), "summary scope leaked to global");
+        let (jcid, juid): (Option<String>, Option<String>) = db
+            .with_connection(|conn| {
+                let row: (Option<String>, Option<String>) = conn.query_row(
+                    "select character_id, universe_id from journal_entries where id = 'j-scoped'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                Ok::<_, anyhow::Error>(row)
+            })
+            .expect("read journal scope");
+        assert_eq!(jcid, Some("char-7".to_string()), "journal scope leaked to global");
+        assert_eq!(juid, Some("uni-3".to_string()), "journal scope leaked to global");
+    }
+
+    #[test]
+    fn b2_sqlite_cards_visible_to_stats_export_and_restore() {
+        let dir = tempfile::tempdir().expect("dir");
+        let db = b2_db(&dir);
+        CardRepo::new(db.clone())
+            .insert("card-1", r#"{"data":{"name":"SqliteHero"}}"#, "SqliteHero")
+            .expect("insert card");
+        // Stats must see SQLite cards even with no card dirs.
+        let (stats, _) = stats_with_counts(&db, &[]).expect("stats");
+        let chars = stats
+            .domains
+            .iter()
+            .find(|d| d.id == "characters")
+            .expect("characters domain");
+        assert_eq!(chars.count, 1, "SQLite cards invisible to stats: {stats:?}");
+        // Export must carry them with accurate companion names.
+        let archive =
+            collect_archive(&db, &[], VaultSelection::all()).expect("collect");
+        let report = inspect_archive(&archive).expect("inspect");
+        assert!(
+            report.companion_names.contains(&"SqliteHero".to_string()),
+            "companion names missing SQLite card: {:?}",
+            report.companion_names
+        );
+        // Restore must bring the card back via INSERT OR IGNORE.
+        let dir2 = tempfile::tempdir().expect("dir2");
+        let db2 = b2_db(&dir2);
+        commit_archive(&db2, &archive).expect("commit");
+        let got = CardRepo::new(db2.clone())
+            .get("card-1")
+            .expect("get")
+            .expect("card restored");
+        assert_eq!(got.name, "SqliteHero");
+        // Idempotent: a second commit into the same db inserts nothing new.
+        let again = commit_archive(&db2, &archive).expect("recommit");
+        assert_eq!(
+            CardRepo::new(db2.clone()).get("card-1").expect("get").expect("card").name,
+            "SqliteHero"
+        );
+        let _ = again;
     }
 }

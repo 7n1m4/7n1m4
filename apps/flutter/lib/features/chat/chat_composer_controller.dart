@@ -807,6 +807,7 @@ class ChatComposerController extends ChangeNotifier {
         genUi: true,
         persona: persona,
         attachments: attachmentPayload,
+        toolsEnabled: true,
       );
       // ChatSendReply is serde camelCase on the wire (sessionId/messageId);
       // snake_case here left the session unset so Stop cancelled nothing.

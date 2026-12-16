@@ -355,6 +355,7 @@ class ProviderLifecycle {
   const ProviderLifecycle({
     required this.providerId,
     required this.loaded,
+    this.disposed = false,
     required this.note,
   });
 
@@ -363,6 +364,7 @@ class ProviderLifecycle {
         providerId: (json['providerId'] ?? json['provider_id'] ?? '')
             .toString(),
         loaded: json['loaded'] == true,
+        disposed: json['disposed'] == true,
         note: (json['note'] ?? '').toString(),
       );
 
@@ -371,6 +373,10 @@ class ProviderLifecycle {
   /// True only for a daemon-native handle (kokoro-local). Client-side
   /// engines answer false with an honest "runs on device" note.
   final bool loaded;
+
+  /// True for `providers.dispose_instance` when a daemon-owned handle was
+  /// released; false for client-side/remote providers or `load_model` replies.
+  final bool disposed;
   final String note;
 }
 

@@ -85,6 +85,21 @@ fn output_size_for_scale(scale: f64) -> u32 {
         .clamp(51.0, 2048.0) as u32
 }
 
+/// Clamp `v` into `[lo, hi]`, sanitizing non-finite wire values to `0.0`.
+///
+/// `f32::clamp` passes `NaN` through verbatim, which would poison the
+/// lip-sync, emotion, and ambient sinks below (and through them the mixer's
+/// morph weights). Untrusted weights go through here so `NaN` and
+/// `±INFINITY` collapse to silence instead of spreading. All call sites use
+/// `lo == 0.0`, so `0.0` is the correct fallback everywhere here.
+fn clamp_finite(v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        0.0
+    }
+}
+
 /// Parse an optional options JSON into [`MmdModelOptions`]; every invalid
 /// field falls back to its default independently.
 fn parse_mmd_model_options(options_json: Option<&str>) -> MmdModelOptions {
@@ -1605,7 +1620,7 @@ impl MmdNativeRenderer {
                 "mmd: model has no vowel mouth morphs (あ/い/う/え/お); lip-sync cannot move the mouth"
             );
         }
-        model.lip_sync_sink = weight.clamp(0.0, 1.0);
+        model.lip_sync_sink = clamp_finite(weight, 0.0, 1.0);
         let index = slot_index(MorphSlot::VowelA);
         model.weights[index] = model.lip_sync_sink * MOUTH_OPEN_CAP;
         Ok(())
@@ -1628,7 +1643,7 @@ impl MmdNativeRenderer {
         let preset = emotion_preset(tag).ok_or_else(|| {
             anyhow::anyhow!("mmd: unknown emotion tag {tag:?} (the model has no such morph set)")
         })?;
-        let normalized = intensity.clamp(0.0, 1.0);
+        let normalized = clamp_finite(intensity, 0.0, 1.0);
         model.emotion_from = model.weights;
         model.emotion_to = model.weights;
         for slot in EXPRESSION_SLOTS {
@@ -1669,7 +1684,7 @@ impl MmdNativeRenderer {
         handle: airi_render_handle,
         phase: f32,
     ) -> anyhow::Result<()> {
-        self.model_mut(handle)?.ambient_phase = phase.clamp(0.0, 1.0);
+        self.model_mut(handle)?.ambient_phase = clamp_finite(phase, 0.0, 1.0);
         Ok(())
     }
 
@@ -2907,5 +2922,27 @@ mod tdd_w159_tests {
         assert_eq!(motion_duration_seconds(&motion_with(&[30, 90], &[300])), 10.0);
         assert_eq!(motion_duration_seconds(&motion_with(&[90, 30], &[])), 3.0);
         assert_eq!(motion_duration_seconds(&motion_with(&[0], &[])), 0.0);
+    }
+}
+#[cfg(test)]
+mod tdd_b2_clamp_tests {
+    use super::clamp_finite;
+
+    #[test]
+    fn nan_and_infinite_weights_sanitize_to_zero() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = clamp_finite(bad, 0.0, 1.0);
+            assert_eq!(got, 0.0, "wire weight {bad} must sanitize to 0.0");
+            assert!(got.is_finite(), "sanitized weight must be finite, got {got}");
+        }
+    }
+
+    #[test]
+    fn finite_weights_clamp_normally() {
+        assert_eq!(clamp_finite(0.5, 0.0, 1.0), 0.5);
+        assert_eq!(clamp_finite(0.0, 0.0, 1.0), 0.0);
+        assert_eq!(clamp_finite(1.0, 0.0, 1.0), 1.0);
+        assert_eq!(clamp_finite(2.5, 0.0, 1.0), 1.0);
+        assert_eq!(clamp_finite(-2.5, 0.0, 1.0), 0.0);
     }
 }
