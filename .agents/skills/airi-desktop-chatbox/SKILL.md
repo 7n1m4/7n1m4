@@ -37,7 +37,8 @@ Read only the reference matching the change:
 - Display cleanup: `apps/flutter/lib/features/chat/chat_message_display.dart`
   (`stripMarkers`); archetype bubble style from `chat_archetype_style.dart`.
 - Navigation shell: `apps/flutter/lib/navigation/navigation_shell.dart`
-  (`NavigationShell`) - thin, seven destinations, no business logic.
+  (`NavigationShell`) - thin, seven destinations, no business logic; its
+  `_loadCards` drains all `cards.list` pages (bounded `cardsListPage(limit: 200, cursor: nextCursor)` loop, `_cardReadGeneration` checked after every page) so persisted `activeCardId`/selection resolves against the full library, with page failure surfacing `_cardError`.
 - Send/cancel/stream routing: [interaction pipelines](../airi-interaction-pipelines/SKILL.md).
 - ACT/emotion marker grammar: [acting cue tokens](../airi-acting-cue-act-tokens/SKILL.md).
 
@@ -60,6 +61,12 @@ Read only the reference matching the change:
 - Drafts are session-scoped via `ComposerDraftStore`; switching session
   must not leak another session's draft or attachments.
 - Style keys come from session/persona, never message text or sender name.
+- Chat character dropdown (`_loadContext` in `chat_screen.dart`) drains all
+  `cards.list` pages (`cardsListPage(limit: 200, cursor: nextCursor)` while
+  `truncated && nextCursor != null && items.isNotEmpty`, `_contextReadGeneration`
+  checked between pages) so it exposes the full library, not the default-50
+  first page; `sessionsList` stays concurrent and a page failure surfaces
+  `_contextError`.
 
 ## Symptoms → first check
 

@@ -1516,13 +1516,35 @@ class ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// Drain every `cards.list` page (200 at a time) so the character
+  /// dropdown reaches beyond page 1. The keyset cursor strictly advances
+  /// and the non-empty guard stops legacy empty pages from spinning.
+  Future<List<Map<String, dynamic>>> _loadAllCards(int generation) async {
+    final cards = <Map<String, dynamic>>[];
+    var page = await widget.client.cardsListPage(limit: 200);
+    while (true) {
+      if (!mounted || generation != _contextReadGeneration) {
+        return cards;
+      }
+      cards.addAll(page.items);
+      if (!page.truncated || page.nextCursor == null || page.items.isEmpty) {
+        break;
+      }
+      page = await widget.client.cardsListPage(
+        limit: 200,
+        cursor: page.nextCursor,
+      );
+    }
+    return cards;
+  }
+
   Future<void> _loadContext() async {
     final generation = ++_contextReadGeneration;
     try {
       final results = await Future.wait<List<Map<String, dynamic>>>(
         <Future<List<Map<String, dynamic>>>>[
           widget.client.sessionsList(),
-          widget.client.cardsList(),
+          _loadAllCards(generation),
         ],
       );
       if (!mounted || generation != _contextReadGeneration) return;

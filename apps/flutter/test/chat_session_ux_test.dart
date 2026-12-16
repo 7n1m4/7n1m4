@@ -33,6 +33,9 @@ class _ChatContextClient extends FakeChatClient {
       <Map<String, dynamic>?>[];
   bool forkFails = false;
   bool activateFails = false;
+  bool paginatedCards = false;
+  final List<Map<String, dynamic>?> cardListPayloads =
+      <Map<String, dynamic>?>[];
   Completer<void>? activation;
   final List<Completer<RpcReply>> heldHistories = <Completer<RpcReply>>[];
 
@@ -75,6 +78,37 @@ class _ChatContextClient extends FakeChatClient {
       );
     }
     if (action == 'cards.list') {
+      cardListPayloads.add(payload);
+      if (paginatedCards) {
+        final seenCursor = payload?['cursor'];
+        const expectedCursor = <String, dynamic>{
+          'updatedAt': 100,
+          'rowId': 9,
+        };
+        if (seenCursor == expectedCursor) {
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'cards': <Map<String, dynamic>>[
+                <String, dynamic>{'id': 'card-2', 'name': 'Card Two Beyond'},
+              ],
+              'truncated': false,
+            },
+          );
+        }
+        return RpcReply(
+          action: action,
+          ok: true,
+          data: <String, dynamic>{
+            'cards': <Map<String, dynamic>>[
+              <String, dynamic>{'id': 'card-1', 'name': 'Card One'},
+            ],
+            'truncated': true,
+            'cursor': expectedCursor,
+          },
+        );
+      }
       return RpcReply(
         action: action,
         ok: true,
@@ -251,6 +285,34 @@ void main() {
     expect(client.actions, contains('cards.list'));
     expect(find.byKey(const Key('chat-sessions-button')), findsOneWidget);
     expect(find.byKey(const Key('chat-character-dropdown')), findsOneWidget);
+  });
+
+  testWidgets('character dropdown exposes a card from the second page', (
+    tester,
+  ) async {
+    final client = _ChatContextClient()..paginatedCards = true;
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ChatScreen(client: client)),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final dropdown = tester.widget<DropdownButton<String?>>(
+      find.byKey(const Key('chat-character-dropdown')),
+    );
+    final labels = dropdown.items!
+        .map((item) => (item.child as Text).data)
+        .toList();
+    expect(labels, contains('Card Two Beyond'));
+    expect(client.cardListPayloads, hasLength(2));
+    expect(client.cardListPayloads[0], containsPair('limit', 200));
+    expect(
+      client.cardListPayloads[1]?['cursor'],
+      <String, dynamic>{'updatedAt': 100, 'rowId': 9},
+    );
   });
 
   testWidgets('session panel starts a new chat without deleting daemon state', (

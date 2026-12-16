@@ -373,7 +373,23 @@ class _NavigationShellState extends State<NavigationShell> {
   Future<void> _loadCards() async {
     final generation = ++_cardReadGeneration;
     try {
-      final cards = await widget.client.cardsList();
+      // Drain every page (200 at a time) so a persisted activeCardId
+      // beyond page 1 is still visible. The keyset cursor strictly
+      // advances and the non-empty guard stops legacy empty pages.
+      final cards = <Map<String, dynamic>>[];
+      var page = await widget.client.cardsListPage(limit: 200);
+      while (true) {
+        if (!mounted || generation != _cardReadGeneration) return;
+        cards.addAll(page.items);
+        if (!page.truncated || page.nextCursor == null || page.items.isEmpty) {
+          break;
+        }
+        page = await widget.client.cardsListPage(
+          limit: 200,
+          cursor: page.nextCursor,
+        );
+      }
+      if (!mounted || generation != _cardReadGeneration) return;
       final persistedId = await _daemonActiveCardId(widget.client);
       if (!mounted || generation != _cardReadGeneration) return;
       final id = _resolveSelectedCardId(cards, persistedId);

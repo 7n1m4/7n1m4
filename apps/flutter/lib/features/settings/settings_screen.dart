@@ -368,11 +368,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// source: it must not clear the provider/runtime state loaded above.
   Future<void> _loadCards() async {
     try {
-      // NOTICE: the daemon may cap `cards.list` below this limit; only the
-      // first 200 cards can appear in the search index, not the whole library.
-      final page = await widget.client.cardsListPage(limit: 200);
+      // Drain every page (200 at a time) so the search index covers the
+      // whole library. The keyset cursor strictly advances and the
+      // non-empty guard stops legacy empty pages from spinning.
+      final cards = <Map<String, dynamic>>[];
+      var page = await widget.client.cardsListPage(limit: 200);
+      while (true) {
+        if (!mounted) return;
+        cards.addAll(page.items);
+        if (!page.truncated || page.nextCursor == null || page.items.isEmpty) {
+          break;
+        }
+        page = await widget.client.cardsListPage(
+          limit: 200,
+          cursor: page.nextCursor,
+        );
+      }
       if (!mounted) return;
-      setState(() => _cards = page.items.toList(growable: false));
+      setState(() => _cards = cards.toList(growable: false));
     } on Object catch (_) {
       if (mounted) setState(() => _cards = const <Map<String, dynamic>>[]);
     }

@@ -22,7 +22,7 @@ Flutter is the sole UI; the Rust daemon owns cards, sessions, settings, and plat
 
 - Page order in `build()`: Home (Control), Chat, Settings (`settingsDestinationIndex = 2`), Connections, About, `_buildStage()` (Stage, index 5), SpeechPlayground (Speech). Bottom-bar labels must stay parallel to this list.
 - Hidden `IndexedStack` pages stay alive. Selecting a non-stage destination sets `_stageVisible = false`, calls `_stageRender.setPaused(true)`, and wraps the stage in `TickerMode(enabled: _stageVisible)` — that is the only pause this shell performs; do not assume OS suspend/lock handling here.
-- Selecting Chat (1) or Stage (5) reloads cards and caption settings; Chat also reloads its feed. Shell surfaces `_cardError`/`_sceneError`/`_writeError` above the stage; `StageScreen` receives `cardId` and does not re-read cards.
+- Selecting Chat (1) or Stage (5) reloads cards and caption settings; Chat also reloads its feed. `_loadCards` drains all `cards.list` pages (`cardsListPage(limit: 200, cursor: nextCursor)` while `truncated && nextCursor != null && items.isNotEmpty`, `_cardReadGeneration` checked after every page), so persisted `activeCardId`/selection resolves against the full library rather than the default-50 first page; a page failure surfaces `_cardError`. Shell surfaces `_cardError`/`_sceneError`/`_writeError` above the stage; `StageScreen` receives `cardId` and does not re-read cards.
 - `SettingsSearchShortcut` is reachable only when `activeDestinationIndex == settingsDestinationIndex`; "Ctrl/Cmd+K does nothing on stage" is by design.
 
 ## Control strip dispatch

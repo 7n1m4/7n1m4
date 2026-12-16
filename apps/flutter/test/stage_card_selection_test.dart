@@ -35,6 +35,10 @@ class _CardClient extends FakeChatClient {
   int listCalls = 0;
   int updateCalls = 0;
   bool listFails = false;
+  bool paginated = false;
+  List<Map<String, dynamic>> secondPageCards = <Map<String, dynamic>>[];
+  bool secondPageFails = false;
+  final List<Object?> listCursors = <Object?>[];
 
   _CardClient(this.cards);
   @override
@@ -50,10 +54,41 @@ class _CardClient extends FakeChatClient {
     switch (action) {
       case 'cards.list':
         listCalls++;
+        listCursors.add(payload?['cursor']);
         if (listFails) {
           throw const DaemonClientException(
             kind: DaemonFailureKind.rpc,
             message: 'cards.list unavailable',
+          );
+        }
+        if (paginated) {
+          if (payload?['cursor'] != null) {
+            if (secondPageFails) {
+              throw const DaemonClientException(
+                kind: DaemonFailureKind.rpc,
+                message: 'cards.list page 2 unavailable',
+              );
+            }
+            return RpcReply(
+              action: action,
+              ok: true,
+              data: <String, dynamic>{
+                'cards': secondPageCards,
+                'truncated': false,
+              },
+            );
+          }
+          return RpcReply(
+            action: action,
+            ok: true,
+            data: <String, dynamic>{
+              'cards': cards,
+              'truncated': true,
+              'cursor': const <String, dynamic>{
+                'updatedAt': 100,
+                'rowId': 9,
+              },
+            },
           );
         }
         return RpcReply(
@@ -64,7 +99,10 @@ class _CardClient extends FakeChatClient {
       case 'cards.get':
         final id = payload?['id'] as String? ?? '';
         getIds.add(id);
-        final found = cards.where((card) => card['id'] == id);
+        final found = <Map<String, dynamic>>[
+          ...cards,
+          if (paginated) ...secondPageCards,
+        ].where((card) => card['id'] == id);
         return RpcReply(
           action: action,
           ok: true,
@@ -853,6 +891,50 @@ void main() {
       'card-2',
     );
   });
+  testWidgets('persisted card on page 2 is selected after draining pages', (
+    tester,
+  ) async {
+    final client = _CardClient(<Map<String, dynamic>>[_card('card-1')])
+      ..paginated = true
+      ..secondPageCards = <Map<String, dynamic>>[_card('card-2')];
+    addTearDown(client.dispose);
+    client.settingsToLoad = <String, dynamic>{'activeCardId': 'card-2'};
+
+    await _pumpShell(tester, client, sceneStorageDirectory: temp);
+    await _openStage(tester);
+
+    expect(
+      tester.widget<StageScreen>(find.byType(StageScreen)).cardId,
+      'card-2',
+    );
+    expect(client.listCalls, greaterThanOrEqualTo(2));
+    expect(
+      client.listCursors.any(
+        (cursor) =>
+            cursor is Map &&
+            cursor['updatedAt'] == 100 &&
+            cursor['rowId'] == 9,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('a page-2 cards.list failure reports the card error', (
+    tester,
+  ) async {
+    final client = _CardClient(<Map<String, dynamic>>[_card('card-1')])
+      ..paginated = true
+      ..secondPageFails = true;
+    addTearDown(client.dispose);
+
+    await _pumpShell(tester, client, sceneStorageDirectory: temp);
+    await _openStage(tester);
+
+    final stage = tester.widget<StageScreen>(find.byType(StageScreen));
+    expect(stage.cardId, isNull);
+    expect(find.textContaining('cards.list page 2 unavailable'), findsOneWidget);
+  });
+
   testWidgets('an empty settings/cards activeCardId means no card', (
     tester,
   ) async {

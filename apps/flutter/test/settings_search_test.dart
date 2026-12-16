@@ -424,6 +424,95 @@ void main() {
       );
     });
 
+    testWidgets('card search drains a second cards.list page', (tester) async {
+      tester.view.physicalSize = const Size(1200, 2400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const cursor = <String, dynamic>{'updatedAt': 100, 'rowId': 9};
+      final cardListPayloads = <Map<String, dynamic>?>[];
+      Map<String, dynamic> cardsListPageData(Map<String, dynamic>? payload) {
+        cardListPayloads.add(payload);
+        final seen = payload?['cursor'];
+        if (seen == cursor) {
+          return <String, dynamic>{
+            'cards': <Map<String, dynamic>>[
+              <String, dynamic>{'id': 'c2', 'name': 'ZedBeyond'},
+            ],
+            'truncated': false,
+          };
+        }
+        return <String, dynamic>{
+          'cards': <Map<String, dynamic>>[
+            <String, dynamic>{'id': 'c1', 'name': 'Kira'},
+          ],
+          'truncated': true,
+          'cursor': cursor,
+        };
+      }
+      final client = FakeChatClient();
+      client.onCall = (action, payload) => switch (action) {
+            'cards.list' => RpcReply(
+                action: action,
+                ok: true,
+                data: cardsListPageData(payload),
+              ),
+            'cards.get' => RpcReply(
+                action: action,
+                ok: true,
+                data: <String, dynamic>{
+                  'card': <String, dynamic>{'id': 'c1', 'name': 'Kira'},
+                },
+              ),
+            'cards.metadata' => RpcReply(
+                action: action,
+                ok: true,
+                data: <String, dynamic>{
+                  'id': payload?['id'] ?? '',
+                  'liked': false,
+                  'bookmarked': false,
+                },
+              ),
+            'providers.list' => RpcReply(
+                action: action,
+                ok: true,
+                data: <String, dynamic>{
+                  'providers': const <Map<String, dynamic>>[],
+                },
+              ),
+            'runtime.status' => RpcReply(
+                action: action,
+                ok: true,
+                data: <String, dynamic>{'app': 'anima-daemon', 'version': 'test'},
+              ),
+            'settings.get' => RpcReply(
+                action: action,
+                ok: true,
+                data: <String, dynamic>{
+                  'settings': <String, dynamic>{'language': 'en'},
+                },
+              ),
+            _ => RpcReply(action: action, ok: true, data: <String, dynamic>{}),
+          };
+      addTearDown(client.dispose);
+      await tester.pumpWidget(screen(client));
+
+      await tester.enterText(
+          find.byKey(const Key('settings-search-field')), 'zedbeyond');
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+            const ValueKey<String>('settings-search-result-card-c2')),
+        findsOneWidget,
+      );
+      expect(cardListPayloads, hasLength(2));
+      expect(cardListPayloads[0], containsPair('limit', 200));
+      expect(cardListPayloads[0]?['cursor'], isNull);
+      expect(cardListPayloads[1]?['cursor'], cursor);
+    });
+
     testWidgets('a provider result selects that exact provider', (tester) async {
       final client = hydratedClient();
       addTearDown(client.dispose);
