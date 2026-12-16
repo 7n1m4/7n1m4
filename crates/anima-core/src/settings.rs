@@ -249,9 +249,8 @@ pub enum ChatSuggestMode {
 /// Chat settings (`settings/chat`).
 ///
 /// Maps the Electron keys `settings/chat/send-mode`,
-/// `settings/chat/suggest-mode`, `settings/chat/stream-idle-timeout-ms`,
-/// `settings/chat/show-director-notes`, and
-/// `settings/chat/combine-system-messages`.
+/// `settings/chat/suggest-mode`, and
+/// `settings/chat/stream-idle-timeout-ms`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSettings {
@@ -264,12 +263,6 @@ pub struct ChatSettings {
     /// Abort a streaming response after this many milliseconds of silence.
     #[serde(default = "default_stream_idle_timeout_ms")]
     pub stream_idle_timeout_ms: u64,
-    /// Show director notes in the chat view.
-    #[serde(default = "default_true")]
-    pub show_director_notes: bool,
-    /// Combine consecutive system messages before sending to the model.
-    #[serde(default)]
-    pub combine_system_messages: bool,
 }
 
 fn default_stream_idle_timeout_ms() -> u64 {
@@ -282,8 +275,6 @@ impl Default for ChatSettings {
             send_mode: ChatSendMode::Enter,
             suggest_mode: ChatSuggestMode::DoubleEnter,
             stream_idle_timeout_ms: default_stream_idle_timeout_ms(),
-            show_director_notes: true,
-            combine_system_messages: false,
         }
     }
 }
@@ -2495,7 +2486,7 @@ mod tests {
 
         let chat = ChatSettings {
             send_mode: ChatSendMode::CtrlEnter,
-            combine_system_messages: true,
+            stream_idle_timeout_ms: 123_456,
             ..ChatSettings::default()
         };
         store.save_section(&chat).unwrap();
@@ -2508,7 +2499,7 @@ mod tests {
         // And the value survives a reload.
         let reloaded = store.load_section::<ChatSettings>().unwrap();
         assert_eq!(reloaded.send_mode, ChatSendMode::CtrlEnter);
-        assert!(reloaded.combine_system_messages);
+        assert_eq!(reloaded.stream_idle_timeout_ms, 123_456);
     }
 
     #[test]
@@ -2596,7 +2587,7 @@ mod tests {
         assert_eq!(chat.send_mode, ChatSendMode::CtrlEnter);
         // Untouched fields get defaults.
         assert_eq!(chat.stream_idle_timeout_ms, 600_000);
-        assert!(chat.show_director_notes);
+        assert_eq!(chat.suggest_mode, ChatSuggestMode::DoubleEnter);
     }
 
     #[test]
@@ -2607,7 +2598,6 @@ mod tests {
 
         let chat = ChatSettings {
             send_mode: ChatSendMode::Enter,
-            show_director_notes: true,
             ..ChatSettings::default()
         };
         let theme = ThemeSettings {

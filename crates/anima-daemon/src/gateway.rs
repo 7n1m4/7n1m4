@@ -8667,9 +8667,7 @@ mod tests {
             "settings": {
                 "sendMode": "enter",
                 "suggestMode": "ctrl-enter",
-                "streamIdleTimeoutMs": 600000,
-                "showDirectorNotes": true,
-                "combineSystemMessages": true
+                "streamIdleTimeoutMs": 600000
             }
         });
         let set_reply = set_handler("settings.set", &set_payload).expect("settings.set Ok");
@@ -12193,7 +12191,7 @@ mod tests {
         anima_store::SettingsRepo::new(db.clone())
             .set(
                 "settings/chat",
-                &serde_json::json!({ "showDirectorNotes": false, "customFlag": true }),
+                &serde_json::json!({ "sendMode": "ctrl-enter", "customFlag": true }),
             )
             .unwrap();
 
@@ -12212,7 +12210,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(blob["activeSessionId"], "act-2");
-        assert_eq!(blob["showDirectorNotes"], false, "partial merge keeps keys");
+        assert_eq!(blob["sendMode"], "ctrl-enter", "partial merge keeps keys");
         assert_eq!(
             blob["customFlag"], true,
             "undeclared key survives the write"

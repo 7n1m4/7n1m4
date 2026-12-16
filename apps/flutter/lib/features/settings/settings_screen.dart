@@ -1184,26 +1184,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             int.tryParse(text) ?? text,
           ),
         ),
-        SwitchListTile(
-          key: const Key('chat-show-director-notes'),
-          contentPadding: EdgeInsets.zero,
-          value: values['showDirectorNotes'] == true,
-          onChanged: enabled
-              ? (value) =>
-                    _edit(_SettingsSection.chat, 'showDirectorNotes', value)
-              : null,
-          title: const Text('Show director notes'),
-        ),
-        SwitchListTile(
-          key: const Key('chat-combine-system-messages'),
-          contentPadding: EdgeInsets.zero,
-          value: values['combineSystemMessages'] == true,
-          onChanged: enabled
-              ? (value) =>
-                    _edit(_SettingsSection.chat, 'combineSystemMessages', value)
-              : null,
-          title: const Text('Combine system messages'),
-        ),
       ],
     );
   }

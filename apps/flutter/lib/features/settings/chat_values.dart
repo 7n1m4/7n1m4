@@ -2,7 +2,7 @@
 
 /// Pure value helpers for the persisted `settings/chat` section.
 ///
-/// Mirrors `ChatSettings` in `crates/anima-core/src/settings.rs:241-272`.
+/// Mirrors `ChatSettings` in `crates/anima-core/src/settings.rs:256-266`.
 /// No widget, no transport, no state adapter: this library only reads and
 /// copies maps, so it cannot write to the daemon on its own.
 library;
@@ -17,8 +17,6 @@ const List<String> chatPersistedKeys = <String>[
   'sendMode',
   'suggestMode',
   'streamIdleTimeoutMs',
-  'showDirectorNotes',
-  'combineSystemMessages',
 ];
 
 /// Serde defaults for legacy blobs that omit a field.
@@ -26,8 +24,6 @@ const Map<String, dynamic> chatDefaults = <String, dynamic>{
   'sendMode': 'enter',
   'suggestMode': 'double-enter',
   'streamIdleTimeoutMs': 600000,
-  'showDirectorNotes': true,
-  'combineSystemMessages': false,
 };
 
 /// The TS store migrated users from 30s to the daemon's 10min default.
@@ -81,9 +77,6 @@ ChatValidation validateChat(Map<String, dynamic> values) {
         // u64 on the wire: a double, a string or a BigInt beyond Dart's int
         // range would fail to deserialize.
         if (value is! int || value.isNegative) return ChatValidation.invalid;
-      case 'showDirectorNotes':
-      case 'combineSystemMessages':
-        if (value is! bool) return ChatValidation.invalid;
     }
   }
   return ChatValidation.valid;

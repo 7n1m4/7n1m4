@@ -102,9 +102,7 @@ Get a typed settings section.
   "settings": {
     "sendMode": "enter",
     "suggestMode": "whisper",
-    "streamIdleTimeoutMs": 600000,
-    "showDirectorNotes": true,
-    "combineSystemMessages": true
+    "streamIdleTimeoutMs": 600000
   }
 }
 ```
@@ -139,9 +137,7 @@ Update a typed settings section.
   "settings": {
     "sendMode": "enter",
     "suggestMode": "hold",
-    "streamIdleTimeoutMs": 600000,
-    "showDirectorNotes": true,
-    "combineSystemMessages": true
+    "streamIdleTimeoutMs": 600000
   }
 }
 ```

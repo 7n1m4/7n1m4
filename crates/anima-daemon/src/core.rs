@@ -5514,7 +5514,7 @@ mod tests {
         repo.set(
             "settings/chat",
             &serde_json::json!({
-                "showDirectorNotes": false,
+                "sendMode": "ctrl-enter",
                 "activeSessionId": "kept-session",
                 "legacyFlag": 7,
             }),
@@ -5524,7 +5524,7 @@ mod tests {
         svc.settings_set(
             "chat",
             serde_json::json!({
-                "showDirectorNotes": true,
+                "sendMode": "enter",
                 "futureField": "must-not-be-persisted",
             }),
         )
@@ -5534,7 +5534,7 @@ mod tests {
             .get("settings/chat")
             .unwrap()
             .expect("chat blob must still be stored");
-        assert_eq!(stored["showDirectorNotes"], true);
+        assert_eq!(stored["sendMode"], "enter");
         assert_eq!(stored["activeSessionId"], "kept-session");
         assert_eq!(stored["legacyFlag"], 7);
         assert!(

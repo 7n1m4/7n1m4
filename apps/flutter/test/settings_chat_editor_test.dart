@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 // Regression target for the persisted `settings/chat` shape
-// (crates/anima-core/src/settings.rs:241-272). The editor must round-trip all
-// five camelCase fields, preserve unknown keys, migrate the legacy 30s idle
+// (crates/anima-core/src/settings.rs:256-266). The editor must round-trip all
+// three camelCase fields, preserve unknown keys, migrate the legacy 30s idle
 // timeout, and fail closed on malformed persisted values instead of PATCHing
 // them back to the daemon.
 
@@ -23,8 +23,6 @@ void main() {
     'sendMode': 'enter',
     'suggestMode': 'double-enter',
     'streamIdleTimeoutMs': 600000,
-    'showDirectorNotes': true,
-    'combineSystemMessages': false,
     'futureKey': 'keep-me',
   };
 
@@ -81,7 +79,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('a valid edit round-trips all five fields with one PATCH', (
+  testWidgets('a valid edit round-trips all three fields with one PATCH', (
     tester,
   ) async {
     final client = FakeChatClient()
@@ -123,23 +121,6 @@ void main() {
           .text,
       '600000',
     );
-    expect(
-      tester
-          .widget<SwitchListTile>(
-            find.byKey(const Key('chat-show-director-notes')),
-          )
-          .value,
-      isTrue,
-    );
-    expect(
-      tester
-          .widget<SwitchListTile>(
-            find.byKey(const Key('chat-combine-system-messages')),
-          )
-          .value,
-      isFalse,
-    );
-
     // Change every field through the editor itself.
     await tapKey(tester, const Key('chat-send-mode'));
     await tester.tap(find.text('Ctrl+Enter').last);
@@ -159,19 +140,6 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    for (final key in const <Key>[
-      Key('chat-show-director-notes'),
-      Key('chat-combine-system-messages'),
-    ]) {
-      final tile = find.byKey(key);
-      await tester.ensureVisible(tile);
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(of: tile, matching: find.byType(Switch)),
-      );
-      await tester.pumpAndSettle();
-    }
-
     await revealSave(tester);
     saveButton(tester).onPressed!();
     await tester.pump();
@@ -185,8 +153,6 @@ void main() {
     );
     expect(written['suggestMode'], 'disabled');
     expect(written['streamIdleTimeoutMs'], 120000);
-    expect(written['showDirectorNotes'], isFalse);
-    expect(written['combineSystemMessages'], isTrue);
     expect(written['futureKey'], 'keep-me', reason: 'unknown key survives');
     expect(patches, 1, reason: 'exactly one well-formed PATCH is dispatched');
     expect(find.text(invalidMessage), findsNothing);
@@ -213,13 +179,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Toggle another setting, then change a third, all before saving.
-    final tile = find.byKey(const Key('chat-combine-system-messages'));
-    await tester.ensureVisible(tile);
-    await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: tile, matching: find.byType(Switch)));
-    await tester.pumpAndSettle();
-
+    // Change another setting, all before saving.
     await tapKey(tester, const Key('chat-send-mode'));
     await tester.tap(find.text('Ctrl+Enter').last);
     await tester.pumpAndSettle();
@@ -233,12 +193,10 @@ void main() {
     expect(
       written!['streamIdleTimeoutMs'],
       120000,
-      reason: 'the pending first edit survives later toggles',
+      reason: 'the pending first edit survives later edits',
     );
-    expect(written['combineSystemMessages'], isTrue);
     expect(written['sendMode'], 'ctrl-enter');
     expect(written['suggestMode'], 'double-enter');
-    expect(written['showDirectorNotes'], isTrue);
     expect(written['futureKey'], 'keep-me');
   });
 
@@ -257,8 +215,6 @@ void main() {
       'sendMode': 'double-enter',
       'suggestMode': 'enter',
       'streamIdleTimeoutMs': 42000,
-      'showDirectorNotes': false,
-      'combineSystemMessages': true,
       'futureKey': 'keep-me',
     };
     client.emitEvent(
@@ -294,22 +250,6 @@ void main() {
           .controller!
           .text,
       '42000',
-    );
-    expect(
-      tester
-          .widget<SwitchListTile>(
-            find.byKey(const Key('chat-show-director-notes')),
-          )
-          .value,
-      isFalse,
-    );
-    expect(
-      tester
-          .widget<SwitchListTile>(
-            find.byKey(const Key('chat-combine-system-messages')),
-          )
-          .value,
-      isTrue,
     );
     expect(client.lastSettingsWritten, isNull);
   });
@@ -351,12 +291,6 @@ void main() {
       'suggestMode bad enum': <String, dynamic>{'suggestMode': 'space'},
       'suggestMode non-string': <String, dynamic>{
         'suggestMode': <String>['enter'],
-      },
-      'showDirectorNotes non-bool': <String, dynamic>{
-        'showDirectorNotes': 'true',
-      },
-      'combineSystemMessages non-bool': <String, dynamic>{
-        'combineSystemMessages': 0,
       },
       'timeout non-numeric': <String, dynamic>{'streamIdleTimeoutMs': 'soon'},
       'timeout negative': <String, dynamic>{'streamIdleTimeoutMs': -1},
@@ -420,8 +354,6 @@ void main() {
       );
       expect(normalized['suggestMode'], 'double-enter');
       expect(normalized['streamIdleTimeoutMs'], 600000);
-      expect(normalized['showDirectorNotes'], isTrue);
-      expect(normalized['combineSystemMessages'], isFalse);
       expect(normalized['futureKey'], 'keep-me');
       expect(validateChat(normalized).isValid, isTrue);
     });
@@ -468,8 +400,6 @@ void main() {
       expect(normalized['sendMode'], 'shift-enter', reason: 'invalid present value is preserved');
       expect(normalized['suggestMode'], 'double-enter');
       expect(normalized['streamIdleTimeoutMs'], 600000);
-      expect(normalized['showDirectorNotes'], isTrue);
-      expect(normalized['combineSystemMessages'], isFalse);
       expect(normalized['futureKey'], 'keep-me');
       expect(validateChat(normalized).isValid, isFalse);
       expect(validateChat(normalized).error, invalidMessage);
