@@ -94,6 +94,32 @@ fn secret_arg_flag(flag: &str) -> bool {
     .any(|needle| normalized.contains(needle))
 }
 
+/// Whether a whole argv element is a credential-bearing flag waiting for
+/// its value (`--token`, `--api-key`, ...). The flag itself is kept so the
+/// config stays recognizable; the following element carries the secret.
+fn is_bare_secret_flag(arg: &str) -> bool {
+    arg.starts_with('-')
+        && arg.len() > 1
+        && !arg.contains('=')
+        && !arg.chars().any(char::is_whitespace)
+        && secret_arg_flag(arg)
+}
+
+/// Split a leading flag token from the rest of a single-string argument
+/// (`--auth secret` -> (`--auth`, `secret`)). Only a leading dash flag is
+/// considered, so paths and subcommands are never mistaken for flags.
+fn leading_flag_arg(arg: &str) -> Option<(&str, &str)> {
+    if !arg.starts_with('-') {
+        return None;
+    }
+    let idx = arg.find(char::is_whitespace)?;
+    let (flag, rest) = arg.split_at(idx);
+    if flag.len() < 2 {
+        return None;
+    }
+    Some((flag, rest.trim_start()))
+}
+
 fn mask_secret_arg(arg: &str) -> String {
     // `key=value` (or `--flag=value`) form: keep the flag, mask the value.
     if let Some((flag, value)) = arg.split_once('=') {
@@ -112,8 +138,7 @@ fn mask_secret_arg(arg: &str) -> String {
         }
         return arg.to_string();
     }
-    // Space-separated bearer token, e.g. `Authorization: Bearer abc` or
-    // `--auth secret`.
+    // Space-separated bearer token, e.g. `Authorization: Bearer abc`.
     let lower = arg.to_ascii_lowercase();
     if let Some(idx) = lower.find("bearer ") {
         let end = idx + "bearer ".len();
@@ -121,15 +146,158 @@ fn mask_secret_arg(arg: &str) -> String {
             return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
         }
     }
-    for prefix in ["--auth ", "--token ", "--secret ", "--password "] {
-        if lower.starts_with(prefix) {
-            let end = prefix.len();
-            if end < arg.len() {
-                return format!("{}{}", &arg[..end], MCP_SECRET_MASK);
-            }
+    // Space-separated secret flag in one string, e.g. `--api-key secret`.
+    if let Some((flag, value)) = leading_flag_arg(arg) {
+        if !value.is_empty() && secret_arg_flag(flag) {
+            return format!("{flag} {MCP_SECRET_MASK}");
         }
     }
     arg.to_string()
+}
+
+/// Stateful argv masking shared by MCP `args` and ACP agent args: a bare
+/// credential flag (`--token`) masks the following element, secret-shaped
+/// single elements mask via [`mask_secret_arg`], everything else (including
+/// non-strings, delegated to `non_string`) passes through untouched.
+fn mask_argv<F>(items: &[serde_json::Value], non_string: F) -> Vec<serde_json::Value>
+where
+    F: Fn(&serde_json::Value) -> serde_json::Value,
+{
+    let mut masked = Vec::with_capacity(items.len());
+    let mut mask_next = false;
+    for item in items {
+        if mask_next && item.as_str().is_some() {
+            mask_next = false;
+            masked.push(serde_json::Value::String(MCP_SECRET_MASK.to_string()));
+            continue;
+        }
+        mask_next = false;
+        match item.as_str() {
+            Some(arg) if is_bare_secret_flag(arg) => {
+                mask_next = true;
+                masked.push(item.clone());
+            }
+            Some(arg) => masked.push(serde_json::Value::String(mask_secret_arg(arg))),
+            None => masked.push(non_string(item)),
+        }
+    }
+    masked
+}
+
+/// Restore masked secrets in incoming MCP `args` from the stored args,
+/// mirroring the env/headers mask preservation in `merged_section`: a
+/// `MCP_SECRET_MASK` echoed back by a client (equals form, two-token form,
+/// or one-string `--flag MASK`) keeps the stored secret at the same shape.
+/// Explicit non-mask values rotate; non-secret edits persist. Restoration is
+/// index-based within each secret run, matching `mask_argv` statefully.
+/// Stored occurrences are consumed sequentially without reuse, so duplicate
+/// same-flag secrets each restore their own distinct stored value in order;
+/// unmatched masked elements keep the mask.
+fn restore_masked_args(
+    incoming: &[serde_json::Value],
+    stored: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    let same_flag = |a: &serde_json::Value, b: &serde_json::Value| {
+        a.as_str()
+            .zip(b.as_str())
+            .is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
+    };
+    // Indices into `stored` already consumed by a restore; sequential
+    // per-occurrence matching walks past these instead of reusing them.
+    let mut used: Vec<usize> = Vec::new();
+    let mut restored = Vec::with_capacity(incoming.len());
+    let mut i = 0;
+    while i < incoming.len() {
+        let item = &incoming[i];
+        let Some(arg) = item.as_str() else {
+            restored.push(item.clone());
+            i += 1;
+            continue;
+        };
+        // Equals form: `--token=********` keeps the stored `--token=…`.
+        if let Some((flag, value)) = arg.split_once('=') {
+            if value == MCP_SECRET_MASK && secret_arg_flag(flag) {
+                let hit = stored.iter().enumerate().find_map(|(idx, v)| {
+                    if used.contains(&idx) {
+                        return None;
+                    }
+                    let s = v.as_str()?;
+                    let (sflag, svalue) = s.split_once('=')?;
+                    (!svalue.is_empty()
+                        && sflag.eq_ignore_ascii_case(flag)
+                        && secret_arg_flag(sflag))
+                    .then_some((idx, s))
+                });
+                restored.push(match hit {
+                    Some((idx, s)) => {
+                        used.push(idx);
+                        serde_json::Value::String(s.to_string())
+                    }
+                    None => item.clone(),
+                });
+                i += 1;
+                continue;
+            }
+        }
+        // Two-token form: `--token` + `********` keeps the stored pair.
+        if is_bare_secret_flag(arg) {
+            if let Some(next) = incoming.get(i + 1) {
+                if next.as_str() == Some(MCP_SECRET_MASK) {
+                    let hit = stored
+                        .windows(2)
+                        .enumerate()
+                        .find(|(idx, w)| {
+                            !used.contains(idx)
+                                && w[0].as_str().is_some_and(is_bare_secret_flag)
+                                && same_flag(&w[0], item)
+                        })
+                        .map(|(idx, _)| idx);
+                    restored.push(item.clone());
+                    match hit {
+                        Some(idx) => {
+                            used.push(idx);
+                            used.push(idx + 1);
+                            restored.push(stored[idx + 1].clone());
+                        }
+                        None => restored.push(next.clone()),
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            restored.push(item.clone());
+            i += 1;
+            continue;
+        }
+        // One-string form: `--token ********` keeps the stored secret.
+        if let Some((flag, value)) = leading_flag_arg(arg) {
+            if value == MCP_SECRET_MASK && secret_arg_flag(flag) {
+                // Restore from the next unused stored one-string element.
+                let hit = stored.iter().enumerate().find_map(|(idx, v)| {
+                    if used.contains(&idx) {
+                        return None;
+                    }
+                    v.as_str().and_then(|s| {
+                        leading_flag_arg(s)
+                            .filter(|(f, val)| f.eq_ignore_ascii_case(flag) && !val.is_empty())
+                            .map(|_| idx)
+                    })
+                });
+                restored.push(match hit {
+                    Some(idx) => {
+                        used.push(idx);
+                        stored[idx].clone()
+                    }
+                    None => item.clone(),
+                });
+                i += 1;
+                continue;
+            }
+        }
+        restored.push(item.clone());
+        i += 1;
+    }
+    restored
 }
 
 /// Recursively project a value into its secret-free shape: `env`/`headers`
@@ -156,19 +324,11 @@ fn mask_mcp_value(key: Option<&str>, value: &serde_json::Value) -> serde_json::V
                 .map(|(k, v)| (k.clone(), mask_mcp_value(Some(k), v)))
                 .collect(),
         ),
-        // A stdio server can carry a credential in a CLI flag; mask the value
-        // half of any secret-shaped argument instead of passing it through.
-        serde_json::Value::Array(items) => serde_json::Value::Array(
-            items
-                .iter()
-                .map(|v| match v {
-                    serde_json::Value::String(arg) => {
-                        serde_json::Value::String(mask_secret_arg(arg))
-                    }
-                    other => mask_mcp_value(None, other),
-                })
-                .collect(),
-        ),
+        // A stdio server can carry a credential in a CLI flag; mask it
+        // statefully so the two-token form (`--token SECRET`) is covered too.
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(mask_argv(items, |v| mask_mcp_value(None, v)))
+        }
         other => other.clone(),
     }
 }
@@ -319,6 +479,21 @@ fn merged_section<S: anima_core::settings::SettingsSection>(
                     // `mcp.config.get` masks `token` (and any credential-shaped
                     // field); echoing that mask back must not rotate it.
                     continue;
+                } else if key == "args" {
+                    // Echoing masked args must not overwrite stored secrets
+                    // with the mask; explicit new values still rotate.
+                    let stored_args: Vec<serde_json::Value> = server
+                        .get("args")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let restored = match value.as_array() {
+                        Some(items) => {
+                            serde_json::Value::Array(restore_masked_args(items, &stored_args))
+                        }
+                        None => value.clone(),
+                    };
+                    server.insert(key.clone(), restored);
                 } else {
                     server.insert(key.clone(), value.clone());
                 }
@@ -3519,14 +3694,7 @@ fn acp_agent_view(name: &str, cfg: &serde_json::Value) -> Option<serde_json::Val
     let args: Vec<serde_json::Value> = cfg
         .get("args")
         .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .map(|a| match a.as_str() {
-                    Some(s) => serde_json::Value::String(mask_secret_arg(s)),
-                    None => a.clone(),
-                })
-                .collect()
-        })
+        .map(|arr| mask_argv(arr, |v| v.clone()))
         .unwrap_or_default();
     let enabled = cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let permission_policy = cfg
@@ -4051,7 +4219,15 @@ mod tests {
                         "--token=CLI-TOKEN-SECRET",
                         "--api-key=CLI-KEY-SECRET",
                         "--port=8080",
-                        "--verbose"
+                        "--verbose",
+                        "--token",
+                        "TWO-TOKEN-SECRET",
+                        "--api-key",
+                        "TWO-KEY-SECRET",
+                        "--authorization",
+                        "AUTH-SECRET",
+                        "--port",
+                        "8080"
                     ]
                 }
             }),
@@ -4062,6 +4238,9 @@ mod tests {
         let text = safe.to_string();
         assert!(!text.contains("CLI-TOKEN-SECRET"), "{text}");
         assert!(!text.contains("CLI-KEY-SECRET"), "{text}");
+        assert!(!text.contains("TWO-TOKEN-SECRET"), "{text}");
+        assert!(!text.contains("TWO-KEY-SECRET"), "{text}");
+        assert!(!text.contains("AUTH-SECRET"), "{text}");
         assert_eq!(
             safe["proxy"]["args"],
             serde_json::json!([
@@ -4069,17 +4248,149 @@ mod tests {
                 format!("--token={MCP_SECRET_MASK}"),
                 format!("--api-key={MCP_SECRET_MASK}"),
                 "--port=8080",
-                "--verbose"
+                "--verbose",
+                "--token",
+                MCP_SECRET_MASK,
+                "--api-key",
+                MCP_SECRET_MASK,
+                "--authorization",
+                MCP_SECRET_MASK,
+                "--port",
+                "8080"
             ])
         );
         // The non-secret flags and the command survive so the config stays
-        // editable, and the stored credential is untouched.
+        // editable, and the stored credentials are untouched.
         assert_eq!(safe["proxy"]["command"], "node");
         let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
             .get::<serde_json::Value>("settings/mcp")
             .unwrap()
             .expect("mcp blob");
         assert_eq!(raw["proxy"]["args"][1], "--token=CLI-TOKEN-SECRET");
+        assert_eq!(raw["proxy"]["args"][6], "TWO-TOKEN-SECRET");
+        assert_eq!(raw["proxy"]["args"][8], "TWO-KEY-SECRET");
+        assert_eq!(raw["proxy"]["args"][10], "AUTH-SECRET");
+    }
+
+    #[test]
+    fn mcp_config_masked_args_echo_preserves_stored_secrets() {
+        let dir = tempdir().unwrap();
+        let svc = CoreService::open(Some(dir.path().to_path_buf()));
+        svc.settings_set(
+            "mcp",
+            serde_json::json!({
+                "proxy": {
+                    "transport": "stdio",
+                    "command": "node",
+                    "args": [
+                        "server.js",
+                        "--token=CLI-TOKEN-SECRET",
+                        "--token",
+                        "TWO-TOKEN-SECRET",
+                        "--port=8080"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+
+        // Echo the masked config back with a non-secret edit (`--port`).
+        // Both equals and two-token secrets must survive verbatim.
+        let safe = svc.mcp_config_get().unwrap();
+        let mut patched = safe.clone();
+        patched["proxy"]["args"] = serde_json::json!([
+            "server.js",
+            format!("--token={MCP_SECRET_MASK}"),
+            "--token",
+            MCP_SECRET_MASK,
+            "--port=9090"
+        ]);
+        svc.settings_set("mcp", patched).unwrap();
+
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(
+            raw["proxy"]["args"],
+            serde_json::json!([
+                "server.js",
+                "--token=CLI-TOKEN-SECRET",
+                "--token",
+                "TWO-TOKEN-SECRET",
+                "--port=9090"
+            ])
+        );
+
+        // An explicit non-mask value still rotates the stored secret.
+        svc.settings_set(
+            "mcp",
+            serde_json::json!({
+                "proxy": {
+                    "args": [
+                        "server.js",
+                        "--token=ROTATED-SECRET",
+                        "--token",
+                        "ROTATED-TWO-SECRET",
+                        "--port=9090"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(raw["proxy"]["args"][1], "--token=ROTATED-SECRET");
+        assert_eq!(raw["proxy"]["args"][3], "ROTATED-TWO-SECRET");
+
+        // Duplicate same-flag secrets restore sequentially without reuse:
+        // each masked occurrence keeps its own stored value, in order.
+        svc.settings_set(
+            "mcp",
+            serde_json::json!({
+                "proxy": {
+                    "args": [
+                        "server.js",
+                        "--token",
+                        "SECRET1",
+                        "--token",
+                        "SECRET2",
+                        "--api-key=DUP-KEY-1",
+                        "--api-key=DUP-KEY-2",
+                        "--port=9090"
+                    ]
+                }
+            }),
+        )
+        .unwrap();
+        let safe = svc.mcp_config_get().unwrap();
+        let mut patched = safe.clone();
+        patched["proxy"]["args"][2] = serde_json::json!(MCP_SECRET_MASK);
+        patched["proxy"]["args"][4] = serde_json::json!(MCP_SECRET_MASK);
+        patched["proxy"]["args"][5] = serde_json::json!(format!("--api-key={MCP_SECRET_MASK}"));
+        patched["proxy"]["args"][6] = serde_json::json!(format!("--api-key={MCP_SECRET_MASK}"));
+        patched["proxy"]["args"][7] = serde_json::json!("--port=7070");
+        svc.settings_set("mcp", patched).unwrap();
+
+        let raw = anima_store::SettingsRepo::new(svc.db().expect("db"))
+            .get::<serde_json::Value>("settings/mcp")
+            .unwrap()
+            .expect("mcp blob");
+        assert_eq!(
+            raw["proxy"]["args"],
+            serde_json::json!([
+                "server.js",
+                "--token",
+                "SECRET1",
+                "--token",
+                "SECRET2",
+                "--api-key=DUP-KEY-1",
+                "--api-key=DUP-KEY-2",
+                "--port=7070"
+            ])
+        );
     }
 
     #[test]
@@ -5499,27 +5810,25 @@ mod tests {
     fn acp_list_agents_projects_registry_without_secrets() {
         let dir = tempdir().unwrap();
         let svc = CoreService::open(Some(dir.path().to_path_buf()));
-        std::fs::write(
-            dir.path().join("acp.json"),
-            serde_json::json!({
-                "agents": {
-                    "codex": {
-                        "command": "codex",
-                        "args": ["--token=CLI-SECRET", "--port=8080"],
-                        "env": { "API_KEY": "ENV-SECRET" },
-                        "cwd": "/tmp/work",
-                        "enabled": false,
-                        "permissionPolicy": "auto-read"
-                    }
+        let registry = serde_json::json!({
+            "agents": {
+                "codex": {
+                    "command": "codex",
+                    "args": ["--token=CLI-SECRET", "--token", "SECRET", "--api-key", "SECOND", "--port", "8080"],
+                    "env": { "API_KEY": "ENV-SECRET" },
+                    "cwd": "/tmp/work",
+                    "enabled": false,
+                    "permissionPolicy": "auto-read"
                 }
-            })
-            .to_string(),
-        )
-        .unwrap();
+            }
+        });
+        std::fs::write(dir.path().join("acp.json"), registry.to_string()).unwrap();
 
         let reply = svc.acp_list_agents().unwrap();
         let text = reply.to_string();
         assert!(!text.contains("CLI-SECRET"), "{text}");
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(!text.contains("SECOND"), "{text}");
         assert!(!text.contains("ENV-SECRET"), "{text}");
         assert!(!text.contains("API_KEY"), "{text}");
         let agents = reply["agents"].as_array().unwrap();
@@ -5530,13 +5839,26 @@ mod tests {
         assert_eq!(agent["command"], "codex");
         assert_eq!(
             agent["args"],
-            serde_json::json!([format!("--token={MCP_SECRET_MASK}"), "--port=8080"])
+            serde_json::json!([
+                format!("--token={MCP_SECRET_MASK}"),
+                "--token",
+                MCP_SECRET_MASK,
+                "--api-key",
+                MCP_SECRET_MASK,
+                "--port",
+                "8080"
+            ])
         );
         assert!(agent["pid"].is_null());
         assert_eq!(agent["enabled"], false);
         assert_eq!(agent["permissionPolicy"], "auto-read");
         assert_eq!(agent["cwd"], "/tmp/work");
         assert!(agent.get("env").is_none());
+        // The raw registry file is untouched.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("acp.json")).unwrap(),
+            registry.to_string()
+        );
     }
 
     #[test]
