@@ -1106,10 +1106,6 @@ pub struct Live2dSettings {
     /// Whether the MAGIC driver is enabled globally.
     #[serde(default, rename = "enabled")]
     pub magic_enabled: bool,
-    /// Per-model MAGIC overrides (`modelId -> enabled`); a missing entry
-    /// falls back to [`Self::magic_enabled`].
-    #[serde(default, rename = "enabledModels")]
-    pub magic_enabled_models: HashMap<String, bool>,
     /// Whether speech-dynamics modulation is on.
     #[serde(default = "default_true", rename = "speechDynamicsEnabled")]
     pub magic_speech_dynamics_enabled: bool,
@@ -1136,7 +1132,6 @@ impl Default for Live2dSettings {
             live2d_max_fps: 0,
             magic_profile_id: default_live2d_magic_profile_id(),
             magic_enabled: false,
-            magic_enabled_models: HashMap::new(),
             magic_speech_dynamics_enabled: true,
             magic_intensity: default_live2d_magic_intensity(),
             magic_skip_mouth_open: true,
@@ -3019,7 +3014,6 @@ mod tests {
             live2d_max_fps: 30,
             magic_profile_id: "idle-calm".to_string(),
             magic_enabled: true,
-            magic_enabled_models: HashMap::from([("model-a".to_string(), false)]),
             magic_speech_dynamics_enabled: false,
             magic_intensity: 1.5,
             magic_skip_mouth_open: false,

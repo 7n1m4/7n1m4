@@ -9,7 +9,6 @@
 // into range.
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -260,7 +259,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                 'MAGIC motion enabled',
                 fallback: false,
               ),
-              _enabledModelsField(),
               _switchTile(
                 'live2d',
                 'speechDynamicsEnabled',
@@ -665,35 +663,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
     return widgets;
   }
 
-  /// JSON editor for the MAGIC per-model overrides (`modelId -> enabled`).
-  /// An empty editor means no overrides; invalid JSON or a non-map is
-  /// rejected in [_prepare] before anything is written.
-  Widget _enabledModelsField() {
-    final raw = _drafts['live2d']!.values['enabledModels'];
-    final initial = raw is Map ? _fmtEnabledModels(raw) : '{}';
-    return KeyedSubtree(
-      key: ValueKey<String>('enabledModels-$_generation'),
-      child: TextFormField(
-        key: const ValueKey<String>('field-enabledModels'),
-        enabled: _enabled('live2d'),
-        initialValue: initial,
-        maxLines: 3,
-        decoration: const InputDecoration(
-          labelText: 'MAGIC per-model enabled (JSON object)',
-        ),
-        onChanged: (text) => _edit('live2d', 'enabledModelsRaw', text),
-      ),
-    );
-  }
-
-  static String _fmtEnabledModels(Map<dynamic, dynamic> raw) {
-    final entries = <String>[
-      for (final entry in raw.entries)
-        '${jsonEncode(entry.key.toString())}: ${entry.value == true}',
-    ];
-    return '{${entries.join(', ')}}';
-  }
-
   // --------------------------------------------------------------------------
   // Fail-closed validation + numeric clamp (pure)
   // --------------------------------------------------------------------------
@@ -728,10 +697,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
                 !_live2dMagicProfileIds.contains(values['profileId']))) {
           return (values: null, error: fail());
         }
-        final enabledModels = _prepareEnabledModels(values);
-        if (enabledModels == null) return (values: null, error: fail());
-        values['enabledModels'] = enabledModels;
-        values.remove('enabledModelsRaw');
         values['live2dFollowSpeed'] = _clampNum(
           values['live2dFollowSpeed'],
           0,
@@ -795,36 +760,6 @@ class _AvatarModelSettingsEditorState extends State<AvatarModelSettingsEditor> {
 
   bool _checkBool(Map<String, dynamic> values, String field) =>
       !values.containsKey(field) || values[field] is bool;
-
-  /// Resolve the MAGIC overrides for save. The editor writes its raw JSON
-  /// text under `enabledModelsRaw`; without an edit, the loaded map stands.
-  /// Returns `null` on invalid JSON, a non-map, or a non-bool value.
-  Map<String, dynamic>? _prepareEnabledModels(Map<String, dynamic> values) {
-    if (!values.containsKey('enabledModelsRaw')) {
-      final raw = values['enabledModels'];
-      if (raw == null) return <String, dynamic>{};
-      if (raw is! Map) return null;
-      for (final value in raw.values) {
-        if (value is! bool) return null;
-      }
-      return Map<String, dynamic>.from(raw);
-    }
-    final text = values['enabledModelsRaw'];
-    if (text is! String) return null;
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return <String, dynamic>{};
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(trimmed);
-    } on FormatException {
-      return null;
-    }
-    if (decoded is! Map<String, dynamic>) return null;
-    for (final value in decoded.values) {
-      if (value is! bool) return null;
-    }
-    return decoded;
-  }
 
   /// A present `scalePos` must be a map; absent yields the daemon default.
   /// Returns `null` only when the present value is the wrong type.
