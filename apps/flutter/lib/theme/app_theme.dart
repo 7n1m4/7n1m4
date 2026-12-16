@@ -21,17 +21,39 @@ abstract final class AppTheme {
   }
 
   /// Build [ThemeData] from parsed daemon theme settings.
-  static ThemeData fromParsed(AppThemeSettings settings) {
+  static ThemeData fromParsed(
+    AppThemeSettings settings, {
+    DateTime Function()? now,
+    bool disableTransitions = false,
+    bool reduceMotion = false,
+  }) {
     final brightness = settings.dark ? Brightness.dark : Brightness.light;
-    final seed = seedColor(settings.hue, settings.chromaMultiplier);
+    final seed = seedColor(
+      settings.hue,
+      settings.chromaMultiplier,
+      hueDynamic: settings.hueDynamic && !reduceMotion,
+      now: now,
+    );
     final scheme = ColorScheme.fromSeed(seedColor: seed, brightness: brightness);
     return ThemeData(
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: settings.dark ? canvas : scheme.surface,
       visualDensity: VisualDensity.adaptivePlatformDensity,
+      pageTransitionsTheme: disableTransitions ? _instantTransitions : null,
     );
   }
+
+  static const _instantTransitions = PageTransitionsTheme(
+    builders: <TargetPlatform, PageTransitionsBuilder>{
+      TargetPlatform.android: _InstantPageTransitionsBuilder(),
+      TargetPlatform.fuchsia: _InstantPageTransitionsBuilder(),
+      TargetPlatform.iOS: _InstantPageTransitionsBuilder(),
+      TargetPlatform.linux: _InstantPageTransitionsBuilder(),
+      TargetPlatform.macOS: _InstantPageTransitionsBuilder(),
+      TargetPlatform.windows: _InstantPageTransitionsBuilder(),
+    },
+  );
 
   /// Convert the daemon's OKLCH hue/chroma into a Material 3 seed colour.
   ///
@@ -39,17 +61,45 @@ abstract final class AppTheme {
   /// hex. Material's seed-based scheme consumes RGB, so we keep the hue and
   /// derive a bounded saturation/chroma at a mid-tone lightness. This is an
   /// approximation of the Vue OKLCH palette, not a second source of settings.
-  static Color seedColor(double hue, double chromaMultiplier) {
+  static Color seedColor(
+    double hue,
+    double chromaMultiplier, {
+    bool hueDynamic = false,
+    DateTime Function()? now,
+  }) {
+    // One smooth revolution per hour; fixed hues never read the clock.
+    final offset = hueDynamic
+        ? ((now ?? DateTime.now)().millisecondsSinceEpoch % 3600000) / 10000.0
+        : 0.0;
     // Mirrors the deleted packages/stage-ui/src/stores/settings/theme.ts's
     // (web-death C3, `f40c2d277`) getEffectiveChroma(): base chroma varies
     // with the hue angle.
-    final degrees = ((hue % 360) + 360) % 360;
+    final degrees = (((hue + offset) % 360) + 360) % 360;
     final chroma = (0.18 + math.cos(degrees * math.pi / 180.0) * 0.04) *
         chromaMultiplier;
     // Clamp to the sRGB-safe range used by HSLColor (0..1).
     final saturation = chroma.clamp(0.0, 1.0).toDouble();
     return HSLColor.fromAHSL(1.0, degrees, saturation, 0.5).toColor();
   }
+}
+
+class _InstantPageTransitionsBuilder extends PageTransitionsBuilder {
+  const _InstantPageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => Duration.zero;
+
+  @override
+  Duration get reverseTransitionDuration => Duration.zero;
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) => child;
 }
 
 /// Parsed view of the daemon's `settings/theme` section.

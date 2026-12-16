@@ -27,10 +27,17 @@ final class StarterCardCommitResult {
 
 /// Commits the wizard draft to the daemon.
 final class StarterCardCommit {
-  StarterCardCommit(this._client, {required this.draft});
+  StarterCardCommit(
+    this._client, {
+    required this.draft,
+    this.nativePlatform = false,
+    this.availableProviders = const <String>[],
+  });
 
   final DaemonClient _client;
   final OnboardingDraft draft;
+  final bool nativePlatform;
+  final List<String> availableProviders;
 
   /// The starter the draft points at, falling back to the catalog head like
   /// `starterCompanions[0]` in the Vue quick-start.
@@ -50,15 +57,32 @@ final class StarterCardCommit {
   /// [buildStarterCardDocument] owns the persona substance; this method only
   /// fills the provider/model selection the wizard captured.
   Map<String, dynamic> buildDocument() {
-    final provider = draft.llmProvider ?? 'openai';
+    final provider =
+        draft.llmProvider ??
+        initialLlmProvider(null, nativePlatform, availableProviders);
     final model = draft.llmModel ?? 'default';
-    return buildStarterCardDocument(
+    final document = buildStarterCardDocument(
       starter: starter,
       companionName: companionName,
       userName: draft.userName,
       providerId: provider,
       model: model,
     );
+    final data = document['data'] as Map<String, dynamic>;
+    final airi =
+        (data['extensions'] as Map<String, dynamic>)['airi']
+            as Map<String, dynamic>;
+    airi['acting'] = <String, dynamic>{
+      'pacing': <String, dynamic>{
+        'enabled': draft.moduleEnabled('thinking'),
+        'pacingProfile': switch (draft.pacingPreset) {
+          'snappy' => 'snappy',
+          'deep' => 'deep_cot',
+          _ => 'balanced',
+        },
+      },
+    };
+    return document;
   }
 
   /// Create the starter card and mark onboarding completed atomically.

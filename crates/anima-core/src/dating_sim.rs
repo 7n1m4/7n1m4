@@ -292,6 +292,75 @@ mod tests {
 use anima_store::{Database, DatingSimStateRepo};
 use anyhow::Result;
 
+/// Apply an evaluation while respecting the intimacy progression toggle.
+/// Tension and the model's mood remain independent of intimacy progression.
+pub fn evaluate_with_settings(
+    raw: &str,
+    intimacy: f64,
+    tension: f64,
+    settings: &crate::settings::DatingSimSettings,
+) -> Result<crate::dating_sim_choices::ParameterOutcome, crate::dating_sim_choices::ParseError> {
+    let mut outcome = crate::dating_sim_choices::evaluate_parameters(raw, intimacy, tension)?;
+    if !settings.intimacy_gating {
+        outcome.intimacy = intimacy;
+    }
+    Ok(outcome)
+}
+
+/// Build narrative instructions using the saved gameplay preferences.
+///
+/// The wire context is a newline-separated transcript, so context depth keeps
+/// the most recent transcript entries. Nonpositive depths retain one entry;
+/// the gateway's independent 8 KiB input limit remains authoritative.
+pub fn narrative_prompt_with_settings(
+    context: &str,
+    mood: Option<f64>,
+    intimacy: Option<f64>,
+    settings: &crate::settings::DatingSimSettings,
+) -> (String, String) {
+    let depth = usize::try_from(settings.context_depth.max(1)).unwrap_or(usize::MAX);
+    let mut start = 0;
+    for (seen, (index, _)) in context.rmatch_indices('\n').enumerate() {
+        if seen + 1 == depth {
+            start = index + 1;
+            break;
+        }
+    }
+    let intimacy = intimacy.filter(|_| settings.intimacy_gating);
+    let (mut system, user) =
+        crate::dating_sim_choices::narrative_prompt(&context[start..], mood, intimacy);
+    let enabled = |value| if value { "enabled" } else { "disabled" };
+    let mode_instruction = if settings.game_mode == "goal_driven" {
+        "Pace the scene toward its score and turn goals without inventing current scores or a completed outcome."
+    } else {
+        "Let the conversation develop freely rather than forcing a score-based ending."
+    };
+    let branching_instruction = if settings.branching_choices {
+        "Offer meaningfully different directions for the scene."
+    } else {
+        "Keep the suggested replies on the current story path without introducing new branches."
+    };
+    let pacing_instruction = if settings.lightning_rounds {
+        "Keep the scene and suggestions brisk for a timed decision."
+    } else {
+        "Allow an unhurried response; do not invent a countdown."
+    };
+    let hints = format!(
+        "\n[Dating Sim Settings]\nGame mode: {}\nMaximum score: {}\nMaximum turns: {}\nBranching choices: {}\nLightning rounds: {}\n{mode_instruction}\n{branching_instruction}\n{pacing_instruction}\n",
+        settings.game_mode.trim(),
+        settings.max_score,
+        settings.max_turns,
+        enabled(settings.branching_choices),
+        enabled(settings.lightning_rounds),
+    );
+    // Keep the output-schema instruction last and unchanged.
+    let position = system
+        .find("\nYour output MUST be EXACTLY")
+        .unwrap_or(system.len());
+    system.insert_str(position, &hints);
+    (system, user)
+}
+
 /// Daemon-side dating-sim state service, persisting `state_json` through the
 /// `dating_sim_state` table and evaluating LLM payloads via
 /// [`crate::dating_sim_choices`].
@@ -477,7 +546,11 @@ mod tdd_w081_tests {
 
         let mut clone = v.clone();
         clone.set(Variable::Timer, 9.0);
-        assert_eq!(v.get(Variable::Timer), 3.0, "mutating a clone must not leak back");
+        assert_eq!(
+            v.get(Variable::Timer),
+            3.0,
+            "mutating a clone must not leak back"
+        );
         assert_eq!(clone.get(Variable::Timer), 9.0);
         assert_ne!(v, clone);
     }

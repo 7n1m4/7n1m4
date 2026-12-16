@@ -29,12 +29,14 @@ import '../stickers/sticker_placement.dart';
 import 'method_channel_backend.dart';
 import 'model_asset_resolver.dart';
 import 'model_backend.dart';
+import 'model_expression.dart';
 import 'model_runtime.dart';
 import 'model_stage_state.dart';
 import 'presence_status_chip.dart';
 import 'resource_status_island.dart';
 import 'stage_atmosphere.dart';
 import 'stage_background.dart';
+import 'stage_capabilities_runtime.dart';
 import 'stage_control_strip.dart';
 import 'stage_control_strip_state.dart';
 import 'stage_overlay_state.dart';
@@ -58,6 +60,9 @@ class StageScreen extends StatefulWidget {
     this.render,
     this.paused,
     this.resourceStatus = ModelStageStatus.none,
+    this.onCapabilitiesChanged,
+    this.onOutfitExpressionWeightsChanged,
+    this.onOutfitMeshVisibilityChanged,
   });
 
   final DaemonClient client;
@@ -107,6 +112,15 @@ class StageScreen extends StatefulWidget {
   /// keeps the pill hidden with no behavior change for existing callers.
   final ModelStageStatus resourceStatus;
 
+  /// Publishes the active model's resolver and client-local outfit state after
+  /// hydration or a wardrobe change. The daemon remains the saved-data owner.
+  final ValueChanged<StageCapabilitiesRuntime>? onCapabilitiesChanged;
+
+  /// Renderer integration seams for computed outfit channels. Inactive
+  /// expression channels are included at zero; inactive mesh slots at false.
+  final ValueChanged<Map<String, double>>? onOutfitExpressionWeightsChanged;
+  final ValueChanged<Map<String, bool>>? onOutfitMeshVisibilityChanged;
+
   @override
   State<StageScreen> createState() => _StageScreenState();
 }
@@ -126,6 +140,12 @@ class _StageScreenState extends State<StageScreen> {
   late ModelStageStatus _resourceStatus;
   late final StickerPlacementStore _stickers;
   Size _stickerViewport = const Size(1000, 1000);
+  StageCapabilitiesRuntime _capabilities = StageCapabilitiesRuntime();
+  int _capabilitiesLoadGen = 0;
+  bool _outfitsOpen = false;
+  StageVfxResolution? _vfx;
+  Timer? _vfxTimer;
+  int? _lastCapabilityCueSeq;
 
   @override
   void initState() {
@@ -178,8 +198,9 @@ class _StageScreenState extends State<StageScreen> {
       boundSessionId: widget.boundSessionId,
     );
     _attachStripListeners();
-    if (widget.stripState == null && _wasStripConnected) {
-      unawaited(_hydrateControlStrip());
+    if (_wasStripConnected) {
+      if (widget.stripState == null) unawaited(_hydrateControlStrip());
+      unawaited(_hydrateCapabilities());
     }
     final frames = widget.frames;
     if (frames != null) _frameSubscription = frames.listen(_render.applyFrame);
@@ -194,19 +215,118 @@ class _StageScreenState extends State<StageScreen> {
   }
 
   void _onStripEvent(GatewayEventFrame event) {
-    if (event.topic == EventTopic.settingsChanged &&
-        event.data['section'] == 'control-strip' &&
-        widget.stripState == null) {
+    if (event.topic == EventTopic.emotionTag) _onCapabilityCue(event);
+    if (event.topic != EventTopic.settingsChanged) return;
+    final section = event.data['section'];
+    if (section == 'control-strip' && widget.stripState == null) {
       unawaited(_hydrateControlStrip());
+    }
+    if (section == 'stage-model' || section == 'cards') {
+      unawaited(_hydrateCapabilities());
     }
   }
 
   void _onStripStatus(DaemonStatus status) {
     final connected = status.state == DaemonConnectionState.connected;
-    if (connected && !_wasStripConnected && widget.stripState == null) {
-      unawaited(_hydrateControlStrip());
+    if (connected && !_wasStripConnected) {
+      _lastCapabilityCueSeq = null;
+      if (widget.stripState == null) unawaited(_hydrateControlStrip());
+      unawaited(_hydrateCapabilities());
+    }
+    if (!connected && _wasStripConnected) {
+      ++_capabilitiesLoadGen;
+      _clearVfx();
     }
     _wasStripConnected = connected;
+  }
+
+  Future<void> _hydrateCapabilities() async {
+    final generation = ++_capabilitiesLoadGen;
+    final client = widget.client;
+    final cardId = widget.cardId;
+    final Map<String, dynamic> settings;
+    final Map<String, dynamic>? card;
+    try {
+      settings = await client.settingsGet('stage-model');
+      card = cardId == null || cardId.isEmpty
+          ? null
+          : await client.cardsGet(cardId);
+    } on Object {
+      // Metadata is optional: a failed read must not replace the last valid
+      // resolver or invent model capabilities while the daemon is unavailable.
+      return;
+    }
+    if (!mounted || generation != _capabilitiesLoadGen) return;
+    final next = StageCapabilitiesRuntime.fromSettings(
+      card: card,
+      stageModel: settings,
+    );
+    setState(() {
+      _capabilities = next;
+      if (next.outfits.isEmpty) _outfitsOpen = false;
+    });
+    _publishCapabilities();
+  }
+
+  void _publishCapabilities() {
+    widget.onCapabilitiesChanged?.call(_capabilities);
+    widget.onOutfitExpressionWeightsChanged?.call(
+      _capabilities.activeExpressionWeights,
+    );
+    widget.onOutfitMeshVisibilityChanged?.call(_capabilities.meshVisibility);
+  }
+
+  void _toggleOutfit(String id) {
+    final changed = _capabilities.toggleOutfit(id);
+    setState(() => _outfitsOpen = false);
+    if (changed) _publishCapabilities();
+  }
+
+  void _onCapabilityCue(GatewayEventFrame event) {
+    final sessionId = event.data['session_id'];
+    if (widget.boundSessionId != null &&
+        sessionId is String &&
+        sessionId.isNotEmpty &&
+        sessionId != widget.boundSessionId) {
+      return;
+    }
+    final cue = parseExpressionCue(event.data, actorId: widget.actorId);
+    if (cue == null) return;
+    final previous = _lastCapabilityCueSeq;
+    if (previous != null && cue.seq <= previous) return;
+    _lastCapabilityCueSeq = cue.seq;
+    if (cue.kind != 'emotion' && cue.kind != 'vfx') return;
+    final vfx = _capabilities.resolveVfx(
+      cue.tag,
+      duration: _cueDuration(event.data),
+    );
+    if (vfx == null) return;
+    _vfxTimer?.cancel();
+    setState(() => _vfx = vfx);
+    _vfxTimer = Timer(vfx.duration, () {
+      _vfxTimer = null;
+      if (mounted) setState(() => _vfx = null);
+    });
+  }
+
+  Duration? _cueDuration(Map<String, dynamic> data) {
+    final milliseconds = data['duration_ms'] ?? data['durationMs'];
+    if (milliseconds is num && milliseconds.isFinite && milliseconds > 0) {
+      return Duration(microseconds: (milliseconds * 1000).round());
+    }
+    final seconds = data['duration'];
+    if (seconds is num && seconds.isFinite && seconds > 0) {
+      return Duration(microseconds: (seconds * 1000000).round());
+    }
+    return null;
+  }
+
+  void _clearVfx({bool notify = true}) {
+    _vfxTimer?.cancel();
+    _vfxTimer = null;
+    if (_vfx == null) return;
+    _vfx = null;
+    if (notify && mounted) setState(() {});
   }
 
   Future<void> _hydrateControlStrip() async {
@@ -302,6 +422,17 @@ class _StageScreenState extends State<StageScreen> {
     if (clientChanged) {
       _attachStripListeners();
     }
+    if (clientChanged || oldWidget.cardId != widget.cardId) {
+      _lastCapabilityCueSeq = null;
+      _clearVfx(notify: false);
+      _capabilities = StageCapabilitiesRuntime();
+      _outfitsOpen = false;
+      ++_capabilitiesLoadGen;
+      if (_wasStripConnected) unawaited(_hydrateCapabilities());
+    } else if (oldWidget.actorId != widget.actorId || sessionChanged) {
+      _lastCapabilityCueSeq = null;
+      _clearVfx(notify: false);
+    }
     if (oldWidget.stripState != widget.stripState) {
       _strip = widget.stripState ?? StageControlStripState();
     }
@@ -318,6 +449,8 @@ class _StageScreenState extends State<StageScreen> {
 
   @override
   void dispose() {
+    ++_capabilitiesLoadGen;
+    _clearVfx(notify: false);
     _stripEventUnsubscribe?.call();
     _stripEventUnsubscribe = null;
     _stripStatusSub?.cancel();
@@ -465,8 +598,80 @@ class _StageScreenState extends State<StageScreen> {
     }
   }
 
+  Widget _buildOutfitSwitcher() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Material(
+          borderRadius: BorderRadius.circular(24),
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          child: InkWell(
+            key: const Key('stage-outfits-switcher'),
+            borderRadius: BorderRadius.circular(24),
+            onTap: () => setState(() => _outfitsOpen = !_outfitsOpen),
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.checkroom_outlined, size: 18),
+                  SizedBox(width: 6),
+                  Text('Outfits'),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (_outfitsOpen)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Material(
+              borderRadius: BorderRadius.circular(16),
+              color: Theme.of(context).colorScheme.surfaceContainerHigh,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 220, maxHeight: 240),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (final outfit in _capabilities.outfits)
+                        ListTile(
+                          key: ValueKey<String>('stage-outfit-${outfit.id}'),
+                          dense: true,
+                          selected: _capabilities.isOutfitActive(outfit.id),
+                          leading: Icon(
+                            _capabilities.isOutfitActive(outfit.id)
+                                ? Icons.check_circle_outline
+                                : Icons.circle_outlined,
+                            size: 18,
+                          ),
+                          title: Text(outfit.name),
+                          subtitle: Text(outfit.type.name),
+                          onTap: () => _toggleOutfit(outfit.id),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Color _vfxColor(String archetype) => switch (archetype) {
+    'fire' => Colors.orange,
+    'electric' => Colors.cyan,
+    'magic' => Colors.deepPurple,
+    'verdant' => Colors.green,
+    _ => Theme.of(context).colorScheme.primary,
+  };
+
   @override
   Widget build(BuildContext context) {
+    final vfx = _vfx;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     return Stack(
       fit: StackFit.expand,
       children: <Widget>[
@@ -485,6 +690,50 @@ class _StageScreenState extends State<StageScreen> {
             onStatus: _onModelStatus,
           ),
         ),
+        if (vfx != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: AnimatedContainer(
+                key: const Key('stage-vfx-aura'),
+                duration: reducedMotion
+                    ? Duration.zero
+                    : const Duration(milliseconds: 180),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: _vfxColor(vfx.archetype).withValues(alpha: 0.45),
+                    width: 3,
+                  ),
+                  gradient: RadialGradient(
+                    colors: <Color>[
+                      Colors.transparent,
+                      _vfxColor(vfx.archetype).withValues(alpha: 0.18),
+                    ],
+                    stops: const <double>[0.55, 1],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (vfx != null)
+          Positioned(
+            left: 12,
+            bottom: 64,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: _vfxColor(vfx.archetype),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Text(
+                    'VFX ${vfx.archetype}',
+                    style: const TextStyle(color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ),
         // Sticker stack above the model/captions but below the chips; the
         // LayoutBuilder only feeds spawn scatter its viewport. The overlay
         // never persists placements and its 2s sweep owns expiry.
@@ -521,6 +770,8 @@ class _StageScreenState extends State<StageScreen> {
           top: 12,
           child: PresenceStatusChip(client: widget.client),
         ),
+        if (_capabilities.outfits.isNotEmpty)
+          Positioned(left: 12, top: 56, child: _buildOutfitSwitcher()),
         ResourceStatusIsland(
           status: _resourceStatus,
           progress: _backends.loadProgress,

@@ -2430,6 +2430,40 @@ impl CoreService {
         })
     }
 
+    /// Load an explicitly persisted section without synthesizing its defaults.
+    pub fn saved_settings<S: SettingsSection>(&self) -> Result<Option<S>, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        core.settings()
+            .load_opt::<S>(S::KEY)
+            .map_err(|_| "load failed".to_string())
+    }
+
+    /// Resolve the mirrored chat selection, honoring a custom consciousness model.
+    pub fn chat_provider_selection(
+        &self,
+    ) -> Result<anima_core::settings::ChatProviderSettings, String> {
+        let guard = self.inner.lock().map_err(|_| "lock poisoned".to_string())?;
+        let core = guard
+            .core
+            .as_ref()
+            .ok_or_else(|| "store unavailable".to_string())?;
+        let store = core.settings();
+        let mut selection = store
+            .load_section::<anima_core::settings::ChatProviderSettings>()
+            .map_err(|_| "load failed".to_string())?;
+        let consciousness = store
+            .load_section::<anima_core::settings::ConsciousnessSettings>()
+            .map_err(|_| "load failed".to_string())?;
+        if !consciousness.active_custom_model.trim().is_empty() {
+            selection.active_model = consciousness.active_custom_model.trim().to_string();
+        }
+        Ok(selection)
+    }
+
     /// Set a typed settings section.
     pub fn settings_set(
         &self,

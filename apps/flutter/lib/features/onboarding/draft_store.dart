@@ -294,6 +294,45 @@ final class OnboardingDraft {
       ? _values['pacingPreset'] as String
       : 'balanced';
 
+  /// Verified daemon preferences to apply after the atomic starter commit.
+  /// Absent/empty choices leave existing settings alone. The daemon currently
+  /// supports explicit dark/light only; a system theme has no boolean mapping.
+  Map<String, Map<String, dynamic>> get preferenceSettings {
+    String? text(String key) {
+      final value = _values[key];
+      if (value is! String) return null;
+      final trimmed = value.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    final sections = <String, Map<String, dynamic>>{};
+    final theme = text('themeMode');
+    if (theme == 'dark' || theme == 'light') {
+      sections['theme'] = <String, dynamic>{'dark': theme == 'dark'};
+    }
+    final language = text('language');
+    if (language != null) {
+      sections['general'] = <String, dynamic>{'language': language};
+    }
+    final speechProvider = text('ttsProvider') ?? text('speechProvider');
+    final speechModel = text('ttsModel');
+    final voice = text('ttsVoiceId');
+    final speech = <String, dynamic>{
+      if (speechProvider != null) 'activeProvider': speechProvider,
+      if (speechModel != null) 'activeModel': speechModel,
+      if (voice != null) 'voice': voice,
+    };
+    if (speech.isNotEmpty) sections['speech'] = speech;
+    final hearingProvider = text('sttProvider') ?? text('hearingProvider');
+    final hearingModel = text('sttModel');
+    final hearing = <String, dynamic>{
+      if (hearingProvider != null) 'activeProvider': hearingProvider,
+      if (hearingModel != null) 'activeModel': hearingModel,
+    };
+    if (hearing.isNotEmpty) sections['hearing'] = hearing;
+    return sections;
+  }
+
   /// Whether the vessel is absent, which hides the vessel step.
   bool get hasNoVessel =>
       experienceArchetype == 'quiet' ||

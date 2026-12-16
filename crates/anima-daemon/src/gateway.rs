@@ -1837,6 +1837,11 @@ impl Gateway {
                             .as_ref()
                             .map(anima_channel::wire::PersonaPrompt::join)
                             .unwrap_or_default();
+                        let profile = core
+                            .saved_settings::<anima_core::settings::UserProfileSettings>()?;
+                        let persona = anima_core::prompt::PromptBuilder::new(persona)
+                            .user_profile(profile.as_ref())
+                            .build();
                         let scene_hint = req.scene_hint.clone();
                         let attachments = req.attachments;
                         let svc = core.chat_service();
@@ -1868,16 +1873,7 @@ impl Gateway {
                         // settings.get/set verbs expose, never trust a client
                         // field on chat.send. An empty selection preserves the
                         // env / first-enabled behavior.
-                        let selection = core
-                            .settings_get("chat-provider")
-                            .ok()
-                            .and_then(|reply| {
-                                serde_json::from_str::<anima_core::settings::ChatProviderSettings>(
-                                    &reply.settings,
-                                )
-                                .ok()
-                            })
-                            .unwrap_or_default();
+                        let selection = core.chat_provider_selection().unwrap_or_default();
                         let core_for_send = core.clone();
                         // Bounded concurrency: queued turns are async tasks,
                         // so a burst costs no extra OS threads and the RPC
@@ -1894,7 +1890,15 @@ impl Gateway {
                                     &rows,
                                     &selection.active_provider,
                                     &selection.active_model,
-                                );
+                                )
+                                .map(|mut resolution| {
+                                    if selection.active_provider.trim().is_empty()
+                                        && !selection.active_model.trim().is_empty()
+                                    {
+                                        resolution.model = selection.active_model.trim().to_string();
+                                    }
+                                    resolution
+                                });
                                 let Some(resolution) = resolution else {
                                     // No provider configured: do not silently drop
                                     // the user's turn. Persist it so a reload can
@@ -2908,6 +2912,7 @@ impl Gateway {
             );
         }
         {
+            let core = core.clone();
             m.insert(
                 "dating_sim.evaluate".to_string(),
                 handler(move |_method: &str, value: &serde_json::Value| {
@@ -2921,8 +2926,14 @@ impl Gateway {
                         .and_then(|v| v.as_f64())
                         .unwrap_or(0.0);
                     let tension = value.get("tension").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let outcome = anima_core::dating_sim_choices::evaluate_parameters(
-                        &input, intimacy, tension,
+                    let settings = core
+                        .saved_settings::<anima_core::settings::DatingSimSettings>()?
+                        .unwrap_or_default();
+                    let outcome = anima_core::dating_sim::evaluate_with_settings(
+                        &input,
+                        intimacy,
+                        tension,
+                        &settings,
                     )
                     .map_err(|e| e.to_string())?;
                     Ok(serde_json::json!({
@@ -5399,6 +5410,27 @@ impl Gateway {
                                     .to_string(),
                             );
                         }
+                        let settings = core
+                            .saved_settings::<anima_core::settings::VisionSettings>()?
+                            .unwrap_or_default();
+                        if req
+                            .provider_id
+                            .as_deref()
+                            .is_none_or(|p| p.trim().is_empty())
+                        {
+                            req.provider_id = Some(settings.active_provider);
+                        }
+                        if req.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
+                            req.model = Some(settings.active_model);
+                        }
+                        if req.prompt.is_none() {
+                            req.prompt = Some(match settings.strategy {
+                                anima_core::settings::VisionStrategy::Direct => settings.prompt_shim,
+                                anima_core::settings::VisionStrategy::Forward => {
+                                    settings.prompt_shim_forward
+                                }
+                            });
+                        }
                         if req
                             .prompt
                             .as_deref()
@@ -5953,16 +5985,10 @@ fn resolve_enabled_provider_for_rpc(
     let mut model = explicit_model.unwrap_or("").trim().to_string();
 
     if requested.is_empty() {
-        if let Ok(reply) = core.settings_get("chat-provider") {
-            if let Ok(sel) =
-                serde_json::from_str::<anima_core::settings::ChatProviderSettings>(&reply.settings)
-            {
-                if !sel.active_provider.trim().is_empty() {
-                    requested = sel.active_provider.trim().to_string();
-                    if model.is_empty() {
-                        model = sel.active_model.trim().to_string();
-                    }
-                }
+        if let Ok(selection) = core.chat_provider_selection() {
+            requested = selection.active_provider.trim().to_string();
+            if model.is_empty() {
+                model = selection.active_model.trim().to_string();
             }
         }
     }

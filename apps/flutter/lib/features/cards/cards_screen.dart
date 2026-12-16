@@ -22,10 +22,16 @@ class CardsScreen extends StatefulWidget {
     super.key,
     required this.client,
     this.pickCardFile,
+    this.exportSaver,
     this.initialCardId,
   });
   final DaemonClient client;
   final Future<CardFileSelection?> Function()? pickCardFile;
+
+  /// Saves exported JSON and returns its location, or null when canceled.
+  /// The default uses the native picker, which writes the supplied UTF-8 bytes.
+  final Future<String?> Function(String suggestedFileName, String jsonPayload)?
+  exportSaver;
 
   /// Card to open on arrival (the `cardId` query param of a deep link). Empty
   /// or unknown ids leave the list view as before.
@@ -171,7 +177,9 @@ class _CardsScreenState extends State<CardsScreen> {
           _detail = card;
           _metadata = metadata;
           _metadataBusy = false;
-          _outfits = _outfitList(card)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+          _outfits =
+              _outfitList(card)?.whereType<Map<String, dynamic>>().toList() ??
+              const [];
           _activeOutfitId = _initialActiveOutfit(_outfits);
           _nameController.text = card?['name'] is String
               ? card!['name'] as String
@@ -218,7 +226,6 @@ class _CardsScreenState extends State<CardsScreen> {
       }
     }
   }
-
 
   List<dynamic>? _outfitList(Map<String, dynamic>? card) {
     if (card == null) return null;
@@ -680,7 +687,8 @@ class _CardsScreenState extends State<CardsScreen> {
 
     // Apply typed generation fields.
     final existingAiri = _airiExtensions(document);
-    final hasGenerationInput = maxTokensText.isNotEmpty ||
+    final hasGenerationInput =
+        maxTokensText.isNotEmpty ||
         temperatureText.isNotEmpty ||
         topPText.isNotEmpty ||
         contextWidthText.isNotEmpty ||
@@ -789,6 +797,16 @@ class _CardsScreenState extends State<CardsScreen> {
     }
   }
 
+  Future<String?> _saveExport(String fileName, String jsonPayload) async {
+    final saved = await FilePicker.saveFile(
+      fileName: fileName,
+      bytes: Uint8List.fromList(utf8.encode(jsonPayload)),
+      mimeType: 'application/json',
+      dialogTitle: 'Export card (JSON)',
+    );
+    return saved?.toString();
+  }
+
   Future<void> _export(String id) async {
     _setBusy(true);
     setState(() {
@@ -798,9 +816,18 @@ class _CardsScreenState extends State<CardsScreen> {
     try {
       final exported = await widget.client.cardsExport(id);
       if (!mounted) return;
-      setState(() => _status = 'Exported card ($id): ${exported.length} bytes');
+      final saved = await (widget.exportSaver ?? _saveExport)(
+        '$id.json',
+        exported,
+      );
+      if (!mounted || saved == null) return;
+      setState(() => _status = 'Exported card ($id) to $saved');
     } on DaemonClientException catch (e) {
       if (mounted) setState(() => _error = e.message);
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() => _error = 'Could not save the exported card: $e');
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -948,7 +975,9 @@ class _CardsScreenState extends State<CardsScreen> {
                           Text(jsonEncode(detail)),
                           TextField(
                             controller: _nameController,
-                            decoration: const InputDecoration(labelText: 'Name'),
+                            decoration: const InputDecoration(
+                              labelText: 'Name',
+                            ),
                           ),
                           TextField(
                             controller: _descriptionController,
@@ -997,7 +1026,9 @@ class _CardsScreenState extends State<CardsScreen> {
                           ),
                           TextField(
                             controller: _topPController,
-                            decoration: const InputDecoration(labelText: 'topP'),
+                            decoration: const InputDecoration(
+                              labelText: 'topP',
+                            ),
                             keyboardType: TextInputType.number,
                           ),
                           TextField(
@@ -1030,10 +1061,12 @@ class _CardsScreenState extends State<CardsScreen> {
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: <Widget>[
                               OutlinedButton(
-                                onPressed: _busy ? null : () {
-                                  final id = _detail?['id'];
-                                  if (id is String) _export(id);
-                                },
+                                onPressed: _busy
+                                    ? null
+                                    : () {
+                                        final id = _detail?['id'];
+                                        if (id is String) _export(id);
+                                      },
                                 child: const Text('Export'),
                               ),
                               const SizedBox(width: 8),
@@ -1094,8 +1127,8 @@ class _CardsScreenState extends State<CardsScreen> {
                                 onTap: _busy
                                     ? null
                                     : () => _selectOutfit(
-                                          outfit['id'] as String?,
-                                        ),
+                                        outfit['id'] as String?,
+                                      ),
                               ),
                         ],
                       ),

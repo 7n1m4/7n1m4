@@ -47,6 +47,7 @@ pub mod event_log;
 pub mod grounding;
 pub mod intrusions;
 pub mod memory;
+pub mod prompt;
 pub mod providers;
 pub mod recent_topics;
 pub mod sessions;

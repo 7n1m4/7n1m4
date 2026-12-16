@@ -9,6 +9,8 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 // ignore: deprecated_member_use — material_ui replacement is not a project dependency.
 import 'package:material_ui/material_ui.dart';
 
@@ -142,6 +144,7 @@ class OnboardingFlow extends StatefulWidget {
 class _OnboardingFlowState extends State<OnboardingFlow> {
   late final OnboardingDraftStore _store = OnboardingDraftStore(widget.client);
   OnboardingDraft? _draft;
+  List<String> _availableProviders = const <String>[];
   OnboardingStepId _current = OnboardingStepId.welcome;
   bool _busy = false;
   String? _error;
@@ -153,9 +156,24 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
   }
 
   Future<void> _load() async {
+    final providersFuture = _loadProviderIds();
     final draft = await _store.load();
+    final providers = await providersFuture;
     if (!mounted) return;
-    setState(() => _draft = draft);
+    setState(() {
+      _draft = draft;
+      _availableProviders = providers;
+    });
+  }
+
+  Future<List<String>> _loadProviderIds() async {
+    try {
+      final providers = await widget.client.providersList();
+      return providers.map((row) => row['id']).whereType<String>().toList();
+    } on Object {
+      // Discovery is only a fallback hint; it must not prevent setup.
+      return const <String>[];
+    }
   }
 
   List<OnboardingStepDef> get _visible {
@@ -210,7 +228,22 @@ class _OnboardingFlowState extends State<OnboardingFlow> {
     try {
       // The daemon commits card + completion flag in one transaction, so a
       // failed write never strands the user past the gate or orphans a card.
-      await StarterCardCommit(widget.client, draft: draft).commit();
+      await StarterCardCommit(
+        widget.client,
+        draft: draft,
+        nativePlatform: defaultTargetPlatform == TargetPlatform.iOS,
+        availableProviders: _availableProviders,
+      ).commit();
+      if (!mounted) return;
+      // These preferences are independent of the card/flag transaction. Never
+      // turn a failed preference write into a retry that creates another card.
+      for (final section in draft.preferenceSettings.entries) {
+        try {
+          await widget.client.settingsSet(section.key, section.value);
+        } on Object {
+          // Keep applying other sections and enter the stage after success.
+        }
+      }
       if (!mounted) return;
       widget.onFinish();
     } on Object {

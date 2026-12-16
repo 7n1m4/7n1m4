@@ -2561,10 +2561,15 @@ impl ChatService {
         request: anima_channel::wire::DatingSimGenerateNarrativeRequest,
     ) -> Result<anima_channel::wire::DatingSimGenerateNarrativeReply> {
         let timeout = Duration::from_millis(30_000);
-        let (system, user) = crate::dating_sim_choices::narrative_prompt(
+        let settings = self
+            .settings
+            .get::<crate::settings::DatingSimSettings>(crate::settings::DatingSimSettings::KEY)?
+            .unwrap_or_default();
+        let (system, user) = crate::dating_sim::narrative_prompt_with_settings(
             &request.context,
             request.mood,
             request.intimacy,
+            &settings,
         );
         let chat_request = ChatRequest {
             model: model.to_string(),

@@ -203,6 +203,7 @@ Future<_RecordingCardsClient> _pump(
   WidgetTester tester, {
   _RecordingCardsClient? client,
   String? initialCardId,
+  Future<String?> Function(String, String)? exportSaver,
 }) async {
   final c = client ?? _RecordingCardsClient();
   if (identical(c, client) || client == null) {
@@ -211,7 +212,11 @@ Future<_RecordingCardsClient> _pump(
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: CardsScreen(client: c, initialCardId: initialCardId),
+        body: CardsScreen(
+          client: c,
+          initialCardId: initialCardId,
+          exportSaver: exportSaver,
+        ),
       ),
     ),
   );
@@ -555,9 +560,13 @@ void main() {
 
   group('export: success and error paths', () {
     testWidgets(
-      'successful export reports byte length and sends cards.export id',
+      'successful export saves the exact JSON and reports its saved location',
       (tester) async {
-        final client = await _pump(tester);
+        final saves = <({String name, String json})>[];
+        final client = await _pump(tester, exportSaver: (name, json) async {
+          saves.add((name: name, json: json));
+          return '/exports/card-1.json';
+        });
         await _openCardOne(tester);
 
         final exportBtn = find.widgetWithText(OutlinedButton, 'Export');
@@ -568,7 +577,8 @@ void main() {
         expect(client.payloadsFor('cards.export'), <Map<String, dynamic>?>[
           <String, dynamic>{'id': 'card-1'},
         ]);
-        const expected = 'Exported card (card-1): 19 bytes';
+        expect(saves, [(name: 'card-1.json', json: '{"name":"Card One"}')]);
+        const expected = 'Exported card (card-1) to /exports/card-1.json';
         await _expectVisibleText(tester, expected);
       },
     );
